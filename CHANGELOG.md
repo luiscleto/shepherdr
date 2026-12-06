@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Compatibility
+
+- Support Herdr Core 0.1.23 and the Herdr app 0.1.20.
+
 ## [0.8.4] - 2026-11-24
 
 ### Changed
