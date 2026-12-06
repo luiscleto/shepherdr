@@ -4,6 +4,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-06
+
 ### Changed
 
 - In Herdr app spaces, a tab nobody named now shows the name the Herdr app gives it, after the program or agent running in it, instead of its number.
@@ -305,7 +307,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Works with Herdr 0.8.0 through 0.8.2. Older versions do not start; newer versions start with a warning that they have not been tested.
 - macOS downloads are unsigned and not notarized, so macOS may show a system warning before the first run.
 
-[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.8.5...HEAD
+[0.8.5]: https://github.com/luiscleto/shepherdr/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/luiscleto/shepherdr/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/luiscleto/shepherdr/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/luiscleto/shepherdr/compare/v0.8.1...v0.8.2
