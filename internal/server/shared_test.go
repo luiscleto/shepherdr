@@ -262,3 +262,23 @@ func TestShareTerminalRecordsOtherTerminalsForATerminalOutsideEverySpace(t *test
 		}
 	}
 }
+
+func TestShareTerminalRecordsOnlyAGivenTabNameElseItsPosition(t *testing.T) {
+	// The automatic name follows whatever runs at that moment, so a file keeps
+	// the tab's position, as before; the page shows the live name while the
+	// terminal is current.
+	given := "Build"
+	terminal := func(pane string) []herdr.Terminal {
+		return []herdr.Terminal{{PaneID: pane, TerminalID: "c:" + pane, Title: "Terminal"}}
+	}
+	home := herdr.Home{Workspaces: []herdr.Workspace{{ID: "sp1", Label: "multi", Tabs: []herdr.Tab{
+		{ID: "tb1", Label: "sleep", Number: 1, Terminals: terminal("t1")},
+		{ID: "tb2", Label: given, ManualName: &given, Number: 2, Terminals: terminal("t2")},
+	}}}}
+	for pane, tab := range map[string]string{"t1": "1", "t2": "Build"} {
+		found, ok := shareTerminal(home, pane, true)
+		if !ok || found.Place != "multi" || found.Tab != tab {
+			t.Fatalf("%s: got %+v %v, want tab %q", pane, found, ok, tab)
+		}
+	}
+}

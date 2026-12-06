@@ -193,13 +193,37 @@ var (
 	titlePath     = regexp.MustCompile(`^[~/]|^[A-Za-z]:\\`)
 )
 
-// coreTabLabel is the name the Herdr app's tab bar gives a tab (its tabs mod):
+// coreTabLabel is the name the Herdr app's tab bar gives a tab (its tabs mod),
+// an automatic one held to maxAutomaticTabLabel runes:
 // the name a person gave it; else its lead terminal's program. A tab that is
 // unnamed or named after that program follows its agent's live title when the
 // title says something of its own. lead is the tab's first terminal whose
 // program reported as an agent, else its first terminal; none means the first
 // pane isn't a terminal.
 func coreTabLabel(name string, lead *CoreTerminal) string {
+	label := automaticTabLabel(name, lead)
+	if label == name {
+		return name
+	}
+	return clipRunes(label, maxAutomaticTabLabel)
+}
+
+// maxAutomaticTabLabel bounds an automatic tab name: a program's name comes
+// from its command line, which core doesn't shorten.
+const maxAutomaticTabLabel = 256
+
+func clipRunes(text string, limit int) string {
+	count := 0
+	for index := range text {
+		if count == limit {
+			return text[:index]
+		}
+		count++
+	}
+	return text
+}
+
+func automaticTabLabel(name string, lead *CoreTerminal) string {
 	if lead == nil {
 		if name != "" {
 			return name

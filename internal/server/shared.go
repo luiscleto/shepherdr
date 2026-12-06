@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gorilla/websocket"
@@ -381,9 +382,11 @@ func CoreShareLookup(client *herdr.CoreClient, homeFolder string) shares.Lookup 
 
 // shareTerminal is the terminal Home shows for paneID with its labels: its
 // space or workspace, which is Other terminals for a Herdr Core terminal
-// outside every space. On Herdr Core a space with several tabs adds the tab,
-// as Home lists them. While the terminal is current, the page names it as
-// Home does now; the place recorded here names it once it is gone.
+// outside every space. On Herdr Core a space with several tabs adds the tab:
+// the name a person gave it, else its position, never the automatic name,
+// which follows whatever program runs at that moment. While the terminal is
+// current, the page names it as Home does now; the place recorded here names
+// it once it is gone.
 func shareTerminal(home herdr.Home, paneID string, core bool) (shares.Terminal, bool) {
 	var search func(workspaces []herdr.Workspace) (shares.Terminal, bool)
 	search = func(workspaces []herdr.Workspace) (shares.Terminal, bool) {
@@ -395,7 +398,10 @@ func shareTerminal(home herdr.Home, paneID string, core bool) (shares.Terminal, 
 					}
 					found := shares.Terminal{PaneID: terminal.PaneID, TerminalID: terminal.TerminalID, Place: workspace.Label}
 					if core && len(workspace.Tabs) > 1 {
-						found.Tab = tab.Label
+						found.Tab = strconv.FormatUint(uint64(tab.Number), 10)
+						if tab.ManualName != nil {
+							found.Tab = *tab.ManualName
+						}
 					}
 					if terminal.Agent != nil {
 						found.Agent = terminal.Agent.Name

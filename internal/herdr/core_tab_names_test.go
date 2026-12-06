@@ -1,6 +1,10 @@
 package herdr
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
 
 func TestCoreProgramNamesWhatRunsAsTheAppDoes(t *testing.T) {
 	agent := func(app string) *CoreStatus { return &CoreStatus{App: app, State: "idle"} }
@@ -81,5 +85,22 @@ func TestCoreTabLeadIsTheFirstAgentElseTheFirstPane(t *testing.T) {
 	}
 	if lead := tabLead(spaces[0].Tabs[0], live); lead != nil {
 		t.Fatalf("tab led by a mod: lead %+v", lead)
+	}
+}
+
+func TestCoreTabLabelClipsAnAutomaticNameOnly(t *testing.T) {
+	long := strings.Repeat("é", 100000)
+	program := &CoreTerminal{Address: "t1", Argv: []string{"/bin/sh"}, Foreground: &CoreForeground{Argv: []string{long, "600"}}}
+	if got := coreTabLabel("", program); got != strings.Repeat("é", maxAutomaticTabLabel) {
+		t.Fatalf("program name: %d runes", utf8.RuneCountInString(got))
+	}
+	agent := &CoreTerminal{Address: "t2", Status: &CoreStatus{App: "codex", State: "idle"}, Title: strings.Repeat("x", 1024)}
+	if got := coreTabLabel("", agent); got != strings.Repeat("x", maxAutomaticTabLabel) {
+		t.Fatalf("agent title: %d runes", len(got))
+	}
+	// A name a person gave is shown as the app shows it.
+	named := strings.Repeat("n", 300)
+	if got := coreTabLabel(named, program); got != named {
+		t.Fatalf("given name: %d runes", len(got))
 	}
 }
