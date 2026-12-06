@@ -1842,7 +1842,7 @@ test("Herdr Core renames a tab from its row's menu, starting from the name it wa
     assert.equal(requiredElement(panel, ".home-action-primary").textContent, "Rename tab");
   });
   await rename(single, "<b>review</b>", (panel, input) => {
-    // A tab called by its number has no name to start from.
+    // A tab with an automatic name has no name to start from.
     assert.equal(requiredElement(panel, ".home-action-title").textContent, "Rename 2");
     assert.equal(input.value, "");
   });

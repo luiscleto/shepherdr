@@ -100,7 +100,7 @@ export interface RenameSpaceRequest {
 }
 
 // Rename tab, also from the Herdr app window only, names one tab of a space. A
-// blank name returns the tab to its number.
+// blank name returns the tab to its automatic name.
 export interface RenameTabRequest {
   herdr: Herdr;
   action: "rename_tab";

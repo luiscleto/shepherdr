@@ -29,7 +29,7 @@ export interface Tab {
   current: boolean;
   id: string;
   label: string;
-  // The name a person gave a Herdr Core tab; without one the app calls it by its number.
+  // The name a person gave a Herdr Core tab; without one the app names it after its program or agent.
   manual_name?: string;
   number: number;
   terminals: Terminal[];

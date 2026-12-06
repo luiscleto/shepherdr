@@ -38,6 +38,8 @@ type appTab struct {
 	// Blocks maps each placed terminal to the app's id for its pane. It stays
 	// on the server: only a split names it, to the app.
 	Blocks map[string]string
+	// ModFirst: the tab's first pane shows a mod, not a terminal.
+	ModFirst bool
 }
 
 func parseAppDocument(raw json.RawMessage) ([]appSpace, error) {
@@ -91,6 +93,7 @@ func layoutTerminals(raw json.RawMessage, tab *appTab) {
 		Children []json.RawMessage `json:"children"`
 		Content  struct {
 			Terminal any `json:"terminal"`
+			Mod      any `json:"mod"`
 		} `json:"content"`
 	}
 	if json.Unmarshal(raw, &node) != nil {
@@ -107,6 +110,8 @@ func layoutTerminals(raw json.RawMessage, tab *appTab) {
 			if id, ok := node.ID.(string); ok && id != "" {
 				tab.Blocks[address] = id
 			}
+		} else if _, ok := node.Content.Mod.(string); ok && len(tab.Terminals) == 0 {
+			tab.ModFirst = true
 		}
 	}
 }
@@ -249,10 +254,11 @@ func projectCore(read CoreRead, homeFolder string, repositories func(folder stri
 			snapshot.Workspaces = append(snapshot.Workspaces, WorkspaceInfo{Label: workspace.Label, Number: workspace.Number, WorkspaceID: space.ID})
 		}
 		for tabIndex, appTab := range space.Tabs {
-			tab := Tab{ID: appTab.ID, Label: appTab.Name, Number: uint(tabIndex + 1), Terminals: []Terminal{}}
-			if tab.Label == "" {
+			tab := Tab{ID: appTab.ID, Label: coreTabLabel(appTab.Name, tabLead(appTab, live)), Number: uint(tabIndex + 1), Terminals: []Terminal{}}
+			if strings.TrimSpace(tab.Label) == "" {
 				tab.Label = strconv.Itoa(tabIndex + 1)
-			} else {
+			}
+			if appTab.Name != "" {
 				name := appTab.Name
 				tab.ManualName = &name
 			}
@@ -272,7 +278,7 @@ func projectCore(read CoreRead, homeFolder string, repositories func(folder stri
 			}
 			workspace.Tabs = append(workspace.Tabs, tab)
 			// The snapshot keeps only the name the person gave the tab, empty
-			// when the app calls it by its number: notices may show that name.
+			// when the app names it: notices may show only a given name.
 			snapshot.Tabs = append(snapshot.Tabs, TabInfo{Label: appTab.Name, Number: tab.Number, PaneCount: uint(len(tab.Terminals)), TabID: tab.ID, WorkspaceID: space.ID})
 		}
 		if len(workspace.Tabs) == 0 {
@@ -321,6 +327,26 @@ func projectCore(read CoreRead, homeFolder string, repositories func(folder stri
 		home.ErrorCount += counts.Error
 	}
 	return snapshot, home, nil
+}
+
+// tabLead is the terminal the app's tab bar names an unnamed tab after: the
+// first of the tab's panes whose program reported as an agent, else its first
+// pane; nil when that pane shows a mod. A pane whose terminal isn't live reads
+// as the app's record-less terminal.
+func tabLead(tab appTab, live map[string]CoreTerminal) *CoreTerminal {
+	for _, address := range tab.Terminals {
+		if terminal, ok := live[address]; ok && coreProgram(terminal).Agent {
+			return &terminal
+		}
+	}
+	if tab.ModFirst || len(tab.Terminals) == 0 {
+		return nil
+	}
+	terminal, ok := live[tab.Terminals[0]]
+	if !ok {
+		terminal = CoreTerminal{Address: tab.Terminals[0]}
+	}
+	return &terminal
 }
 
 // placeWaiting applies rule 1b. A live terminal the document doesn't place,

@@ -69,11 +69,11 @@ func TestProjectCoreMatchesTheAppAndPlacesEveryTerminalOnce(t *testing.T) {
 		"alpha | main | t3 " + id + "t3 | user@host:/tmp/w1/work/repo 1",
 		"alpha | main | t9 " + id + "t9 | worker1",
 		"alpha | main | t4 " + id + "t4 | user@host:/tmp/w1/work/repo 2",
-		"alpha | 2 | t5 " + id + "t5 | user@host:/tmp/w1/work/repo",
+		"alpha | bash | t5 " + id + "t5 | user@host:/tmp/w1/work/repo",
 		// An unnamed space in a git subfolder takes the git top from "where";
 		// one in home is "~". A lone terminal takes its space's name.
-		"repo | 1 | t6 " + id + "t6 | repo",
-		"~ | 1 | t7 " + id + "t7 | ~",
+		"repo | bash | t6 " + id + "t6 | repo",
+		"~ | bash | t7 " + id + "t7 | ~",
 		// A terminal started outside the app.
 		"Other terminals | Other terminals | t8 " + id + "t8 | outside",
 	}
@@ -118,7 +118,7 @@ func TestProjectCoreMatchesTheAppAndPlacesEveryTerminalOnce(t *testing.T) {
 	for _, tab := range snapshot.Tabs {
 		tabNames = append(tabNames, tab.Label)
 	}
-	if !reflect.DeepEqual(tabNames, []string{"main", "", "", "", ""}) || home.Workspaces[0].Tabs[1].Label != "2" {
+	if !reflect.DeepEqual(tabNames, []string{"main", "", "", "", ""}) || home.Workspaces[0].Tabs[1].Label != "bash" {
 		t.Fatalf("snapshot tab names %q, Home's second tab %q", tabNames, home.Workspaces[0].Tabs[1].Label)
 	}
 }
@@ -274,7 +274,7 @@ func TestProjectCoreDocumentEdges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(home.Workspaces) != 2 || home.Workspaces[0].Label != "alpha" || home.Workspaces[0].Tabs[0].Label != "2" ||
+	if len(home.Workspaces) != 2 || home.Workspaces[0].Label != "alpha" || home.Workspaces[0].Tabs[0].Label != "Shell" ||
 		home.Workspaces[1].ID != OtherTerminalsID || len(home.Workspaces[1].Tabs[0].Terminals) != 6 {
 		t.Fatalf("tolerant layout = %q", homeRows(home))
 	}
@@ -428,7 +428,7 @@ func TestProjectCoreOffersTheAppWindowActionsOnlyWhileItIsOpen(t *testing.T) {
 		t.Fatalf("actions:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	// Rename tab starts from the name the person gave the tab, if any.
-	if tabs := home.Workspaces[0].Tabs; tabs[0].ManualName == nil || *tabs[0].ManualName != "main" || tabs[1].ManualName != nil || tabs[1].Label != "2" {
+	if tabs := home.Workspaces[0].Tabs; tabs[0].ManualName == nil || *tabs[0].ManualName != "main" || tabs[1].ManualName != nil || tabs[1].Label != "bash" {
 		t.Fatalf("alpha tabs = %+v", tabs)
 	}
 
@@ -525,8 +525,8 @@ func TestProjectCoreShowsWaitingTerminalsWhereTheAppPutsThem(t *testing.T) {
 	reads := loadCoreReads(t, "core-reads-closed-reopen.jsonl")
 	const newSpace = "sp98f4d85f85743896bd294723bd30de49"
 	before := []string{
-		"alpha | main: t1 t18 t2 t6 t17 | third: t14 | 3: t15",
-		"plain | 1: t4", "plain | 1: t10", "repo | 1: t8 t9", "plain | 1: t11", "plain | 1: t16",
+		"alpha | main: t1 t18 t2 t6 t17 | third: t14 | Shell: t15",
+		"plain | Shell: t4", "plain | Shell: t10", "repo | Shell: t8 t9", "plain | Shell: t11", "plain | Shell: t16",
 	}
 	// After the runs, while the window is closed: the new terminal ends its
 	// tab, and the new space comes last, named after its folder, with its
@@ -534,10 +534,10 @@ func TestProjectCoreShowsWaitingTerminalsWhereTheAppPutsThem(t *testing.T) {
 	// top's once, and then it places both. Nothing else moves.
 	want := [][]string{
 		before,
-		{"alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | 3: t15", "plain | 1: t4", "plain | 1: t10", "repo | 1: t8 t9", "plain | 1: t11", "plain | 1: t16", "sub | 1: t19 t1c"},
-		{"alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | 3: t15", "plain | 1: t4", "plain | 1: t10", "repo | 1: t8 t9", "plain | 1: t11", "plain | 1: t16", "sub | 1: t19 t1c"},
-		{"alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | 3: t15", "plain | 1: t4", "plain | 1: t10", "repo | 1: t8 t9", "plain | 1: t11", "plain | 1: t16", "repo | 1: t19 t1c"},
-		{"alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | 3: t15", "plain | 1: t4", "plain | 1: t10", "repo | 1: t8 t9", "plain | 1: t11", "plain | 1: t16", "repo | 1: t19 t1c"},
+		{"alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | Shell: t15", "plain | Shell: t4", "plain | Shell: t10", "repo | Shell: t8 t9", "plain | Shell: t11", "plain | Shell: t16", "sub | Shell: t19 t1c"},
+		{"alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | Shell: t15", "plain | Shell: t4", "plain | Shell: t10", "repo | Shell: t8 t9", "plain | Shell: t11", "plain | Shell: t16", "sub | Shell: t19 t1c"},
+		{"alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | Shell: t15", "plain | Shell: t4", "plain | Shell: t10", "repo | Shell: t8 t9", "plain | Shell: t11", "plain | Shell: t16", "repo | Shell: t19 t1c"},
+		{"alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | Shell: t15", "plain | Shell: t4", "plain | Shell: t10", "repo | Shell: t8 t9", "plain | Shell: t11", "plain | Shell: t16", "repo | Shell: t19 t1c"},
 	}
 	for index, read := range reads {
 		read.AppWindow = AppWindowClosed
@@ -614,10 +614,10 @@ func TestProjectCoreLeavesTheAppTheSpacesItStarts(t *testing.T) {
 	// t19 starts the new space at 1793483004368, t1b ends alpha / main just
 	// after, and t1c is t19's worker.
 	placed := []string{
-		"alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | 3: t15",
-		"plain | 1: t4", "plain | 1: t10", "repo | 1: t8 t9", "plain | 1: t11", "plain | 1: t16",
+		"alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | Shell: t15",
+		"plain | Shell: t4", "plain | Shell: t10", "repo | Shell: t8 t9", "plain | Shell: t11", "plain | Shell: t16",
 	}
-	if got, want := rows(time.UnixMilli(1793483005000)), append(slices.Clone(placed), "sub | 1: t19 t1c"); !reflect.DeepEqual(got, want) {
+	if got, want := rows(time.UnixMilli(1793483005000)), append(slices.Clone(placed), "sub | Shell: t19 t1c"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("opened after the runs:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if got, want := rows(time.UnixMilli(1793483004368)), append(slices.Clone(placed), "Other terminals | Other terminals: t19 t1c"); !reflect.DeepEqual(got, want) {
@@ -646,8 +646,8 @@ func TestProjectCoreLeavesOddAppLabelsUnderOtherTerminals(t *testing.T) {
 	}
 	got := spaceRows(home)
 	want := []string{
-		"alpha | main: t1 t18 t2 t6 t17 | third: t14 | 3: t15 | 4: t33",
-		"plain | 1: t4", "plain | 1: t10", "repo | 1: t8 t9", "plain | 1: t11", "plain | 1: t16",
+		"alpha | main: t1 t18 t2 t6 t17 | third: t14 | Shell: t15 | Shell: t33",
+		"plain | Shell: t4", "plain | Shell: t10", "repo | Shell: t8 t9", "plain | Shell: t11", "plain | Shell: t16",
 		"Other terminals | Other terminals: t30 t31 t32",
 	}
 	if !reflect.DeepEqual(got, want) {

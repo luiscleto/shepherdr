@@ -575,7 +575,7 @@ func (c *coreActionCoordinator) runRenameSpace(writer http.ResponseWriter, reque
 }
 
 // runRenameTab names a tab in the app window; an empty name returns it to its
-// number. A fresh read must still show the tab in that space, offering Rename
+// automatic name. A fresh read must still show the tab in that space, offering Rename
 // tab, and the app refuses an id it no longer has.
 func (c *coreActionCoordinator) runRenameTab(writer http.ResponseWriter, request *http.Request, fields map[string]json.RawMessage) {
 	keys := []string{"action", "workspace_id", "tab_id", "name"}

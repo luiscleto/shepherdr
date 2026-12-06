@@ -176,7 +176,7 @@ type Tab struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
 	// ManualName is the name a person gave a Herdr Core tab; without one the
-	// app calls it by its number.
+	// app names it after its program or agent.
 	ManualName *string    `json:"manual_name,omitempty"`
 	Number     uint       `json:"number"`
 	Terminals  []Terminal `json:"terminals"`

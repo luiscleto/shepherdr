@@ -216,7 +216,7 @@ func TestCoreCloseTerminalSaysWhenItsTabCloses(t *testing.T) {
 	core := newFakeCore(t)
 	expected, _ := prepareCore(t, coreActionHandler(core, nil), "/api/terminal-actions",
 		`{"herdr":"core","action":"close_terminal",`+coreTarget(coreAlpha, coreSecond, "t5")+`}`)
-	if string(expected["closes_tab"]) != "true" || string(expected["tab_label"]) != `"2"` || expected["closes_workers"] != nil {
+	if string(expected["closes_tab"]) != "true" || string(expected["tab_label"]) != `"bash"` || expected["closes_workers"] != nil {
 		t.Fatalf("facts = %v", expected)
 	}
 }

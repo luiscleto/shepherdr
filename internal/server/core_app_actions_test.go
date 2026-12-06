@@ -572,7 +572,7 @@ func TestCoreNewTabWhileClosedStartsInTheSpaceFolderAndOpens(t *testing.T) {
 	}
 	read, _ := core.Read(context.Background())
 	_, home, _ := herdr.ProjectCore(read, "/home/user")
-	if tabs := home.Workspaces[0].Tabs; tabs[len(tabs)-1].ID != match[1] || tabs[len(tabs)-1].Label != "3" {
+	if tabs := home.Workspaces[0].Tabs; tabs[len(tabs)-1].ID != match[1] || tabs[len(tabs)-1].Label != "Shell" {
 		t.Fatalf("alpha's tabs = %+v", tabs)
 	}
 

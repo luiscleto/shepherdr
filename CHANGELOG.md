@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Changed
+
+- In Herdr app spaces, a tab nobody named now shows the name the Herdr app gives it, after the program or agent running in it, instead of its number.
+
 ### Compatibility
 
 - Support Herdr Core 0.1.23 and the Herdr app 0.1.20.

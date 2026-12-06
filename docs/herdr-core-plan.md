@@ -52,7 +52,7 @@ Fixture: Space **alpha** (named, git repo, tab **main** split shell | Claude Cod
 | Unnamed space in `~` | `""` / `""` | `~` / `1` | `~ / 1` |
 | After `space.rename … beta` | `beta` | `beta` | `beta / 1` (labels event) |
 
-- An unnamed tab is named by its position: 1, 2, …
+- In the document, `herdr-app ls` and the `where` label, an unnamed tab is named by its position: 1, 2, … The app's tab bar (its `tabs` mod, app 0.1.16 and later) shows an automatic name instead, after the tab's running program or agent; Home shows that name (decided by the human 2026-12-06, rule in §3.2).
 - An unnamed space is named after its first terminal's **git top folder**, which the app finds by running git. If it can't, the app uses that terminal's folder, then the space folder. It uses the basename, and `~` for home.
 - Without git, Shepherdr can rebuild the exact name only from the `where` label. On every app start the label first says the folder (`web / 1`) and switches to the git top (`repo / 1`) a moment later.
 
@@ -182,7 +182,7 @@ The core read becomes the existing internal `Snapshot` / `Home` contract, so Hom
 | Workspace `manual_name` | space `name` if not empty, else not set; Rename space starts from it |
 | Workspace `number`, order | document order, starting at 1 |
 | Tab `id`, order | document tab `id` and order |
-| Tab `label` | tab `name` if not empty, else its position (`"1"`, `"2"`, …), matching the app |
+| Tab `label` | the name the app's tab bar shows (its `tabs` mod in app 0.1.20). The tab's lead is its first terminal, in tree order, whose `status.app` is set (an agent), else its first terminal; none when its first pane shows a mod. Its program is the app's built-in program table entry for `status.app` (an unknown app keeps its own word), else for the foreground `argv` (else the terminal `argv`): a shell wrapper's command, an interpreter's known script, a known program's name (`less` → Pager), a shell's own name (`bash`), else the command's name; no `argv` reads Shell. A tab `name` that isn't empty wins, except that an unnamed tab, or one named exactly after its agent's program, shows the agent's live `title` when it says something of its own (after the app's spinner and status-glyph trimming; not empty, the address, the program's name or key, a path, or containing `@`). No lead reads **Terminal**. A blank result falls back to the tab's position. Shepherdr copies the app's built-in table, not a person's own `programs.json`, and doesn't show the app's ` Z` for a zoomed tab. Notices still name only a tab `name` the person gave, as `docs/notification-architecture-proposal.md` requires. |
 | Tab `manual_name` | tab `name` if not empty, else not set; Rename tab starts from it |
 | Tab `current` | always false (focus is app-private) |
 | Terminal order in a tab | depth-first over `root`, `block` nodes with `content.terminal` |

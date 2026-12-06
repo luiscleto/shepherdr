@@ -75,6 +75,7 @@ const (
 
 type CoreTerminal struct {
 	Address       string            `json:"address"`
+	Argv          []string          `json:"argv"`
 	CreatedMS     uint64            `json:"created_ms"`
 	CWD           string            `json:"cwd"`
 	DieWithParent bool              `json:"die_with_parent"`
@@ -93,7 +94,8 @@ type CoreTerminal struct {
 // CoreForeground is the program in front. Its cwd is the terminal's current
 // folder; CoreTerminal.CWD is only the folder it started in.
 type CoreForeground struct {
-	CWD string `json:"cwd"`
+	Argv []string `json:"argv"`
+	CWD  string   `json:"cwd"`
 }
 
 // Folder is the terminal's current folder, else the one it started in.
