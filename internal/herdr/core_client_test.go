@@ -246,7 +246,7 @@ func TestCoreSubscriptionMarksOnlyChangesThatCanMoveHome(t *testing.T) {
 			kind = message.Method
 		}
 		want := map[string]bool{
-			"heartbeat": false, "size": false, "foreground": false,
+			"heartbeat": false, "size": false, "foreground": true,
 			"turn": true, "status": true, "labels": true, "title": true, "doc": true, "lost": true, "restarted": true, "missed": true,
 		}[kind]
 		if changes != want {

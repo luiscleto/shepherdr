@@ -163,7 +163,7 @@ Liveness: core's 15 s `heartbeat` on the event connection counts as liveness, li
 1. Dial, then `hello` and the gate.
 2. Open one plain `events.subscribe {}` connection. Its reply snapshot is not used for Home.
 3. Do one complete read on a short-lived connection: `terminal.list {}` (live terminals only) plus `doc.get {name:"herdr-app"}`. Build and validate a whole Home, then publish it.
-4. These events trigger the next complete read: `created`, `lost`, `restarted`, `finished`, `removed`, `status`, `turn` (it decides whether a done agent is seen), `labels`, `title` and `doc`, plus `missed`. Ignore `size`, `foreground` and `keep`. Keep one read at a time and one pending refresh, as today. That latch absorbs the noisy `title` events.
+4. These events trigger the next complete read: `created`, `lost`, `restarted`, `finished`, `removed`, `status`, `turn` (it decides whether a done agent is seen), `labels`, `title`, `foreground` (an unnamed tab is named after its running program, as in the app) and `doc`, plus `missed`. Ignore `size` and `keep`. Keep one read at a time and one pending refresh, as today. That latch absorbs the noisy `title` events.
 5. On a disconnect: reconnect, subscribe, then do a complete read. There is no replay.
 
 How to read the document:

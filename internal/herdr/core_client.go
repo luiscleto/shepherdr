@@ -399,12 +399,13 @@ func (s *CoreSubscription) Next() (bool, error) {
 
 func coreEventChangesHome(kind string) bool {
 	switch kind {
-	case "size", "foreground", "keep":
+	case "size", "keep":
 		return false
 	default:
 		// created, lost, restarted, finished, removed, status, turn (a done
-		// agent's seen state), labels, title and doc, plus anything newer: a
-		// complete read is always safe.
+		// agent's seen state), labels, title, foreground (an unnamed tab is
+		// named after its program) and doc, plus anything newer: a complete
+		// read is always safe.
 		return true
 	}
 }
