@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Security
+
+- Shepherdr's dependencies are updated to their latest versions, apart from the passkey library. That includes fixes for advisories in golang.org/x/net and golang.org/x/crypto, in code Shepherdr doesn't use.
+
 ## [0.8.6] - 2026-12-18
 
 ### Changed
