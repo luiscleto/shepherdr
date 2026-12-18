@@ -167,7 +167,7 @@ func classifyProtectedRoute(path, method string) protectedRoute {
 		case "/api/terminal/read", "/api/devices":
 			return routeProtected
 		}
-		if id, found := strings.CutPrefix(path, "/api/shared/"); found && shares.ValidID(id) {
+		if rest, found := strings.CutPrefix(path, "/api/shared/"); found && shares.ValidID(strings.TrimSuffix(rest, sharedThumbnailSuffix)) {
 			return routeProtected
 		}
 		if path != "/api" && !strings.HasPrefix(path, "/api/") {

@@ -6,6 +6,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- Shared files opens faster on a slow connection: the list shows small previews of PNG, JPEG, GIF and WebP images instead of the full images. Opening an image still shows the original.
 - Files in Shared files stay in your browser once they've loaded, so they open quickly next time. Deleting a file, signing out or removing a device doesn't remove the copies a browser kept, including files you downloaded.
 
 ### Compatibility

@@ -11,6 +11,7 @@ import {
   sharedFileURL,
   sharedSortLabels,
   sharedSorts,
+  sharedThumbnailURL,
   sortFiles,
   type SharedFile,
   type SharedFrom,
@@ -366,7 +367,10 @@ export class SharedPage {
         image.alt = "";
         image.loading = "lazy";
         image.decoding = "async";
-        image.src = sharedFileURL(file.id);
+        const original = sharedFileURL(file.id);
+        const small = sharedThumbnailURL(file);
+        if (small) image.addEventListener("error", () => { image.src = original; }, { once: true });
+        image.src = small ?? original;
         thumb.append(image);
       } else if (file.kind === "video") {
         thumb.classList.add("video");

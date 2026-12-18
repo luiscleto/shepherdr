@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -51,6 +54,10 @@ func TestSharedRoutesAreInTheProtectedInventory(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/shared/" + id, routeProtected},
 		{http.MethodHead, "/api/shared/" + id, routeProtected},
+		{http.MethodGet, "/api/shared/" + id + "/thumb", routeProtected},
+		{http.MethodGet, "/api/shared/" + id + "/thumb/thumb", routeUnknown},
+		{http.MethodGet, "/api/shared/" + id + "/other", routeUnknown},
+		{http.MethodPost, "/api/shared/" + id + "/thumb", routeUnknown},
 		{http.MethodPost, "/api/shared/delete", routeProtected},
 		{http.MethodGet, "/api/shared/" + strings.ToUpper(id), routeUnknown},
 		{http.MethodGet, "/api/shared/../home", routeUnknown},
@@ -161,14 +168,58 @@ func TestSharedFileRefusalsCarryTheFixedHeaders(t *testing.T) {
 	application.SetShares(shared)
 	server := httptest.NewServer(application.Handler())
 	defer server.Close()
-	request, _ := http.NewRequest(http.MethodGet, server.URL+"/api/shared/"+ids["a.png"], nil)
-	request.Host = "shepherdr.private"
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
+	for _, suffix := range []string{"", "/thumb"} {
+		request, _ := http.NewRequest(http.MethodGet, server.URL+"/api/shared/"+ids["a.png"]+suffix, nil)
+		request.Host = "shepherdr.private"
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		requireFixedSharedHeaders(t, "no session"+suffix, response, http.StatusUnauthorized)
+	}
+}
+
+func TestThumbnailsAreServedLikeTheirFiles(t *testing.T) {
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 400, 300))); err != nil {
 		t.Fatal(err)
 	}
-	response.Body.Close()
-	requireFixedSharedHeaders(t, "no session", response, http.StatusUnauthorized)
+	store, ids := sharedTestStore(t, map[string]string{"photo.png": picture.String(), "broken.png": "png", "drawing.svg": "<svg/>"})
+	application := New(nil, nil, herdr.NewNotFollowedProjector(), nil)
+	application.SetShares(store)
+	server := signInOffServer(t, application)
+	get := func(id, tag string) *http.Response {
+		t.Helper()
+		request, _ := http.NewRequest(http.MethodGet, server.URL+"/api/shared/"+id+"/thumb", nil)
+		if tag != "" {
+			request.Header.Set("If-None-Match", tag)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response
+	}
+	made := get(ids["photo.png"], "")
+	tag := `"` + ids["photo.png"] + `-thumbnail"`
+	for name, want := range map[string]string{
+		"Content-Type": "image/jpeg", "Content-Disposition": "inline", "Content-Security-Policy": sharedFilePolicy,
+		"X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin", "X-Frame-Options": "DENY",
+		"Referrer-Policy": "no-referrer", "Cache-Control": "private, max-age=31536000, immutable", "ETag": tag,
+	} {
+		if got := made.Header.Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if made.StatusCode != http.StatusOK {
+		t.Errorf("status %d", made.StatusCode)
+	}
+	requireFixedSharedHeaders(t, "304", get(ids["photo.png"], tag), http.StatusNotModified)
+	for name, id := range map[string]string{"broken": ids["broken.png"], "svg": ids["drawing.svg"], "unknown": strings.Repeat("ab", 16), "malformed": "xyz"} {
+		requireFixedSharedHeaders(t, name, get(id, ""), http.StatusNotFound)
+	}
 }
 
 func requireFixedSharedHeaders(t *testing.T, name string, response *http.Response, status int) {

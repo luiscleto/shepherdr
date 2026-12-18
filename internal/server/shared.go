@@ -220,11 +220,47 @@ func (s *Server) sharedFileResponse(writer http.ResponseWriter, request *http.Re
 		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
 		return
 	}
+	serveSharedBytes(writer, request, record, record.ID, file)
+}
+
+// sharedThumbnailResponse serves the small preview Shepherdr made of a shared
+// image, under the same rules as the file. An image without one is not found.
+func (s *Server) sharedThumbnailResponse(writer http.ResponseWriter, request *http.Request) {
+	request, lease, ok := s.bindAccessRequest(request)
+	if !ok {
+		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
+		return
+	}
+	if lease != nil {
+		defer lease.Close()
+		defer cleanupBoundRequest(request)
+	}
+	id := request.PathValue("id")
+	if s.shares == nil || !shares.ValidID(id) {
+		http.NotFound(writer, request)
+		return
+	}
+	file, record, contentType, found := s.shares.Thumbnail(request.Context(), id)
+	if !found {
+		http.NotFound(writer, request)
+		return
+	}
+	defer file.Close()
+	if !requestAuthorityValid(request) {
+		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
+		return
+	}
+	writer.Header().Set("Content-Type", contentType)
+	writer.Header().Set("Content-Disposition", "inline")
+	serveSharedBytes(writer, request, record, record.ID+"-thumbnail", file)
+}
+
+func serveSharedBytes(writer http.ResponseWriter, request *http.Request, record shares.Record, tag string, file io.ReadSeeker) {
 	if request.Method == http.MethodGet {
-		header.Set("Cache-Control", sharedFileCache)
+		writer.Header().Set("Cache-Control", sharedFileCache)
 		// A browser keeps ranges of a file only with a strong validator, and
 		// Last-Modified isn't one until a minute after the file was shared.
-		header.Set("ETag", `"`+record.ID+`"`)
+		writer.Header().Set("ETag", `"`+tag+`"`)
 	}
 	// A revoked sign-in ends the response's context, and the copy stops.
 	http.ServeContent(writer, request, "", record.SharedAt, &contextFile{ctx: request.Context(), file: file})
@@ -234,13 +270,18 @@ func (s *Server) sharedFileResponse(writer http.ResponseWriter, request *http.Re
 // random and never reused, and the file never changes under it.
 const sharedFileCache = "private, max-age=31536000, immutable"
 
-// sharedFilePath reports an address of one shared file's bytes.
+// sharedThumbnailSuffix ends the address of a shared file's thumbnail, after
+// the file's own.
+const sharedThumbnailSuffix = "/thumb"
+
+// sharedFilePath reports an address of one shared file's bytes or its
+// thumbnail's.
 func sharedFilePath(path string) bool {
 	rest, found := strings.CutPrefix(path, "/api/shared/")
-	return found && rest != "delete" && !strings.Contains(rest, "/")
+	return found && rest != "delete" && !strings.Contains(strings.TrimSuffix(rest, sharedThumbnailSuffix), "/")
 }
 
-// sharedFileWriter gives every response for a shared file's address the
+// sharedFileWriter gives every response for a sharedFilePath address the
 // fixed confining headers, refusals and errors included. It sets them as the
 // status is written, after anything else, such as ServeContent dropping
 // Cache-Control on a 416, has changed them. Only a response carrying the

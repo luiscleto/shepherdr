@@ -376,3 +376,11 @@ export function sharedHash(route: SharedRoute): string {
 export function sharedFileURL(id: string, download = false): string {
   return `/api/shared/${id}${download ? "?download=1" : ""}`;
 }
+
+// The kinds of image the server makes a small preview of. It may still have
+// none for one it can't or won't decode.
+const thumbnailTags = new Set(["PNG", "JPG", "GIF", "WEBP"]);
+
+export function sharedThumbnailURL(file: SharedFile): string | undefined {
+  return file.kind === "image" && thumbnailTags.has(file.tag) ? `${sharedFileURL(file.id)}/thumb` : undefined;
+}

@@ -96,6 +96,9 @@ type Store struct {
 	views       map[any]View
 	current     func(Source) bool
 	subscribers map[chan struct{}]struct{}
+
+	// thumbnailing is held while a thumbnail is made.
+	thumbnailing chan struct{}
 }
 
 // DefaultDirectory is $XDG_DATA_HOME/shepherdr/shared, else
@@ -165,7 +168,8 @@ func Open(dir string, limit, total uploads.Limit, logger *slog.Logger) (*Store, 
 	store := &Store{
 		dir: dir, root: root, lock: lock, limit: limit, total: total, logger: logger,
 		views: map[any]View{}, subscribers: map[chan struct{}]struct{}{},
-		current: func(Source) bool { return false },
+		current:      func(Source) bool { return false },
+		thumbnailing: make(chan struct{}, 1),
 	}
 	if err := store.load(); err != nil {
 		store.Close()

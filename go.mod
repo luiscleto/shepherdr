@@ -9,6 +9,7 @@ require (
 	github.com/go-webauthn/webauthn v0.17.4
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/mdp/qrterminal/v3 v3.2.1
+	golang.org/x/image v0.47.0
 	golang.org/x/mod v0.42.0
 	golang.org/x/sys v0.49.0
 	rsc.io/qr v0.2.0

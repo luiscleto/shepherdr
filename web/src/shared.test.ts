@@ -364,3 +364,23 @@ test("a gone terminal outside every space goes by Other terminals in its rows, b
   view.update({ ...full, files: [shared[1]] });
   assert.equal(host.querySelector(".shared-empty h2")?.textContent, "Nothing shared from this terminal");
 });
+
+test("the list shows small previews, and the original where there is none", () => {
+  const { host, view, full } = page({
+    files: [
+      file("a"),
+      file("b", { name: "b.svg", tag: "SVG" }),
+      file("c", { name: "c.avif", tag: "AVIF" }),
+      file("d", { name: "d.jpeg", tag: "JPG" }),
+    ],
+  });
+  const original = (id: string) => `/api/shared/${id.repeat(32)}`;
+  const images = () => [...host.querySelectorAll<HTMLImageElement>(".shared-thumb img")].map((image) => image.getAttribute("src"));
+  assert.deepEqual(images(), [`${original("a")}/thumb`, original("b"), original("c"), `${original("d")}/thumb`]);
+  assert.equal(host.querySelector(".shared-thumb img")?.getAttribute("loading"), "lazy");
+  // No thumbnail: the row shows the original, once.
+  host.querySelector(".shared-thumb img")?.dispatchEvent(new (host.ownerDocument.defaultView!.Event)("error") as unknown as Event);
+  assert.equal(images()[0], original("a"));
+  view.update({ ...full, route: { file: "d".repeat(32) } });
+  assert.equal(host.querySelector(".viewer-stage img")?.getAttribute("src"), original("d"));
+});

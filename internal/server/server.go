@@ -134,6 +134,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.shares != nil {
 		mux.HandleFunc("GET /api/shared/{id}", s.sharedFileResponse)
+		mux.HandleFunc("GET /api/shared/{id}"+sharedThumbnailSuffix, s.sharedThumbnailResponse)
 		mux.HandleFunc("POST /api/shared/delete", s.sharedDelete)
 	}
 	if s.notifications != nil {
