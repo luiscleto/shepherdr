@@ -1,0 +1,273 @@
+package access
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
+)
+
+const (
+	testPasskeyOrigin = "https://shepherdr.private"
+	testPasskeyRPID   = "shepherdr.private"
+)
+
+// testPasskey signs real registration and sign-in responses, so these tests
+// run the library's own verification instead of the ceremony hooks.
+type testPasskey struct {
+	id         []byte
+	key        *ecdsa.PrivateKey
+	userHandle []byte
+	counter    uint32
+}
+
+// testPasskeyResponse is what a browser and passkey report for one ceremony.
+type testPasskeyResponse struct {
+	origin         string
+	rpID           string
+	challenge      string
+	unverified     bool
+	clientOutputs  string
+	passkeyOutputs map[string]any
+	breakSignature bool
+}
+
+func newTestPasskey(t *testing.T) *testPasskey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := make([]byte, 32)
+	if _, err := rand.Read(id); err != nil {
+		t.Fatal(err)
+	}
+	return &testPasskey{id: id, key: key}
+}
+
+func (p *testPasskey) authenticatorData(t *testing.T, response testPasskeyResponse, attested []byte) []byte {
+	t.Helper()
+	rpIDHash := sha256.Sum256([]byte(response.rpID))
+	flags := byte(protocol.FlagUserPresent)
+	if !response.unverified {
+		flags |= byte(protocol.FlagUserVerified)
+	}
+	if attested != nil {
+		flags |= byte(protocol.FlagAttestedCredentialData)
+	}
+	if response.passkeyOutputs != nil {
+		flags |= byte(protocol.FlagHasExtensions)
+	}
+	p.counter++
+	data := append(rpIDHash[:], flags)
+	data = binary.BigEndian.AppendUint32(data, p.counter)
+	data = append(data, attested...)
+	if response.passkeyOutputs != nil {
+		data = append(data, encodeTestCBOR(t, response.passkeyOutputs)...)
+	}
+	return data
+}
+
+func (p *testPasskey) register(t *testing.T, options any, response testPasskeyResponse) *http.Request {
+	t.Helper()
+	creation := options.(*protocol.CredentialCreation)
+	p.userHandle = creation.Response.User.ID.(protocol.URLEncodedBase64)
+	point, err := p.key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	attested := make([]byte, 16, 128)
+	attested = binary.BigEndian.AppendUint16(attested, uint16(len(p.id)))
+	attested = append(attested, p.id...)
+	attested = append(attested, encodeTestCBOR(t, map[int]any{1: 2, 3: -7, -1: 1, -2: point[1:33], -3: point[33:]})...)
+	attestation := encodeTestCBOR(t, map[string]any{
+		"fmt": "none", "attStmt": map[string]any{}, "authData": p.authenticatorData(t, response, attested),
+	})
+	return p.request(t, "webauthn.create", creation.Response.Challenge, response, map[string]any{
+		"attestationObject": base64.RawURLEncoding.EncodeToString(attestation),
+	}, nil)
+}
+
+func (p *testPasskey) signIn(t *testing.T, options any, response testPasskeyResponse) *http.Request {
+	t.Helper()
+	assertion := options.(*protocol.CredentialAssertion)
+	data := p.authenticatorData(t, response, nil)
+	return p.request(t, "webauthn.get", assertion.Response.Challenge, response, map[string]any{
+		"authenticatorData": base64.RawURLEncoding.EncodeToString(data),
+		"userHandle":        base64.RawURLEncoding.EncodeToString(p.userHandle),
+	}, data)
+}
+
+func (p *testPasskey) request(t *testing.T, kind string, challenge protocol.URLEncodedBase64, response testPasskeyResponse, fields map[string]any, signed []byte) *http.Request {
+	t.Helper()
+	if response.challenge == "" {
+		response.challenge = challenge.String()
+	}
+	clientData, err := json.Marshal(map[string]any{
+		"type": kind, "challenge": response.challenge, "origin": response.origin, "crossOrigin": false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields["clientDataJSON"] = base64.RawURLEncoding.EncodeToString(clientData)
+	if signed != nil {
+		clientDataHash := sha256.Sum256(clientData)
+		digest := sha256.Sum256(append(bytes.Clone(signed), clientDataHash[:]...))
+		if response.breakSignature {
+			digest[0] ^= 1
+		}
+		signature, err := ecdsa.SignASN1(rand.Reader, p.key, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields["signature"] = base64.RawURLEncoding.EncodeToString(signature)
+	}
+	if response.clientOutputs == "" {
+		response.clientOutputs = "{}"
+	}
+	id := base64.RawURLEncoding.EncodeToString(p.id)
+	body, err := json.Marshal(map[string]any{
+		"id": id, "rawId": id, "type": "public-key", "response": fields,
+		"clientExtensionResults": json.RawMessage(response.clientOutputs),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return httptest.NewRequest(http.MethodPost, testPasskeyOrigin+"/api/auth/finish", bytes.NewReader(body))
+}
+
+func encodeTestCBOR(t *testing.T, value any) []byte {
+	t.Helper()
+	data, err := webauthncbor.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func openPasskeyManager(t *testing.T) (manager *Manager, token string) {
+	t.Helper()
+	clock := &testClock{now: time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)}
+	path := filepath.Join(t.TempDir(), "state", "access.json")
+	result, err := OpenProtected(OpenOptions{Path: path, PublicOrigin: testPasskeyOrigin, Now: clock.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(result.Store.Close)
+	manager, err = NewManager(result.Store, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(manager.Close)
+	return manager, result.BootstrapToken
+}
+
+func registerTestPasskey(t *testing.T, manager *Manager, token string, response testPasskeyResponse) (*testPasskey, error) {
+	t.Helper()
+	passkey := newTestPasskey(t)
+	begin, err := manager.BeginTrust("", token, "Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = manager.FinishTrust(begin.ClientToken, passkey.register(t, begin.Options, response), nil)
+	return passkey, err
+}
+
+func signInTestPasskey(t *testing.T, manager *Manager, passkey *testPasskey, response testPasskeyResponse) error {
+	t.Helper()
+	begin, err := manager.BeginSignIn("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = manager.FinishSignIn(begin.ClientToken, passkey.signIn(t, begin.Options, response), nil)
+	return err
+}
+
+// The browser page sends extension outputs through JSON.stringify, which turns
+// binary values into {}.
+var unrequestedClientOutputs = map[string]string{
+	"known outputs":           `{"credProps":{"rk":true},"prf":{"enabled":true},"largeBlob":{"supported":true}}`,
+	"binary prf result":       `{"prf":{"results":{"first":{}}}}`,
+	"binary large blob":       `{"largeBlob":{"blob":{}}}`,
+	"binary hmac secret":      `{"hmacGetSecret":{"output1":{}}}`,
+	"unexpected type":         `{"appid":"yes","credProps":true}`,
+	"outputs nobody defined":  `{"credBlob":true,"vendorExtension":{"value":[1,2,3]}}`,
+	"outputs that are a null": `{"prf":null}`,
+}
+
+func TestPasskeySendingUnrequestedExtensionOutputsIsAccepted(t *testing.T) {
+	for name, outputs := range unrequestedClientOutputs {
+		t.Run(name, func(t *testing.T) {
+			manager, token := openPasskeyManager(t)
+			response := testPasskeyResponse{
+				origin: testPasskeyOrigin, rpID: testPasskeyRPID, clientOutputs: outputs,
+				passkeyOutputs: map[string]any{"credProtect": 2, "hmac-secret": true},
+			}
+			passkey, err := registerTestPasskey(t, manager, token, response)
+			if err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			response.passkeyOutputs = map[string]any{"credBlob": []byte("blob")}
+			if err := signInTestPasskey(t, manager, passkey, response); err != nil {
+				t.Fatalf("sign in: %v", err)
+			}
+		})
+	}
+}
+
+func TestPasskeyVerificationStaysExact(t *testing.T) {
+	valid := testPasskeyResponse{
+		origin: testPasskeyOrigin, rpID: testPasskeyRPID, clientOutputs: `{"prf":{"enabled":true}}`,
+	}
+	wrong := map[string]func(*testPasskeyResponse){
+		"another origin":          func(r *testPasskeyResponse) { r.origin = "https://evil.private" },
+		"another port":            func(r *testPasskeyResponse) { r.origin = testPasskeyOrigin + ":8443" },
+		"plain HTTP":              func(r *testPasskeyResponse) { r.origin = "http://shepherdr.private" },
+		"another RP ID":           func(r *testPasskeyResponse) { r.rpID = "evil.private" },
+		"parent RP ID":            func(r *testPasskeyResponse) { r.rpID = "private" },
+		"another challenge":       func(r *testPasskeyResponse) { r.challenge = base64.RawURLEncoding.EncodeToString(make([]byte, 32)) },
+		"no user verification":    func(r *testPasskeyResponse) { r.unverified = true },
+		"app ID nobody requested": func(r *testPasskeyResponse) { r.clientOutputs, r.rpID = `{"appid":true}`, "evil.private" },
+	}
+	for name, change := range wrong {
+		t.Run("register "+name, func(t *testing.T) {
+			manager, token := openPasskeyManager(t)
+			response := valid
+			change(&response)
+			if _, err := registerTestPasskey(t, manager, token, response); !errors.Is(err, ErrInvitationGeneric) {
+				t.Fatalf("register result = %v", err)
+			}
+		})
+	}
+	manager, token := openPasskeyManager(t)
+	passkey, err := registerTestPasskey(t, manager, token, valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong["a wrong signature"] = func(r *testPasskeyResponse) { r.breakSignature = true }
+	for name, change := range wrong {
+		t.Run("sign in "+name, func(t *testing.T) {
+			response := valid
+			change(&response)
+			if err := signInTestPasskey(t, manager, passkey, response); !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("sign-in result = %v", err)
+			}
+		})
+	}
+	if err := signInTestPasskey(t, manager, passkey, valid); err != nil {
+		t.Fatalf("valid sign in after refusals: %v", err)
+	}
+}

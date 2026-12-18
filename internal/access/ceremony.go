@@ -3,7 +3,10 @@ package access
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -378,6 +381,9 @@ func (m *Manager) verifyAssertion(ceremony *ceremony, request *http.Request) (*w
 	if m.ceremonyHooks != nil && m.ceremonyHooks.assertion != nil {
 		return m.ceremonyHooks.assertion(ceremony, request)
 	}
+	if err := dropExtensionOutputs(request); err != nil {
+		return nil, "", ErrUnauthorized
+	}
 	var actualTrustID string
 	handler := func(rawID, userHandle []byte) (webauthn.User, error) {
 		m.gate.RLock()
@@ -400,7 +406,34 @@ func (m *Manager) verifyRegistration(user operatorUser, ceremony *ceremony, requ
 	if m.ceremonyHooks != nil && m.ceremonyHooks.registration != nil {
 		return m.ceremonyHooks.registration(user, ceremony, request)
 	}
+	if err := dropExtensionOutputs(request); err != nil {
+		return nil, err
+	}
 	return m.webauthn.FinishRegistration(user, ceremony.session, request)
+}
+
+// dropExtensionOutputs removes the client extension outputs from a finish
+// body. Shepherdr requests and uses none, and they are not signed. The library
+// refuses a known output of an unexpected type while parsing, before its
+// policy to ignore unrequested outputs applies, and a binary output is always
+// one: the page sends it as {}.
+func dropExtensionOutputs(request *http.Request) error {
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return err
+	}
+	maps.DeleteFunc(fields, func(name string, _ json.RawMessage) bool {
+		return strings.EqualFold(name, "clientExtensionResults")
+	})
+	if body, err = json.Marshal(fields); err != nil {
+		return err
+	}
+	request.Body = io.NopCloser(bytes.NewReader(body))
+	return nil
 }
 
 func (m *Manager) commitAssertion(credential *webauthn.Credential, trustID, oldDigest string, reauthentication bool, deadline time.Time) (SessionIssue, error) {
