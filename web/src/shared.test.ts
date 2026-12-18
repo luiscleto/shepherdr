@@ -245,6 +245,21 @@ test("the viewer shows a file's actions and closes when it is deleted", () => {
   window.close();
 });
 
+test("the text viewer shows a file's start and lets the browser keep it", async (context) => {
+  const id = "c".repeat(32);
+  const requests: string[] = [];
+  context.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    requests.push(`${url} ${init.cache ?? "default"} ${new Headers(init.headers).get("Range")}`);
+    return new Response("notes", { status: 206, headers: { "Content-Range": "bytes 0-4/5" } });
+  });
+  const { host, view, window } = page({ route: { file: id } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(requests, [`/api/shared/${id} default bytes=0-1048575`]);
+  assert.equal(host.querySelector(".viewer-text")?.textContent, "notes");
+  view.destroy();
+  window.close();
+});
+
 test("a PDF shows a card whose Download downloads the file", () => {
   const pdf = "e".repeat(32);
   const { host, window } = page({

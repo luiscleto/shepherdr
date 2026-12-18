@@ -712,7 +712,7 @@ export class SharedPage {
     this.#textAbort = abort;
     try {
       const response = await fetch(url, {
-        cache: "no-store", credentials: "same-origin", headers: { Range: `bytes=0-${limit - 1}` }, signal: abort.signal,
+        credentials: "same-origin", headers: { Range: `bytes=0-${limit - 1}` }, signal: abort.signal,
       });
       if (!response.ok) throw new Error("text unavailable");
       const bytes = new Uint8Array(await response.arrayBuffer()).slice(0, limit);

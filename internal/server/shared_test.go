@@ -103,8 +103,8 @@ func TestSharedFilesAreServedWithFixedConfiningHeaders(t *testing.T) {
 		header := response.Header
 		got := []string{header.Get("Content-Type"), header.Get("Content-Disposition"), header.Get("Content-Security-Policy"),
 			header.Get("X-Content-Type-Options"), header.Get("Cross-Origin-Resource-Policy"), header.Get("Cache-Control"),
-			header.Get("X-Frame-Options"), header.Get("Referrer-Policy")}
-		want := []string{test.contentType, test.disposition, sharedFilePolicy, "nosniff", "same-origin", "private, max-age=31536000, immutable", "DENY", "no-referrer"}
+			header.Get("X-Frame-Options"), header.Get("Referrer-Policy"), header.Get("ETag")}
+		want := []string{test.contentType, test.disposition, sharedFilePolicy, "nosniff", "same-origin", "private, max-age=31536000, immutable", "DENY", "no-referrer", `"` + ids[test.name] + `"`}
 		for index := range want {
 			if got[index] != want[index] {
 				t.Errorf("%s%s header %d = %q, want %q", test.name, test.query, index, got[index], want[index])
@@ -118,12 +118,19 @@ func TestSharedFilesAreServedWithFixedConfiningHeaders(t *testing.T) {
 	ranged := get(http.MethodGet, "clip.mp4", "", http.Header{"Range": {"bytes=2-4"}})
 	body, _ := io.ReadAll(ranged.Body)
 	if ranged.StatusCode != http.StatusPartialContent || string(body) != "234" ||
-		ranged.Header.Get("Cache-Control") != "private, max-age=31536000, immutable" {
+		ranged.Header.Get("Cache-Control") != "private, max-age=31536000, immutable" || ranged.Header.Get("ETag") != `"`+ids["clip.mp4"]+`"` {
 		t.Fatalf("range = %d %q %v", ranged.StatusCode, body, ranged.Header)
+	}
+	// A browser asks for the rest of a file it keeps part of with If-Range.
+	rest := get(http.MethodGet, "clip.mp4", "", http.Header{"Range": {"bytes=5-"}, "If-Range": {ranged.Header.Get("ETag")}})
+	if rest.StatusCode != http.StatusPartialContent || rest.Header.Get("Content-Range") != "bytes 5-9/10" {
+		t.Fatalf("if-range = %d %v", rest.StatusCode, rest.Header)
 	}
 	// Only a response carrying the bytes may be kept.
 	unchanged := get(http.MethodGet, "clip.mp4", "", http.Header{"If-Modified-Since": {ranged.Header.Get("Last-Modified")}})
 	requireFixedSharedHeaders(t, "304", unchanged, http.StatusNotModified)
+	sameTag := get(http.MethodGet, "clip.mp4", "", http.Header{"If-None-Match": {ranged.Header.Get("ETag")}})
+	requireFixedSharedHeaders(t, "304 by ETag", sameTag, http.StatusNotModified)
 	head := get(http.MethodHead, "clip.mp4", "", nil)
 	requireFixedSharedHeaders(t, "HEAD", head, http.StatusOK)
 	if head.StatusCode != http.StatusOK || head.Header.Get("Content-Length") != "10" || head.Header.Get("Content-Security-Policy") != sharedFilePolicy {
@@ -133,6 +140,9 @@ func TestSharedFilesAreServedWithFixedConfiningHeaders(t *testing.T) {
 	// id and a malformed one.
 	past := get(http.MethodGet, "clip.mp4", "", http.Header{"Range": {"bytes=100-"}})
 	requireFixedSharedHeaders(t, "416", past, http.StatusRequestedRangeNotSatisfiable)
+	if tag := past.Header.Get("ETag"); tag != "" {
+		t.Errorf("416 ETag = %q", tag)
+	}
 	for _, path := range []string{strings.Repeat("ab", 16), "xyz"} {
 		missing, err := http.Get(server.URL + "/api/shared/" + path)
 		if err != nil {

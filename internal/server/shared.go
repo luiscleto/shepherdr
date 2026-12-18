@@ -222,6 +222,9 @@ func (s *Server) sharedFileResponse(writer http.ResponseWriter, request *http.Re
 	}
 	if request.Method == http.MethodGet {
 		header.Set("Cache-Control", sharedFileCache)
+		// A browser keeps ranges of a file only with a strong validator, and
+		// Last-Modified isn't one until a minute after the file was shared.
+		header.Set("ETag", `"`+record.ID+`"`)
 	}
 	// A revoked sign-in ends the response's context, and the copy stops.
 	http.ServeContent(writer, request, "", record.SharedAt, &contextFile{ctx: request.Context(), file: file})
