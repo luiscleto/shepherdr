@@ -6,7 +6,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ### Changed
 
-- Images, videos and text files in Shared files stay in your browser once they've loaded, so they open quickly next time. Deleting a file in Shepherdr doesn't remove the copy your browser kept.
+- Files in Shared files stay in your browser once they've loaded, so they open quickly next time. Deleting a file, signing out or removing a device doesn't remove the copies a browser kept, including files you downloaded.
 
 ## [0.8.5] - 2026-12-06
 
