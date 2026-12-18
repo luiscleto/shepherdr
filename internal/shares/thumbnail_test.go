@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -401,6 +402,71 @@ func TestOnlyAnImagesOwnFaultIsRemembered(t *testing.T) {
 	}
 	if _, _, found := thumbnail(t, store, record.ID); !found {
 		t.Fatal("it wasn't tried again")
+	}
+	// An image that keeps running out of time isn't tried for ever.
+	if err := os.Remove(kept); err != nil {
+		t.Fatal(err)
+	}
+	for try := 1; try <= thumbnailTries; try++ {
+		overdue, cancel := context.WithDeadline(context.Background(), time.Now())
+		slow := picture(content)
+		slow.ctx = overdue
+		err := store.keepThumbnail(record.ID, slow)
+		cancel()
+		_, statErr := os.Stat(kept)
+		if !errors.Is(err, context.DeadlineExceeded) || os.IsNotExist(statErr) != (try < thumbnailTries) {
+			t.Fatalf("try %d = %v, kept %v", try, err, statErr)
+		}
+	}
+	if _, _, found := thumbnail(t, store, record.ID); found || len(store.late) != 0 {
+		t.Fatalf("after the last try: found %v, counting %v", found, store.late)
+	}
+}
+
+// endlessJPEG is a small progressive JPEG whose scans take minutes to decode.
+func endlessJPEG() string {
+	segment := func(marker byte, data ...byte) string {
+		return "\xff" + string([]byte{marker, 0, byte(len(data) + 2)}) + string(data)
+	}
+	// Each scan skips all 140,625 blocks of 3000 by 3000 grey pixels, as runs
+	// of 32,767: one 0 bit, then fourteen 1 bits.
+	scan := segment(0xda, 1, 1, 0, 1, 1, 0) + "\x7f\xfe\xff\x00\xfd\xff\x00\xfb\xff\x00\xf7\xff\x00\xff\x00"
+	return "\xff\xd8" + segment(0xc2, 8, 3000>>8, 3000&0xff, 3000>>8, 3000&0xff, 1, 1, 0x11, 0) +
+		segment(0xc4, append([]byte{0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0xe0)...) + strings.Repeat(scan, 30_000)
+}
+
+func TestDeletingAnImageEndsItsDecodeAndLetsTheNextStart(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "shared"), 4<<20, 4<<20)
+	before := debug.SetMemoryLimit(-1)
+	slow := put(t, store, "slow.jpg", endlessJPEG(), nil)
+	next := put(t, store, "next.png", pngOf(t, halves(40, 40)), nil)
+	for deadline := time.Now().Add(5 * time.Second); debug.SetMemoryLimit(-1) != processMemory; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the decode didn't hold the process to its memory")
+		}
+	}
+	// Long enough that it is under way, and far from done.
+	time.Sleep(200 * time.Millisecond)
+	store.mu.Lock()
+	ended := store.making[slow.ID].done
+	store.mu.Unlock()
+	if ended == nil {
+		t.Fatal("the slow image was decoded already")
+	}
+	if _, _, err := store.Delete([]string{slow.ID}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a deleted image is still being decoded")
+	}
+	if _, _, found := thumbnail(t, store, next.ID); !found {
+		t.Fatal("the next image has no thumbnail")
+	}
+	store.Close()
+	if after := debug.SetMemoryLimit(-1); after != before {
+		t.Fatalf("memory limit = %d, was %d", after, before)
 	}
 }
 

@@ -41,11 +41,17 @@ const (
 	// a browser has, which the rest of the page needs too.
 	thumbnailTime = 20 * time.Second
 	thumbnailWait = 2 * time.Second
+	// thumbnailTries is how often an image may run out of time before it goes
+	// without a thumbnail.
+	thumbnailTries = 3
 
 	maxThumbnailPixels = 40_000_000
 	// maxPictureSide keeps the whole rows decoders hold small.
 	maxPictureSide     = 16384
 	maxThumbnailMemory = 352 << 20
+	// processMemory is what all of Shepherdr aims to stay within during a
+	// decode.
+	processMemory = maxThumbnailMemory + 32<<20
 )
 
 var errNoThumbnail = errors.New("the image can't have a thumbnail")
@@ -85,23 +91,32 @@ func (s *Store) Thumbnail(ctx context.Context, id string) (file *os.File, record
 	return file, record, contentType, true
 }
 
+// making is a thumbnail under way: done closes once it ends, and cancel ends
+// it early.
+type making struct {
+	done   chan struct{}
+	cancel context.CancelFunc
+}
+
 // startThumbnail makes a thumbnail in the background, unless that is already
 // under way. The returned channel closes once it ends, with or without one.
 // One image is decoded at a time, which bounds the memory decoding takes. Call
 // with s.mu held.
 func (s *Store) startThumbnail(id string) <-chan struct{} {
-	if made, found := s.making[id]; found {
-		return made
+	if making, found := s.making[id]; found {
+		return making.done
 	}
 	made := make(chan struct{})
 	if s.closing.Err() != nil {
 		close(made)
 		return made
 	}
-	s.making[id] = made
+	ctx, cancel := context.WithCancel(s.closing)
+	s.making[id] = making{done: made, cancel: cancel}
 	s.makers.Add(1)
 	go func() {
 		defer s.makers.Done()
+		defer cancel()
 		defer func() {
 			s.mu.Lock()
 			delete(s.making, id)
@@ -111,17 +126,17 @@ func (s *Store) startThumbnail(id string) <-chan struct{} {
 		select {
 		case s.decoding <- struct{}{}:
 			defer func() { <-s.decoding }()
-		case <-s.closing.Done():
+		case <-ctx.Done():
 			return
 		}
-		if err := s.makeThumbnail(id); err != nil {
+		if err := s.makeThumbnail(ctx, id); err != nil {
 			s.logger.Debug("A shared image has no thumbnail", "id", id, "error", err)
 		}
 	}()
 	return made
 }
 
-func (s *Store) makeThumbnail(id string) error {
+func (s *Store) makeThumbnail(ctx context.Context, id string) error {
 	if file, _, err := s.openThumbnail(id); !errors.Is(err, os.ErrNotExist) {
 		if err == nil {
 			file.Close()
@@ -133,7 +148,7 @@ func (s *Store) makeThumbnail(id string) error {
 		return os.ErrNotExist
 	}
 	defer original.Close()
-	ctx, cancel := context.WithTimeout(s.closing, thumbnailTime)
+	ctx, cancel := context.WithTimeout(ctx, thumbnailTime)
 	defer cancel()
 	return s.keepThumbnail(id, &pictureReader{ctx: ctx, data: original})
 }
@@ -157,15 +172,18 @@ func (s *Store) openThumbnail(id string) (*os.File, string, error) {
 }
 
 // keepThumbnail keeps original's thumbnail, or an empty one when the image
-// itself can't have any. A failure to read it, or running out of time, keeps
+// itself can't have any or keeps running out of time. Any other failure keeps
 // nothing, so it is tried again. The finished file is moved into place, so a
 // partial one is never served, and only while the shared file is still listed.
 func (s *Store) keepThumbnail(id string, original *pictureReader) error {
-	data, pictureErr := encodeThumbnail(original)
-	// What this decode used goes before the next one starts.
-	debug.FreeOSMemory()
+	var data []byte
+	var pictureErr error
+	holdingMemory(func() { data, pictureErr = encodeThumbnail(original) })
 	if original.err != nil {
-		return original.err
+		if !errors.Is(original.err, context.DeadlineExceeded) || !s.lateTooOften(id) {
+			return original.err
+		}
+		pictureErr = original.err
 	}
 	if pictureErr != nil {
 		data = nil
@@ -182,10 +200,32 @@ func (s *Store) keepThumbnail(id string, original *pictureReader) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(s.late, id)
 	if !slices.ContainsFunc(s.records, func(record Record) bool { return record.ID == id }) {
 		return os.ErrNotExist
 	}
 	return errors.Join(pictureErr, s.root.Rename(temporary, filepath.Join(id, thumbnailName)))
+}
+
+// lateTooOften counts a try that ran out of time, and reports whether it was
+// the last one.
+func (s *Store) lateTooOften(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.late[id]++
+	return s.late[id] >= thumbnailTries
+}
+
+// holdingMemory runs one decode. Garbage may otherwise grow to as much as the
+// picture before it is collected, so until the decode ends and its memory is
+// released, the whole process collects it near processMemory instead, or at
+// the operator's own limit if that is lower.
+func holdingMemory(decode func()) {
+	previous := debug.SetMemoryLimit(-1)
+	debug.SetMemoryLimit(min(previous, processMemory))
+	defer debug.SetMemoryLimit(previous)
+	decode()
+	debug.FreeOSMemory()
 }
 
 // pictureReader reads an image until ctx ends. It remembers why it stopped, to
