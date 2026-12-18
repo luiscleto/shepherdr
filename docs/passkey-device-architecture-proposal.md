@@ -230,7 +230,7 @@ Subscription creation/removal rechecks authority while holding the write lock. R
 
 ## Maintained library boundary
 
-Shepherdr uses [`github.com/go-webauthn/webauthn`](https://github.com/go-webauthn/webauthn) `v0.17.4` on Go 1.27. It supplies relying-party ceremonies, discoverable/usernameless flows, storage types, backup flags, and a security process, but remains pre-v1, so upgrades require release-note and compatibility review.
+Shepherdr uses [`github.com/go-webauthn/webauthn`](https://github.com/go-webauthn/webauthn) `v0.18.2` on Go 1.27 (moved from v0.17.4 on 2026-12-18, decided by the human; Shepherdr drops the browser's unsigned client extension outputs before verification, so unrequested extension data never blocks sign-in). It supplies relying-party ceremonies, discoverable/usernameless flows, storage types, backup flags, and a security process, but remains pre-v1, so upgrades require release-note and compatibility review.
 
 Use the standard browser API without a hosted SDK. Use a maintained QR encoder/terminal renderer such as [`github.com/mdp/qrterminal/v3`](https://github.com/mdp/qrterminal) rather than implementing QR encoding. Go `crypto/rand` and `crypto/sha256` are appropriate for opaque tokens and stored digests; they do not replace WebAuthn verification.
 
