@@ -4,6 +4,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-18
+
 ### Changed
 
 - Shared files opens faster on a slow connection: the list shows small previews of PNG, JPEG, GIF and WebP images instead of the full images. A GIF shows its first frame there. Opening an image still shows the original, and a GIF still plays.
@@ -320,7 +322,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Works with Herdr 0.8.0 through 0.8.2. Older versions do not start; newer versions start with a warning that they have not been tested.
 - macOS downloads are unsigned and not notarized, so macOS may show a system warning before the first run.
 
-[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.8.5...HEAD
+[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.8.6...HEAD
+[0.8.6]: https://github.com/luiscleto/shepherdr/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/luiscleto/shepherdr/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/luiscleto/shepherdr/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/luiscleto/shepherdr/compare/v0.8.2...v0.8.3
