@@ -66,7 +66,7 @@ export interface ReaderDraft {
 export class ReaderView {
   #visible = true;
   #insertOnly = false;
-  #composerWasHidden = true;
+  #composerWasHidden: HTMLElement["hidden"] = true;
   #savedSelection: Range | undefined;
   #selectionAtHide: { anchor: Node | null; focus: Node | null; start: number; end: number } | undefined;
   #addFiles: HTMLButtonElement;

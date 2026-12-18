@@ -12,8 +12,8 @@
   "devDependencies": {
     "esbuild": "0.28.2",
     "happy-dom": "21.0.4",
-    "tsx": "4.23.15",
-    "typescript": "5.9.3"
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",
