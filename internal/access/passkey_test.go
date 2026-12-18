@@ -39,10 +39,12 @@ type testPasskeyResponse struct {
 	origin         string
 	rpID           string
 	challenge      string
-	unverified     bool
+	toggleFlags    protocol.AuthenticatorFlags
 	clientOutputs  string
 	passkeyOutputs map[string]any
 	breakSignature bool
+	// alterSigned changes the sign-in authenticator data after it is signed.
+	alterSigned func(data []byte)
 }
 
 func newTestPasskey(t *testing.T) *testPasskey {
@@ -61,10 +63,7 @@ func newTestPasskey(t *testing.T) *testPasskey {
 func (p *testPasskey) authenticatorData(t *testing.T, response testPasskeyResponse, attested []byte) []byte {
 	t.Helper()
 	rpIDHash := sha256.Sum256([]byte(response.rpID))
-	flags := byte(protocol.FlagUserPresent)
-	if !response.unverified {
-		flags |= byte(protocol.FlagUserVerified)
-	}
+	flags := byte(protocol.FlagUserPresent | protocol.FlagUserVerified)
 	if attested != nil {
 		flags |= byte(protocol.FlagAttestedCredentialData)
 	}
@@ -72,7 +71,7 @@ func (p *testPasskey) authenticatorData(t *testing.T, response testPasskeyRespon
 		flags |= byte(protocol.FlagHasExtensions)
 	}
 	p.counter++
-	data := append(rpIDHash[:], flags)
+	data := append(rpIDHash[:], flags^byte(response.toggleFlags))
 	data = binary.BigEndian.AppendUint32(data, p.counter)
 	data = append(data, attested...)
 	if response.passkeyOutputs != nil {
@@ -104,11 +103,15 @@ func (p *testPasskey) register(t *testing.T, options any, response testPasskeyRe
 func (p *testPasskey) signIn(t *testing.T, options any, response testPasskeyResponse) *http.Request {
 	t.Helper()
 	assertion := options.(*protocol.CredentialAssertion)
-	data := p.authenticatorData(t, response, nil)
+	signed := p.authenticatorData(t, response, nil)
+	sent := bytes.Clone(signed)
+	if response.alterSigned != nil {
+		response.alterSigned(sent)
+	}
 	return p.request(t, "webauthn.get", assertion.Response.Challenge, response, map[string]any{
-		"authenticatorData": base64.RawURLEncoding.EncodeToString(data),
+		"authenticatorData": base64.RawURLEncoding.EncodeToString(sent),
 		"userHandle":        base64.RawURLEncoding.EncodeToString(p.userHandle),
-	}, data)
+	}, signed)
 }
 
 func (p *testPasskey) request(t *testing.T, kind string, challenge protocol.URLEncodedBase64, response testPasskeyResponse, fields map[string]any, signed []byte) *http.Request {
@@ -231,6 +234,7 @@ func TestPasskeySendingUnrequestedExtensionOutputsIsAccepted(t *testing.T) {
 func TestPasskeyVerificationStaysExact(t *testing.T) {
 	valid := testPasskeyResponse{
 		origin: testPasskeyOrigin, rpID: testPasskeyRPID, clientOutputs: `{"prf":{"enabled":true}}`,
+		toggleFlags: protocol.FlagBackupEligible,
 	}
 	wrong := map[string]func(*testPasskeyResponse){
 		"another origin":          func(r *testPasskeyResponse) { r.origin = "https://evil.private" },
@@ -239,7 +243,7 @@ func TestPasskeyVerificationStaysExact(t *testing.T) {
 		"another RP ID":           func(r *testPasskeyResponse) { r.rpID = "evil.private" },
 		"parent RP ID":            func(r *testPasskeyResponse) { r.rpID = "private" },
 		"another challenge":       func(r *testPasskeyResponse) { r.challenge = base64.RawURLEncoding.EncodeToString(make([]byte, 32)) },
-		"no user verification":    func(r *testPasskeyResponse) { r.unverified = true },
+		"no user verification":    func(r *testPasskeyResponse) { r.toggleFlags ^= protocol.FlagUserVerified },
 		"app ID nobody requested": func(r *testPasskeyResponse) { r.clientOutputs, r.rpID = `{"appid":true}`, "evil.private" },
 	}
 	for name, change := range wrong {
@@ -258,6 +262,40 @@ func TestPasskeyVerificationStaysExact(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrong["a wrong signature"] = func(r *testPasskeyResponse) { r.breakSignature = true }
+	// The passkey signs one thing and the request says another. Except for
+	// backup eligibility, which may never change, the altered data would be
+	// accepted if it were signed, so only the signature check refuses it.
+	alterFlag := func(flag protocol.AuthenticatorFlags) func([]byte) {
+		return func(data []byte) { data[32] ^= byte(flag) }
+	}
+	wrong["RP ID hash altered after signing"] = func(r *testPasskeyResponse) {
+		r.rpID = "evil.private"
+		r.alterSigned = func(data []byte) {
+			hash := sha256.Sum256([]byte(testPasskeyRPID))
+			copy(data, hash[:])
+		}
+	}
+	wrong["user presence altered after signing"] = func(r *testPasskeyResponse) {
+		r.toggleFlags ^= protocol.FlagUserPresent
+		r.alterSigned = alterFlag(protocol.FlagUserPresent)
+	}
+	wrong["user verification altered after signing"] = func(r *testPasskeyResponse) {
+		r.toggleFlags ^= protocol.FlagUserVerified
+		r.alterSigned = alterFlag(protocol.FlagUserVerified)
+	}
+	wrong["backup eligibility altered after signing"] = func(r *testPasskeyResponse) {
+		r.alterSigned = alterFlag(protocol.FlagBackupEligible)
+	}
+	wrong["backup state altered after signing"] = func(r *testPasskeyResponse) {
+		r.alterSigned = alterFlag(protocol.FlagBackupState)
+	}
+	wrong["counter altered after signing"] = func(r *testPasskeyResponse) {
+		r.alterSigned = func(data []byte) { data[33] ^= 1 }
+	}
+	wrong["extension data altered after signing"] = func(r *testPasskeyResponse) {
+		r.passkeyOutputs = map[string]any{"credBlob": []byte("blob")}
+		r.alterSigned = func(data []byte) { data[len(data)-1] ^= 1 }
+	}
 	for name, change := range wrong {
 		t.Run("sign in "+name, func(t *testing.T) {
 			response := valid

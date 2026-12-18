@@ -115,8 +115,8 @@ func NewManager(store *Store, clock Clock) (*Manager, error) {
 			ResidentKey:        protocol.ResidentKeyRequirementRequired,
 			UserVerification:   verificationRequired,
 		},
-		// Shepherdr requests no extensions, so outputs a passkey sends anyway
-		// must not stop it from signing in.
+		// dropExtensionOutputs is what keeps extension outputs Shepherdr didn't
+		// request from stopping a sign-in. This setting is only a backstop.
 		ExtensionsUnsolicitedOutputPolicy: protocol.UnsolicitedOutputPolicyIgnore,
 	})
 	if err != nil {
