@@ -106,6 +106,7 @@ The exit code is nonzero on any failure. `shepherdr share --help` is the whole a
 | Route | Rule |
 | --- | --- |
 | `GET`/`HEAD /api/shared/{id}` | Protected route. Exact id from the index only, otherwise 404. `?download=1` sets `attachment`. Headers in 4.4. |
+| `GET /api/shared/{id}/thumb` | Protected route (added 2026-12-18 with thumbnails). Same id rule and headers as the file; the list's small preview of a PNG, JPEG, GIF or WebP image, or 404 when there is none. |
 | `POST /api/shared/delete` | Protected mutation: exact `Origin`, `application/json`, bounded body `{ids:[…]}`. Deletes exactly those ids and reports which were gone already. |
 | Home connection | Adds one `shared` message with the complete list, sent on connect and whenever the list changes. It does not resend Herdr state. |
 
@@ -277,7 +278,7 @@ Ids are 128-bit random and lead only to files in the list. Printing one puts a S
 - Search.
 - Markdown or HTML rendering.
 - An in-page PDF renderer.
-- Thumbnails made on the server. Thumbnails are the image itself, scaled by the browser; video uses the browser's first frame or a type tag.
+- ~~Thumbnails made on the server.~~ Superseded 2026-12-18: the human decided on server-made thumbnails for images (section 4.4). Video still uses the browser's first frame or a type tag.
 - A system **Share…** button. A later candidate for iOS home-screen downloads if acceptance shows it's needed.
 - Unread state, history and delivery claims.
 - Agent list and delete.
