@@ -115,6 +115,9 @@ func NewManager(store *Store, clock Clock) (*Manager, error) {
 			ResidentKey:        protocol.ResidentKeyRequirementRequired,
 			UserVerification:   verificationRequired,
 		},
+		// Shepherdr requests no extensions, so outputs a passkey sends anyway
+		// must not stop it from signing in.
+		ExtensionsUnsolicitedOutputPolicy: protocol.UnsolicitedOutputPolicyIgnore,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configure WebAuthn: %w", err)
