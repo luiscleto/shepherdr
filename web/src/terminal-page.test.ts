@@ -635,6 +635,43 @@ test("text forwarding locks the editor until ack; an unknown result retains the 
   assert.equal(sockets[0].commands.length, 2, "dismissal never replays input");
 });
 
+test("typed text and Reader messages on a Herdr Core terminal still become uncertain after 2.5 s", async t => {
+  const { host, browser, sockets, events } = pageBrowser(t, true, undefined, "core");
+  await tick();
+  sockets[0].frame();
+  const timers = new Map<number, { run: () => void; at: number }>();
+  let now = 0, next = 0;
+  t.mock.method(browser, "setTimeout", (run: () => void, ms = 0) => { timers.set(++next, { run, at: now + ms }); return next; });
+  t.mock.method(browser, "clearTimeout", (id: number) => { timers.delete(id); });
+  const advance = (ms: number) => {
+    now += ms;
+    for (const [id, timer] of [...timers]) if (timer.at <= now && timers.delete(id)) timer.run();
+  };
+  const feedback = host.querySelector<HTMLElement>(".reader-send-feedback")!;
+  const uncertain = () => !feedback.hidden && feedback.textContent!.includes("delivery could not be confirmed");
+  const atTheLimit = () => {
+    advance(2_499);
+    const early = uncertain();
+    advance(1);
+    return `${early} ${uncertain()}`;
+  };
+
+  host.querySelector<HTMLButtonElement>('[aria-label="Message"]')!.click();
+  const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  editor.value = "a message";
+  editor.dispatchEvent(new browser.Event("input"));
+  host.querySelector<HTMLButtonElement>(".reader-send")!.click();
+  assert.equal(sockets[0].commands.filter(command => command.type === "terminal.input-batch").length, 1);
+  assert.equal(atTheLimit(), "false true", "Reader message");
+  [...feedback.querySelectorAll("button")].find(button => button.textContent === "Dismiss")!.click();
+  assert.equal(uncertain(), false);
+
+  host.querySelector<HTMLButtonElement>(".terminal-view-toggle")!.click();
+  events().onData("x");
+  assert.equal(sockets[0].commands.filter(command => command.type === "terminal.input").length, 1);
+  assert.equal(atTheLimit(), "false true", "typed text");
+});
+
 test("occupied text recovery keeps the editor locked through confirmed takeover and acknowledgement", async t => {
   const { host, browser, sockets } = pageBrowser(t, true);
   await tick();

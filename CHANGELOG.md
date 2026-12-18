@@ -6,7 +6,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ### Fixed
 
-- Pressing Enter or another key right after typing in a Herdr app terminal no longer says "Could not confirm the key" when the key did arrive. Herdr waits about 3 seconds after typing before it presses a key, and Shepherdr now waits long enough to hear back.
+- In a Herdr app terminal, typing and then pressing Enter or another key no longer says "Could not confirm the key" for a key that did arrive. Herdr waits about 3 seconds after the last typing before it presses a key, and Shepherdr now waits long enough to hear back. The message can still appear if someone keeps typing in the same terminal in another window at the same time.
 
 ### Security
 
