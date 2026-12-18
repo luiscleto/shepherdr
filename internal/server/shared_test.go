@@ -104,7 +104,7 @@ func TestSharedFilesAreServedWithFixedConfiningHeaders(t *testing.T) {
 		got := []string{header.Get("Content-Type"), header.Get("Content-Disposition"), header.Get("Content-Security-Policy"),
 			header.Get("X-Content-Type-Options"), header.Get("Cross-Origin-Resource-Policy"), header.Get("Cache-Control"),
 			header.Get("X-Frame-Options"), header.Get("Referrer-Policy")}
-		want := []string{test.contentType, test.disposition, sharedFilePolicy, "nosniff", "same-origin", "private, no-store", "DENY", "no-referrer"}
+		want := []string{test.contentType, test.disposition, sharedFilePolicy, "nosniff", "same-origin", "private, max-age=31536000, immutable", "DENY", "no-referrer"}
 		for index := range want {
 			if got[index] != want[index] {
 				t.Errorf("%s%s header %d = %q, want %q", test.name, test.query, index, got[index], want[index])
@@ -117,10 +117,15 @@ func TestSharedFilesAreServedWithFixedConfiningHeaders(t *testing.T) {
 	// Video needs ranges; HEAD sends no body.
 	ranged := get(http.MethodGet, "clip.mp4", "", http.Header{"Range": {"bytes=2-4"}})
 	body, _ := io.ReadAll(ranged.Body)
-	if ranged.StatusCode != http.StatusPartialContent || string(body) != "234" {
-		t.Fatalf("range = %d %q", ranged.StatusCode, body)
+	if ranged.StatusCode != http.StatusPartialContent || string(body) != "234" ||
+		ranged.Header.Get("Cache-Control") != "private, max-age=31536000, immutable" {
+		t.Fatalf("range = %d %q %v", ranged.StatusCode, body, ranged.Header)
 	}
+	// Only a response carrying the bytes may be kept.
+	unchanged := get(http.MethodGet, "clip.mp4", "", http.Header{"If-Modified-Since": {ranged.Header.Get("Last-Modified")}})
+	requireFixedSharedHeaders(t, "304", unchanged, http.StatusNotModified)
 	head := get(http.MethodHead, "clip.mp4", "", nil)
+	requireFixedSharedHeaders(t, "HEAD", head, http.StatusOK)
 	if head.StatusCode != http.StatusOK || head.Header.Get("Content-Length") != "10" || head.Header.Get("Content-Security-Policy") != sharedFilePolicy {
 		t.Fatalf("head = %d %v", head.StatusCode, head.Header)
 	}
@@ -218,6 +223,9 @@ func TestSharedDeleteRemovesExactlyThoseFilesAndUpdatesHome(t *testing.T) {
 	var result sharedDeleteResponse
 	json.NewDecoder(response.Body).Decode(&result)
 	response.Body.Close()
+	if cache := response.Header.Get("Cache-Control"); cache != "no-store" {
+		t.Fatalf("delete Cache-Control = %q", cache)
+	}
 	if response.StatusCode != http.StatusOK || len(result.Deleted) != 1 || result.Deleted[0] != ids["a.txt"] || len(result.Gone) != 1 || result.Gone[0] != gone {
 		t.Fatalf("delete = %d %+v", response.StatusCode, result)
 	}
@@ -227,9 +235,7 @@ func TestSharedDeleteRemovesExactlyThoseFilesAndUpdatesHome(t *testing.T) {
 	}
 	deleted, _ := http.Get(server.URL + "/api/shared/" + ids["a.txt"])
 	deleted.Body.Close()
-	if deleted.StatusCode != http.StatusNotFound {
-		t.Fatalf("deleted id = %d", deleted.StatusCode)
-	}
+	requireFixedSharedHeaders(t, "deleted", deleted, http.StatusNotFound)
 }
 
 func TestPageAllowsSameOriginMediaOnly(t *testing.T) {

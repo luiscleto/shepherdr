@@ -220,9 +220,16 @@ func (s *Server) sharedFileResponse(writer http.ResponseWriter, request *http.Re
 		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
 		return
 	}
+	if request.Method == http.MethodGet {
+		header.Set("Cache-Control", sharedFileCache)
+	}
 	// A revoked sign-in ends the response's context, and the copy stops.
 	http.ServeContent(writer, request, "", record.SharedAt, &contextFile{ctx: request.Context(), file: file})
 }
+
+// sharedFileCache lets the browser keep a shared file's bytes. Its ID is
+// random and never reused, and the file never changes under it.
+const sharedFileCache = "private, max-age=31536000, immutable"
 
 // sharedFilePath reports an address of one shared file's bytes.
 func sharedFilePath(path string) bool {
@@ -233,7 +240,8 @@ func sharedFilePath(path string) bool {
 // sharedFileWriter gives every response for a shared file's address the
 // fixed confining headers, refusals and errors included. It sets them as the
 // status is written, after anything else, such as ServeContent dropping
-// Cache-Control on a 416, has changed them.
+// Cache-Control on a 416, has changed them. Only a response carrying the
+// file's bytes keeps sharedFileCache; every other one is never stored.
 type sharedFileWriter struct {
 	http.ResponseWriter
 	wrote bool
@@ -245,7 +253,9 @@ func (w *sharedFileWriter) WriteHeader(status int) {
 		header := w.Header()
 		header.Set("Content-Security-Policy", sharedFilePolicy)
 		header.Set("Cross-Origin-Resource-Policy", "same-origin")
-		header.Set("Cache-Control", "private, no-store")
+		if status != http.StatusOK && status != http.StatusPartialContent || header.Get("Cache-Control") != sharedFileCache {
+			header.Set("Cache-Control", "private, no-store")
+		}
 		header.Set("X-Content-Type-Options", "nosniff")
 	}
 	w.ResponseWriter.WriteHeader(status)
