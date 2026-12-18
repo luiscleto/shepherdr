@@ -17,7 +17,13 @@ interface ReaderInputOptions {
   session(): TerminalSessionLike | undefined;
   occupied(): boolean;
   acquire(takeover: boolean): Promise<boolean>;
+  // Herdr Core holds a key until about 3 s after the last typing, and the
+  // server waits 5 s for its answer, so the page waits a little longer.
+  core?: boolean;
 }
+
+const inputTimeoutMilliseconds = 2_500;
+const coreKeyTimeoutMilliseconds = 6_000;
 
 // Tracks one deliberate action's acknowledgement; the page owns the connection.
 export class ReaderInputQueue {
@@ -44,7 +50,7 @@ export class ReaderInputQueue {
     if (requestID === undefined) return false;
     this.#active = { session, requestID, key: true };
     this.#setState("forwarding");
-    this.#timer = window.setTimeout(() => this.#uncertain(), 2_500);
+    this.#timer = window.setTimeout(() => this.#uncertain(), this.#options.core ? coreKeyTimeoutMilliseconds : inputTimeoutMilliseconds);
     return true;
   }
 
@@ -120,7 +126,7 @@ export class ReaderInputQueue {
     this.#active = { session, requestID };
     this.#setState("forwarding");
     this.#events.onSending(1);
-    this.#timer = window.setTimeout(() => this.#uncertain(), 2_500);
+    this.#timer = window.setTimeout(() => this.#uncertain(), inputTimeoutMilliseconds);
   }
 
   #failed(): void {

@@ -74,3 +74,34 @@ test("disconnect leaves unconfirmed input unknown with no automatic repeat", asy
   input.dismissUncertain();
   assert.equal(counts().sent, 1);
 });
+
+test("a Herdr Core key is confirmed after core's wait for typing to pause, and a lost one still ends unknown", (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { value: globalThis, configurable: true });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // The results after waiting, then an answer or none.
+  const results = (core: boolean, waited: number, answer: boolean) => {
+    const seen: string[] = [];
+    let sent = 0;
+    const session: TerminalSessionLike = {
+      connect() {}, disconnect() {}, input() { return undefined; }, inputBatch() { return undefined; },
+      sendKey() { return ++sent; }, resize() {}, scroll() { return false; },
+    };
+    const input = new ReaderInputQueue({
+      onFailed() {}, onForwarded() {}, onLog() {}, onOccupied() {}, onSending() {}, onUncertain() {},
+      onKeyResult: result => seen.push(result),
+    }, { session: () => session, occupied: () => false, acquire: async () => false, core });
+    assert.equal(input.sendKey({ base: "enter" }), true);
+    t.mock.timers.tick(waited);
+    if (answer) input.keyResult(session, 1, "accepted");
+    return `${seen.join(",")} ${input.state()} ${sent}`;
+  };
+  assert.equal(results(true, 5_500, true), "accepted ready 1");
+  assert.equal(results(true, 6_000, true), "unknown uncertain 1", "a late answer never turns unknown into accepted");
+  assert.equal(results(false, 2_499, true), "accepted ready 1");
+  assert.equal(results(false, 2_500, false), "unknown uncertain 1", "Herdr TUI keys keep their limit");
+});

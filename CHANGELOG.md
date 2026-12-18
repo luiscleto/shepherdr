@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- Pressing Enter or another key right after typing in a Herdr app terminal no longer says "Could not confirm the key" when the key did arrive. Herdr waits about 3 seconds after typing before it presses a key, and Shepherdr now waits long enough to hear back.
+
 ### Security
 
 - Shepherdr's dependencies are updated to their latest versions. That includes fixes for advisories in golang.org/x/net and golang.org/x/crypto, in code Shepherdr doesn't use.

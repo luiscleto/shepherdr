@@ -180,7 +180,7 @@ export class TerminalPage {
       onOccupied: () => undefined, onSending: () => undefined, onUncertain: () => undefined,
       onState: () => this.#render(), onKeyResult: result => this.#keysSheet?.result(result),
     }, { session: () => this.#ownership === "controlling" ? this.#session : undefined,
-      occupied: () => this.#ownership === "occupied", acquire: takeover => this.#acquire(takeover) });
+      occupied: () => this.#ownership === "occupied", acquire: takeover => this.#acquire(takeover), core: this.herdr === "core" });
     this.#mountKeyActions();
     this.#render();
     document.addEventListener("visibilitychange", this.#visibilityChanged);
@@ -343,6 +343,7 @@ export class TerminalPage {
       session: () => this.#ownership === "controlling" ? this.#session : undefined,
       occupied: () => this.#ownership === "occupied",
       acquire: (takeover) => this.#acquire(takeover),
+      core: this.herdr === "core",
     });
     this.#readerInput = input;
     this.#message = readerMessageAction(() => {
