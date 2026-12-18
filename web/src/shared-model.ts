@@ -382,5 +382,24 @@ export function sharedFileURL(id: string, download = false): string {
 const thumbnailTags = new Set(["PNG", "JPG", "GIF", "WEBP"]);
 
 export function sharedThumbnailURL(file: SharedFile): string | undefined {
-  return file.kind === "image" && thumbnailTags.has(file.tag) ? `${sharedFileURL(file.id)}/thumb` : undefined;
+  return file.kind === "image" && thumbnailTags.has(file.tag) ? thumbnailURL(file.id) : undefined;
+}
+
+function thumbnailURL(id: string): string {
+  return `${sharedFileURL(id)}/thumb`;
+}
+
+// clearBrowserCopies drops this browser's kept copies of deleted files:
+// asking for each address again, past the cache, gets a refusal that isn't
+// stored and replaces the copy. It is best effort and never fails. A few files
+// go at a time, since a browser refuses thousands of requests at once.
+export async function clearBrowserCopies(ids: readonly string[]): Promise<void> {
+  const filesAtOnce = 10;
+  for (let start = 0; start < ids.length; start += filesAtOnce) {
+    const urls = ids.slice(start, start + filesAtOnce).flatMap((id) => [sharedFileURL(id), sharedFileURL(id, true), thumbnailURL(id)]);
+    await Promise.allSettled(urls.map(async (url) => {
+      const response = await fetch(url, { cache: "reload", credentials: "same-origin", mode: "same-origin" });
+      await response.body?.cancel();
+    }));
+  }
 }

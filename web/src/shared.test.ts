@@ -4,6 +4,7 @@ import test from "node:test";
 import { Window } from "happy-dom";
 
 import {
+  clearBrowserCopies,
   filesFor,
   formatShared,
   formatSize,
@@ -383,4 +384,24 @@ test("the list shows small previews, and the original where there is none", () =
   assert.equal(images()[0], original("a"));
   view.update({ ...full, route: { file: "d".repeat(32) } });
   assert.equal(host.querySelector(".viewer-stage img")?.getAttribute("src"), original("d"));
+});
+
+test("deleted files are asked for again past the cache, and a failure is ignored", async () => {
+  const original = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push(`${options?.method ?? "GET"} ${url} ${options?.cache}`);
+    if (requests.length === 1) throw new TypeError("offline");
+    return new Response("404 page not found", { status: 404 });
+  };
+  try {
+    const ids = Array.from({ length: 12 }, (_, index) => index.toString(16).repeat(32));
+    await clearBrowserCopies(ids);
+    assert.equal(requests.length, 36);
+    for (const id of ids) {
+      for (const end of ["", "?download=1", "/thumb"]) assert.equal(requests.includes(`GET /api/shared/${id}${end} reload`), true);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
 });

@@ -45,6 +45,7 @@ import { TerminalActionsClient, type TerminalActionTarget } from "./terminal-act
 import { NotificationsController } from "./notifications";
 import { settingsAction } from "./settings-action";
 import {
+  clearBrowserCopies,
   filterSource,
   parseSharedMessage,
   parseSharedRoute,
@@ -495,6 +496,7 @@ async function removeSharedFiles(ids: string[]): Promise<boolean> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids }),
     });
+    if (response.ok) void clearBrowserCopies(ids);
     return response.ok;
   } catch {
     return false;
