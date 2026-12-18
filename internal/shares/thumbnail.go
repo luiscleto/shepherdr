@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"time"
 
@@ -35,53 +36,110 @@ const (
 	// each.
 	thumbnailSide    = 160
 	thumbnailQuality = 80
-	thumbnailTime    = 20 * time.Second
+	// thumbnailTime is how long making one may take, and thumbnailWait how
+	// long a request waits for one: waiting requests hold the few connections
+	// a browser has, which the rest of the page needs too.
+	thumbnailTime = 20 * time.Second
+	thumbnailWait = 2 * time.Second
 
 	maxThumbnailPixels = 40_000_000
-	maxThumbnailMemory = 320 << 20
+	// maxPictureSide keeps the whole rows decoders hold small.
+	maxPictureSide     = 16384
+	maxThumbnailMemory = 352 << 20
 )
 
 var errNoThumbnail = errors.New("the image can't have a thumbnail")
 
 var thumbnailExtensions = map[string]bool{"png": true, "jpg": true, "jpeg": true, "gif": true, "webp": true}
 
-// Thumbnail opens the small preview of a shared image, making it the first
-// time it is asked for. It reports false for any other file and for an image
-// that can't or shouldn't be decoded. One thumbnail is made at a time, which
-// bounds the memory decoding takes.
+// Thumbnail opens the small preview of a shared image. One is made when the
+// file is shared, or here for a file shared before there were any. It reports
+// false for any other file, for an image that can't or shouldn't be decoded,
+// and for one whose thumbnail isn't ready soon; that one is still made, for
+// the next time.
 func (s *Store) Thumbnail(ctx context.Context, id string) (file *os.File, record Record, contentType string, found bool) {
-	original, record, found := s.Open(id)
-	if !found {
+	s.mu.Lock()
+	index := slices.IndexFunc(s.records, func(record Record) bool { return record.ID == id })
+	if index < 0 || !thumbnailExtensions[extension(s.records[index].Name)] {
+		s.mu.Unlock()
 		return nil, Record{}, "", false
 	}
-	defer original.Close()
-	if !thumbnailExtensions[extension(record.Name)] {
-		return nil, Record{}, "", false
-	}
-	if file, contentType, err := s.openThumbnail(id); !errors.Is(err, os.ErrNotExist) {
-		return file, record, contentType, err == nil
-	}
-	select {
-	case s.thumbnailing <- struct{}{}:
-		defer func() { <-s.thumbnailing }()
-	case <-ctx.Done():
-		return nil, Record{}, "", false
-	}
+	record = s.records[index]
+	s.mu.Unlock()
 	file, contentType, err := s.openThumbnail(id)
 	if errors.Is(err, os.ErrNotExist) {
-		if err = s.makeThumbnail(ctx, id, original); err == nil {
+		s.mu.Lock()
+		made := s.startThumbnail(id)
+		s.mu.Unlock()
+		waiting, cancel := context.WithTimeout(ctx, thumbnailWait)
+		defer cancel()
+		select {
+		case <-made:
 			file, contentType, err = s.openThumbnail(id)
+		case <-waiting.Done():
 		}
 	}
 	if err != nil {
-		s.logger.Debug("A shared image has no thumbnail", "id", id, "error", err)
 		return nil, Record{}, "", false
 	}
 	return file, record, contentType, true
 }
 
+// startThumbnail makes a thumbnail in the background, unless that is already
+// under way. The returned channel closes once it ends, with or without one.
+// One image is decoded at a time, which bounds the memory decoding takes. Call
+// with s.mu held.
+func (s *Store) startThumbnail(id string) <-chan struct{} {
+	if made, found := s.making[id]; found {
+		return made
+	}
+	made := make(chan struct{})
+	if s.closing.Err() != nil {
+		close(made)
+		return made
+	}
+	s.making[id] = made
+	s.makers.Add(1)
+	go func() {
+		defer s.makers.Done()
+		defer func() {
+			s.mu.Lock()
+			delete(s.making, id)
+			s.mu.Unlock()
+			close(made)
+		}()
+		select {
+		case s.decoding <- struct{}{}:
+			defer func() { <-s.decoding }()
+		case <-s.closing.Done():
+			return
+		}
+		if err := s.makeThumbnail(id); err != nil {
+			s.logger.Debug("A shared image has no thumbnail", "id", id, "error", err)
+		}
+	}()
+	return made
+}
+
+func (s *Store) makeThumbnail(id string) error {
+	if file, _, err := s.openThumbnail(id); !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			file.Close()
+		}
+		return err
+	}
+	original, _, found := s.Open(id)
+	if !found {
+		return os.ErrNotExist
+	}
+	defer original.Close()
+	ctx, cancel := context.WithTimeout(s.closing, thumbnailTime)
+	defer cancel()
+	return s.keepThumbnail(id, &pictureReader{ctx: ctx, data: original})
+}
+
 // openThumbnail opens a thumbnail already made. Its first byte tells the two
-// formats makeThumbnail writes apart.
+// formats keepThumbnail writes apart.
 func (s *Store) openThumbnail(id string) (*os.File, string, error) {
 	file, err := uploads.OpenPrivateRegularAt(s.root, filepath.Join(id, thumbnailName), "thumbnail")
 	if err != nil {
@@ -98,19 +156,18 @@ func (s *Store) openThumbnail(id string) (*os.File, string, error) {
 	return file, "image/png", nil
 }
 
-// makeThumbnail keeps original's thumbnail, or an empty one when it can't
-// have any. The finished file is moved into place, so a partial one is never
-// served, and only while the shared file is still listed. A request that ends
-// early leaves nothing.
-func (s *Store) makeThumbnail(ctx context.Context, id string, original io.ReadSeeker) error {
-	limited, cancel := context.WithTimeout(ctx, thumbnailTime)
-	defer cancel()
-	data, err := encodeThumbnail(&contextReader{ctx: limited, data: original})
-	if ctx.Err() != nil {
-		return ctx.Err()
+// keepThumbnail keeps original's thumbnail, or an empty one when the image
+// itself can't have any. A failure to read it, or running out of time, keeps
+// nothing, so it is tried again. The finished file is moved into place, so a
+// partial one is never served, and only while the shared file is still listed.
+func (s *Store) keepThumbnail(id string, original *pictureReader) error {
+	data, pictureErr := encodeThumbnail(original)
+	// What this decode used goes before the next one starts.
+	debug.FreeOSMemory()
+	if original.err != nil {
+		return original.err
 	}
-	if err != nil {
-		s.logger.Debug("A shared image couldn't be made smaller", "id", id, "error", err)
+	if pictureErr != nil {
 		data = nil
 	}
 	temporary := filepath.Join(incomingName, id+thumbnailName)
@@ -128,90 +185,73 @@ func (s *Store) makeThumbnail(ctx context.Context, id string, original io.ReadSe
 	if !slices.ContainsFunc(s.records, func(record Record) bool { return record.ID == id }) {
 		return os.ErrNotExist
 	}
-	return s.root.Rename(temporary, filepath.Join(id, thumbnailName))
+	return errors.Join(pictureErr, s.root.Rename(temporary, filepath.Join(id, thumbnailName)))
 }
 
-type contextReader struct {
+// pictureReader reads an image until ctx ends. It remembers why it stopped, to
+// tell an image that couldn't be read from one that can't be decoded.
+type pictureReader struct {
 	ctx  context.Context
 	data io.ReadSeeker
+	err  error
 }
 
-func (r *contextReader) Read(buffer []byte) (int, error) {
+func (r *pictureReader) Read(buffer []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
+		r.err = err
 		return 0, err
 	}
-	return r.data.Read(buffer)
+	count, err := r.data.Read(buffer)
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.err = err
+	}
+	return count, err
 }
 
-func (r *contextReader) Seek(offset int64, whence int) (int64, error) {
-	return r.data.Seek(offset, whence)
+func (r *pictureReader) Seek(offset int64, whence int) (int64, error) {
+	position, err := r.data.Seek(offset, whence)
+	if err != nil {
+		r.err = err
+	}
+	return position, err
 }
 
 // encodeThumbnail is the square of the image the list shows, at most
 // thumbnailSide wide: a JPEG, or a PNG when parts are transparent. A GIF gives
-// its first frame. The size the image declares is checked before anything is
+// its first frame. What decoding would take is checked before anything is
 // decoded.
-func encodeThumbnail(original io.ReadSeeker) ([]byte, error) {
-	config, format, err := image.DecodeConfig(original)
+func encodeThumbnail(original io.ReadSeeker) (data []byte, err error) {
+	// A fault in a decoder must not stop Shepherdr.
+	defer func() {
+		if fault := recover(); fault != nil {
+			data, err = nil, fmt.Errorf("%w: decoding it failed: %v", errNoThumbnail, fault)
+		}
+	}()
+	plan, err := planDecode(original)
 	if err != nil {
 		return nil, err
 	}
-	width, height := int64(config.Width), int64(config.Height)
-	if width <= 0 || height <= 0 || width > maxThumbnailPixels || height > maxThumbnailPixels || width*height > maxThumbnailPixels {
-		return nil, fmt.Errorf("%w: it is %d by %d pixels", errNoThumbnail, width, height)
-	}
-	// The most memory decoding takes for each pixel.
-	var perPixel int64
-	turn := 1
-	switch format {
-	case "jpeg":
-		if _, err := original.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		header, err := readJPEGHeader(bufio.NewReader(original))
-		if err != nil {
-			return nil, err
-		}
-		turn = header.orientation
-		perPixel = 8
-		if header.progressive {
-			// Every coefficient is kept until the last scan.
-			perPixel = 24
-		}
-	case "png":
-		perPixel = 6
-		switch config.ColorModel {
-		case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
-			perPixel = 12
-		}
-	case "gif":
-		perPixel = 5
-	case "webp":
-		perPixel = 8
-	default:
-		return nil, fmt.Errorf("%w: %s", errNoThumbnail, format)
-	}
-	if width*height*perPixel > maxThumbnailMemory {
-		return nil, fmt.Errorf("%w: decoding %d by %d pixels takes too much memory", errNoThumbnail, width, height)
+	if plan.memory > maxThumbnailMemory {
+		return nil, fmt.Errorf("%w: decoding it could take %d MiB", errNoThumbnail, plan.memory>>20)
 	}
 	if _, err := original.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	decoded, _, err := image.Decode(original)
+	decoded, format, err := image.Decode(original)
 	if err != nil {
 		return nil, err
 	}
 	if format == "gif" {
 		// The first frame may cover only part of the picture.
-		picture := image.NewRGBA(image.Rect(0, 0, config.Width, config.Height))
+		picture := image.NewRGBA(plan.bounds)
 		stddraw.Draw(picture, decoded.Bounds(), decoded, decoded.Bounds().Min, stddraw.Src)
 		decoded = picture
 	}
-	shown := shownSquare(decoded.Bounds(), turn)
+	shown := shownSquare(decoded.Bounds(), plan.orientation)
 	side := min(shown.Dx(), thumbnailSide)
 	small := image.NewRGBA(image.Rect(0, 0, side, side))
 	draw.BiLinear.Scale(small, small.Bounds(), decoded, shown, draw.Src, nil)
-	small = upright(small, turn)
+	small = upright(small, plan.orientation)
 	var output bytes.Buffer
 	if small.Opaque() {
 		err = jpeg.Encode(&output, small, &jpeg.Options{Quality: thumbnailQuality})
@@ -219,6 +259,95 @@ func encodeThumbnail(original io.ReadSeeker) ([]byte, error) {
 		err = png.Encode(&output, small)
 	}
 	return output.Bytes(), err
+}
+
+type decodePlan struct {
+	bounds      image.Rectangle
+	orientation int
+	// memory is the most that decoding and scaling allocate in all, so it
+	// holds even if none of it is collected on the way.
+	memory int64
+}
+
+// planDecode reads an image's header, checks its size, and works out what
+// decoding it takes from what each decoder allocates.
+func planDecode(original io.ReadSeeker) (decodePlan, error) {
+	plan := decodePlan{orientation: 1}
+	config, format, err := image.DecodeConfig(original)
+	if err != nil {
+		return plan, err
+	}
+	width, height := int64(config.Width), int64(config.Height)
+	if width <= 0 || height <= 0 || width > maxPictureSide || height > maxPictureSide || width*height > maxThumbnailPixels {
+		return plan, fmt.Errorf("%w: it is %d by %d pixels", errNoThumbnail, width, height)
+	}
+	plan.bounds = image.Rect(0, 0, config.Width, config.Height)
+	size, err := original.Seek(0, io.SeekEnd)
+	if err != nil {
+		return plan, err
+	}
+	if _, err := original.Seek(0, io.SeekStart); err != nil {
+		return plan, err
+	}
+	header := bufio.NewReader(original)
+	var perPixel, fixed int64
+	switch format {
+	case "jpeg":
+		jpegHeader, err := readJPEGHeader(header)
+		if err != nil {
+			return plan, err
+		}
+		plan.orientation = jpegHeader.orientation
+		// A byte for each of three or four components, and a converted copy.
+		components := int64(3)
+		if config.ColorModel == color.CMYKModel {
+			components = 4
+		}
+		perPixel = components + 4
+		if jpegHeader.progressive {
+			// Every coefficient, four bytes each, is kept until the last scan.
+			perPixel += components * 4
+		}
+	case "png":
+		start, err := header.Peek(29)
+		if err != nil || string(start[12:16]) != "IHDR" {
+			return plan, fmt.Errorf("%w: its PNG header is malformed", errNoThumbnail)
+		}
+		perPixel = 4
+		switch config.ColorModel {
+		case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
+			perPixel = 8
+		}
+		if start[28] != 0 {
+			// The passes of an interlaced PNG together take another picture.
+			perPixel *= 2
+		}
+	case "gif":
+		// A byte, again for an interlaced frame, and the whole picture.
+		perPixel = 6
+	case "webp":
+		start, err := header.Peek(16)
+		if err != nil || int64(binary.LittleEndian.Uint32(start[4:]))+8 > size {
+			return plan, fmt.Errorf("%w: its WebP header is malformed", errNoThumbnail)
+		}
+		// The encoded picture is held whole.
+		fixed = size
+		if string(start[12:16]) == "VP8 " {
+			perPixel = 3
+		} else {
+			// A lossless picture or transparency: two copies while its
+			// transforms are undone, then the picture itself, and up to 2,600
+			// groups of Huffman trees.
+			perPixel = 12
+			fixed += 210 << 20
+		}
+	default:
+		return plan, fmt.Errorf("%w: %s", errNoThumbnail, format)
+	}
+	// The margin covers JPEG's whole blocks, up to 32 pixels, and the rows
+	// PNG holds. Scaling keeps four numbers for each pixel of a column.
+	plan.memory = (width+32)*(height+32)*perPixel + fixed + min(width, height)*thumbnailSide*32 + 1<<20
+	return plan, nil
 }
 
 // shownSquare is the part of a picture the list shows, as the browser does for

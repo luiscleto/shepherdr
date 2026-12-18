@@ -2,6 +2,7 @@ package shares
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -15,8 +16,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 var (
@@ -62,12 +65,39 @@ func turned(data string, orientation byte) string {
 	return data[:2] + "\xff\xe1" + string(binary.BigEndian.AppendUint16(nil, uint16(len(exif)+2))) + exif + data[2:]
 }
 
-// hugePNG declares width by height pixels, with a valid checksum, and has no
-// picture.
-func hugePNG(width, height uint32) string {
-	header := append([]byte("IHDR"), binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, width), height)...)
-	header = append(header, 8, 6, 0, 0, 0)
-	return "\x89PNG\r\n\x1a\n\x00\x00\x00\x0d" + string(binary.BigEndian.AppendUint32(header, crc32.ChecksumIEEE(header)))
+func pngChunk(kind string, data []byte) string {
+	length := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
+	body := append([]byte(kind), data...)
+	return string(length) + string(binary.BigEndian.AppendUint32(body, crc32.ChecksumIEEE(body)))
+}
+
+func pngHeader(width, height uint32, depth, interlace byte) string {
+	header := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, width), height)
+	return "\x89PNG\r\n\x1a\n" + pngChunk("IHDR", append(header, depth, 6, 0, 0, interlace))
+}
+
+// hugePNG declares width by height pixels and has no picture.
+func hugePNG(width, height uint32) string { return pngHeader(width, height, 8, 0) }
+
+// blankPNG is a whole transparent PNG, which Go's encoder can't interlace.
+func blankPNG(t *testing.T, width, height int, depth, interlace byte) string {
+	passes := [][4]int{{0, 0, 1, 1}}
+	if interlace != 0 {
+		passes = [][4]int{{0, 0, 8, 8}, {4, 0, 8, 8}, {0, 4, 4, 8}, {2, 0, 4, 4}, {0, 2, 2, 4}, {1, 0, 2, 2}, {0, 1, 1, 2}}
+	}
+	size := 0
+	for _, pass := range passes {
+		columns, rows := (width-pass[0]+pass[2]-1)/pass[2], (height-pass[1]+pass[3]-1)/pass[3]
+		if columns > 0 && rows > 0 {
+			size += rows * (1 + columns*4*int(depth)/8)
+		}
+	}
+	data := encoded(t, func(w io.Writer) error {
+		compressed := zlib.NewWriter(w)
+		_, err := compressed.Write(make([]byte, size))
+		return errors.Join(err, compressed.Close())
+	})
+	return pngHeader(uint32(width), uint32(height), depth, interlace) + pngChunk("IDAT", []byte(data)) + pngChunk("IEND", nil)
 }
 
 func decodeBase64(t *testing.T, value string) string {
@@ -208,7 +238,7 @@ func TestImagesThatCantBeMadeSmallerKeepNoThumbnailAndStayShared(t *testing.T) {
 		}
 	}
 	// The size alone refuses a bomb, before any of the picture is read.
-	for _, size := range [][2]uint32{{50_000, 50_000}, {40_000_001, 1}} {
+	for _, size := range [][2]uint32{{50_000, 50_000}, {16_000, 16_000}, {maxPictureSide + 1, 1}, {1, maxPictureSide + 1}} {
 		if _, err := encodeThumbnail(bytes.NewReader([]byte(hugePNG(size[0], size[1])))); !errors.Is(err, errNoThumbnail) {
 			t.Errorf("%v = %v", size, err)
 		}
@@ -234,15 +264,6 @@ func TestThumbnailsLastUntilTheFileIsDeleted(t *testing.T) {
 	first := put(t, store, "a.png", content, nil)
 	second := put(t, store, "b.png", content, nil)
 
-	// A request that ended makes nothing and refuses nothing for later.
-	ended, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, _, _, found := store.Thumbnail(ended, first.ID); found {
-		t.Fatal("an ended request got a thumbnail")
-	}
-	if got := entries(t, filepath.Join(dir, first.ID)); !slices.Equal(got, []string{"a.png"}) {
-		t.Fatalf("after an ended request = %v", got)
-	}
 	for _, record := range []Record{first, second} {
 		if _, _, found := thumbnail(t, store, record.ID); !found {
 			t.Fatal("no thumbnail")
@@ -271,7 +292,7 @@ func TestThumbnailsLastUntilTheFileIsDeleted(t *testing.T) {
 		t.Fatal("a deleted file still has a thumbnail")
 	}
 	// A thumbnail finished after its file was deleted is dropped.
-	if err := store.makeThumbnail(context.Background(), first.ID, bytes.NewReader([]byte(content))); err == nil {
+	if err := store.keepThumbnail(first.ID, picture(content)); err == nil {
 		t.Fatal("kept a deleted file's thumbnail")
 	}
 	if got := entries(t, dir); len(got) != 3 || len(entries(t, filepath.Join(dir, incomingName))) != 0 {
@@ -279,6 +300,122 @@ func TestThumbnailsLastUntilTheFileIsDeleted(t *testing.T) {
 	}
 	// Thumbnails don't count toward the total.
 	put(t, store, "c.png", content, nil)
+}
+
+func picture(content string) *pictureReader {
+	return &pictureReader{ctx: context.Background(), data: strings.NewReader(content)}
+}
+
+func TestDecodingTakesNoMoreThanPlanned(t *testing.T) {
+	// The row buffers of one very wide row are as large as its picture.
+	for _, interlace := range []byte{0, 1} {
+		row := blankPNG(t, 27_962_026, 1, 16, interlace)
+		if allocated := allocatedBy(func() {
+			if _, err := encodeThumbnail(strings.NewReader(row)); !errors.Is(err, errNoThumbnail) {
+				t.Errorf("one wide row = %v", err)
+			}
+		}); allocated > 1<<20 {
+			t.Errorf("refusing one wide row took %d bytes", allocated)
+		}
+	}
+	colors := image.NewPaletted(image.Rect(0, 0, 1500, 1500), color.Palette{red, blue})
+	for name, content := range map[string]string{
+		"png":               blankPNG(t, 1500, 1500, 8, 0),
+		"interlaced png":    blankPNG(t, 1500, 1500, 8, 1),
+		"16-bit png":        blankPNG(t, 1500, 1500, 16, 0),
+		"16-bit interlaced": blankPNG(t, 1500, 1500, 16, 1),
+		"wide interlaced":   blankPNG(t, maxPictureSide, 3, 16, 1),
+		"tall interlaced":   blankPNG(t, 3, maxPictureSide, 16, 1),
+		"jpeg":              jpegOf(t, halves(1500, 1500)),
+		"gif":               encoded(t, func(w io.Writer) error { return gif.Encode(w, colors, nil) }),
+	} {
+		plan, err := planDecode(strings.NewReader(content))
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		allocated := allocatedBy(func() {
+			if _, err := encodeThumbnail(strings.NewReader(content)); err != nil {
+				t.Error(name, err)
+			}
+		})
+		if allocated > plan.memory {
+			t.Errorf("%s took %d bytes, planned %d", name, allocated, plan.memory)
+		}
+	}
+}
+
+func allocatedBy(run func()) int64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	run()
+	runtime.ReadMemStats(&after)
+	return int64(after.TotalAlloc - before.TotalAlloc)
+}
+
+func TestASlowDecodeHoldsUpNoRequestAndNoDelete(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "shared"), 1<<20, 1<<20)
+	store.decoding <- struct{}{} // another image is being decoded
+	kept := put(t, store, "a.png", pngOf(t, halves(40, 40)), nil)
+	deleted := put(t, store, "b.png", pngOf(t, halves(40, 40)), nil)
+	start := time.Now()
+	if _, _, found := thumbnail(t, store, kept.ID); found {
+		t.Fatal("got a thumbnail nothing made")
+	}
+	if waited := time.Since(start); waited > thumbnailWait+time.Second {
+		t.Fatalf("waited %v", waited)
+	}
+	start = time.Now()
+	if _, _, err := store.Delete([]string{deleted.ID}); err != nil || time.Since(start) > time.Second {
+		t.Fatalf("delete took %v: %v", time.Since(start), err)
+	}
+	<-store.decoding
+	if _, _, found := thumbnail(t, store, kept.ID); !found {
+		t.Fatal("the thumbnail wasn't made once its turn came")
+	}
+}
+
+func TestOnlyAnImagesOwnFaultIsRemembered(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shared")
+	store := openStore(t, dir, 1<<20, 1<<20)
+	content := pngOf(t, halves(400, 400))
+	record := put(t, store, "a.png", content, nil)
+	if _, _, found := thumbnail(t, store, record.ID); !found {
+		t.Fatal("no thumbnail")
+	}
+	kept := filepath.Join(dir, record.ID, thumbnailName)
+	if err := os.Remove(kept); err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	late, unread := picture(content), picture(content)
+	late.ctx = ended
+	unread.data = &failingReader{strings.NewReader(content), 300}
+	for name, original := range map[string]*pictureReader{"out of time": late, "unreadable": unread} {
+		if err := store.keepThumbnail(record.ID, original); err == nil {
+			t.Errorf("%s made a thumbnail", name)
+		}
+		if _, err := os.Stat(kept); !os.IsNotExist(err) {
+			t.Errorf("%s was remembered: %v", name, err)
+		}
+	}
+	if _, _, found := thumbnail(t, store, record.ID); !found {
+		t.Fatal("it wasn't tried again")
+	}
+}
+
+// failingReader fails like a bad disk once it would read past limit.
+type failingReader struct {
+	*strings.Reader
+	limit int64
+}
+
+func (r *failingReader) Read(buffer []byte) (int, error) {
+	at := r.Size() - int64(r.Len())
+	if at >= r.limit {
+		return 0, errors.New("input/output error")
+	}
+	return r.Reader.Read(buffer[:min(int64(len(buffer)), r.limit-at)])
 }
 
 func FuzzJPEGThumbnail(f *testing.F) {

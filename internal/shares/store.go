@@ -97,8 +97,13 @@ type Store struct {
 	current     func(Source) bool
 	subscribers map[chan struct{}]struct{}
 
-	// thumbnailing is held while a thumbnail is made.
-	thumbnailing chan struct{}
+	// making is the thumbnails under way, and decoding is held by the one
+	// being decoded. Closing the store ends them and waits.
+	making   map[string]chan struct{}
+	decoding chan struct{}
+	makers   sync.WaitGroup
+	closing  context.Context
+	close    context.CancelFunc
 }
 
 // DefaultDirectory is $XDG_DATA_HOME/shepherdr/shared, else
@@ -168,9 +173,10 @@ func Open(dir string, limit, total uploads.Limit, logger *slog.Logger) (*Store, 
 	store := &Store{
 		dir: dir, root: root, lock: lock, limit: limit, total: total, logger: logger,
 		views: map[any]View{}, subscribers: map[chan struct{}]struct{}{},
-		current:      func(Source) bool { return false },
-		thumbnailing: make(chan struct{}, 1),
+		current: func(Source) bool { return false },
+		making:  map[string]chan struct{}{}, decoding: make(chan struct{}, 1),
 	}
+	store.closing, store.close = context.WithCancel(context.Background())
 	if err := store.load(); err != nil {
 		store.Close()
 		return nil, err
@@ -180,6 +186,10 @@ func Open(dir string, limit, total uploads.Limit, logger *slog.Logger) (*Store, 
 
 // Close releases the folder.
 func (s *Store) Close() error {
+	s.mu.Lock()
+	s.close()
+	s.mu.Unlock()
+	s.makers.Wait()
 	return errors.Join(s.root.Close(), s.lock.Close())
 }
 
@@ -547,6 +557,9 @@ func (in *Incoming) Commit(source *Source) (Record, error) {
 		return Record{}, fmt.Errorf("list the shared file: %w", err)
 	}
 	s.notifyLocked()
+	if thumbnailExtensions[extension(record.Name)] {
+		s.startThumbnail(record.ID)
+	}
 	return record, nil
 }
 
