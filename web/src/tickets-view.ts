@@ -271,15 +271,16 @@ export class TicketsPage {
   }
 
   // #take shows the ticket as it is now. A question that changed, or was
-  // answered elsewhere, while the person had it open says so.
-  #take(ticket: TicketDetail, mine = false): void {
+  // answered elsewhere, while the person had it open says so, whatever brought
+  // the ticket: any change of the person's own can be the first to show it. own
+  // is that change, once made.
+  #take(ticket: TicketDetail, own?: TicketChange): void {
     const view = this.#view;
     const before = this.#detail;
     if (view?.number !== ticket.number || before && ticket.changes < before.changes) return;
     this.#failed = undefined;
     this.#detail = ticket;
     const seen = before?.revision ?? this.#drafts.get(ticket.number)?.revision;
-    if (mine) return;
     if (ticket.state === "for_you") {
       if (before && before.state !== "for_you") {
         view.lookAgain();
@@ -288,7 +289,7 @@ export class TicketsPage {
         view.lookAgain();
         view.notify("This question has changed. Look at it again before you answer.");
       }
-    } else if (before?.state === "for_you") {
+    } else if (before?.state === "for_you" && own !== "answer" && own !== "drop") {
       view.notify(ticket.answer
         ? "This was already answered, in another window or on another device. The answer below is the one that counts."
         : ticket.state === "dropped" ? "This question was dropped." : undefined);
@@ -297,7 +298,7 @@ export class TicketsPage {
 
   async #change(number: number, change: TicketChange, body: Record<string, unknown> = {}): Promise<TicketResult> {
     const result = await this.#actions.change(change, { ...body, number });
-    if (result.ticket) this.#take(result.ticket, result.ok);
+    if (result.ticket) this.#take(result.ticket, result.ok ? change : undefined);
     if (this.#model) this.#render(this.#model);
     return result;
   }

@@ -260,6 +260,109 @@ test("a changed question asks the person to look again and keeps their note", as
   assert.equal(sent[1]?.[1].revision, 2);
 });
 
+const lookAgain = "This question has changed. Look at it again before you answer.";
+const changedQuestion = { changes: 3, revision: 2, title: "Delete the PRODUCTION database?" };
+
+// Each is a way the page can first hear that the question it shows changed.
+const arrivals: Array<[string, (shown: ReturnType<typeof page>) => void]> = [
+  ["a comment", ({ host }) => {
+    host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value = "Which one?";
+    press(host, "Add comment");
+  }],
+  ["an assignment", ({ host }) => {
+    press(host, "Assign");
+    press(host, "You");
+  }],
+  ["an added watcher", ({ host }) => {
+    press(host, "Add a watcher");
+    host.querySelector<HTMLButtonElement>(".t-pick button")!.click();
+  }],
+  ["a removed watcher", ({ host }) => press(host, "Remove")],
+  ["a refused change", ({ host, replies, server }) => {
+    replies.push({ ok: false, reason: "invalid", text: "No.", ticket: server.get(1)! });
+    press(host, "Remove");
+  }],
+  ["the live list", ({ server, update }) => update({ tickets: [server.get(1)!] })],
+  ["opening it again", ({ update }) => {
+    update({ route: {} });
+    update({ route: { number: 1 } });
+  }],
+];
+
+for (const [name, arrive] of arrivals) {
+  test(`a question that changed clears the choice, keeps the note and says so, when ${name} brings it`, async () => {
+    const terminals = liveTerminals(home([{ label: "art", terminals: ["t1"] }, { label: "engine", terminals: ["t2"] }]));
+    const shown = page([ticket(1, { options: ["Yes", "No"], title: "Delete the staging database?" })], { route: { number: 1 }, terminals });
+    const { host, sent, server } = shown;
+    await settle();
+    host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+    host.querySelector<HTMLTextAreaElement>(".t-answer textarea")!.value = "My note";
+    server.set(1, ticket(1, { options: ["Yes", "No"], ...changedQuestion }));
+    arrive(shown);
+    await settle();
+    assert.equal(host.querySelector(".t-page h2")?.textContent, "Delete the PRODUCTION database?");
+    assert.equal(host.querySelector<HTMLElement>(".t-notice")?.hidden, false);
+    assert.equal(host.querySelector(".t-notice")?.textContent, lookAgain);
+    assert.equal(host.querySelectorAll(".t-opts input:checked").length, 0);
+    assert.equal(host.querySelector<HTMLTextAreaElement>(".t-answer textarea")?.value, "My note");
+    const before = sent.length;
+    press(host, "Save answer");
+    await settle();
+    assert.equal(sent.length, before);
+    assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Choose one first.");
+    host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+    press(host, "Save answer");
+    await settle();
+    assert.deepEqual(sent.slice(before), [["answer", { answer: "choice", number: 1, option: "Yes", revision: 2, text: "My note" }]]);
+  });
+}
+
+test("the person's own change that leaves the question alone keeps their choice", async () => {
+  const { host, server } = page([ticket(1)], { route: { number: 1 } });
+  await settle();
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  server.set(1, ticket(1, { changes: 2 }));
+  host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value = "Hm.";
+  press(host, "Add comment");
+  await settle();
+  assert.equal(host.querySelectorAll(".t-opts input:checked").length, 1);
+  assert.equal(host.querySelector<HTMLElement>(".t-notice")?.hidden, true);
+});
+
+test("a changed review clears Approve when the person's own comment brings it", async () => {
+  const review = { kind: "review" as const, options: [] };
+  const { host, sent, server } = page([ticket(1, review)], { route: { number: 1 } });
+  await settle();
+  press(host, "Approve");
+  server.set(1, ticket(1, { ...review, ...changedQuestion }));
+  host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value = "Hm.";
+  press(host, "Add comment");
+  await settle();
+  assert.equal(host.querySelector(".t-notice")?.textContent, lookAgain);
+  assert.equal(host.querySelectorAll(".t-two [aria-pressed=true]").length, 0);
+  press(host, "Save answer");
+  assert.deepEqual(sent.map(([change]) => change), ["comment"]);
+});
+
+test("the person's own comment also shows that the question was settled meanwhile", async () => {
+  const { host, server } = page([ticket(1)], { route: { number: 1 } });
+  await settle();
+  server.set(1, ticket(1, { answer: { at: 5, kind: "choice", note: "", option: "A. Day" }, changes: 3, state: "finished" }));
+  host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value = "Hm.";
+  press(host, "Add comment");
+  await settle();
+  assert.match(host.querySelector(".t-notice")?.textContent ?? "", /^This was already answered/);
+  // Dropping it themselves isn't news.
+  const own = page([ticket(2)], { route: { number: 2 } });
+  await settle();
+  own.server.set(2, ticket(2, { changes: 2, state: "dropped" }));
+  own.host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-trigger")!.click();
+  press(own.host, "Drop");
+  press(own.host, "Drop ticket");
+  await settle();
+  assert.equal(own.host.querySelector<HTMLElement>(".t-notice")?.hidden, true);
+});
+
 test("an answer from another device shows in place of the question", async () => {
   const { host, server, update } = page([ticket(1)], { route: { number: 1 } });
   await settle();
