@@ -109,7 +109,7 @@ func TestWaitOutsideHerdrReturnsThePersonsAnswer(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	must(t)(server.store.Person().Answer(1, 1, Answer{Kind: Choice, Option: "B. Night", Note: "Keep the moon.\nFewer windows."}))
-	want := "The person answered #1.\nChoice: \"B. Night\"\nNote from the person:\n  | Keep the moon.\n  | Fewer windows.\n"
+	want := "The person answered #1.\nChoice:\n  | B. Night\nNote from the person:\n  | Keep the moon.\n  | Fewer windows.\n"
 	if got := <-answered; got.code != 0 || got.stdout != want {
 		t.Fatalf("wait = %+v", got)
 	}
@@ -335,15 +335,57 @@ func TestNothingAnAgentWroteIsPrintedBare(t *testing.T) {
 		}
 	}
 	for command, lines := range map[string][]string{
-		"show 1":          {"\nProject: " + shown("project") + "\n", "\n  Choice: " + shown("option") + "\n", "\n      Choice: " + shown("option") + "\n", "\n  | " + forged("option") + "\n", "\n  " + shown("file") + " ("},
+		"show 1":          {"\nProject: " + shown("project") + "\n", "\n  Choice:\n    | " + forged("option") + "\n", "\n      Choice:\n        | " + forged("option") + "\n", "\nOptions:\n  | " + forged("option") + "\n", "\n  " + shown("file") + " ("},
 		"list":            {"#1  Open  " + shown("new title") + "\n", "; project " + shown("project") + ";"},
-		"wait 1":          {"\nChoice: " + shown("option") + "\n"},
+		"wait 1":          {"\nChoice:\n  | " + forged("option") + "\n"},
 		"wait --change 1": {" linked " + shown("file") + "\n"},
-		"wait --change 3": {"\n      Choice: " + shown("option") + "\n"},
+		"wait --change 3": {"\n      Choice:\n        | " + forged("option") + "\n"},
 	} {
 		for _, line := range lines {
 			if !strings.Contains(outputs[command], line) {
 				t.Errorf("%s misses %q:\n%s", command, line, outputs[command])
+			}
+		}
+	}
+}
+
+func TestTheChosenOptionIsPrintedExactly(t *testing.T) {
+	server := serve(t)
+	number := 0
+	for _, options := range [][]string{{`5'`, `5"`}, {`Say "hi"`, `Say 'hi'`}} {
+		for _, picked := range options {
+			number++
+			if _, stderr, code := server.ticket("art", "ask", "--title", "Q", "--option", options[0], "--option", options[1]); code != 0 {
+				t.Fatalf("ask %q: %s", options, stderr)
+			}
+			changed := make(chan string, 1)
+			go func() {
+				stdout, _, _ := server.ticket("art", "wait", itoa(number), "--change")
+				changed <- stdout
+			}()
+			time.Sleep(200 * time.Millisecond)
+			must(t)(server.store.Person().Answer(number, 1, Answer{Kind: Choice, Option: picked}))
+			wait, _, _ := server.ticket("art", "wait", itoa(number))
+			if want := "The person answered #" + itoa(number) + ".\nChoice:\n  | " + picked + "\n"; wait != want {
+				t.Errorf("wait = %q, want %q", wait, want)
+			}
+			show, _, _ := server.ticket("art", "show", itoa(number))
+			_, answer, _ := strings.Cut(show, "\nAnswer from the person, ")
+			answer, trail, _ := strings.Cut(answer, "\nTrail:\n")
+			for where, out := range map[string]string{"the answer": answer, "the trail": trail, "wait --change": <-changed} {
+				if strings.Count(out, "Choice:") != 1 || !regexp.MustCompile(`\n +Choice:\n +\| `+regexp.QuoteMeta(picked)+`\n`).MatchString(out) {
+					t.Errorf("%s doesn't name exactly %q:\n%s", where, picked, out)
+				}
+				for _, option := range options {
+					if strings.Contains(unmarked(out), option) || option != picked && strings.Contains(out, option) {
+						t.Errorf("%s has %q bare or not picked:\n%s", where, option, out)
+					}
+				}
+			}
+			var read struct{ Ticket TicketView }
+			stdout, _, _ := server.ticket("art", "wait", itoa(number), "--json")
+			if err := json.Unmarshal([]byte(stdout), &read); err != nil || read.Ticket.Answer == nil || read.Ticket.Answer.Option != picked {
+				t.Errorf("wait --json = %v %s", err, stdout)
 			}
 		}
 	}

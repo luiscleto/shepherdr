@@ -101,10 +101,11 @@ Options:
 
 Prints each ticket: the question, its options and files, the answer, who
 watches it, and its trail, for at most 20 tickets at once. A terminal is always
-shown as terminal "its name". The project, the chosen option and a file's name
-are in quotes too; the person, Outside Herdr and Shepherdr never are. A
-quotation mark inside the quotes is shown as an apostrophe. A file marked as
-deleted was deleted from Shared files by the person.
+shown as terminal "its name". The project and a file's name are in quotes too;
+the person, Outside Herdr and Shepherdr never are. A quotation mark inside the
+quotes is shown as an apostrophe. The chosen option has its own line, after a |,
+exactly as it was offered. A file marked as deleted was deleted from Shared
+files by the person.
 `,
 	"list": `Usage: shepherdr ticket list [--project P] [--watching]
 
@@ -493,7 +494,10 @@ func quote(out io.Writer, indent, text string) {
 func printAnswer(out io.Writer, answer Answer, indent string) {
 	switch answer.Kind {
 	case Choice:
-		fmt.Fprintf(out, "%sChoice: %s\n", indent, quoted(answer.Option))
+		// Exactly as it was offered: two options may differ only in their
+		// quotation marks, which quotes would hide.
+		fmt.Fprintf(out, "%sChoice:\n", indent)
+		quote(out, indent+"  ", answer.Option)
 	case Approved:
 		fmt.Fprintf(out, "%sApproved\n", indent)
 	case Changes:
