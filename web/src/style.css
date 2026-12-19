@@ -1694,11 +1694,11 @@ button.terminal-row:hover {
   border-left: 1px solid var(--line);
 }
 
-/* The agent row: a soft tint of the agent's own color under a line in the full
-   color. An agent without one gets the neutral ink. */
+/* The agent row: a soft tint of the agent's own color. An agent without one
+   gets the neutral ink. */
 .terminal-agent-bar {
   --agent: #4b4743;
-  border-top: 3px solid var(--agent);
+  border-top-color: color-mix(in srgb, var(--agent) 40%, var(--paper));
   background: color-mix(in srgb, var(--agent) 22%, var(--paper));
 }
 
