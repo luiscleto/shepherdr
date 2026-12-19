@@ -279,6 +279,14 @@
   min-height: 36px;
 }
 
+.reader-draft-notice:not(:empty) {
+  border-top: 1px solid var(--line-strong);
+  padding: 0.6rem max(0.4rem, env(safe-area-inset-right)) 0.6rem max(0.4rem, env(safe-area-inset-left));
+  background: var(--paper-raised);
+  color: var(--accent);
+  font-size: 0.82rem;
+}
+
 .reader-composer textarea:disabled {
   opacity: 0.65;
 }

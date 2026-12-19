@@ -1,4 +1,5 @@
-import { commonKeys, coreCanSend, defaultShortcuts, keyLabel, keyModifiers, modifierLabels, readShortcuts, saveShortcuts, validateKey, validCharacter, type KeySelection, type KeyResult } from "./keys";
+import { isCommand, keyPurpose, readAgentRow, restoreAgentRow, rowKeyLabel, saveAgentRow, validCommand, type KnownAgent, type RowItem } from "./agent-rows";
+import { commonKeys, coreCanSend, defaultShortcuts, keyLabel, keyModifiers, modifierLabels, readShortcuts, saveShortcuts, spokenKeyLabel, validateKey, validCharacter, type KeySelection, type KeyResult } from "./keys";
 
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
@@ -16,6 +17,8 @@ function button(label: string, run: () => void): HTMLButtonElement {
 interface KeysSheetOptions {
   send(key: KeySelection): boolean;
   changed(keys: KeySelection[]): void;
+  // The person changed an agent's row.
+  agentChanged?(): void;
   dismiss(): void;
   // Herdr Core can't send every key; the sheet offers only the ones it can.
   core?: boolean;
@@ -32,7 +35,15 @@ export class KeysSheet {
   #dismiss: HTMLButtonElement;
   #send: HTMLButtonElement;
   #pin: HTMLButtonElement;
+  #pinTo = node("div", undefined, "keys-row-choice");
   #saved = readShortcuts();
+  // The sheet keeps the agent it opened with until it closes, so a pin never
+  // lands in another row because the agent exited meanwhile.
+  #agent: KnownAgent | undefined;
+  #nextAgent: KnownAgent | undefined;
+  // Pin to and Edit shortcuts share one choice of row.
+  #agentRow = false;
+  #command: { index: number | undefined } | undefined;
   #selection: KeySelection = { base: "esc" };
   #category = "Common";
   #editing = false;
@@ -66,9 +77,10 @@ export class KeysSheet {
     this.#pin = button("Pin shortcut", () => {
       const key = this.#chosen();
       if (!key) return;
-      if (this.#editIndex === undefined) this.#saved.push(key);
-      else this.#saved[this.#editIndex] = key;
-      this.#save();
+      const items = this.#items();
+      if (this.#editIndex === undefined) items.push(key);
+      else items[this.#editIndex] = key;
+      this.#save(items);
       this.#feedback.textContent = this.#editIndex === undefined ? "Shortcut pinned." : "Shortcut saved.";
       if (this.#editIndex !== undefined) { this.#editing = true; this.#editIndex = undefined; this.#render(); }
     });
@@ -80,7 +92,7 @@ export class KeysSheet {
     });
     this.#dismiss.hidden = true;
     this.#feedback.setAttribute("role", "status");
-    this.#footer.append(this.#preview, this.#pin, this.#send, this.#feedback, this.#dismiss);
+    this.#footer.append(this.#preview, this.#pinTo, this.#pin, this.#send, this.#feedback, this.#dismiss);
     this.#dialog.append(header, this.#body, this.#footer);
     this.#dialog.addEventListener("click", event => { if (event.target === this.#dialog) this.#dialog.close(); });
     host.append(this.#dialog);
@@ -91,8 +103,28 @@ export class KeysSheet {
     this.#render();
   }
 
+  // setAgent names the known agent running in the terminal, if any.
+  setAgent(agent: KnownAgent | undefined): void {
+    this.#nextAgent = agent;
+    if (!this.#dialog.open) this.#takeAgent();
+  }
+
+  // Each opening starts on the common row.
+  #takeAgent(): void {
+    if (this.#agent?.key === this.#nextAgent?.key && !this.#agentRow) return;
+    this.#agent = this.#nextAgent;
+    if (this.#agentRow) {
+      this.#agentRow = false;
+      this.#editing = false;
+      this.#editIndex = undefined;
+      this.#command = undefined;
+    }
+    this.#render();
+  }
+
   open(): void {
     this.#viewport();
+    if (!this.#dialog.open) this.#takeAgent();
     if (!this.#dialog.open) { this.#dialog.showModal(); this.#heading.focus({ preventScroll: true }); }
   }
 
@@ -105,7 +137,7 @@ export class KeysSheet {
       : result === "refused" ? "This program can't receive that key combination right now."
       : "Could not confirm the key. Check the terminal before sending again.";
     if (result !== "accepted") {
-      if (this.#editing) { this.#editing = false; this.#render(); }
+      if (this.#editing) { this.#editing = false; this.#command = undefined; this.#render(); }
       this.open();
     } else if (this.#dialog.open) {
       this.#dialog.close();
@@ -131,7 +163,45 @@ export class KeysSheet {
     return this.#options.core === true && !this.#composing && this.#category === "Character" &&
       validCharacter(this.#selection.base) && this.#chosen() === undefined;
   }
-  #save(): void { saveShortcuts(this.#saved); this.#options.changed(this.#saved); }
+
+  #items(): RowItem[] { return this.#agent && this.#agentRow ? readAgentRow(this.#agent) : this.#saved; }
+
+  #save(items: RowItem[]): void {
+    if (this.#agent && this.#agentRow) {
+      saveAgentRow(this.#agent, items);
+      this.#options.agentChanged?.();
+      return;
+    }
+    this.#saved = items.filter((item): item is KeySelection => !isCommand(item));
+    saveShortcuts(this.#saved);
+    this.#options.changed(this.#saved);
+  }
+
+  // Fills choice with Common row and the agent's row, only while the terminal
+  // has a known agent.
+  #renderRowChoice(choice: HTMLElement, label: string, chosen: () => void): void {
+    choice.setAttribute("role", "group");
+    choice.setAttribute("aria-label", label);
+    choice.hidden = this.#agent === undefined;
+    choice.replaceChildren();
+    if (!this.#agent) return;
+    const rows = [["Common row", false], [`${this.#agent.name} row`, true]] as const;
+    for (const [name, agentRow] of rows) {
+      const row = button(name, () => {
+        this.#agentRow = agentRow;
+        for (const child of choice.querySelectorAll("button")) child.setAttribute("aria-pressed", String(child === row));
+        chosen();
+      });
+      row.setAttribute("aria-pressed", String(this.#agentRow === agentRow));
+      if (agentRow && this.#agent.accent) {
+        const swatch = node("i");
+        swatch.setAttribute("aria-hidden", "true");
+        swatch.style.setProperty("--agent", this.#agent.accent);
+        row.prepend(swatch);
+      }
+      choice.append(row);
+    }
+  }
 
   #sync(): void {
     const key = this.#chosen();
@@ -152,10 +222,15 @@ export class KeysSheet {
 
   #render(): void {
     this.#body.replaceChildren();
-    this.#heading.textContent = this.#editing ? "Edit shortcuts" : this.#editIndex === undefined ? "Send keys" : "Edit shortcut";
+    this.#heading.textContent = this.#command ? (this.#command.index === undefined ? "Add command" : "Edit command") : this.#editing ? "Edit shortcuts" : this.#editIndex === undefined ? "Send keys" : "Edit shortcut";
     this.#footer.hidden = this.#editing;
     this.#editAction.hidden = this.#editing;
+    if (this.#command) { this.#renderCommand(this.#command.index); return; }
     if (this.#editing) { this.#renderSaved(); return; }
+    this.#renderRowChoice(this.#pinTo, "Pin to", () => undefined);
+    this.#pinTo.prepend(node("span", "Pin to"));
+    // A shortcut being edited stays in its row.
+    if (this.#editIndex !== undefined) this.#pinTo.hidden = true;
     const modifiers = node("div", undefined, "keys-modifiers");
     modifiers.setAttribute("aria-label", "Modifiers");
     for (const modifier of keyModifiers) {
@@ -213,36 +288,105 @@ export class KeysSheet {
   }
 
   #renderSaved(): void {
-    this.#body.append(node("p", "Message, files, Enter, Send keys and control stay available.", "keys-help"));
-    this.#saved.forEach((key, index) => {
+    const agent = this.#agentRow ? this.#agent : undefined;
+    if (this.#agent) {
+      const choice = node("div", undefined, "keys-row-choice keys-row-edited");
+      this.#renderRowChoice(choice, "Row to edit", () => {
+        this.#render();
+        this.#body.querySelector<HTMLElement>('.keys-row-edited [aria-pressed="true"]')?.focus();
+      });
+      this.#body.append(choice);
+    }
+    this.#body.append(node("p", agent
+      ? `Shown while ${agent.name} runs in the terminal. Keys are sent at once. Commands are filled in for you to send.`
+      : "Message, files, Enter, Send keys and control stay available.", "keys-help"));
+    const items = this.#items();
+    items.forEach((item, index) => {
       const row = node("div", undefined, "keys-saved-row");
-      const edit = button(keyLabel(key), () => {
-        this.#selection = { ...key }; this.#editIndex = index; this.#editing = false;
-        this.#category = commonKeys.some(([base]) => base === key.base) ? "Common" : /^f\d+$/.test(key.base) ? "F keys" : "Character";
+      const label = isCommand(item) ? item.command : agent ? rowKeyLabel(item) : keyLabel(item);
+      const edit = button(label, () => {
+        if (isCommand(item)) {
+          this.#command = { index };
+        } else {
+          this.#selection = { ...item }; this.#editIndex = index; this.#editing = false;
+          this.#category = commonKeys.some(([base]) => base === item.base) ? "Common" : /^f\d+$/.test(item.base) ? "F keys" : "Character";
+        }
         this.#render();
       });
-      edit.setAttribute("aria-label", `Edit ${keyLabel(key)}`);
+      if (isCommand(item)) edit.classList.add("keys-command");
+      const purpose = agent && !isCommand(item) ? keyPurpose(agent.key, item) : undefined;
+      if (purpose) edit.append(node("small", purpose));
+      const name = agent && !isCommand(item) ? spokenKeyLabel(label) : label;
+      edit.setAttribute("aria-label", [`Edit ${name}`, purpose].filter(Boolean).join(", "));
       const up = button("↑", () => this.#move(index, -1));
-      up.setAttribute("aria-label", `Move ${keyLabel(key)} earlier`); up.disabled = index === 0;
+      up.setAttribute("aria-label", `Move ${name} earlier`); up.disabled = index === 0;
       const down = button("↓", () => this.#move(index, 1));
-      down.setAttribute("aria-label", `Move ${keyLabel(key)} later`); down.disabled = index === this.#saved.length - 1;
-      const remove = button("Remove", () => { this.#saved.splice(index, 1); this.#save(); this.#render(); });
-      remove.setAttribute("aria-label", `Remove ${keyLabel(key)}`);
+      down.setAttribute("aria-label", `Move ${name} later`); down.disabled = index === items.length - 1;
+      const remove = button("Remove", () => { items.splice(index, 1); this.#save(items); this.#render(); });
+      remove.setAttribute("aria-label", `Remove ${name}`);
       row.append(edit, up, down, remove);
       this.#body.append(row);
     });
     const actions = node("div", undefined, "keys-edit-actions");
-    actions.append(
-      button("Add shortcut", () => { this.#editing = false; this.#editIndex = undefined; this.#render(); }),
-      button("Restore defaults", () => { this.#saved = defaultShortcuts(); this.#save(); this.#render(); }),
-      button("Done", () => { this.#editing = false; this.#editIndex = undefined; this.#render(); }),
-    );
+    actions.append(button(agent ? "Add key" : "Add shortcut", () => { this.#editing = false; this.#editIndex = undefined; this.#render(); }));
+    if (agent) actions.append(button("Add command", () => { this.#command = { index: undefined }; this.#render(); }));
+    // An agent without shipped shortcuts has none to restore.
+    if (!agent || agent.defaults.length > 0) actions.append(button("Restore defaults", () => {
+      if (agent) { restoreAgentRow(agent); this.#options.agentChanged?.(); }
+      else this.#save(defaultShortcuts());
+      this.#render();
+    }));
+    actions.append(button("Done", () => { this.#editing = false; this.#editIndex = undefined; this.#render(); }));
     this.#body.append(actions);
   }
 
+  #renderCommand(index: number | undefined): void {
+    const items = this.#items();
+    const current = index === undefined ? undefined : items[index];
+    const form = node("form");
+    const label = node("label", "Command", "keys-character");
+    const input = node("input", undefined, "keys-command");
+    input.type = "text";
+    input.autocomplete = "off";
+    input.autocapitalize = "off";
+    input.spellcheck = false;
+    input.setAttribute("autocorrect", "off");
+    input.placeholder = "/";
+    input.value = current && isCommand(current) ? current.command : "";
+    label.append(input);
+    const help = node("p", "One line starting with /, up to 200 characters.", "keys-help");
+    help.id = "keys-command-help";
+    input.setAttribute("aria-describedby", help.id);
+    const save = button(index === undefined ? "Add command" : "Save command", () => undefined);
+    save.type = "submit";
+    const close = (): void => {
+      this.#command = undefined;
+      this.#render();
+      this.#heading.focus({ preventScroll: true });
+    };
+    const sync = (): void => { save.disabled = !validCommand(input.value.trim()); };
+    input.addEventListener("input", sync);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const command = input.value.trim();
+      if (!validCommand(command)) return;
+      if (index === undefined) items.push({ command });
+      else items[index] = { command };
+      this.#save(items);
+      close();
+    });
+    const actions = node("div", undefined, "keys-edit-actions");
+    actions.append(button("Cancel", close), save);
+    form.append(label, help, actions);
+    this.#body.append(form);
+    sync();
+    input.focus();
+  }
+
   #move(index: number, delta: number): void {
+    const items = this.#items();
     const next = index + delta;
-    [this.#saved[index], this.#saved[next]] = [this.#saved[next], this.#saved[index]];
-    this.#save(); this.#render();
+    [items[index], items[next]] = [items[next], items[index]];
+    this.#save(items); this.#render();
   }
 }

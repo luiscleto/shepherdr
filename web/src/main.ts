@@ -791,7 +791,7 @@ function renderTerminal(route: TerminalRoute): void {
   selectedTerminal = entry;
   selectedTerminalHerdr = herdr;
   if (terminalPage?.herdr === herdr && terminalPage.paneID === paneID && terminalPage.terminalID === entry.terminal.terminal_id) {
-    terminalPage.updateTarget(entry.terminal.title, entry.terminal.agent?.status);
+    terminalPage.updateTarget(entry.terminal.title, entry.terminal.agent?.status, entry.terminal.agent_key);
     return;
   }
   terminalPage?.destroy();
@@ -802,6 +802,7 @@ function renderTerminal(route: TerminalRoute): void {
   const draft = drafts.get(draftKey(exact));
   drafts.delete(draftKey(exact));
   terminalPage = new TerminalPage(app, {
+    agentKey: entry.terminal.agent_key,
     agentStatus: entry.terminal.agent?.status,
     herdr,
     paneID,

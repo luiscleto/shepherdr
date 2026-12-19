@@ -1,5 +1,6 @@
-import { terminalSubmission } from "./terminal-input";
-import { coreCanSend, keyLabel, type KeySelection } from "./terminal/keys";
+import { terminalPaste, terminalSubmission } from "./terminal-input";
+import { isCommand, keyPurpose, knownAgent, readAgentRow, rowKeyLabel, type KnownAgent } from "./terminal/agent-rows";
+import { coreCanSend, keyLabel, spokenKeyLabel, type KeySelection } from "./terminal/keys";
 import { KeysSheet } from "./terminal/keys-sheet";
 import { LinkSheet } from "./terminal/link-sheet";
 import { settingsAction } from "./settings-action";
@@ -17,6 +18,8 @@ import { currentlyFrom, sortFiles, unseenCount, type SharedFile, type SharedTerm
 import { SharedFilesAction } from "./shared-view";
 
 export interface TerminalPageTarget {
+  // The server's short key for the agent running here, for its shortcut row.
+  agentKey?: string;
   agentStatus?: string;
   herdr: "tui" | "core";
   paneID: string;
@@ -58,6 +61,9 @@ function action(text: string, run: () => void, className?: string): HTMLButtonEl
 // docs/herdr-core-plan.md).
 const coreSizeNote = "While you control here, the Herdr app window shows this screen's size. Release gives it back.";
 
+// A row that just appeared or changed ignores taps meant for what was there.
+const rowSettleMilliseconds = 500;
+
 // A page the browser keeps for Back must not hold its terminal open. Leaving
 // closes the terminal page as any leave does, and returning opens it again.
 export function closeTerminalWhileCached(target: Window, close: () => void, reopen: () => void): void {
@@ -82,6 +88,15 @@ export class TerminalPage {
   #keysSheet: KeysSheet | undefined;
   #linkSheet: LinkSheet;
   #savedShortcuts = element("span", "terminal-saved-shortcuts");
+  #commandBar = element("nav", "terminal-command-bar");
+  #agentBar = element("nav", "terminal-command-bar terminal-agent-bar");
+  #agent: KnownAgent | undefined;
+  #agentKeys: HTMLButtonElement[] = [];
+  #agentCommands: HTMLButtonElement[] = [];
+  // What the agent row shows, empty while it is hidden.
+  #agentRow = "";
+  #agentRowChangedAt = -Infinity;
+  #rowsMovedAt = -Infinity;
   #mobile: boolean;
   #readerVisible: boolean;
   #reader: ReaderView | undefined;
@@ -129,6 +144,7 @@ export class TerminalPage {
   constructor(host: HTMLElement, target: TerminalPageTarget, options: TerminalPageOptions) {
     this.#host = host;
     this.#agentStatus = target.agentStatus;
+    this.#agent = knownAgent(target.agentKey);
     this.paneID = target.paneID;
     this.terminalID = target.terminalID;
     this.herdr = target.herdr;
@@ -261,10 +277,15 @@ export class TerminalPage {
     this.#pendingMessage = text;
   }
 
-  updateTarget(title: string, agentStatus?: string): void {
+  updateTarget(title: string, agentStatus?: string, agentKey?: string): void {
     this.#title.textContent = title;
     this.#surface.setAttribute("aria-label", title);
     this.#agentStatus = agentStatus;
+    if (agentKey !== this.#agent?.key) {
+      this.#agent = knownAgent(agentKey);
+      this.#keysSheet?.setAgent(this.#agent);
+      this.#renderAgentRow();
+    }
     this.#render();
   }
 
@@ -355,15 +376,19 @@ export class TerminalPage {
   }
 
   #mountKeyActions(): void {
-    const controls = element("nav", "terminal-command-bar");
+    const controls = this.#commandBar;
     controls.setAttribute("aria-label", "Terminal commands");
     if (this.#message) controls.append(this.#message);
     const sendKeys = action("Send keys", () => this.#keysSheet?.open(), "terminal-send-keys");
-    const enter = action("Enter", () => this.#sendKey({ base: "enter" }));
+    const enter = action("Enter", () => this.#tapKey({ base: "enter" }));
     enter.setAttribute("aria-label", "Enter");
     this.#shortcuts.push(enter);
     controls.append(sendKeys, this.#controlAction, this.#savedShortcuts);
-    this.#host.append(controls);
+    this.#agentBar.hidden = true;
+    this.#host.append(controls, this.#agentBar);
+    this.#renderAgentRow();
+    // The page opened with the row in place, so nothing moved.
+    this.#rowsMovedAt = -Infinity;
     this.#keysSheet = new KeysSheet(this.#host, {
       send: key => this.#sendKey(key),
       changed: keys => {
@@ -372,7 +397,7 @@ export class TerminalPage {
         for (const key of keys) {
           if (this.herdr === "core" && !coreCanSend(key)) continue;
           const label = keyLabel(key);
-          const shortcut = action(key.base === "backspace" ? label.replace("Backspace", "⌫") : label, () => this.#sendKey(key));
+          const shortcut = action(key.base === "backspace" ? label.replace("Backspace", "⌫") : label, () => this.#tapKey(key));
           if (key.base === "backspace") shortcut.setAttribute("aria-label", label);
           this.#shortcuts.push(shortcut);
           this.#savedShortcuts.append(shortcut);
@@ -380,9 +405,67 @@ export class TerminalPage {
         this.#savedShortcuts.insertBefore(enter, this.#savedShortcuts.children.item(1));
         this.#render();
       },
+      agentChanged: () => this.#renderAgentRow(),
       dismiss: () => this.#readerInput?.dismissUncertain(),
       core: this.herdr === "core",
     });
+    this.#keysSheet.setAgent(this.#agent);
+  }
+
+  // The row under the shortcut bar for the agent running here. It is rebuilt
+  // only when what it shows changes, so a finger on it keeps its button.
+  #renderAgentRow(): void {
+    const agent = this.#agent;
+    const items = agent ? readAgentRow(agent).filter(item => isCommand(item) || this.herdr !== "core" || coreCanSend(item)) : [];
+    const row = agent && items.length ? JSON.stringify([agent.key, items]) : "";
+    if (row === this.#agentRow) return;
+    this.#agentRowChangedAt = performance.now();
+    // Showing or hiding the row moves the one above it.
+    if ((row === "") !== (this.#agentRow === "")) this.#rowsMovedAt = this.#agentRowChangedAt;
+    this.#agentRow = row;
+    this.#agentKeys = [];
+    this.#agentCommands = [];
+    this.#agentBar.replaceChildren();
+    this.#agentBar.hidden = row === "";
+    this.#commandBar.classList.toggle("above-agent-row", row !== "");
+    if (!agent || row === "") return;
+    this.#agentBar.setAttribute("aria-label", `${agent.name} shortcuts`);
+    if (agent.accent) this.#agentBar.style.setProperty("--agent", agent.accent);
+    else this.#agentBar.style.removeProperty("--agent");
+    for (const item of items) {
+      if (isCommand(item)) {
+        const command = action(item.command, () => this.#tapCommand(item.command), "agent-command");
+        this.#agentCommands.push(command);
+        this.#agentBar.append(command);
+        continue;
+      }
+      const label = rowKeyLabel(item);
+      const purpose = keyPurpose(agent.key, item);
+      const shortcut = action(item.base === "backspace" ? label.replace("Backspace", "⌫") : label, () => {
+        if (performance.now() - this.#agentRowChangedAt >= rowSettleMilliseconds) this.#sendKey(item);
+      });
+      shortcut.setAttribute("aria-label", [spokenKeyLabel(label), purpose].filter(Boolean).join(", "));
+      if (purpose) shortcut.append(element("small", undefined, purpose));
+      this.#agentKeys.push(shortcut);
+      this.#agentBar.append(shortcut);
+    }
+    this.#agentBar.scrollLeft = 0;
+    this.#render();
+  }
+
+  // A command is never sent. Reader fills an empty Message; the full terminal
+  // gets it at the cursor, as Insert files does, without Enter.
+  #tapCommand(command: string): void {
+    if (performance.now() - this.#agentRowChangedAt < rowSettleMilliseconds) return;
+    if (this.#readerVisible) { this.#reader?.fillCommand(command); return; }
+    if (!this.#canSendKey()) return;
+    this.#fitAgain();
+    this.#type(terminalPaste(command));
+    if (!this.#mobile) this.#xterm.focus();
+  }
+
+  #tapKey(key: KeySelection): void {
+    if (performance.now() - this.#rowsMovedAt >= rowSettleMilliseconds) this.#sendKey(key);
   }
 
   #canSendKey(): boolean {
@@ -409,15 +492,7 @@ export class TerminalPage {
 
   async #mountTerminal(): Promise<void> {
     await this.#xterm.mount(this.#terminalMount, {
-      onData: (data) => {
-        if (!this.#canType()) return;
-        const requestID = this.#session?.input(data);
-        if (this.#mobile && requestID !== undefined) {
-          this.#typedRequests.add(requestID);
-          if (this.#typingTimer === undefined) this.#typingTimer = window.setTimeout(() => this.#unconfirmedTyping(), 2_500);
-          this.#render();
-        }
-      },
+      onData: (data) => this.#type(data),
       onResize: (dimensions) => {
         this.#lastDimensions = dimensions;
         if (this.#ownership === "controlling") this.#session?.resize(dimensions);
@@ -440,6 +515,16 @@ export class TerminalPage {
     this.#viewportChanged();
     this.#present();
     if (this.#lastDimensions && !this.#hasConnected) void this.#connect(this.#desiredControl ? "control" : "observe");
+  }
+
+  #type(data: string): void {
+    if (!this.#canType()) return;
+    const requestID = this.#session?.input(data);
+    if (this.#mobile && requestID !== undefined) {
+      this.#typedRequests.add(requestID);
+      if (this.#typingTimer === undefined) this.#typingTimer = window.setTimeout(() => this.#unconfirmedTyping(), 2_500);
+      this.#render();
+    }
   }
 
   #layout(): void {
@@ -648,12 +733,14 @@ export class TerminalPage {
     availability.send = availability.send && this.#typedRequests.size === 0 && (this.#ownership === "controlling" || this.#ownership === "occupied");
     this.#reader?.setActionAvailability(availability);
     this.#reader?.setFileSelectionAvailable(live && this.#agentStatus !== undefined && state === "ready");
-    for (const button of this.#shortcuts) button.disabled = !this.#canSendKey();
+    for (const button of [...this.#shortcuts, ...this.#agentKeys]) button.disabled = !this.#canSendKey();
+    const messageReady = availability.observerReady && state === "ready";
+    for (const button of this.#agentCommands) button.disabled = this.#readerVisible ? !messageReady : !this.#canSendKey();
     this.#keysSheet?.available(this.#canSendKey(), this.#ownership === "controlling" ?
       (state === "uncertain" ? "Check the terminal before sending again." : "Wait for the current input.") :
       this.#ownership === "observing" ? "Use Control first." : this.#ownership === "occupied" ? "Use Take over first." : "Wait for the terminal to connect.");
     if (this.#message) {
-      this.#message.disabled = this.#readerVisible ? !availability.observerReady || state !== "ready" : !availability.send;
+      this.#message.disabled = this.#readerVisible ? !messageReady : !availability.send;
       this.#message.hidden = !this.#readerVisible && this.#agentStatus === undefined;
     }
     // Leaving while files are sending would leave their result unknown.

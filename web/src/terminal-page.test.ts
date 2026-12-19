@@ -815,3 +815,103 @@ test("Shared files and Show files wait while files are sending, as the view swit
   await until(() => !sharedButton.disabled && !show.disabled && !toggle.disabled);
   assert.deepEqual([sharedButton.disabled, show.disabled, toggle.disabled], [false, false, false]);
 });
+
+const agentRow = (host: HTMLElement) => {
+  const bar = host.querySelector<HTMLElement>(".terminal-agent-bar")!;
+  return bar.hidden ? "hidden" : `${bar.getAttribute("aria-label")}: ${Array.from(bar.querySelectorAll("button"), button => button.getAttribute("aria-label") ?? button.textContent).join(" | ")}`;
+};
+
+test("the agent row follows the known agent, and a row that just changed ignores taps", async t => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  const { host, page, sockets } = pageBrowser(t, true);
+  await tick(); sockets[0].frame();
+  const keys = () => sockets[0].commands.filter(command => command.type === "terminal.send-key").map(command => JSON.stringify(command.key)).join();
+  const tap = (selector: string) => {
+    host.querySelector<HTMLButtonElement>(selector)!.click();
+    for (const command of sockets[0].commands) sockets[0].message({ type: "terminal.key-result", request_id: command.request_id, result: "accepted" });
+  };
+  assert.equal(agentRow(host), "hidden");
+  page.updateTarget("Trial", "idle", "claude");
+  assert.equal(agentRow(host), "Claude Code shortcuts: Shift + Tab, mode | Left arrow, tab | Right arrow, tab | Tab, accept | Ctrl + O, transcript | Ctrl + B, background | Alt + P, model | /compact | /context | /usage | /rewind | /resume | /clear");
+  const first = host.querySelector<HTMLButtonElement>(".terminal-agent-bar button")!;
+  assert.equal(first.querySelector("small")!.textContent, "mode");
+  clock += 499;
+  // The row above moved up as this one appeared, so it waits too.
+  tap(".terminal-agent-bar button"); tap(".terminal-agent-bar .agent-command"); tap('.terminal-command-bar [aria-label="Enter"]');
+  assert.equal(`${keys()} ${host.querySelector("textarea")!.value}`, " ");
+  // An update that changes nothing keeps the buttons and does not wait again.
+  page.updateTarget("Trial", "working", "claude");
+  assert.equal(host.querySelector(".terminal-agent-bar button") === first, true);
+  clock += 1;
+  tap(".terminal-agent-bar button");
+  assert.equal(keys(), '{"base":"tab","shift":true}');
+  page.updateTarget("Trial", "working", "codex");
+  assert.equal(agentRow(host).startsWith("Codex shortcuts: Shift + Left arrow, question | "), true);
+  tap(".terminal-agent-bar button");
+  assert.equal(keys(), '{"base":"tab","shift":true}');
+  tap('.terminal-command-bar [aria-label="Enter"]');
+  assert.equal(keys(), '{"base":"tab","shift":true},{"base":"enter"}');
+  for (const [key, row] of [["pi", "hidden"], ["newagent", "hidden"], [undefined, "hidden"]] as const) {
+    page.updateTarget("Trial", "idle", key);
+    assert.equal(agentRow(host), row);
+  }
+  tap('.terminal-command-bar [aria-label="Enter"]');
+  assert.equal(keys(), '{"base":"tab","shift":true},{"base":"enter"}');
+});
+
+test("an agent command fills an empty Message, leaves a draft alone, and is never sent", async t => {
+  let clock = 10_000;
+  t.mock.method(performance, "now", () => clock);
+  const { host, browser, page, sockets } = pageBrowser(t, true);
+  await tick(); sockets[0].frame();
+  page.updateTarget("Trial", "idle", "codex");
+  clock += 500;
+  const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  const composer = host.querySelector<HTMLElement>(".reader-composer")!;
+  const notice = () => host.querySelector(".reader-draft-notice")!.textContent;
+  const command = (index: number) => host.querySelectorAll<HTMLButtonElement>(".agent-command")[index];
+  command(0).click();
+  assert.equal(`${composer.hidden} ${editor.value} ${editor.selectionStart} [${notice()}]`, "false /compact 8 []");
+  command(1).click();
+  assert.equal(`${editor.value} [${notice()}]`, "/compact [Send or clear your message first.]");
+  editor.value = ""; editor.dispatchEvent(new browser.Event("input"));
+  assert.equal(notice(), "");
+  const picker = host.querySelector<HTMLInputElement>(".reader-file-input")!;
+  Object.defineProperty(picker, "files", { value: [new browser.File(["bytes"], "unsent.txt")] });
+  picker.dispatchEvent(new browser.Event("change"));
+  command(1).click();
+  assert.equal(`[${editor.value}] [${notice()}] ${host.querySelectorAll('[aria-label="Remove unsent.txt"]').length}`, "[] [Send or clear your message first.] 1");
+  host.querySelector<HTMLButtonElement>('[aria-label="Remove unsent.txt"]')!.click();
+  assert.equal(notice(), "");
+  // Observing keeps Message, so a command still fills it; keys need control.
+  host.querySelector<HTMLButtonElement>(".terminal-control-action")!.click();
+  await tick(); sockets[1].frame();
+  const key = host.querySelector<HTMLButtonElement>(".terminal-agent-bar button")!;
+  assert.equal(`${key.disabled} ${command(1).disabled}`, "true false");
+  command(1).click();
+  assert.equal(editor.value, "/model");
+  // In the full terminal a command is typed, which needs control.
+  host.querySelector<HTMLButtonElement>(".terminal-view-toggle")!.click();
+  assert.equal(command(1).disabled, true);
+  assert.equal(sockets.flatMap(socket => socket.commands).filter(sent => String(sent.type).includes("input") || sent.type === "terminal.send-key").length, 0);
+});
+
+for (const mobile of [true, false]) {
+  test(`an agent command is typed without Enter in the ${mobile ? "phone's full" : "desktop"} terminal`, async t => {
+    let clock = 10_000;
+    t.mock.method(performance, "now", () => clock);
+    const { host, page, sockets } = pageBrowser(t, mobile);
+    await tick(); sockets[0].frame();
+    page.updateTarget("Trial", "idle", "claude");
+    clock += 500;
+    if (mobile) {
+      host.querySelector<HTMLTextAreaElement>("textarea")!.value = "draft";
+      host.querySelector<HTMLButtonElement>(".terminal-view-toggle")!.click();
+    }
+    host.querySelector<HTMLButtonElement>(".agent-command")!.click();
+    assert.equal(JSON.stringify(sockets[0].commands.filter(command => command.type !== "terminal.resize")),
+      JSON.stringify([{ type: "terminal.input", text: "\x1b[200~/compact\x1b[201~", request_id: 1 }]));
+    if (mobile) assert.equal(host.querySelector<HTMLTextAreaElement>("textarea")!.value, "draft");
+  });
+}

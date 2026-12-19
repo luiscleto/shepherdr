@@ -63,6 +63,11 @@
 .keys-feedback:empty { display: none; }
 .keys-saved-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px 44px auto; gap: 0.2rem; margin-top: 0.5rem; }
 .keys-saved-row button:first-child { overflow-wrap: anywhere; text-align: left; }
+.keys-saved-row small { margin-left: 0.5rem; color: var(--ink-muted); }
+.keys-sheet .keys-command { font-family: "IBM Plex Mono", "Cascadia Mono", monospace; }
+.keys-row-choice { grid-column: 1 / -1; display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 0.3rem; font-size: 0.8rem; }
+.keys-row-edited { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.keys-row-choice i { display: inline-block; width: 0.55rem; height: 0.55rem; margin-right: 0.35rem; outline: 1px solid var(--line); background: var(--agent); }
 .keys-edit-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block: 0.75rem; }
 .keys-edit-actions button { flex: 1; }
 .keys-sheet [hidden] { display: none; }

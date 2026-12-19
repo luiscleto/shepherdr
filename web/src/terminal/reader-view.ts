@@ -112,6 +112,7 @@ export class ReaderView {
   #send: HTMLButtonElement;
   #sendAvailable = false;
   #sendFeedback: HTMLDivElement;
+  #draftNotice: HTMLDivElement;
   #sendFeedbackMessage: HTMLSpanElement;
   #retrySend: HTMLButtonElement;
   #takeoverSend: HTMLButtonElement;
@@ -262,6 +263,10 @@ export class ReaderView {
     this.#takeoverSend.type = "button";
     this.#takeoverSend.textContent = "Take over and send";
     this.#sendFeedback.append(this.#sendFeedbackMessage, this.#retrySend, this.#takeoverSend);
+    // Always in the page, so a screen reader hears its text arrive.
+    this.#draftNotice = document.createElement("div");
+    this.#draftNotice.className = "reader-draft-notice";
+    this.#draftNotice.setAttribute("role", "status");
     this.#composer.append(this.#input, actionRail);
     if (this.#collapsibleComposer) {
       const close = document.createElement("button");
@@ -274,7 +279,7 @@ export class ReaderView {
       this.#composer.hidden = true;
     }
     this.#composer.append(this.#fileMenu, this.#fileInput, this.#photoInput, this.#fileList);
-    host.replaceChildren(this.#scroll, this.#composer, this.#sendFeedback, this.#historyHint);
+    host.replaceChildren(this.#scroll, this.#composer, this.#sendFeedback, this.#draftNotice, this.#historyHint);
 
     this.#intersectionObserver = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) this.#readOlderOutput();
@@ -326,7 +331,7 @@ export class ReaderView {
     this.#fileChoice.addEventListener("click", () => this.#openFileInput(this.#fileInput));
     this.#bindFileInput(this.#photoInput);
     this.#bindFileInput(this.#fileInput);
-    this.#input.addEventListener("input", () => this.#syncSubmit());
+    this.#input.addEventListener("input", () => { this.#draftNotice.textContent = ""; this.#syncSubmit(); });
     this.#send.addEventListener("click", () => {
       if (this.#insertOnly) {
         if (this.#canSubmit()) this.#events.onInsertFiles?.();
@@ -509,8 +514,24 @@ export class ReaderView {
     this.#events.onLayout?.();
   }
 
+  // fillCommand opens the composer with a command to add to or send. A
+  // message or files already there stay as they are.
+  fillCommand(command: string): void {
+    if (!this.#collapsibleComposer || this.#submissionActive) return;
+    const draft = this.#input.value !== "" || this.hasPendingFiles();
+    this.showComposer();
+    if (draft) {
+      this.#draftNotice.textContent = "Send or clear your message first.";
+      return;
+    }
+    this.#input.value = command;
+    this.#input.setSelectionRange(command.length, command.length);
+    this.#syncSubmit();
+  }
+
   hideComposer(): void {
     if (!this.#collapsibleComposer || this.#submissionActive) return;
+    this.#draftNotice.textContent = "";
     if (this.#insertOnly) {
       this.#closeFileMenu(false);
       this.#insertOnly = false;
@@ -533,6 +554,7 @@ export class ReaderView {
   setPresentation(visible: boolean): void {
     if (visible === this.#visible || this.#submissionActive) return;
     if (!visible) {
+      this.#draftNotice.textContent = "";
       this.#historyHintRequested = false;
       this.#setHistoryHint(false);
       const selection = window.getSelection();
@@ -830,6 +852,7 @@ export class ReaderView {
   }
 
   #syncSubmit(): void {
+    if (this.#input.value === "" && this.#pendingFiles.length === 0) this.#draftNotice.textContent = "";
     this.#send.disabled = !this.#canSubmit();
     const label = this.#insertOnly ? "Insert files" : this.#pendingFiles.length === 0 ? "Send text" : this.#input.value.length === 0 ? "Send files" : "Send text and files";
     setControlLabel(this.#send, label);

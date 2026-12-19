@@ -50,6 +50,11 @@ export function keyLabel(key: KeySelection): string {
   return [...keyModifiers.filter(modifier => key[modifier]).map(modifier => modifier === "alt" ? "Alt" : modifier === "super" ? "Super" : modifierLabels[modifier]), base].join(" + ");
 }
 
+// spokenKeyLabel says the arrows in words, for a label a screen reader reads.
+export function spokenKeyLabel(label: string): string {
+  return label.replace("↑", "Up arrow").replace("↓", "Down arrow").replace("←", "Left arrow").replace("→", "Right arrow");
+}
+
 const storageKey = "shepherdr.terminal.shortcuts";
 const defaults = (): KeySelection[] => [{ base: "esc" }, { base: "up" }, { base: "down" }, { base: "backspace" }, { base: "c", ctrl: true }];
 let visitShortcuts: KeySelection[] | undefined;

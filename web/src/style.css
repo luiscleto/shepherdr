@@ -1310,7 +1310,7 @@ button.terminal-row:hover {
 .terminal-screen {
   position: fixed;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   top: 0;
   right: 0;
   left: 0;
@@ -1692,6 +1692,48 @@ button.terminal-row:hover {
 .terminal-command-bar .terminal-saved-shortcuts > button:first-child,
 .terminal-command-bar .terminal-saved-shortcuts + button {
   border-left: 1px solid var(--line);
+}
+
+/* The agent row: a soft tint of the agent's own color. An agent without one
+   gets the neutral ink. */
+.terminal-agent-bar {
+  --agent: #4b4743;
+  border-top-color: color-mix(in srgb, var(--agent) 30%, var(--paper));
+  background: color-mix(in srgb, var(--agent) 13%, var(--paper));
+}
+
+.terminal-agent-bar button {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding-inline: 0.5rem;
+  background: transparent;
+  line-height: 1.1;
+}
+
+.terminal-agent-bar button + button {
+  border-left-color: color-mix(in srgb, var(--agent) 22%, var(--paper));
+}
+
+.terminal-agent-bar button:not(.agent-command) + .agent-command {
+  border-left-color: color-mix(in srgb, var(--agent) 40%, var(--paper));
+}
+
+.terminal-agent-bar small {
+  color: #635c57;
+  font-size: 0.64rem;
+}
+
+.terminal-agent-bar .agent-command {
+  font-family: "IBM Plex Mono", "Cascadia Mono", monospace;
+  font-size: 0.76rem;
+}
+
+/* The lowest row keeps clear of the screen's edge. */
+.terminal-command-bar.above-agent-row {
+  padding-bottom: 0;
 }
 
 .terminal-command-bar .terminal-write-text {
