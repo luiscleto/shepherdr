@@ -101,9 +101,9 @@ Options:
 
 Prints each ticket: the question, its options and files, the answer, who
 watches it, and its trail, for at most 20 tickets at once. A terminal is always
-shown as terminal "its name"; the person, Outside Herdr and Shepherdr are never
-in quotes. A file marked as deleted was deleted from Shared
-files by the person.
+shown as terminal "its name", and a file's name is in quotes too; the person,
+Outside Herdr and Shepherdr never are. A file marked as deleted was deleted
+from Shared files by the person.
 `,
 	"list": `Usage: shepherdr ticket list [--project P] [--watching]
 

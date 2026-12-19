@@ -187,6 +187,7 @@ type WatcherView struct {
 }
 
 type FileView struct {
+	// Name is in quotes, as a terminal's is: an agent chose it.
 	Name string      `json:"name"`
 	Size int64       `json:"size"`
 	Kind shares.Kind `json:"kind"`
@@ -252,7 +253,7 @@ func (svc Service) view(t Ticket, caller Who) TicketView {
 		view.Watchers = append(view.Watchers, WatcherView{WhoView: who(terminalWho(watcher.Terminal)), Why: watcher.Why, Since: watcher.Since})
 	}
 	for _, file := range t.Files {
-		view.Files = append(view.Files, FileView{Name: file.Name, Size: file.Size, Kind: file.Kind, By: who(file.By), Deleted: !svc.Kept(file.ShareID)})
+		view.Files = append(view.Files, FileView{Name: quoted(plainLine(file.Name)), Size: file.Size, Kind: file.Kind, By: who(file.By), Deleted: !svc.Kept(file.ShareID)})
 	}
 	return view
 }
@@ -261,6 +262,9 @@ func trailView(t Ticket, caller Who) []EntryView {
 	trail := make([]EntryView, 0, len(t.Trail))
 	for _, entry := range t.Trail {
 		line := EntryView{At: entry.At, Who: entry.Who.view(caller), What: entry.What, From: entry.From, To: entry.To, Text: entry.Text, Answer: entry.Answer}
+		if entry.What == FileLinked {
+			line.Text = quoted(plainLine(entry.Text))
+		}
 		if entry.Whom != nil {
 			whom := entry.Whom.view(caller)
 			line.Whom = &whom

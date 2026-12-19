@@ -299,6 +299,10 @@ func TestSharedDeleteRemovesExactlyThoseFilesAndUpdatesHome(t *testing.T) {
 	if response := post("text/plain", `{"ids":["`+ids["a.txt"]+`"]}`); response.StatusCode == http.StatusOK {
 		t.Fatal("a text/plain delete was accepted")
 	}
+	// The tickets folder is beside the files, but isn't one of them.
+	if response := post("application/json", `{"ids":["tickets"]}`); response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("deleting the tickets folder = %d", response.StatusCode)
+	}
 	gone := strings.Repeat("cd", 16)
 	response := post("application/json", `{"ids":["`+ids["a.txt"]+`","`+gone+`"]}`)
 	var result sharedDeleteResponse

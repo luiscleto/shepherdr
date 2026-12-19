@@ -1,9 +1,14 @@
 package tickets
 
 import (
+	"bytes"
 	"errors"
+	"image"
+	"image/png"
 	"io"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -275,7 +280,7 @@ func TestNoTerminalCanPassForThePerson(t *testing.T) {
 func TestInvisibleCharactersAndLookalikeOptions(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
 	art := store.Agent(terminal("art"))
-	for _, hidden := range []string{"\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u00ad", "\u034f", "\u180e", "\U000e0041", "\U000e0101",
+	for _, hidden := range []string{"\u200b", "\u2060", "\ufeff", "\u00ad", "\u034f", "\u180e", "\U000e0041", "\U000e0101",
 		"\u115f", "\u1160", "\u3164", "\uffa0", "\u2800", "\u202e", "\u2067"} {
 		for _, label := range []string{hidden, "Yes" + hidden, "Y" + hidden + "es"} {
 			refused(t, Invalid)(art.Ask(decision(label)))
@@ -299,6 +304,51 @@ func TestInvisibleCharactersAndLookalikeOptions(t *testing.T) {
 	kept := must(t)(art.Ask(Question{Title: text("\u26a0\ufe0f Ship it?"), Options: []string{"\u00c9t\u00e9 \U0001f31e", "\u51ac"}}))
 	if kept.Title != "\u26a0\ufe0f Ship it?" || kept.Options[0] != "\u00c9t\u00e9 \U0001f31e" {
 		t.Fatalf("ordinary text changed: %q %q", kept.Title, kept.Options)
+	}
+}
+
+func TestJoinersAreKeptButDontTellLabelsApart(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	coder, persian, sinhala := "\U0001f469\u200d\U0001f4bb", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\u0dc1\u0dca\u200d\u0dbb\u0dd3"
+	for _, word := range []string{coder, persian, sinhala} {
+		dir := *terminal("art")
+		dir.Place = word
+		art, person := store.Agent(&dir), store.Person()
+		asked := must(t)(art.Ask(Question{Title: text(word + " ok?"), Body: text(word), Options: []string{word, "No"}}))
+		if asked.Title != word+" ok?" || asked.Body != word || asked.Options[0] != word || asked.Project != word {
+			t.Errorf("%+q was kept as %+q %+q %+q %+q", word, asked.Title, asked.Body, asked.Options, asked.Project)
+		}
+		must(t)(art.AskAgain(asked.Number, Question{Project: text(word + " 2")}))
+		must(t)(art.Comment(asked.Number, word))
+		must(t)(person.Comment(asked.Number, "ok "+word))
+		ticket := must(t)(person.Answer(asked.Number, 2, Answer{Kind: Choice, Option: word, Note: word + "\n" + word}))
+		trail := ticket.Trail
+		if ticket.Project != word+" 2" || trail[3].Text != word || trail[4].Text != "ok "+word || ticket.Answer.Option != word || ticket.Answer.Note != word+"\n"+word {
+			t.Errorf("%+q became %+q, %+v in %+v", word, ticket.Project, ticket.Answer, trail)
+		}
+		if name := ticket.AskedBy.Name(); !strings.HasPrefix(name, `terminal "`+word+" ") {
+			t.Errorf("a space named %+q is shown as %+q", word, name)
+		}
+	}
+	art := store.Agent(terminal("art"))
+	for _, joiner := range []string{"\u200c", "\u200d"} {
+		for _, pair := range [][2]string{{"Yes", "Yes" + joiner}, {"Yes", joiner + "y" + joiner + "es"}, {"A B", "a " + joiner + " b"}, {"caf\u00e9", "cafe" + joiner + "\u0301"}, {"Yes" + joiner, "Yes"}} {
+			_, err := art.Ask(Question{Title: text("Q"), Options: pair[:]})
+			if refused(t, Invalid)(Ticket{}, err); !strings.Contains(err.Error(), "look the same") {
+				t.Errorf("%+q is refused because %v", pair, err)
+			}
+		}
+		for _, label := range []string{joiner, joiner + joiner, " " + joiner + " ", joiner + "\u200b", joiner + "\u3164" + joiner, joiner + "\ufe0f"} {
+			refused(t, Invalid)(art.Ask(Question{Title: text("Q"), Options: []string{"No", label}}))
+			refused(t, Invalid)(art.Ask(decision(label)))
+			refused(t, Invalid)(art.Ask(Question{Title: text("Q"), Review: true, Project: text(label)}))
+			refused(t, Invalid)(art.Comment(1, label))
+			if project := projectOf(label); project != "" {
+				t.Errorf("a space named %+q gives the project %+q", label, project)
+			}
+		}
+		// Beside a joiner, the other invisible characters are still refused.
+		refused(t, Invalid)(art.Ask(decision("a" + joiner + "\u200bb")))
 	}
 }
 
@@ -410,6 +460,156 @@ func TestEachSharedFilesFolderHasItsOwnTickets(t *testing.T) {
 	}
 	if list := openStore(t, DefaultDirectory(folder)).List(); len(list) != 2 {
 		t.Fatalf("%d tickets stayed", len(list))
+	}
+}
+
+// everything is each path under dir with its content.
+func everything(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	found := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		found[path] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func TestSharedFilesLeaveTheTicketsFolderInsideThemAlone(t *testing.T) {
+	const total = 64 << 10
+	folder := filepath.Join(t.TempDir(), "shared")
+	open := func() *shares.Store {
+		t.Helper()
+		files, err := shares.Open(folder, uploads.Limit{Bytes: total}, uploads.Limit{Bytes: total}, quiet())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { files.Close() })
+		return files
+	}
+	share := func(files *shares.Store, name string, data []byte) shares.Record {
+		t.Helper()
+		incoming, err := files.Begin(name, int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := incoming.Copy(t.Context(), bytes.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+		record, err := incoming.Commit(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	files := open()
+	dir := DefaultDirectory(folder)
+	name := filepath.Base(dir)
+	store := openStore(t, dir)
+	must(t)(store.Agent(nil).Ask(Question{Title: text("Q"), Review: true}))
+	// The tickets alone are larger than everything shared files may keep.
+	for range 10 {
+		must(t)(store.Agent(nil).Comment(1, strings.Repeat("x", maxText)))
+	}
+	// What a stopped ticket write leaves, and names like a share's own files.
+	for _, extra := range []string{temporary + "9", ".thumbnail", ".shared-9", "shared.json"} {
+		if err := os.WriteFile(filepath.Join(dir, extra), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := everything(t, dir)
+	unchanged := func(after string) {
+		t.Helper()
+		if now := everything(t, dir); !maps.Equal(now, before) {
+			t.Fatalf("%s changed the tickets folder: %d files, not %d", after, len(now), len(before))
+		}
+	}
+
+	if list := files.List(); len(list) != 0 {
+		t.Fatalf("tickets are listed as shared files: %+v", list)
+	}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	shot := share(files, "tickets.png", picture.Bytes())
+	// All the room but the picture's is free, so tickets take none of it.
+	big := share(files, "big.bin", make([]byte, total-picture.Len()))
+	var full *shares.FullError
+	if _, err := files.Begin("more", 1); !errors.As(err, &full) || full.Kept != total {
+		t.Fatalf("one byte more = %v, %+v", err, full)
+	}
+	thumbnail, _, _, found := files.Thumbnail(t.Context(), shot.ID)
+	if !found {
+		t.Fatal("the picture has no thumbnail")
+	}
+	thumbnail.Close()
+	if files.Has(name) {
+		t.Fatal("tickets count as a shared file")
+	}
+	if _, _, found := files.Open(name); found {
+		t.Fatal("tickets open as a shared file")
+	}
+	if _, _, _, found := files.Thumbnail(t.Context(), name); found {
+		t.Fatal("tickets have a thumbnail")
+	}
+	files.SetView(t, &shares.View{All: true})
+	if list := files.List(); len(list) != 2 || !list[0].Seen || !list[1].Seen {
+		t.Fatalf("after looking = %+v", list)
+	}
+	unchanged("sharing and looking")
+
+	// A start clears what stopped shares left, beside the tickets.
+	files.Close()
+	lost := filepath.Join(folder, strings.Repeat("ab", 16))
+	leftovers := []string{filepath.Join(folder, ".incoming", "partial"), filepath.Join(folder, ".shared-9"), filepath.Join(lost, "x")}
+	if err := os.Mkdir(lost, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range leftovers {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files = open()
+	for _, path := range leftovers {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s stayed: %v", path, err)
+		}
+	}
+	if list := files.List(); len(list) != 2 {
+		t.Fatalf("after a restart = %+v", list)
+	}
+	unchanged("a start")
+
+	// Delete, then Delete all shown.
+	if deleted, gone, err := files.Delete([]string{name, big.ID}); err != nil || len(deleted) != 1 || len(gone) != 1 || gone[0] != name {
+		t.Fatalf("delete = %v %v %v", deleted, gone, err)
+	}
+	var shown []string
+	for _, record := range files.List() {
+		shown = append(shown, record.ID)
+	}
+	if deleted, _, err := files.Delete(shown); err != nil || len(deleted) != 1 || len(files.List()) != 0 {
+		t.Fatalf("delete all shown = %v %v", deleted, err)
+	}
+	unchanged("deleting")
+	share(files, "big again.bin", make([]byte, total))
+	must(t)(store.Agent(nil).Comment(1, "still here"))
+}
+
+func TestTheLogSaysWhyAShareFolderInATicketsFolderIsRefused(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tickets")
+	openStore(t, dir)
+	_, err := shares.Open(dir, uploads.Limit{Unlimited: true}, uploads.Limit{Unlimited: true}, quiet())
+	if !errors.Is(err, shares.ErrInUse) || err.Error() != "another Shepherdr is already using the folder "+dir+"; give this one a different -share-dir" {
+		t.Fatalf("sharing in a tickets folder = %v", err)
 	}
 }
 

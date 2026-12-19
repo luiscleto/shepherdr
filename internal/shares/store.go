@@ -38,9 +38,9 @@ const (
 var (
 	ErrTooLarge = errors.New("file is larger than the limit for one shared file")
 	ErrFull     = errors.New("shared files are full")
-	// ErrInUse is another Shepherdr already keeping shared files in the
-	// folder. Open leaves the folder untouched.
-	ErrInUse = errors.New("another Shepherdr already keeps shared files")
+	// ErrInUse is another Shepherdr already using the folder, for shared files
+	// or for tickets. Open leaves the folder untouched.
+	ErrInUse = errors.New("another Shepherdr is already using the folder")
 )
 
 // FullError says how much is kept when a share would pass the total limit.
@@ -137,7 +137,7 @@ func Open(dir string, limit, total uploads.Limit, logger *slog.Logger) (*Store, 
 	// the other's files.
 	root, lock, err := OpenFolder(dir, "the shared files folder")
 	if errors.Is(err, ErrInUse) {
-		return nil, fmt.Errorf("%w in %s; give this one -share-dir", ErrInUse, dir)
+		return nil, fmt.Errorf("%w %s; give this one a different -share-dir", ErrInUse, dir)
 	}
 	if err != nil {
 		return nil, err

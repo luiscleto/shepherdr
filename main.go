@@ -330,7 +330,7 @@ func run() error {
 		}
 	}
 	application.SetNotifications(notificationManager)
-	// Another Shepherdr keeping shared files in the same folder turns sharing
+	// Another Shepherdr using the same folder, for files or tickets, turns sharing
 	// off here and leaves its folder alone; the rest of Shepherdr runs.
 	shareStore, err := shares.Open(sharePath, shareLimit, shareTotal, logger)
 	switch {

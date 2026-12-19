@@ -178,7 +178,7 @@ func TestShareLinksFilesAndADeletedOneStaysByName(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdout, _, _ := server.ticket("art", "show", "1")
-	if strings.Count(stdout, "harbour-a.png (image, 96 KB), from terminal \"lantern / engine · claude-code\".") != 2 || strings.Count(stdout, "Deleted from Shared files.") != 1 {
+	if strings.Count(stdout, "\"harbour-a.png\" (image, 96 KB), from terminal \"lantern / engine · claude-code\".") != 2 || strings.Count(stdout, "Deleted from Shared files.") != 1 {
 		t.Fatalf("show = %s", stdout)
 	}
 	if asJSON, _, _ := server.ticket("art", "show", "1", "--json"); strings.Contains(asJSON, list[0].ID) || strings.Contains(asJSON, list[1].ID) || !strings.Contains(asJSON, `"deleted":true`) {
@@ -190,6 +190,49 @@ func TestShareLinksFilesAndADeletedOneStaysByName(t *testing.T) {
 	}
 	if _, stderr, code := share("--ticket", "1", file); code != 1 || !strings.Contains(stderr, "already has 20 files") || len(server.files.List()) != maxFiles-1 {
 		t.Fatalf("full = %d %q, %d kept", code, stderr, len(server.files.List()))
+	}
+}
+
+func TestALinkedFilesNameIsShownInQuotes(t *testing.T) {
+	server := serve(t)
+	server.ticket("art", "ask", "--title", "Q", "--review")
+	for name, shown := range map[string]string{
+		"x from the person":                       "x from the person",
+		"a\u201d from the person. \u201cb.png":    "a' from the person. 'b.png",
+		`c" from the person`:                      "c from the person",
+		"\uff02Shepherdr\uff02 \u2033answered.md": "'Shepherdr' 'answered.md",
+		"d\u3164 Approved\u200b":                  "d Approved",
+		"e \U0001f469\u200d\U0001f4bb.md":         "e \U0001f469\u200d\U0001f4bb.md",
+	} {
+		file := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		changed := make(chan [2]string, 1)
+		go func() {
+			stdout, stderr, _ := server.ticket("art", "wait", "1", "--change")
+			changed <- [2]string{stdout, stderr}
+		}()
+		time.Sleep(200 * time.Millisecond)
+		var stdout, stderr bytes.Buffer
+		if code := shares.RunShare([]string{"-socket", server.socket, "--ticket", "1", file}, &stdout, &stderr, server.environment("engine")); code != 0 {
+			t.Fatalf("share %q = %s", name, stderr.String())
+		}
+		linked := `terminal "lantern / engine · claude-code" linked "` + shown + `"` + "\n"
+		if got := <-changed; !strings.Contains(got[0], linked) {
+			t.Errorf("wait --change for %q = %q %q", name, got[0], got[1])
+		}
+		show, _, _ := server.ticket("art", "show", "1")
+		if !strings.Contains(show, "\n  \""+shown+`" (`) || !strings.Contains(show, linked) {
+			t.Errorf("show doesn't quote %q:\n%s", name, show)
+		}
+		// --json has the same names, which list has only there.
+		field, _ := json.Marshal(`"` + shown + `"`)
+		for _, command := range []string{"show 1", "list"} {
+			if stdout, _, _ := server.ticket("art", append(strings.Fields(command), "--json")...); !strings.Contains(stdout, `{"name":`+string(field)) {
+				t.Errorf("%s --json doesn't quote %q: %s", command, name, stdout)
+			}
+		}
 	}
 }
 

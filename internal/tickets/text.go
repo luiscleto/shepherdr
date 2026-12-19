@@ -70,13 +70,21 @@ func unseen(r rune) bool {
 	return unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
+// hidden reports an unseen character that isn't kept. The two joiners are
+// kept, because joined emoji and Persian and Indic spellings need them.
+func hidden(r rune) bool { return unseen(r) && r != '\u200c' && r != '\u200d' }
+
 // blank reports text that shows nothing.
 func blank(value string) bool {
-	return strings.TrimFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Variation_Selector, r) }) == ""
+	return strings.TrimFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || unseen(r) || unicode.Is(unicode.Variation_Selector, r)
+	}) == ""
 }
 
 // sameLabel reports two labels a person can't be expected to tell apart: they
-// differ only in case, spacing, or how Unicode writes the same letters.
+// differ only in case, spacing, joiners, or how Unicode writes the same
+// letters. Unseen characters go first, as one between a letter and its accent
+// would keep NFKC from joining them.
 func sameLabel(a, b string) bool {
 	plain := func(value string) string {
 		value = strings.Map(func(r rune) rune {
@@ -84,8 +92,8 @@ func sameLabel(a, b string) bool {
 				return -1
 			}
 			return r
-		}, norm.NFKC.String(value))
-		return strings.Join(strings.Fields(value), " ")
+		}, value)
+		return strings.Join(strings.Fields(norm.NFKC.String(value)), " ")
 	}
 	return strings.EqualFold(plain(a), plain(b))
 }
@@ -101,7 +109,7 @@ func checkLine(what, value string, limit int) (string, error) {
 		return "", refuse(Invalid, "%s is empty", what)
 	case !utf8.ValidString(value):
 		return "", refuse(Invalid, "%s isn't valid UTF-8 text", what)
-	case strings.ContainsFunc(value, func(r rune) bool { return unicode.IsControl(r) || breaksLine(r) || unseen(r) }):
+	case strings.ContainsFunc(value, func(r rune) bool { return unicode.IsControl(r) || breaksLine(r) || hidden(r) }):
 		return "", refuse(Invalid, "%s must be one line without control or invisible characters", what)
 	case utf8.RuneCountInString(value) > limit:
 		return "", refuse(Invalid, "%s is longer than %d characters", what, limit)
@@ -114,7 +122,7 @@ func checkLine(what, value string, limit int) (string, error) {
 func cleanText(what, value string) (string, error) {
 	value = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n").Replace(strings.ToValidUTF8(value, "\uFFFD"))
 	value = strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && unicode.IsControl(r) || unseen(r) {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) || hidden(r) {
 			return -1
 		}
 		return r
@@ -129,13 +137,13 @@ func cleanText(what, value string) (string, error) {
 	return value, nil
 }
 
-// plainLine is a name from Herdr on one line, for showing.
+// plainLine is a name from Herdr, or of a file, on one line, for showing.
 func plainLine(value string) string {
 	value = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || breaksLine(r) {
 			return ' '
 		}
-		if unseen(r) {
+		if hidden(r) {
 			return -1
 		}
 		return r
@@ -156,11 +164,15 @@ func quoted(name string) string {
 
 // projectOf is the project a ticket gets from its asker's space name.
 func projectOf(place string) string {
-	runes := []rune(strings.TrimSpace(plainLine(place)))
+	runes := []rune(plainLine(place))
 	if len(runes) > maxLabel {
 		runes = runes[:maxLabel]
 	}
-	return strings.TrimSpace(string(runes))
+	project := strings.TrimSpace(string(runes))
+	if blank(project) {
+		return ""
+	}
+	return project
 }
 
 // distinct is the tickets one show is for, each once.
