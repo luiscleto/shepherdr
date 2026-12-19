@@ -150,7 +150,7 @@ func TestThePersonsChangesToATicket(t *testing.T) {
 			continue
 		}
 		if len(message.Tickets) != 1 || message.Tickets[0].Title != title || message.Tickets[0].Changes != 2 ||
-			message.Tickets[0].AskedAt == 0 || strings.Contains(string(data), "script") || strings.Contains(string(data), `"trail"`) {
+			message.Tickets[0].AskedAt == 0 || message.Tickets[0].ChangedAt < message.Tickets[0].AskedAt || strings.Contains(string(data), "script") || strings.Contains(string(data), `"trail"`) {
 			t.Fatalf("list = %s", data)
 		}
 		break

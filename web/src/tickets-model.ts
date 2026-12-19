@@ -65,6 +65,8 @@ export interface TicketSummary {
   asked_at: number;
   asked_by: TicketWho;
   assignee?: TicketAssignee;
+  // changed_at is when someone last did anything to the ticket.
+  changed_at: number;
   // changes goes up with every change to the ticket.
   changes: number;
   files: TicketFile[];
@@ -191,13 +193,13 @@ function parseAll<T>(value: unknown, parse: (item: unknown) => T | undefined): T
   return items;
 }
 
-const summaryKeys = ["asked_at", "asked_by", "changes", "files", "kind", "number", "revision", "state", "title", "watchers"] as const;
+const summaryKeys = ["asked_at", "asked_by", "changed_at", "changes", "files", "kind", "number", "revision", "state", "title", "watchers"] as const;
 const optionalSummaryKeys = ["answer", "assignee", "options", "project"] as const;
 
 function parseSummary(value: unknown, required: readonly string[] = [], optional: readonly string[] = []): TicketSummary | undefined {
   const ticket = record(value);
   if (!ticket || !exactKeys(ticket, [...summaryKeys, ...required], [...optionalSummaryKeys, ...optional]) ||
-    !whole(ticket.number) || ticket.number === 0 || !whole(ticket.asked_at) || !whole(ticket.changes) || !whole(ticket.revision) ||
+    !whole(ticket.number) || ticket.number === 0 || !whole(ticket.asked_at) || !whole(ticket.changed_at) || !whole(ticket.changes) || !whole(ticket.revision) ||
     ticket.kind !== "decision" && ticket.kind !== "review" || typeof ticket.state !== "string" || !Object.hasOwn(ticketStateLabels, ticket.state) ||
     !boundedString(ticket.title)) return undefined;
   const askedBy = parseWho(ticket.asked_by);
@@ -210,7 +212,7 @@ function parseSummary(value: unknown, required: readonly string[] = [], optional
   if (!askedBy || !files || !watchers || !options || !boundedString(project) ||
     Object.hasOwn(ticket, "answer") && !answer || Object.hasOwn(ticket, "assignee") && !assignee) return undefined;
   return {
-    asked_at: ticket.asked_at, asked_by: askedBy, changes: ticket.changes, files, kind: ticket.kind, number: ticket.number,
+    asked_at: ticket.asked_at, asked_by: askedBy, changed_at: ticket.changed_at, changes: ticket.changes, files, kind: ticket.kind, number: ticket.number,
     options, project, revision: ticket.revision, state: ticket.state as TicketState, title: ticket.title, watchers,
     ...(answer ? { answer } : {}), ...(assignee ? { assignee } : {}),
   };
@@ -265,6 +267,40 @@ export function ticketsForYou(tickets: readonly TicketSummary[]): TicketSummary[
   return tickets
     .filter((ticket) => ticket.state === "for_you" || assignedToPerson(ticket) && !over(ticket))
     .sort((a, b) => waitingSince(a) - waitingSince(b) || a.number - b.number);
+}
+
+const stateOrder: readonly TicketState[] = ["for_you", "open", "started", "finished", "dropped"];
+
+// ticketsByState are all tickets in their states, without the empty ones. The
+// newest change comes first, except that questions keep the order of For you.
+export function ticketsByState(tickets: readonly TicketSummary[]): Array<{ state: TicketState; tickets: TicketSummary[] }> {
+  return stateOrder.map((state) => ({
+    state,
+    tickets: (state === "for_you" ? ticketsForYou(tickets) : [...tickets].sort((a, b) => b.changed_at - a.changed_at || b.number - a.number))
+      .filter((ticket) => ticket.state === state),
+  })).filter((group) => group.tickets.length > 0);
+}
+
+// TicketList is which list the Tickets page shows.
+export type TicketList = "for_you" | "all";
+
+const listKey = "shepherdr.tickets.list";
+
+// Each browser remembers its list.
+export function readTicketList(storage: () => Storage): TicketList {
+  try {
+    return storage().getItem(listKey) === "all" ? "all" : "for_you";
+  } catch {
+    return "for_you";
+  }
+}
+
+export function rememberTicketList(storage: () => Storage, list: TicketList): void {
+  try {
+    storage().setItem(listKey, list);
+  } catch {
+    // The choice lasts for this visit.
+  }
 }
 
 // nextForYou is the ticket to open once number is answered: the one after it

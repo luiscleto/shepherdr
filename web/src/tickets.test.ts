@@ -13,7 +13,9 @@ import {
   parseTicketRoute,
   parseTicketsMessage,
   plainLine,
+  readTicketList,
   ticketHash,
+  ticketsByState,
   ticketsForYou,
   ticketsLinking,
   type TicketDetail,
@@ -31,7 +33,7 @@ const hostile = "<img src=x onerror=alert(1)> **bold** [x](javascript:alert(1))"
 
 function ticket(number: number, overrides: Partial<TicketDetail> = {}): TicketDetail {
   return {
-    asked_at: number * 1000, asked_by: { from: art, kind: "terminal" }, body: "", changes: 1, files: [], full: false,
+    asked_at: number * 1000, asked_by: { from: art, kind: "terminal" }, body: "", changed_at: number * 1000, changes: 1, files: [], full: false,
     kind: "decision", number, options: ["A. Day", "B. Night"], project: "", revision: 1, state: "for_you", title: `Question ${number}`,
     trail: [{ at: number * 1000, text: "", what: "asked", who: { from: art, kind: "terminal" } }],
     watchers: [{ from: art, since: number * 1000, why: "asked" }], ...overrides,
@@ -80,7 +82,7 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
   const sent: Array<[string, Record<string, unknown>]> = [];
   const moves: string[] = [];
   const replies: TicketResult[] = [];
-  let current: TicketsPageModel = { files: [], route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, ...model };
+  let current: TicketsPageModel = { files: [], list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, ...model };
   const view = new TicketsPage(host, {
     change: async (change, body) => {
       sent.push([change, body]);
@@ -95,6 +97,7 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
       moves.push(`${replace ? "replace " : ""}${ticketHash(route)}`);
       update({ route });
     },
+    showList: (list) => update({ list }),
   });
   function update(next: Partial<TicketsPageModel>): void {
     current = { ...current, ...next };
@@ -142,6 +145,19 @@ test("For you holds waiting questions and the person's own tickets, the longest 
   assert.equal(numberList([1, 2, 3, 4, 5, 6, 7]), "#1, #2, #3, #4, #5 and 2 more");
 });
 
+test("All tickets groups by state, the newest change first except in For you", () => {
+  const you = { at: 1, by: { kind: "person" as const }, who: { kind: "person" as const } };
+  const groups = ticketsByState([
+    ticket(1, { changed_at: 9000 }), ticket(2), ticket(3, { state: "finished" }), ticket(4, { changed_at: 8000, state: "finished" }),
+    ticket(5, { state: "dropped" }), ticket(6, { assignee: you, state: "started" }), ticket(7, { state: "open" }), ticket(8, { changed_at: 7000, state: "open" }),
+  ]);
+  assert.deepEqual(groups.map(({ state, tickets }) => [state, ...tickets.map(({ number }) => number)]),
+    [["for_you", 1, 2], ["open", 8, 7], ["started", 6], ["finished", 4, 3], ["dropped", 5]]);
+  assert.deepEqual(ticketsByState([]), []);
+  assert.equal(readTicketList(() => ({ getItem: () => "all" }) as unknown as Storage), "all");
+  assert.equal(readTicketList(() => { throw new Error("no storage"); }), "for_you");
+});
+
 test("ticket links open one ticket, one of its files, or the list", () => {
   const file = "d".repeat(32);
   assert.deepEqual(parseTicketRoute("#ticket=14"), { number: 14 });
@@ -157,6 +173,35 @@ test("terminals that show the same name each say where they are", () => {
   ])).values()];
   const hints = live.map(({ hint }) => hint);
   assert.deepEqual(hints, ["Tab 1, terminal 1", "Tab 1, terminal 2", "Tab 2", undefined]);
+});
+
+test("the switch shows every ticket in its state, live, and beside an open ticket", async () => {
+  const done = ticket(2, { state: "finished" });
+  const { host, moves, update } = page([ticket(1), done, ticket(3, { state: "open" })]);
+  const pressed = () => texts(host, ".t-switch [aria-pressed=true]");
+  const inList = () => host.querySelector(".tickets-page")?.classList.contains("in-list");
+  assert.deepEqual(pressed(), ["For you · 1"]);
+  assert.equal(host.querySelector(".tickets-side .terminal-connection")?.textContent, "1 for you · 2 not finished");
+  assert.deepEqual(texts(host, ".t-name"), ["Question 1"]);
+  assert.equal(host.querySelectorAll(".t-group, .t-list .tag").length, 0);
+  press(host, "All tickets");
+  assert.deepEqual(pressed(), ["All tickets"]);
+  assert.deepEqual(texts(host, ".t-group"), ["For you 1", "Open 1", "Finished 1"]);
+  assert.deepEqual(texts(host, ".t-list .tag"), ["For you", "Open", "Finished"]);
+  update({ tickets: [ticket(1, { state: "started" }), done, ticket(3, { state: "dropped" })] });
+  assert.deepEqual(texts(host, ".t-group"), ["Started 1", "Finished 1", "Dropped 1"]);
+  assert.deepEqual(texts(host, ".t-switch button"), ["For you · 0", "All tickets"]);
+  host.querySelectorAll<HTMLButtonElement>(".t-row")[1]!.click();
+  await settle();
+  assert.equal(inList(), true);
+  assert.equal(host.querySelector(".t-row.here .t-name")?.textContent, "Question 2");
+  // Only All tickets has this ticket, so For you closes it.
+  press(host, "For you · 0");
+  assert.deepEqual(moves, ["#ticket=2", "#tickets"]);
+  assert.equal(host.querySelector(".shared-empty h2")?.textContent, "Nothing for you right now");
+  press(host, "All tickets");
+  update({ tickets: [] });
+  assert.equal(host.querySelector(".shared-empty h2")?.textContent, "No tickets yet");
 });
 
 test("agents' words are only text", async () => {

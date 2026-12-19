@@ -149,13 +149,16 @@ type ticketSummary struct {
 	Project string        `json:"project,omitempty"`
 	AskedBy ticketWho     `json:"asked_by"`
 	// AskedAt is when it last became For you.
-	AskedAt  int64           `json:"asked_at"`
-	Assignee *ticketAssignee `json:"assignee,omitempty"`
-	Watchers []ticketWatcher `json:"watchers"`
-	Options  []string        `json:"options,omitempty"`
-	Answer   *ticketAnswer   `json:"answer,omitempty"`
-	Files    []ticketFile    `json:"files"`
-	Revision int             `json:"revision"`
+	AskedAt int64 `json:"asked_at"`
+	// ChangedAt is when someone last did anything to it. Shepherdr ending the
+	// watch of a terminal that closed doesn't count.
+	ChangedAt int64           `json:"changed_at"`
+	Assignee  *ticketAssignee `json:"assignee,omitempty"`
+	Watchers  []ticketWatcher `json:"watchers"`
+	Options   []string        `json:"options,omitempty"`
+	Answer    *ticketAnswer   `json:"answer,omitempty"`
+	Files     []ticketFile    `json:"files"`
+	Revision  int             `json:"revision"`
 	// Changes is how long the trail is, so a page showing an older one knows
 	// to load it again.
 	Changes int `json:"changes"`
@@ -247,6 +250,12 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 	for _, entry := range slices.Backward(ticket.Trail) {
 		if entry.To == tickets.ForYou {
 			view.AskedAt = entry.At.UnixMilli()
+			break
+		}
+	}
+	for _, entry := range slices.Backward(ticket.Trail) {
+		if entry.Who.Kind != tickets.Shepherdr {
+			view.ChangedAt = entry.At.UnixMilli()
 			break
 		}
 	}

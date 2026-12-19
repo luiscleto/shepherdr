@@ -8,12 +8,16 @@ import {
   nextForYou,
   over,
   terminalKey,
+  ticketsByState,
   ticketsForYou,
+  ticketStateLabels,
   type LiveTerminal,
   type TicketChange,
   type TicketDetail,
+  type TicketList,
   type TicketResult,
   type TicketRoute,
+  type TicketState,
   type TicketSummary,
 } from "./tickets-model";
 
@@ -36,6 +40,19 @@ export class TicketsAction {
   }
 }
 
+// TicketRow is what a ticket's row on a list shows.
+interface TicketRow {
+  here: boolean;
+  line: string;
+  number: number;
+  picture: string | undefined;
+  small: string | undefined;
+  state: TicketState | undefined;
+  sub: string;
+  tag: string | undefined;
+  title: string;
+}
+
 export interface TicketsPageActions {
   change(change: TicketChange, body: Record<string, unknown>): Promise<TicketResult>;
   home(): void;
@@ -43,11 +60,13 @@ export interface TicketsPageActions {
   // navigate opens a place in Tickets; replace leaves the current one out of
   // the browser's history.
   navigate(route: TicketRoute, replace?: boolean): void;
+  showList(list: TicketList): void;
 }
 
 export interface TicketsPageModel {
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
+  list: TicketList;
   route: TicketRoute;
   terminals: Terminals;
   // tickets is undefined until the first list arrives.
@@ -65,6 +84,8 @@ export class TicketsPage {
   readonly #paint = new Painter();
   readonly #homeButton: HTMLButtonElement;
   readonly #listSubtitle: HTMLElement;
+  readonly #forYouButton: HTMLButtonElement;
+  readonly #allButton: HTMLButtonElement;
   readonly #list: HTMLElement;
   readonly #listSaved: HTMLElement;
   readonly #backButton: HTMLButtonElement;
@@ -87,6 +108,8 @@ export class TicketsPage {
   #failed: { tickets: readonly TicketSummary[] | undefined } | undefined;
   #saved: { number: number; on: number | undefined } | undefined;
   #shown: number | "list" | undefined;
+  // listScroll is how far down the list was when a ticket opened.
+  #listScroll = 0;
   #sheet: (() => void) | undefined;
   #clock: number | undefined;
   #keydown = (event: KeyboardEvent): void => {
@@ -107,17 +130,23 @@ export class TicketsPage {
     this.#page = element(document, "main", "tickets-page");
 
     const side = element(document, "section", "tickets-side");
-    side.setAttribute("aria-label", "Tickets for you");
+    side.setAttribute("aria-label", "Ticket list");
     this.#homeButton = button(document, "Home", () => this.#actions.home(), "terminal-home");
     const listTitle = element(document, "div", "terminal-title");
     this.#listSubtitle = element(document, "span", "terminal-connection");
     listTitle.append(element(document, "h1", "shared-title", "Tickets"), this.#listSubtitle);
     const listHeader = element(document, "header", "terminal-header shared-header");
     listHeader.append(this.#homeButton, listTitle);
+    const lists = element(document, "div", "t-switch");
+    lists.setAttribute("role", "group");
+    lists.setAttribute("aria-label", "Tickets to show");
+    this.#forYouButton = button(document, "For you", () => this.#showList("for_you"));
+    this.#allButton = button(document, "All tickets", () => this.#showList("all"));
+    lists.append(this.#forYouButton, this.#allButton);
     this.#listSaved = element(document, "div");
     this.#list = element(document, "div");
     const listBody = element(document, "div", "tickets-scroll");
-    listBody.append(this.#listSaved, this.#list);
+    listBody.append(lists, this.#listSaved, this.#list);
     side.append(listHeader, listBody);
 
     const open = element(document, "section", "tickets-open");
@@ -174,6 +203,7 @@ export class TicketsPage {
     const place = model.route.number ?? "list";
     const moved = place !== this.#shown;
     if (moved) {
+      if (this.#shown === "list") this.#listScroll = this.#document.defaultView?.scrollY ?? 0;
       this.#shown = place;
       this.#leaveTicket();
       this.#closeSheet();
@@ -183,9 +213,22 @@ export class TicketsPage {
     }
     this.#render(model);
     if (moved) {
-      this.#document.defaultView?.scrollTo(0, 0);
+      // Back on the list, the person is where they left it, unless it has
+      // something to say at the top.
+      this.#document.defaultView?.scrollTo(0, place === "list" && !this.#saved ? this.#listScroll : 0);
       for (const scroll of Array.from(this.#page.querySelectorAll(".tickets-open .tickets-scroll"))) scroll.scrollTop = 0;
+      this.#list.querySelector(".t-row.here")?.scrollIntoView({ block: "nearest" });
       (model.route.number === undefined ? this.#homeButton : this.#backButton).focus({ preventScroll: true });
+    }
+  }
+
+  // #showList switches the list. A ticket that isn't on For you closes, so that
+  // list shows.
+  #showList(list: TicketList): void {
+    const number = this.#model?.route.number;
+    this.#actions.showList(list);
+    if (list === "for_you" && number !== undefined && !ticketsForYou(this.#model?.tickets ?? []).some((ticket) => ticket.number === number)) {
+      this.#actions.navigate({});
     }
   }
 
@@ -275,10 +318,14 @@ export class TicketsPage {
     const list = ticketsForYou(tickets ?? []);
     const summary = tickets?.find((ticket) => ticket.number === number);
     this.#page.classList.toggle("has-ticket", number !== undefined);
-    // A ticket that isn't on the list opens on its own.
-    this.#page.classList.toggle("in-list", number === undefined || list.some((ticket) => ticket.number === number));
-    this.#listSubtitle.textContent = tickets ? `${list.length} for you` : "";
-    this.#renderList(model, list);
+    // A ticket that isn't on the list in view opens on its own.
+    const all = model.list === "all";
+    this.#page.classList.toggle("in-list", all || number === undefined || list.some((ticket) => ticket.number === number));
+    this.#listSubtitle.textContent = tickets ? `${list.length} for you · ${tickets.filter((ticket) => !over(ticket)).length} not finished` : "";
+    this.#forYouButton.textContent = tickets ? `For you · ${list.length}` : "For you";
+    this.#forYouButton.setAttribute("aria-pressed", String(!all));
+    this.#allButton.setAttribute("aria-pressed", String(all));
+    this.#renderList(model, all ? ticketsByState(tickets ?? []) : [{ tickets: list }]);
     this.#renderSaved(number === undefined ? this.#listSaved : this.#ticketSaved);
     if (number === undefined) {
       this.#viewer.remove();
@@ -330,72 +377,85 @@ export class TicketsPage {
     });
   }
 
-  #renderList(model: TicketsPageModel, list: readonly TicketSummary[]): void {
+  // #renderList shows groups of tickets. Those with a state have a heading, and
+  // their tickets carry the state too.
+  #renderList(model: TicketsPageModel, groups: ReadonlyArray<{ state?: TicketState; tickets: readonly TicketSummary[] }>): void {
     const document = this.#document;
     const now = new Date();
-    const rows = list.map((ticket) => {
+    const rowFor = (ticket: TicketSummary, grouped: boolean): TicketRow => {
       const asked = ticket.asked_by.from && liveFrom(ticket.asked_by.from, model.terminals).from;
       const picture = ticket.files.map((linked) => model.files?.find((file) => file.id === linked.id)).find((file) => file?.kind === "image");
       const when = formatShared(ticket.asked_at, now);
+      // Tickets in the person's own hands need no answer, so they always carry
+      // their state.
+      const mine = assignedToPerson(ticket) && ticket.state !== "for_you" && !over(ticket);
       return {
         here: ticket.number === model.route.number,
-        line: `From ${asked ? asked.tab ?? asked.place : whoText(ticket.asked_by, model.terminals)} · ${when.charAt(0).toLowerCase()}${when.slice(1)}`,
-        // Tickets in the person's own hands carry their state: they need no
-        // answer.
-        mine: assignedToPerson(ticket) && ticket.state !== "for_you" ? ticket.state : undefined,
+        line: mine ? "Assigned to you" : `From ${asked ? asked.tab ?? asked.place : whoText(ticket.asked_by, model.terminals)} · ${when.charAt(0).toLowerCase()}${when.slice(1)}`,
         number: ticket.number,
         picture: picture?.id,
         small: picture && sharedThumbnailURL(picture),
+        state: grouped || mine ? ticket.state : undefined,
         sub: `#${ticket.number} · ${aboutText(ticket)}`,
         tag: ticket.files[0]?.tag,
         title: ticket.title,
       };
-    });
-    this.#paint.paint(this.#list, model.tickets === undefined ? undefined : rows, () => {
+    };
+    const lists = groups.filter((group) => group.tickets.length > 0)
+      .map(({ state, tickets }) => ({ rows: tickets.map((ticket) => rowFor(ticket, state !== undefined)), state }));
+    this.#paint.paint(this.#list, model.tickets && [model.list, lists], () => {
       if (model.tickets === undefined) return [];
-      if (rows.length === 0) {
+      if (lists.length === 0) {
         const empty = element(document, "section", "shared-empty");
         empty.append(
-          element(document, "h2", undefined, "Nothing for you"),
+          element(document, "h2", undefined, model.list === "all" ? "No tickets yet" : "Nothing for you right now"),
           element(document, "p", undefined, "When an agent needs you to decide something or review its work, its ticket appears here."),
         );
         return [empty];
       }
-      const items = element(document, "ul", "t-list");
-      for (const row of rows) {
-        const open = button(document, "", () => this.#actions.navigate({ number: row.number }), row.tag ? "t-row" : "t-row plain");
-        if (row.here) {
-          open.classList.add("here");
-          open.setAttribute("aria-current", "true");
-        }
-        open.dataset.keep = String(row.number);
-        if (row.tag) {
-          const thumb = element(document, "span", "shared-thumb");
-          if (row.picture) {
-            const image = element(document, "img");
-            image.alt = "";
-            image.loading = "lazy";
-            const original = sharedFileURL(row.picture);
-            if (row.small) image.addEventListener("error", () => { image.src = original; }, { once: true });
-            image.src = row.small ?? original;
-            thumb.append(image);
-          } else {
-            thumb.append(element(document, "span", "file-kind", row.tag));
-          }
-          open.append(thumb);
-        }
-        const title = element(document, "span", "t-name", row.title);
-        title.dir = "auto";
-        const line = element(document, "span", "t-line");
-        if (row.mine) line.append(stateTag(document, row.mine), element(document, "span", undefined, "Assigned to you"));
-        else line.append(element(document, "bdi", undefined, row.line));
-        open.append(title, element(document, "bdi", "t-sub", row.sub), line);
-        const item = element(document, "li");
-        item.append(open);
-        items.append(item);
-      }
-      return [items];
+      return lists.flatMap(({ rows, state }) => {
+        const items = element(document, "ul", "t-list");
+        items.append(...rows.map((row) => this.#row(row)));
+        if (state === undefined) return [items];
+        const heading = element(document, "h2", "t-group", `${ticketStateLabels[state]} `);
+        heading.append(element(document, "span", undefined, String(rows.length)));
+        return [heading, items];
+      });
     });
+  }
+
+  #row(row: TicketRow): HTMLElement {
+    const document = this.#document;
+    const open = button(document, "", () => this.#actions.navigate({ number: row.number }), row.tag ? "t-row" : "t-row plain");
+    if (row.here) {
+      open.classList.add("here");
+      open.setAttribute("aria-current", "true");
+    }
+    open.dataset.keep = String(row.number);
+    if (row.tag) {
+      const thumb = element(document, "span", "shared-thumb");
+      if (row.picture) {
+        const image = element(document, "img");
+        image.alt = "";
+        image.loading = "lazy";
+        const original = sharedFileURL(row.picture);
+        if (row.small) image.addEventListener("error", () => { image.src = original; }, { once: true });
+        image.src = row.small ?? original;
+        thumb.append(image);
+      } else {
+        thumb.append(element(document, "span", "file-kind", row.tag));
+      }
+      open.append(thumb);
+    }
+    const title = element(document, "span", "t-name", row.title);
+    title.dir = "auto";
+    const line = element(document, "span", "t-line");
+    if (row.state) line.append(stateTag(document, row.state));
+    line.append(element(document, "bdi", undefined, row.line));
+    open.append(title, element(document, "bdi", "t-sub", row.sub), line);
+    const item = element(document, "li");
+    item.append(open);
+    return item;
   }
 
   #renderViewer(model: TicketsPageModel, ticket: TicketDetail | undefined): void {

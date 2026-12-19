@@ -65,6 +65,8 @@ import {
   liveTerminals,
   parseTicketRoute,
   parseTicketsMessage,
+  readTicketList,
+  rememberTicketList,
   ticketHash,
   ticketRequest,
   ticketsForYou,
@@ -109,6 +111,7 @@ let sharedPage: SharedPage | undefined;
 // The tickets as the Home connection last listed them; undefined until the
 // first list arrives, and for good while tickets are off in Shepherdr.
 let tickets: TicketSummary[] | undefined;
+let ticketList = readTicketList(() => window.localStorage);
 let ticketsPage: TicketsPage | undefined;
 // The list in view that this browser last told the server about, so it can
 // mark those files seen; "" when none is.
@@ -493,7 +496,7 @@ function putTerminalAway(): void {
 function renderTickets(): void {
   homeView.setTicketsForYou(tickets && ticketsForYou(tickets).length);
   const route = parseTicketRoute(window.location.hash);
-  if (ticketsPage && route) ticketsPage.update({ files: sharedFiles, route, terminals: liveTerminals(sides), tickets });
+  if (ticketsPage && route) ticketsPage.update({ files: sharedFiles, list: ticketList, route, terminals: liveTerminals(sides), tickets });
 }
 
 function renderTicketsPage(): void {
@@ -505,6 +508,11 @@ function renderTicketsPage(): void {
     navigate: (route, replace) => {
       if (replace) window.location.replace(ticketHash(route));
       else window.location.hash = ticketHash(route);
+    },
+    showList: (list) => {
+      ticketList = list;
+      rememberTicketList(() => window.localStorage, list);
+      renderTickets();
     },
   });
   renderTickets();

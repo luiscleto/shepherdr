@@ -2497,7 +2497,7 @@ button.terminal-row:hover {
   }
 }
 
-/* Tickets: Home's button, the For you list and the ticket page. A ticket's
+/* Tickets: Home's button, the lists and the ticket page. A ticket's
    state is a square tag in the ordinary typeface; only Herdr's own status
    words have the ring, the colour and the monospace type. */
 .home-tickets {
@@ -2555,6 +2555,44 @@ button.terminal-row:hover {
 
 .tickets-open .tickets-scroll {
   padding-bottom: calc(6.5rem + env(safe-area-inset-bottom));
+}
+
+.t-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--paper-raised);
+  margin: 0.75rem 0.75rem 0;
+}
+
+.t-switch button {
+  min-width: 0;
+  min-height: 44px;
+  border: 0;
+  border-radius: 0;
+}
+
+.t-switch button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--paper-raised);
+}
+
+.t-group {
+  display: flex;
+  justify-content: space-between;
+  margin: 1.05rem 0.75rem 0;
+  font-size: 0.92rem;
+  font-weight: 750;
+}
+
+.t-group span {
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.t-group + .t-list {
+  margin-top: 0.5rem;
 }
 
 .t-list {
