@@ -31,13 +31,17 @@ export interface TicketViewActions {
   addWatcher(): void;
   answered(): void;
   assign(): void;
-  change(change: TicketChange, body?: Record<string, unknown>): Promise<TicketResult>;
+  // change is undefined when it was ignored, because another one is on its way
+  // or the ticket has only just opened by itself.
+  change(change: TicketChange, body?: Record<string, unknown>): Promise<TicketResult | undefined>;
   openFile(id: string): void;
 }
 
 export interface TicketViewModel {
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
+  // saving is the person's change that is on its way.
+  saving: TicketChange | undefined;
   // summary is the ticket in the live list, which knows which terminals are
   // current.
   summary: TicketSummary | undefined;
@@ -113,7 +117,8 @@ export class TicketView {
   #option: string | undefined;
   #image: string | undefined;
   #model: TicketViewModel | undefined;
-  #busy = false;
+  // changed says the question changed while the person had it open.
+  #changed = false;
 
   constructor(document: Document, number: number, actions: TicketViewActions, draft: TicketDraft | undefined) {
     this.number = number;
@@ -128,6 +133,7 @@ export class TicketView {
 
     this.#notice = element(document, "div", "t-notice");
     this.#notice.setAttribute("role", "status");
+    this.#notice.tabIndex = -1;
     this.#notice.hidden = true;
     this.#head = element(document, "div");
     this.#images = element(document, "section");
@@ -141,7 +147,7 @@ export class TicketView {
     this.#note = element(document, "textarea", "t-note");
     this.#note.setAttribute("aria-labelledby", this.#noteHeading.id);
     this.#note.value = draft?.note ?? "";
-    this.#note.addEventListener("input", () => this.#say(this.#answerFeedback, undefined));
+    this.#note.addEventListener("input", () => this.#answerTouched());
     this.#answerFeedback = this.#feedback();
     this.#save = button(document, "Save answer", () => void this.#saveAnswer(), "home-action-primary");
     const answerFoot = element(document, "div", "t-foot");
@@ -198,12 +204,15 @@ export class TicketView {
     this.#notice.textContent = text ?? "";
   }
 
-  // lookAgain clears the choice, because the question isn't the one it was
-  // made for. The note stays.
-  lookAgain(): void {
+  // lookAgain clears the choice, because it was made before the question was
+  // asked again or changed. The note stays. A changed question also says so
+  // beside the choices and above Save answer, since the notice at the top can
+  // be off the screen.
+  lookAgain(changed: boolean): void {
     this.#option = undefined;
     this.#approval = undefined;
-    this.#say(this.#answerFeedback, undefined);
+    this.#changed = changed;
+    this.#answerTouched();
   }
 
   update(model: TicketViewModel): void {
@@ -218,6 +227,10 @@ export class TicketView {
       else this.#files.after(this.#answer);
     }
     this.#answer.hidden = !forYou;
+    // What is being saved stays as it was sent.
+    this.#choices.toggleAttribute("inert", model.saving === "answer");
+    this.#note.readOnly = model.saving === "answer";
+    for (const control of [this.#save, this.#addComment, this.#finish]) control.disabled = model.saving !== undefined;
     this.#renderHead(model);
     this.#renderImages(model);
     this.#renderFiles(model);
@@ -243,6 +256,23 @@ export class TicketView {
   #say(node: HTMLElement, text: string | undefined): void {
     node.hidden = text === undefined;
     node.textContent = text ?? "";
+  }
+
+  // #answerTouched drops what was said about the answer, except that the
+  // question changed, which stays until the person chooses again.
+  #answerTouched(): void {
+    this.#say(this.#answerFeedback, undefined);
+    if (!this.#changed || this.#option !== undefined || this.#approval) return;
+    this.#answerFeedback.append(button(this.#document, "The question changed. Read it again.", () => {
+      this.#notice.scrollIntoView({ block: "start" });
+      this.#notice.focus({ preventScroll: true });
+    }));
+    this.#answerFeedback.hidden = false;
+  }
+
+  // #changedNote is the notice right above the choices.
+  #changedNote(): HTMLElement[] {
+    return this.#changed ? [element(this.#document, "p", "t-changed", "This question changed. Read it again, then choose.")] : [];
   }
 
   // #words is untrusted text in its own direction.
@@ -379,7 +409,7 @@ export class TicketView {
     if (ticket.kind === "decision") {
       this.#noteHeading.hidden = false;
       this.#note.placeholder = "";
-      this.#paint.paint(this.#choices, [ticket.options, this.#option], () => {
+      this.#paint.paint(this.#choices, [ticket.options, this.#option, this.#changed], () => {
         const heading = element(document, "h3", undefined, "Choose one");
         heading.id = "ticket-choices-heading";
         const list = element(document, "div", "t-opts");
@@ -395,13 +425,13 @@ export class TicketView {
           input.dataset.keep = option;
           input.addEventListener("change", () => {
             this.#option = option;
-            this.#say(this.#answerFeedback, undefined);
+            this.#answerTouched();
             this.#renderChoices(ticket);
           });
           row.append(input, this.#words("span", option));
           list.append(row);
         }
-        return [heading, list];
+        return [heading, ...this.#changedNote(), list];
       });
       return;
     }
@@ -409,19 +439,19 @@ export class TicketView {
     this.#noteHeading.hidden = true;
     this.#noteHeading.textContent = "Note";
     this.#note.placeholder = this.#approval === "changes" ? "Say what should change" : "Add a note (optional)";
-    this.#paint.paint(this.#choices, ["review", this.#approval], () => {
+    this.#paint.paint(this.#choices, ["review", this.#approval, this.#changed], () => {
       const two = element(document, "div", "t-two");
       for (const [kind, label] of [["approved", "Approve"], ["changes", "Ask for changes"]] as const) {
         const pick = button(document, label, () => {
           this.#approval = kind;
-          this.#say(this.#answerFeedback, undefined);
+          this.#answerTouched();
           this.#renderChoices(ticket);
         }, this.#approval === kind ? "on" : undefined);
         pick.setAttribute("aria-pressed", String(this.#approval === kind));
         pick.dataset.keep = kind;
         two.append(pick);
       }
-      return [element(document, "h3", undefined, "Your answer"), two];
+      return [element(document, "h3", undefined, "Your answer"), ...this.#changedNote(), two];
     });
   }
 
@@ -569,17 +599,12 @@ export class TicketView {
     }
   }
 
-  // #run makes one change at a time and says in feedback why it was refused.
+  // #run makes a change and says in feedback why it was refused.
   async #run(feedback: HTMLElement, change: TicketChange, body?: Record<string, unknown>): Promise<TicketResult | undefined> {
-    if (this.#busy) return undefined;
-    this.#busy = true;
     this.#say(feedback, undefined);
-    for (const control of [this.#save, this.#addComment, this.#finish]) control.disabled = true;
     const result = await this.#actions.change(change, body);
-    this.#busy = false;
-    for (const control of [this.#save, this.#addComment, this.#finish]) control.disabled = false;
     // A changed or already answered question says so above the ticket.
-    if (!result.ok && result.reason !== "stale" && result.reason !== "already_answered") this.#say(feedback, result.text);
+    if (result && !result.ok && result.reason !== "stale" && result.reason !== "already_answered") this.#say(feedback, result.text);
     return result;
   }
 
@@ -588,7 +613,8 @@ export class TicketView {
     if (!ticket) return;
     const answer = ticket.kind === "decision" ? this.#option !== undefined ? "choice" : undefined : this.#approval;
     if (!answer) {
-      this.#say(this.#answerFeedback, ticket.kind === "decision" ? "Choose one first." : "Choose Approve or Ask for changes first.");
+      if (this.#changed) this.#answerTouched();
+      else this.#say(this.#answerFeedback, ticket.kind === "decision" ? "Choose one first." : "Choose Approve or Ask for changes first.");
       return;
     }
     if (answer === "changes" && this.#note.value.trim() === "") {
@@ -611,9 +637,11 @@ export class TicketView {
       this.#comment.focus();
       return;
     }
-    const result = await this.#run(this.#commentFeedback, "comment", { text: this.#comment.value });
+    const text = this.#comment.value;
+    const result = await this.#run(this.#commentFeedback, "comment", { text });
     if (result?.ok) {
-      this.#comment.value = "";
+      // Anything written since it was sent stays.
+      if (this.#comment.value === text) this.#comment.value = "";
       this.#say(this.#commentFeedback, "Comment added.");
     }
   }

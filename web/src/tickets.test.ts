@@ -81,7 +81,7 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
   const server = new Map(tickets.map((value) => [value.number, value]));
   const sent: Array<[string, Record<string, unknown>]> = [];
   const moves: string[] = [];
-  const replies: TicketResult[] = [];
+  const replies: Array<TicketResult | Promise<TicketResult>> = [];
   let current: TicketsPageModel = { files: [], list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, ...model };
   const view = new TicketsPage(host, {
     change: async (change, body) => {
@@ -95,7 +95,8 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
     },
     navigate: (route, replace) => {
       moves.push(`${replace ? "replace " : ""}${ticketHash(route)}`);
-      update({ route });
+      // As in a browser, opening the address that is open already does nothing.
+      if (ticketHash(route) !== ticketHash(current.route)) update({ route });
     },
     showList: (list) => update({ list }),
   });
@@ -309,11 +310,54 @@ for (const [name, arrive] of arrivals) {
     press(host, "Save answer");
     await settle();
     assert.equal(sent.length, before);
-    assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Choose one first.");
     host.querySelector<HTMLInputElement>(".t-opts input")!.click();
     press(host, "Save answer");
     await settle();
     assert.deepEqual(sent.slice(before), [["answer", { answer: "choice", number: 1, option: "Yes", revision: 2, text: "My note" }]]);
+  });
+}
+
+const changedBar = "The question changed. Read it again.";
+const changedNote = "This question changed. Read it again, then choose.";
+
+for (const [kind, above, choose] of [
+  ["decision", ".t-opts", (host: HTMLElement) => host.querySelector<HTMLInputElement>(".t-opts input")!.click()],
+  ["review", ".t-two", (host: HTMLElement) => press(host, "Approve")],
+] as const) {
+  test(`a changed ${kind} says so above its choices and beside Save answer until the person chooses`, async () => {
+    const question = { kind, options: kind === "decision" ? ["Yes", "No"] : [] };
+    const { host, sent, server, update } = page([ticket(1, question)], { route: { number: 1 } });
+    await settle();
+    const bar = () => host.querySelector<HTMLElement>(".t-answer .t-foot .t-feedback")!;
+    choose(host);
+    assert.equal(host.querySelectorAll(".t-changed").length, 0);
+    server.set(1, ticket(1, { ...question, ...changedQuestion }));
+    update({ tickets: [server.get(1)!] });
+    await settle();
+    assert.equal(host.querySelector(above)?.previousElementSibling?.textContent, changedNote);
+    assert.equal(bar().hidden, false);
+    assert.equal(bar().textContent, changedBar);
+    // Neither Save answer nor writing a note puts it away.
+    press(host, "Save answer");
+    assert.equal(bar().textContent, changedBar);
+    const note = host.querySelector<HTMLTextAreaElement>(".t-answer textarea")!;
+    note.value = "Hm.";
+    note.dispatchEvent(new (host.ownerDocument.defaultView as unknown as typeof globalThis).Event("input"));
+    assert.equal(bar().textContent, changedBar);
+    assert.equal(sent.length, 0);
+    const notice = host.querySelector<HTMLElement>(".t-notice")!;
+    const scrolled: unknown[] = [];
+    notice.scrollIntoView = (where) => { scrolled.push(where); };
+    press(host, changedBar);
+    assert.deepEqual(scrolled, [{ block: "start" }]);
+    assert.equal(host.ownerDocument.activeElement === notice, true);
+    assert.equal(notice.textContent, lookAgain);
+    choose(host);
+    assert.equal(bar().hidden, true);
+    assert.equal(bar().textContent, "");
+    press(host, "Save answer");
+    await settle();
+    assert.deepEqual(sent.map(([change, body]) => [change, body.revision]), [["answer", 2]]);
   });
 }
 
@@ -485,6 +529,166 @@ test("Drop and Delete ask first", async () => {
   await settle();
   assert.deepEqual(sent, [["delete", { number: 1 }]]);
   assert.deepEqual(moves, ["replace #tickets"]);
+});
+
+// after answers once delay has passed, like a slow connection.
+function after(delay: number, result: TicketResult): Promise<TicketResult> {
+  return new Promise((resolve) => { setTimeout(() => resolve(result), delay); });
+}
+
+const answered = { answer: { at: 5, kind: "choice" as const, note: "", option: "A. Day" }, changes: 2, state: "finished" as const };
+
+async function wait(delay: number): Promise<void> {
+  await new Promise((resolve) => { setTimeout(resolve, delay); });
+  await settle();
+}
+
+for (const delay of [20, 300]) {
+  test(`leaving while an answer takes ${delay} ms to save leaves the next ticket open, with what the person wrote`, async () => {
+    const { host, moves, replies, server, update } = page([ticket(1), ticket(2), ticket(3)], { route: { number: 1 } });
+    await settle();
+    host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+    replies.push(after(delay, { ok: true, ticket: ticket(1, answered) }));
+    press(host, "Save answer");
+    press(host, "BackClose");
+    host.querySelectorAll<HTMLButtonElement>(".t-row")[1]!.click();
+    await settle();
+    host.querySelectorAll<HTMLInputElement>(".t-opts input")[1]!.click();
+    host.querySelector<HTMLTextAreaElement>(".t-answer textarea")!.value = "My note";
+    host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value = "My comment";
+    const shown = host.querySelector(".cols");
+    await wait(delay + 20);
+    server.set(1, ticket(1, answered));
+    update({ tickets: [server.get(1)!, ticket(2), ticket(3)] });
+    await settle();
+    assert.deepEqual(moves, ["#tickets", "#ticket=2"]);
+    assert.equal(host.querySelector(".cols") === shown, true);
+    assert.equal(host.querySelector<HTMLElement>(".cols")?.hidden, false);
+    assert.equal(host.querySelector(".t-page h2")?.textContent, "Question 2");
+    assert.equal(host.querySelector<HTMLInputElement>(".t-opts input:checked")?.value, "B. Night");
+    assert.equal(host.querySelector<HTMLTextAreaElement>(".t-answer textarea")?.value, "My note");
+    assert.equal(host.querySelector<HTMLTextAreaElement>(".t-comment textarea")?.value, "My comment");
+  });
+}
+
+test("leaving for the list or another ticket while an answer is saved stays there", async () => {
+  for (const route of [{}, { number: 3 }]) {
+    const { host, moves, replies, update } = page([ticket(1), ticket(2), ticket(3)], { route: { number: 1 } });
+    await settle();
+    host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+    replies.push(after(20, { ok: true, ticket: ticket(1, answered) }));
+    press(host, "Save answer");
+    update({ route });
+    await wait(40);
+    assert.deepEqual(moves, []);
+    assert.equal(host.querySelector(".tickets-page")?.classList.contains("has-ticket"), "number" in route);
+    assert.equal(host.querySelectorAll(".t-page h2").length, "number" in route ? 1 : 0);
+  }
+});
+
+test("while an answer is being saved, nothing else on that ticket is, even after leaving and coming back", async () => {
+  const { host, moves, replies, sent, server, update } = page([ticket(1), ticket(2)], { route: { number: 1 } });
+  await settle();
+  const disabled = () => ["Save answer", "Add comment", "Mark finished"].map((text) =>
+    [...host.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent === text)?.disabled);
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  replies.push(after(40, { ok: true, ticket: ticket(1, answered) }));
+  press(host, "Save answer");
+  const tryAll = () => {
+    press(host, "Save answer");
+    press(host, "Add comment");
+    press(host, "Remove");
+    press(host, "Assign");
+    press(host, "Add a watcher");
+    host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-trigger")!.click();
+    press(host, "Drop");
+  };
+  host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value = "Later";
+  tryAll();
+  assert.deepEqual(disabled(), [true, true, true]);
+  assert.equal(host.querySelectorAll(".shared-sheet").length, 0);
+  assert.equal(host.querySelector(".t-opts")?.closest("[inert]") !== null, true);
+  // The live list can be faster than the reply. The answer isn't from elsewhere.
+  server.set(1, ticket(1, answered));
+  update({ tickets: [server.get(1)!, ticket(2)] });
+  await settle();
+  assert.equal(host.querySelector<HTMLElement>(".t-notice")?.hidden, true);
+  assert.equal(host.querySelector(".tickets-page")?.classList.contains("in-list"), true);
+  server.set(1, ticket(1));
+  update({ route: {}, tickets: [ticket(1), ticket(2)] });
+  update({ route: { number: 1 } });
+  await settle();
+  tryAll();
+  assert.deepEqual(disabled(), [true, true, true]);
+  await wait(60);
+  assert.deepEqual(sent.map(([change]) => change), ["answer"]);
+  assert.deepEqual(moves, ["replace #ticket=2"]);
+  // The comment that wasn't sent is still there.
+  update({ route: { number: 1 } });
+  await settle();
+  assert.equal(host.querySelector<HTMLTextAreaElement>(".t-comment textarea")?.value, "Later");
+});
+
+test("a refused answer can be sent again", async () => {
+  const { host, replies, sent } = page([ticket(1)], { route: { number: 1 } });
+  await settle();
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  replies.push(after(5, { ok: false, text: "Shepherdr couldn't be reached. Try again." }));
+  press(host, "Save answer");
+  await wait(20);
+  assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Shepherdr couldn't be reached. Try again.");
+  assert.equal(host.querySelectorAll("[inert]").length, 0);
+  assert.equal(host.querySelectorAll(".t-opts input:checked").length, 1);
+  press(host, "Save answer");
+  await settle();
+  assert.deepEqual(sent.map(([change]) => change), ["answer", "answer"]);
+});
+
+test("the next ticket opens with nothing chosen, and a double tap saves nothing on it", async (context) => {
+  let now = 1_000_000;
+  context.mock.method(Date, "now", () => now);
+  const mine = { at: 1, by: { kind: "person" as const }, who: { kind: "person" as const } };
+  const { host, sent, update } = page([ticket(1), ticket(2), ticket(3, { assignee: mine, state: "started" })], { route: { number: 2 } });
+  await settle();
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  host.querySelector<HTMLTextAreaElement>(".t-answer textarea")!.value = "My note";
+  update({ route: { number: 1 } });
+  await settle();
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  press(host, "Save answer");
+  press(host, "Save answer");
+  await settle();
+  assert.equal(host.querySelector(".t-page h2")?.textContent, "Question 2");
+  assert.equal(host.querySelectorAll(".t-opts input:checked").length, 0);
+  assert.equal(host.querySelector<HTMLTextAreaElement>(".t-answer textarea")?.value, "My note");
+  press(host, "Save answer");
+  await settle();
+  assert.deepEqual(sent.map(([change, { number }]) => [change, number]), [["answer", 1]]);
+  now += 1000;
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  press(host, "Save answer");
+  await settle();
+  // The person's own ticket has Mark finished where Save answer was.
+  assert.equal(host.querySelector(".t-page h2")?.textContent, "Question 3");
+  press(host, "Mark finished");
+  await settle();
+  assert.deepEqual(sent.map(([change, { number }]) => [change, number]), [["answer", 1], ["answer", 2]]);
+  now += 1000;
+  press(host, "Mark finished");
+  await settle();
+  assert.equal(sent.length, 3);
+});
+
+test("what is written while a comment is on its way stays", async () => {
+  const { host, replies } = page([ticket(1)], { route: { number: 1 } });
+  await settle();
+  const comment = host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!;
+  comment.value = "One.";
+  replies.push(after(5, { ok: true, ticket: ticket(1) }));
+  press(host, "Add comment");
+  comment.value = "One. Two.";
+  await wait(20);
+  assert.equal(comment.value, "One. Two.");
 });
 
 // Each takes up room, or none, and draws nothing.

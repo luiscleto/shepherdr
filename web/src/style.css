@@ -2771,6 +2771,19 @@ li:first-child > .t-row {
   font-weight: 600;
 }
 
+/* Tapping the line above Save answer brings the notice below the header. */
+.tickets-open .t-notice {
+  scroll-margin-top: 5rem;
+}
+
+.t-page .t-changed {
+  border-left: 4px solid var(--ink);
+  margin: 0 0 0.6rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  padding: 0.15rem 0 0.15rem 0.6rem;
+}
+
 .t-saved {
   display: flex;
   align-items: center;
@@ -3047,6 +3060,18 @@ li:first-child > .t-row {
   margin: 0;
   font-size: 0.9rem;
   font-weight: 600;
+}
+
+.t-page .t-feedback button {
+  width: 100%;
+  border: 0;
+  background: none;
+  margin: -0.5rem 0;
+  font: inherit;
+  padding: 0;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 .t-people {

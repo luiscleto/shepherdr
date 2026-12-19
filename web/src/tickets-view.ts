@@ -22,6 +22,10 @@ import {
   type TicketSummary,
 } from "./tickets-model";
 
+// The rest of a double tap on Save answer lands on the next ticket, which opens
+// by itself in the same place. Nothing is saved there for this long.
+const openedByItself = 600;
+
 const ticketPaths = ["M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4z", "M14 6v2m0 3v2m0 3v2"];
 
 // TicketsAction is Home's button that opens Tickets.
@@ -102,6 +106,9 @@ export class TicketsPage {
   readonly #missing: HTMLElement;
   readonly #viewer: SharedViewer;
   readonly #drafts = new Map<number, TicketDraft>();
+  // saving is the person's change on its way for each ticket. It outlasts the
+  // ticket's view, so leaving and coming back can't send another.
+  readonly #saving = new Map<number, TicketChange>();
   #model: TicketsPageModel | undefined;
   #view: TicketView | undefined;
   #detail: TicketDetail | undefined;
@@ -111,6 +118,8 @@ export class TicketsPage {
   #failed: { tickets: readonly TicketSummary[] | undefined } | undefined;
   #saved: { number: number; on: number | undefined } | undefined;
   #shown: number | "list" | undefined;
+  // appeared is when the open ticket first showed, if it opened by itself.
+  #appeared: number | undefined;
   // listScroll is how far down the list was when a ticket opened.
   #listScroll = 0;
   #sheet: (() => void) | undefined;
@@ -244,6 +253,7 @@ export class TicketsPage {
       openFile: (id) => this.#actions.navigate({ file: id, number }),
     }, this.#drafts.get(number));
     this.#detail = undefined;
+    this.#appeared = undefined;
     this.#failed = undefined;
     this.#body.replaceChildren(this.#view.element);
   }
@@ -266,11 +276,17 @@ export class TicketsPage {
     const result = await this.#actions.load(number);
     this.#loading = false;
     if (!this.#model) return;
-    if (this.#view?.number === number) {
+    if (this.#view?.number === number && !this.#held(number)) {
       if (result.ticket) this.#take(result.ticket);
       else this.#failed = { tickets: this.#model.tickets };
     }
     this.#render(this.#model);
+  }
+
+  // #held keeps the open ticket as it is while its answer is on its way. The
+  // live list can have the answer first, and it isn't from elsewhere.
+  #held(number: number): boolean {
+    return this.#detail !== undefined && this.#saving.get(number) === "answer";
   }
 
   // #take shows the ticket as it is now. A question that changed, or was
@@ -283,13 +299,14 @@ export class TicketsPage {
     if (view?.number !== ticket.number || before && ticket.changes < before.changes) return;
     this.#failed = undefined;
     this.#detail = ticket;
+    if (!before && this.#saved?.on === ticket.number) this.#appeared = Date.now();
     const seen = before?.revision ?? this.#drafts.get(ticket.number)?.revision;
     if (ticket.state === "for_you") {
       if (before && before.state !== "for_you") {
-        view.lookAgain();
+        view.lookAgain(false);
         view.notify("You've been asked again.");
       } else if (seen !== undefined && seen !== ticket.revision) {
-        view.lookAgain();
+        view.lookAgain(true);
         view.notify("This question has changed. Look at it again before you answer.");
       }
     } else if (before?.state === "for_you" && own !== "answer" && own !== "drop") {
@@ -299,19 +316,37 @@ export class TicketsPage {
     }
   }
 
-  async #change(number: number, change: TicketChange, body: Record<string, unknown> = {}): Promise<TicketResult> {
+  // #change makes one change at a time to a ticket, and ignores any other.
+  async #change(number: number, change: TicketChange, body: Record<string, unknown> = {}): Promise<TicketResult | undefined> {
+    if (this.#saving.has(number) || this.#appeared !== undefined && Date.now() - this.#appeared < openedByItself) return undefined;
+    this.#saving.set(number, change);
+    if (this.#model) this.#render(this.#model);
     const result = await this.#actions.change(change, { ...body, number });
+    this.#saving.delete(number);
     if (result.ticket) this.#take(result.ticket, result.ok ? change : undefined);
     if (this.#model) this.#render(this.#model);
     return result;
   }
 
-  // #answered opens the next ticket for the person, or the list.
+  // #answered opens the next ticket for the person, or the list. Someone who
+  // has left the answered ticket meanwhile stays where they are.
   #answered(number: number): void {
+    const view = this.#view?.number === number ? this.#view : undefined;
+    // A comment they haven't sent is still there when they come back.
+    const draft = view?.draft() ?? this.#drafts.get(number);
+    if (draft?.comment.trim()) this.#drafts.set(number, { comment: draft.comment, note: "", revision: draft.revision });
+    else this.#drafts.delete(number);
+    if (!view) return;
     const next = nextForYou(this.#model?.tickets ?? [], number);
     this.#saved = { number, on: next };
-    this.#drafts.delete(number);
-    this.#view?.destroy();
+    // The next ticket has nothing chosen, even from an earlier visit, so only a
+    // choice made now can be saved.
+    const kept = next === undefined ? undefined : this.#drafts.get(next);
+    if (next !== undefined && kept) {
+      const { approval: _approval, option: _option, ...rest } = kept;
+      this.#drafts.set(next, rest);
+    }
+    view.destroy();
     this.#view = undefined;
     this.#actions.navigate(next === undefined ? {} : { number: next }, true);
   }
@@ -322,9 +357,10 @@ export class TicketsPage {
     const list = ticketsForYou(tickets ?? []);
     const summary = tickets?.find((ticket) => ticket.number === number);
     this.#page.classList.toggle("has-ticket", number !== undefined);
-    // A ticket that isn't on the list in view opens on its own.
+    // A ticket that isn't on the list in view opens on its own. One whose answer
+    // is on its way may have left it already.
     const all = model.list === "all";
-    this.#page.classList.toggle("in-list", all || number === undefined || list.some((ticket) => ticket.number === number));
+    this.#page.classList.toggle("in-list", all || number === undefined || this.#held(number) || list.some((ticket) => ticket.number === number));
     this.#listSubtitle.textContent = tickets ? `${list.length} for you · ${tickets.filter((ticket) => !over(ticket)).length} not finished` : "";
     this.#forYouButton.textContent = tickets ? `For you · ${list.length}` : "For you";
     this.#forYouButton.setAttribute("aria-pressed", String(!all));
@@ -337,7 +373,7 @@ export class TicketsPage {
     }
 
     const gone = tickets !== undefined && !summary;
-    if (!gone && (!this.#detail || summary && summary.changes > this.#detail.changes) && (!this.#failed || this.#failed.tickets !== tickets)) {
+    if (!gone && !this.#held(number) && (!this.#detail || summary && summary.changes > this.#detail.changes) && (!this.#failed || this.#failed.tickets !== tickets)) {
       void this.#load(number);
     }
     const ticket = gone ? undefined : this.#detail;
@@ -349,7 +385,7 @@ export class TicketsPage {
     this.#renderMissing(number, gone);
     if (this.#view) {
       this.#view.element.hidden = !ticket;
-      if (ticket) this.#view.update({ files: model.files, summary, terminals: model.terminals, ticket });
+      if (ticket) this.#view.update({ files: model.files, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket });
     }
     this.#renderViewer(model, ticket);
   }
@@ -529,7 +565,7 @@ export class TicketsPage {
   #openSheet(title: string, copy: string, build: (run: (change: TicketChange, body?: Record<string, unknown>, done?: () => void) => void) => HTMLElement[]): void {
     const document = this.#document;
     const number = this.#model?.route.number;
-    if (number === undefined) return;
+    if (number === undefined || this.#saving.has(number)) return;
     const feedback = element(document, "p", "home-action-help");
     feedback.setAttribute("role", "status");
     feedback.hidden = true;
@@ -537,20 +573,23 @@ export class TicketsPage {
       const controls = content.flatMap((node) => Array.from(node.querySelectorAll("button")));
       for (const control of controls) control.disabled = true;
       void this.#change(number, change, body).then((result) => {
-        if (!this.#sheet) return;
-        if (result.ok) {
+        // Another ticket's sheet may be open by now.
+        if (this.#sheet !== sheet) return;
+        if (result?.ok) {
           this.#closeSheet();
           done?.();
           return;
         }
         for (const control of controls) control.disabled = false;
+        if (!result) return;
         feedback.hidden = false;
         feedback.textContent = result.text ?? "That didn't work. Try again.";
       });
     };
     const content = [element(document, "p", "home-action-copy", copy), ...build(run)];
     content.splice(content.length - 1, 0, feedback);
-    this.#sheet = openSheet(this.#layer, title, content, () => this.#closeSheet(), document.activeElement as HTMLElement | null);
+    const sheet = openSheet(this.#layer, title, content, () => this.#closeSheet(), document.activeElement as HTMLElement | null);
+    this.#sheet = sheet;
   }
 
   #cancel(): HTMLButtonElement {
