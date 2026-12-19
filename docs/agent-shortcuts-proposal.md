@@ -23,7 +23,7 @@ A second row sits directly under the shortcut bar, which this document calls the
 - In the full terminal, on a phone or a desktop, the tap types the command at the cursor without Enter, as **Insert files** does. It needs control.
 - If Message already has text or files, they stay as they are and nothing is added. A notice says “Send or clear your message first.” Adding a command after a draft would send the wrong thing.
 
-**Send keys → Edit shortcuts** edits the agent's row; there is no button on the row itself for it. The grey words on the tinted row use `#57504b`, which keeps at least 5.2:1 on every proposed tint, above the 4.5:1 minimum.
+**Send keys → Edit shortcuts** edits the agent's row; there is no button on the row itself for it. The grey words on the tinted row use `#57504b`, which keeps at least 5.0:1 on every proposed tint (Grok and the neutral tint lowest), above the 4.5:1 minimum.
 
 ### When the row shows
 
