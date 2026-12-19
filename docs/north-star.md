@@ -94,7 +94,7 @@ Use only capabilities Herdr already exposes. Do not invent Herdr interfaces.
 
 ## Outside the current product
 
-Project planning, architecture management, public hosting, team accounts, roles, organizations, remote recovery, provider-specific prompt handling, and a second agent runtime are outside the product.
+Project planning, architecture management, public hosting, team accounts, roles, organizations, remote recovery, provider-specific prompt handling, and a second agent runtime are outside the product. Shortcuts for a recognized agent, which send ordinary keys or fill in text for the person to send, are not prompt handling: Shepherdr does not read or answer an agent's prompts.
 
 ## How we know it works
 

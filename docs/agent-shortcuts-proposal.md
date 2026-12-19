@@ -1,6 +1,6 @@
 # Agent shortcuts proposal
 
-Status: **proposal, not approved** (2026-12-19). Base: `d8fc346`. Nothing here is built.
+Status: **approved by the human 2026-12-19**, with all section 7 recommendations, and with a soft background tint in place of the agent's name (decision 8). Base: `d8fc346`.
 
 The idea (human): a second row under the shortcut bar, shown when a recognized agent runs in the terminal, with that agent's useful keys and slash commands, its own pins, and a light theme.
 
@@ -10,8 +10,8 @@ This changes approved direction. Section 8 has the exact amendments, as proposal
 
 A second row sits directly under the shortcut bar, which this document calls the **common row**. The agent row:
 
-- starts with the agent's name, such as **Claude Code**, in a small accent color;
-- then shows keys, each with one or two grey words saying what it does (**Shift + Tab** / mode);
+- has a soft background tint of the agent's own color (13% of the accent mixed into paper, dividers tinted to match), with no name button and no logos; its accessible name says which agent it is for, such as “Claude Code shortcuts”;
+- shows keys, each with one or two grey words saying what it does (**Shift + Tab** / mode);
 - then shows slash commands in monospace (**/compact**); and
 - scrolls sideways and is one 44-pixel target high.
 
@@ -23,7 +23,7 @@ A second row sits directly under the shortcut bar, which this document calls the
 - In the full terminal, on a phone or a desktop, the tap types the command at the cursor without Enter, as **Insert files** does. It needs control.
 - If Message already has text or files, they stay as they are and nothing is added. A notice says “Send or clear your message first.” Adding a command after a draft would send the wrong thing.
 
-Tapping the agent's name opens **Edit shortcuts** on that agent's row.
+**Send keys → Edit shortcuts** edits the agent's row; there is no button on the row itself for it. The grey words on the tinted row use `#635c57`, which keeps at least 4.9:1 on every proposed tint.
 
 ### When the row shows
 
@@ -123,7 +123,7 @@ Loading drops anything invalid: unsupported keys, unknown agents, and commands t
 - **Terminal output never supplies what is sent.** Keys and commands come only from shipped defaults or the person's own pins.
 - **Terminal output can influence which row shows.** On Herdr Core, any program can print a status report with any name, even from a file shown with `cat`. The worst case is the wrong known row. Each button still sends exactly what its label says.
 - **A row must not change under a finger.** Each button is bound to its own key, and a row that just appeared or changed ignores taps for half a second.
-- **The name shown is Shepherdr's own text** for a known key, never the reported string.
+- **The row's accessible name is Shepherdr's own text** for a known key, never the reported string.
 - **Mode keys matter.** One tap on Shift+Tab can move an agent toward approving more by itself; Grok's cycle includes always-approve. The same key can be pinned today, but a default puts it one tap away for everyone.
 
 ## 7. Decisions for the human
@@ -137,7 +137,7 @@ Loading drops anything invalid: unsupported keys, unknown agents, and commands t
 | 5 | Leave one-tap approval keys out of defaults? (security) | **Yes.** They can still be pinned. |
 | 6 | On Herdr Core, use the running program when there is no status? | **Yes, for the row only.** Otherwise Gemini and Grok get no row in the Herdr app. |
 | 7 | Grey words under keys? | **Yes.** Shift+Tab means something different on each agent. They can go stale; without them the row is plainer. |
-| 8 | Accent colors as in the mocks? | **Yes: muted, our own, no logos.** All pass 4.5:1 on paper, and the name always says the same thing. The plainer choice is one accent for all. |
+| 8 | Accent colors as in the mocks? | **Decided: a soft background tint of each muted accent, no name button, no logos** (human, 2026-12-19). |
 | 9 | Which agents first? | **The seven above.** Fewer means less to recheck. |
 | 10 | Which agent was Alt+M for? | Only the human knows. All three non-Windows uses are in the defaults. |
 
@@ -155,7 +155,7 @@ Loading drops anything invalid: unsupported keys, unknown agents, and commands t
 ```diff
 +### Agent row
 +
-+While Herdr recognizes a known agent in the open terminal, a second row under the shortcut bar shows that agent's shortcuts. It starts with the agent's name and a small accent color, with no logos. Keys are sent at once under the Send keys rules. A slash command is never sent by its button: in Reader it fills an empty **Message**; in the full terminal it is typed at the cursor without Enter. An existing draft is never changed. The row is hidden for a plain shell, an unknown agent, or when it has nothing in it. Shepherdr ships defaults for a few agents. A person can pin, edit, remove, and reorder each agent's row in this browser, and **Restore defaults** applies to that row only. Defaults never include a key whose purpose is to approve an agent's action. Terminal output can affect which known row shows, never what a button sends.
++While Herdr recognizes a known agent in the open terminal, a second row under the shortcut bar shows that agent's shortcuts. Its background has a soft tint of the agent's own color, with no name button and no logos; its accessible name says which agent it is for. Keys are sent at once under the Send keys rules. A slash command is never sent by its button: in Reader it fills an empty **Message**; in the full terminal it is typed at the cursor without Enter. An existing draft is never changed. The row is hidden for a plain shell, an unknown agent, or when it has nothing in it. Shepherdr ships defaults for a few agents. A person can pin, edit, remove, and reorder each agent's row in this browser, and **Restore defaults** applies to that row only. Defaults never include a key whose purpose is to approve an agent's action. Terminal output can affect which known row shows, never what a button sends.
 ```
 
 **`docs/north-star.md`, line 97:**

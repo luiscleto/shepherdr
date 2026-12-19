@@ -12,6 +12,8 @@ Follow [approved UI](ui-direction.md#send-keys), [Terminal](terminal-direction.m
 
 Use the approved paper sheet: Ctrl, Alt/Option, Shift, plus the confirmed Super/Command modifier (Hyper removed 2026-10-16, see below); Common/F keys/Character; one base plus modifiers; readable preview and explicit Send; pin without sending; browser-local edit/remove/reorder and Restore defaults. **Send keys is text-only, immediately after Message.** Following human phone feedback, default bar order is Message, Send keys, Release, Esc, Enter, Up, Down, Backspace, Ctrl+C. Optional shortcuts are Esc, Up, Down, Backspace, Ctrl+C; fixed Enter follows the first optional shortcut, or the control action when none are saved. There is no arbitrary saved-count cap. Preserve saved choices; Restore defaults applies the new list. Tab remains in the picker and pinnable. Alt/Option means terminal Alt. Keep the same three categories and wrap modifier controls as needed; no additional category is necessary. Keep macros, profiles, global sticky modifiers and provider logic out.
 
+*Later note (2026-12-19): agent-specific shortcuts are now allowed only in the agent row; see [agent shortcuts proposal](agent-shortcuts-proposal.md) and `docs/ui-direction.md`.*
+
 Viewed all five revised PNGs in `/tmp/shepherdr-keys-study.eVomdn/` (`01` bar, `03` Common, `02` F keys, `04` Character/keyboard, `05` editing), accompanying the [approved study](https://stitch.withgoogle.com/projects/7610091999668176410). Human corrections override incidental image text/geometry.
 
 Current inventory from [TerminalPage](../web/src/terminal-page.ts) and [terminal-input](../web/src/terminal-input.ts), in bar order:
