@@ -71,6 +71,7 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, raw json.R
 			return Ticket{}, false
 		}
 		view := svc.view(ticket, agent.who)
+		view.Body, view.Trail = ticket.Body, trailView(ticket, agent.who)
 		response.Ticket = &view
 		return ticket, true
 	}
@@ -78,8 +79,8 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, raw json.R
 		response.List = make([]TicketView, 0, len(tickets))
 		for _, ticket := range tickets {
 			view := svc.view(ticket, agent.who)
-			if !full {
-				view.Body, view.Trail = "", nil
+			if full {
+				view.Body, view.Trail = ticket.Body, trailView(ticket, agent.who)
 			}
 			response.List = append(response.List, view)
 		}
@@ -115,8 +116,13 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, raw json.R
 	case "finish":
 		one(agent.Finish(request.Number))
 	case "show":
+		numbers, err := distinct(request.Numbers)
+		if err != nil {
+			response.Error = err.Error()
+			return response
+		}
 		var tickets []Ticket
-		for _, number := range request.Numbers {
+		for _, number := range numbers {
 			ticket, err := svc.Store.Get(number)
 			if err != nil {
 				response.Error = err.Error()
@@ -221,20 +227,23 @@ type TicketView struct {
 	Trail    []EntryView   `json:"trail,omitempty"`
 }
 
-func (svc Service) view(t Ticket, caller Who) TicketView {
-	who := func(w Who) WhoView {
-		view := WhoView{Kind: w.Kind, Name: w.Name()}
-		if w.Terminal != nil {
-			view.ID, view.Me = w.Terminal.Handle(), w.is(caller)
-			view.Place, view.Tab, view.Agent = plainLine(w.Terminal.Place), plainLine(w.Terminal.Tab), plainLine(w.Terminal.Agent)
-		}
-		return view
+func (w Who) view(caller Who) WhoView {
+	view := WhoView{Kind: w.Kind, Name: w.Name()}
+	if w.Terminal != nil {
+		view.ID, view.Me = w.Terminal.Handle(), w.is(caller)
+		view.Place, view.Tab, view.Agent = plainLine(w.Terminal.Place), plainLine(w.Terminal.Tab), plainLine(w.Terminal.Agent)
 	}
+	return view
+}
+
+// view is t without its body and trail, as a list has it.
+func (svc Service) view(t Ticket, caller Who) TicketView {
+	who := func(w Who) WhoView { return w.view(caller) }
 	view := TicketView{
-		Number: t.Number, Project: t.Project, Kind: t.Kind, Title: t.Title, Body: t.Body, State: t.State,
+		Number: t.Number, Project: t.Project, Kind: t.Kind, Title: t.Title, State: t.State,
 		AskedBy: who(t.AskedBy), AskedAt: t.Trail[0].At, Options: t.Options, Answer: t.Answer,
 		Revision: t.Revision, Changed: t.Trail[len(t.Trail)-1].At,
-		Watchers: []WatcherView{}, Files: []FileView{}, Trail: make([]EntryView, 0, len(t.Trail)),
+		Watchers: []WatcherView{}, Files: []FileView{},
 	}
 	if t.Assignee != nil {
 		view.Assignee = &AssigneeView{WhoView: who(t.Assignee.Who), By: who(t.Assignee.By), At: t.Assignee.At}
@@ -245,13 +254,18 @@ func (svc Service) view(t Ticket, caller Who) TicketView {
 	for _, file := range t.Files {
 		view.Files = append(view.Files, FileView{Name: file.Name, Size: file.Size, Kind: file.Kind, By: who(file.By), Deleted: !svc.Kept(file.ShareID)})
 	}
+	return view
+}
+
+func trailView(t Ticket, caller Who) []EntryView {
+	trail := make([]EntryView, 0, len(t.Trail))
 	for _, entry := range t.Trail {
-		line := EntryView{At: entry.At, Who: who(entry.Who), What: entry.What, From: entry.From, To: entry.To, Text: entry.Text, Answer: entry.Answer}
+		line := EntryView{At: entry.At, Who: entry.Who.view(caller), What: entry.What, From: entry.From, To: entry.To, Text: entry.Text, Answer: entry.Answer}
 		if entry.Whom != nil {
-			whom := who(*entry.Whom)
+			whom := entry.Whom.view(caller)
 			line.Whom = &whom
 		}
-		view.Trail = append(view.Trail, line)
+		trail = append(trail, line)
 	}
-	return view
+	return trail
 }

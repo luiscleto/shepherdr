@@ -119,7 +119,11 @@ func (p Person) RemoveWatcher(number int, handle string) (Ticket, error) {
 
 // Comment adds the person's words to the trail.
 func (p Person) Comment(number int, text string) (Ticket, error) {
-	return p.store.comment(number, person, text)
+	add, err := comment(person, text)
+	if err != nil {
+		return Ticket{}, err
+	}
+	return p.store.change(number, add)
 }
 
 // Finish completes a ticket. One that waits for the person's answer is

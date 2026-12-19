@@ -81,7 +81,7 @@ func run() error {
 	herdrReplyLimitText := flag.String("herdr-reply-limit", "64MiB", "largest reply Shepherdr reads from Herdr: bytes, KiB, MiB, or GiB, at least 1MiB")
 	logLevelText := flag.String("log-level", "info", "minimum log level: debug, info, warn, or error")
 	var shareDirectory optionalStringFlag
-	flag.Var(&shareDirectory, "share-dir", "folder that keeps the files agents share with shepherdr share, until they are deleted (default $XDG_DATA_HOME/shepherdr/shared, else ~/.local/share/shepherdr/shared)")
+	flag.Var(&shareDirectory, "share-dir", "folder that keeps the files agents share with shepherdr share, until they are deleted, and agents' tickets in its tickets folder (default $XDG_DATA_HOME/shepherdr/shared, else ~/.local/share/shepherdr/shared)")
 	shareLimitText := flag.String("share-limit", "1GiB", "largest file an agent may share: bytes, KiB, MiB, GiB, or none")
 	shareTotalText := flag.String("share-total", "10GiB", "most bytes shared files may keep in all: bytes, KiB, MiB, GiB, or none")
 	var shareSocket optionalStringFlag

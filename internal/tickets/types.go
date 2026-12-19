@@ -81,8 +81,10 @@ func (w Who) is(other Who) bool {
 	return w.Kind != Terminal || w.Terminal.Key() == other.Terminal.Key()
 }
 
-// Name is how Shepherdr shows w, such as "lantern / art · claude-code". It is
-// one line whatever the labels hold.
+// Name is w in the text agents read: the person, Outside Herdr, Shepherdr, or
+// for a terminal, terminal "lantern / art · claude-code". An agent can choose
+// its space, folder and tab names, so only a terminal has the first word and
+// the quotes, and no name can close them. It is one line.
 func (w Who) Name() string {
 	switch w.Kind {
 	case Terminal:
@@ -93,7 +95,7 @@ func (w Who) Name() string {
 		if w.Terminal.Agent != "" {
 			name += " · " + w.Terminal.Agent
 		}
-		return plainLine(name)
+		return "terminal " + quoted(plainLine(name))
 	case ThePerson:
 		return "the person"
 	case Shepherdr:
@@ -247,12 +249,27 @@ func (t *Ticket) removed(source shares.Source) bool {
 	return slices.ContainsFunc(t.Removed, func(r shares.Source) bool { return r.Key() == source.Key() })
 }
 
+func (t *Ticket) assignedTo(source shares.Source) bool {
+	return t.Assignee != nil && t.Assignee.Who.is(terminalWho(source))
+}
+
+// watch adds a watcher. The assignee always fits; the limit is for the rest.
+// A former assignee keeps watching, so reassigning a full ticket can leave it
+// over the limit, and then nobody else can join.
 func (t *Ticket) watch(source shares.Source, why Why, by Who) error {
 	if t.watching(source) {
 		return nil
 	}
-	if len(t.Watchers) >= maxWatchers {
-		return refuse(Full, "#%d already has %d watchers, the most a ticket can have", t.Number, maxWatchers)
+	if !t.assignedTo(source) {
+		others := 0
+		for _, watcher := range t.Watchers {
+			if !t.assignedTo(watcher.Terminal) {
+				others++
+			}
+		}
+		if others >= maxWatchers {
+			return refuse(Full, "#%d already has %d watchers besides its assignee, the most a ticket can have", t.Number, others)
+		}
 	}
 	t.Watchers = append(t.Watchers, Watcher{Terminal: source, Why: why, Since: now()})
 	whom := terminalWho(source)

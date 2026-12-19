@@ -47,9 +47,10 @@ type Store struct {
 	changed chan struct{}
 }
 
-// DefaultDirectory is the tickets folder beside the shared files folder.
+// DefaultDirectory is the tickets folder in the shared files folder, beside
+// the files. Each shared files folder has its own, whatever it is called.
 func DefaultDirectory(shareDirectory string) string {
-	return filepath.Join(filepath.Dir(filepath.Clean(shareDirectory)), "tickets")
+	return filepath.Join(shareDirectory, "tickets")
 }
 
 // OpenStore opens or creates the store in dir. A ticket that can't be read is
@@ -57,7 +58,7 @@ func DefaultDirectory(shareDirectory string) string {
 func OpenStore(dir string, logger *slog.Logger) (*Store, error) {
 	root, lock, err := shares.OpenFolder(dir, "the tickets folder")
 	if errors.Is(err, shares.ErrInUse) {
-		return nil, fmt.Errorf("another Shepherdr already keeps tickets in %s", dir)
+		return nil, fmt.Errorf("another Shepherdr is using the tickets folder %s; give one of them a different -share-dir", dir)
 	}
 	if err != nil {
 		return nil, err
@@ -166,17 +167,26 @@ func (s *Store) read(name string, value any) error {
 	return decoder.Decode(value)
 }
 
-// write replaces one file. Once the store is closed another Shepherdr may
-// have the folder, so nothing is written.
 func (s *Store) write(name string, value any) error {
-	if s.closed {
-		return os.ErrClosed
-	}
-	data, err := json.MarshalIndent(value, "", "  ")
+	data, err := encode(value)
 	if err != nil {
 		return err
 	}
-	return shares.ReplaceFile(s.root, s.dir, name, temporary, append(data, '\n'))
+	return s.writeData(name, data)
+}
+
+func encode(value any) ([]byte, error) {
+	data, err := json.MarshalIndent(value, "", "  ")
+	return append(data, '\n'), err
+}
+
+// writeData replaces one file. Once the store is closed another Shepherdr may
+// have the folder, so nothing is written.
+func (s *Store) writeData(name string, data []byte) error {
+	if s.closed {
+		return os.ErrClosed
+	}
+	return shares.ReplaceFile(s.root, s.dir, name, temporary, data)
 }
 
 // couldntSave hides a disk error's detail from the caller; the log has it.
@@ -224,10 +234,12 @@ func (s *Store) get(number int) (Ticket, error) {
 func (s *Store) change(number int, apply func(*Ticket) error) (Ticket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.changeLocked(number, apply)
+	return s.changeLocked(number, 0, apply)
 }
 
-func (s *Store) changeLocked(number int, apply func(*Ticket) error) (Ticket, error) {
+// changeLocked refuses a change that leaves the ticket larger than limit
+// bytes, unless limit is 0.
+func (s *Store) changeLocked(number, limit int, apply func(*Ticket) error) (Ticket, error) {
 	current, err := s.get(number)
 	if err != nil {
 		return Ticket{}, err
@@ -239,7 +251,14 @@ func (s *Store) changeLocked(number int, apply func(*Ticket) error) (Ticket, err
 	if len(next.Trail) == len(current.Trail) {
 		return current, nil
 	}
-	if err := s.write(fileName(number), next); err != nil {
+	data, err := encode(next)
+	if err != nil {
+		return Ticket{}, s.couldntSave(number, err)
+	}
+	if limit > 0 && len(data) > limit {
+		return Ticket{}, refuse(Full, "#%d has no room for this: agents can fill a ticket and its trail up to %d KiB; if you still need the person, open a new ticket", number, limit>>10)
+	}
+	if err := s.writeData(fileName(number), data); err != nil {
 		return Ticket{}, s.couldntSave(number, err)
 	}
 	s.tickets[number] = next
@@ -334,7 +353,7 @@ func (s *Store) dropClosed(closed func(shares.Source) bool) {
 			continue
 		}
 		// A failed save is logged and tried again at the next check.
-		_, _ = s.changeLocked(number, func(t *Ticket) error {
+		_, _ = s.changeLocked(number, 0, func(t *Ticket) error {
 			for _, source := range gone {
 				t.unwatch(source, Who{Kind: Shepherdr}, WatcherClosed)
 			}

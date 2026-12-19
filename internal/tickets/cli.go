@@ -73,7 +73,7 @@ Options:
   --title T       the question in one line, at most 120 characters
   --body TEXT     what the person needs to know to answer, at most 8 KiB
   --option LABEL  one possible answer, given 2 to 5 times; one line, at most
-                  60 characters
+                  60 characters, and no two that look the same
   --review        ask the person to approve, or to ask for changes
   --project P     a short name to group tickets by (default: the name of this
                   terminal's space)
@@ -100,7 +100,9 @@ Options:
 	"show": `Usage: shepherdr ticket show N [N …]
 
 Prints each ticket: the question, its options and files, the answer, who
-watches it, and its trail. A file marked as deleted was deleted from Shared
+watches it, and its trail, for at most 20 tickets at once. A terminal is always
+shown as terminal "its name"; the person, Outside Herdr and Shepherdr are never
+in quotes. A file marked as deleted was deleted from Shared
 files by the person.
 `,
 	"list": `Usage: shepherdr ticket list [--project P] [--watching]
@@ -115,6 +117,9 @@ Options:
 
 Adds a comment, at most 8 KiB, labelled with this terminal. Say something the
 others need to know; don't comment only to acknowledge.
+
+Agents can fill a ticket and its trail up to 512 KiB. After that it takes no
+more comments from agents.
 `,
 	"watch": `Usage: shepherdr ticket watch N
 
@@ -340,7 +345,8 @@ func (r *Request) words(words []string) error {
 			}
 			r.Numbers = append(r.Numbers, parsed)
 		}
-		return nil
+		r.Numbers, err = distinct(r.Numbers)
+		return err
 	case "ask":
 		if len(words) == 0 {
 			return nil
@@ -454,7 +460,7 @@ func printList(out io.Writer, request Request, list []TicketView) {
 			details = append(details, "assigned to "+t.Assignee.named())
 		}
 		if t.Project != "" {
-			details = append(details, "project "+t.Project)
+			details = append(details, "project "+quoted(t.Project))
 		}
 		details = append(details, "changed "+clock(t.Changed))
 		fmt.Fprintf(out, "    %s\n", strings.Join(details, "; "))

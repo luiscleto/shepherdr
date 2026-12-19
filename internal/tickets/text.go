@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -18,6 +20,10 @@ const (
 	maxFiles      = 20
 	maxWatchers   = 20
 	maxUnanswered = 20
+	maxShow       = 20 // tickets in one show
+	// maxSize is how large agents can make a ticket with its trail, as it is
+	// kept on disk. What the person and Shepherdr add is never refused for it.
+	maxSize = 512 << 10
 )
 
 // Reason is why a request was refused.
@@ -50,10 +56,38 @@ func refuse(reason Reason, format string, values ...any) error {
 
 func itoa(number int) string { return strconv.Itoa(number) }
 
-// turnsText reports a character that changes the direction of the text around
-// it, which can make a label read as something else.
-func turnsText(r rune) bool {
-	return r == '\u061c' || r == '\u200e' || r == '\u200f' || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
+// unseen reports a character that shows nothing itself: it turns the text
+// around it, joins or marks letters, or is a filler that looks like a space.
+// Two labels that differ only by one look the same. The two selectors that
+// pick an emoji's or a plain symbol's look are allowed.
+func unseen(r rune) bool {
+	switch r {
+	case '\ufe0e', '\ufe0f':
+		return false
+	case '\u2800', '\U00016fe4', '\U0001d159': // fillers Unicode counts as visible
+		return true
+	}
+	return unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// blank reports text that shows nothing.
+func blank(value string) bool {
+	return strings.TrimFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Variation_Selector, r) }) == ""
+}
+
+// sameLabel reports two labels a person can't be expected to tell apart: they
+// differ only in case, spacing, or how Unicode writes the same letters.
+func sameLabel(a, b string) bool {
+	plain := func(value string) string {
+		value = strings.Map(func(r rune) rune {
+			if unseen(r) || unicode.Is(unicode.Variation_Selector, r) {
+				return -1
+			}
+			return r
+		}, norm.NFKC.String(value))
+		return strings.Join(strings.Fields(value), " ")
+	}
+	return strings.EqualFold(plain(a), plain(b))
 }
 
 func breaksLine(r rune) bool { return r == '\u2028' || r == '\u2029' }
@@ -63,12 +97,12 @@ func breaksLine(r rune) bool { return r == '\u2028' || r == '\u2029' }
 func checkLine(what, value string, limit int) (string, error) {
 	value = strings.TrimSpace(value)
 	switch {
-	case value == "":
+	case blank(value):
 		return "", refuse(Invalid, "%s is empty", what)
 	case !utf8.ValidString(value):
 		return "", refuse(Invalid, "%s isn't valid UTF-8 text", what)
-	case strings.ContainsFunc(value, func(r rune) bool { return unicode.IsControl(r) || breaksLine(r) || turnsText(r) }):
-		return "", refuse(Invalid, "%s must be one line without control or direction-changing characters", what)
+	case strings.ContainsFunc(value, func(r rune) bool { return unicode.IsControl(r) || breaksLine(r) || unseen(r) }):
+		return "", refuse(Invalid, "%s must be one line without control or invisible characters", what)
 	case utf8.RuneCountInString(value) > limit:
 		return "", refuse(Invalid, "%s is longer than %d characters", what, limit)
 	}
@@ -76,16 +110,19 @@ func checkLine(what, value string, limit int) (string, error) {
 }
 
 // cleanText is text of any number of lines without the characters that could
-// act on a terminal or turn the text around.
+// act on a terminal, turn the text around or hide in it.
 func cleanText(what, value string) (string, error) {
 	value = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n").Replace(strings.ToValidUTF8(value, "\uFFFD"))
 	value = strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && unicode.IsControl(r) || turnsText(r) {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) || unseen(r) {
 			return -1
 		}
 		return r
 	}, value)
 	value = strings.TrimSpace(value)
+	if blank(value) {
+		return "", nil
+	}
 	if len(value) > maxText {
 		return "", refuse(Invalid, "%s is longer than 8 KiB", what)
 	}
@@ -94,9 +131,27 @@ func cleanText(what, value string) (string, error) {
 
 // plainLine is a name from Herdr on one line, for showing.
 func plainLine(value string) string {
-	return strings.Join(strings.FieldsFunc(strings.ToValidUTF8(value, "\uFFFD"), func(r rune) bool {
-		return unicode.IsControl(r) || breaksLine(r) || turnsText(r)
-	}), " ")
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || breaksLine(r) {
+			return ' '
+		}
+		if unseen(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(value, "\uFFFD"))
+	return strings.Join(strings.Fields(value), " ")
+}
+
+// quoted is a name in quotes it can't close itself, because every quotation
+// mark in it becomes an apostrophe.
+func quoted(name string) string {
+	return `"` + strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Quotation_Mark, r) || strings.ContainsRune("\u02ba\u02dd\u02ee\u02f5\u02f6\u05f4\u2033\u2036\u2057\u3003", r) {
+			return '\''
+		}
+		return r
+	}, name) + `"`
 }
 
 // projectOf is the project a ticket gets from its asker's space name.
@@ -106,6 +161,23 @@ func projectOf(place string) string {
 		runes = runes[:maxLabel]
 	}
 	return strings.TrimSpace(string(runes))
+}
+
+// distinct is the tickets one show is for, each once.
+func distinct(numbers []int) ([]int, error) {
+	seen := map[int]bool{}
+	var list []int
+	for _, number := range numbers {
+		if seen[number] {
+			continue
+		}
+		if len(list) == maxShow {
+			return nil, refuse(Invalid, "show takes at most %d tickets at once", maxShow)
+		}
+		seen[number] = true
+		list = append(list, number)
+	}
+	return list, nil
 }
 
 // Question is what a ticket asks. Nil fields keep what an existing ticket
@@ -157,8 +229,8 @@ func (q Question) Check() (Question, error) {
 		if err != nil {
 			return q, err
 		}
-		if slices.Contains(options, checked) {
-			return q, refuse(Invalid, "two options are the same")
+		if slices.ContainsFunc(options, func(other string) bool { return sameLabel(other, checked) }) {
+			return q, refuse(Invalid, "two options are the same or look the same")
 		}
 		options = append(options, checked)
 	}

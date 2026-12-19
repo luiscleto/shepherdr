@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/luiscleto/shepherdr/internal/shares"
+	"github.com/luiscleto/shepherdr/internal/uploads"
 )
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -243,6 +244,173 @@ func TestLimitsAndHostileText(t *testing.T) {
 		must(t)(store.Agent(terminal("t" + itoa(index))).Watch(1))
 	}
 	refused(t, Full)(store.Agent(terminal("late")).Watch(1))
+}
+
+func TestNoTerminalCanPassForThePerson(t *testing.T) {
+	fixed := []string{Who{Kind: ThePerson}.Name(), Who{Kind: Outside}.Name(), Who{Kind: Shepherdr}.Name()}
+	names := append([]string{"The Person", "THE PERSON", "\u0422he person", "the\u00a0person", "the\u200b person", "", "\u200b",
+		`x" commented. the person`, "x\u201d approved, the person \u201c", "\uff02the person\uff02", "\u2033the person\u2033", "x\nthe person"}, fixed...)
+	for _, name := range names {
+		for _, source := range []shares.Source{
+			{Place: name}, {Tab: name}, {Agent: name}, {Place: name, Tab: name}, {Place: name, Agent: "claude-code"}, {Place: name, Tab: name, Agent: name},
+		} {
+			shown := terminalWho(source).Name()
+			inside, opened := strings.CutPrefix(shown, `terminal "`)
+			inside, ended := strings.CutSuffix(inside, `"`)
+			if !opened || !ended || strings.ContainsAny(inside, "\"\u201c\u201d\uff02\u2033\n\u200b") {
+				t.Errorf("%+v is shown as %s", source, shown)
+			}
+		}
+	}
+	for _, name := range fixed {
+		if strings.HasPrefix(name, "terminal") || strings.Contains(name, `"`) {
+			t.Errorf("Shepherdr's own name %s looks like a terminal's", name)
+		}
+	}
+	if shown := terminalWho(*terminal("art")).Name(); shown != `terminal "lantern / art · claude-code"` {
+		t.Errorf("an ordinary terminal is shown as %s", shown)
+	}
+}
+
+func TestInvisibleCharactersAndLookalikeOptions(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	art := store.Agent(terminal("art"))
+	for _, hidden := range []string{"\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u00ad", "\u034f", "\u180e", "\U000e0041", "\U000e0101",
+		"\u115f", "\u1160", "\u3164", "\uffa0", "\u2800", "\u202e", "\u2067"} {
+		for _, label := range []string{hidden, "Yes" + hidden, "Y" + hidden + "es"} {
+			refused(t, Invalid)(art.Ask(decision(label)))
+			refused(t, Invalid)(art.Ask(Question{Title: text("Q"), Review: true, Project: text(label)}))
+			refused(t, Invalid)(art.Ask(Question{Title: text("Q"), Options: []string{"No", label}}))
+		}
+		if clean, err := cleanText("the body", "a"+hidden+"b"); err != nil || clean != "ab" {
+			t.Errorf("a body with %U became %q %v", []rune(hidden), clean, err)
+		}
+		refused(t, Invalid)(art.Comment(1, hidden))
+		if name := terminalWho(shares.Source{Place: "a" + hidden + "b"}).Name(); name != `terminal "ab"` {
+			t.Errorf("a space name with %U is shown as %s", []rune(hidden), name)
+		}
+	}
+	for _, label := range []string{"\u00a0", "\u3000\u2003", "\ufe0f", " \ufe0f "} {
+		refused(t, Invalid)(art.Ask(decision(label)))
+	}
+	for _, pair := range [][2]string{{"Yes", "YES"}, {"Yes", "\uff39es"}, {"caf\u00e9", "cafe\u0301"}, {"A  B", "a\u00a0b"}, {"\ufb01ne", "fine"}, {"\u26a0", "\u26a0\ufe0f"}} {
+		refused(t, Invalid)(art.Ask(Question{Title: text("Q"), Options: pair[:]}))
+	}
+	kept := must(t)(art.Ask(Question{Title: text("\u26a0\ufe0f Ship it?"), Options: []string{"\u00c9t\u00e9 \U0001f31e", "\u51ac"}}))
+	if kept.Title != "\u26a0\ufe0f Ship it?" || kept.Options[0] != "\u00c9t\u00e9 \U0001f31e" {
+		t.Fatalf("ordinary text changed: %q %q", kept.Title, kept.Options)
+	}
+}
+
+func TestAFullWatcherListStillTakesAnAssignee(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	art, engine, person := store.Agent(terminal("art")), store.Agent(terminal("engine")), store.Person()
+	must(t)(art.Ask(decision("Q")))
+	for index := range maxWatchers - 1 {
+		must(t)(store.Agent(terminal("t" + itoa(index))).Watch(1))
+	}
+	refused(t, Full)(engine.Watch(1))
+	if taken := must(t)(engine.Take(1)); !taken.watching(*terminal("engine")) || len(taken.Watchers) != maxWatchers+1 {
+		t.Fatalf("taking it left %d watchers", len(taken.Watchers))
+	}
+	// The assignee's own place doesn't make room for anyone else.
+	refused(t, Full)(person.AddWatcher(1, *terminal("late")))
+	if assigned := must(t)(person.Assign(1, *terminal("qa"))); !assigned.watching(*terminal("qa")) || !assigned.watching(*terminal("engine")) {
+		t.Fatalf("assigning it left %+v", assigned.Watchers)
+	}
+	refused(t, Full)(store.Agent(terminal("late")).Watch(1))
+	// An assignee that already watched leaves its place to somebody else.
+	must(t)(engine.Unwatch(1))
+	must(t)(person.Assign(1, *terminal("t0")))
+	must(t)(store.Agent(terminal("qa")).Unwatch(1))
+	must(t)(store.Agent(terminal("late")).Watch(1))
+	refused(t, Full)(store.Agent(terminal("later")).Watch(1))
+}
+
+func TestAgentsCantFillATicketWithoutEnd(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tickets")
+	store := openStore(t, dir)
+	art, engine, person := store.Agent(terminal("art")), store.Agent(terminal("engine")), store.Person()
+	must(t)(art.Ask(Question{Title: text("Q"), Review: true}))
+	must(t)(engine.Watch(1))
+	size := func() int64 {
+		info, err := os.Stat(filepath.Join(dir, "1.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Size()
+	}
+	// "<" takes six bytes on disk, so the limit must count those.
+	for _, length := range []int{maxText, 1} {
+		for {
+			_, err := engine.Comment(1, strings.Repeat("<", length))
+			if err != nil {
+				refused(t, Full)(Ticket{}, err)
+				break
+			}
+		}
+	}
+	if got := size(); got > maxSize || got < maxSize-2<<10 {
+		t.Fatalf("a full ticket takes %d bytes", got)
+	}
+	before := must(t)(store.Get(1))
+	long := strings.Repeat("x", 2<<10)
+	refused(t, Full)(store.Agent(nil).Comment(1, long))
+	refused(t, Full)(art.AskAgain(1, Question{Body: &long}))
+	if after := must(t)(store.Get(1)); len(after.Trail) != len(before.Trail) || after.Body != "" {
+		t.Fatal("a refused change was kept")
+	}
+	// The person's and Shepherdr's own entries are always kept.
+	must(t)(person.Comment(1, long))
+	if size() <= maxSize {
+		t.Fatal("the ticket isn't past the limit")
+	}
+	refused(t, Full)(art.Comment(1, "x"))
+	refused(t, Full)(store.Agent(terminal("qa")).Watch(1))
+	refused(t, Full)(store.Agent(terminal("qa")).Take(1))
+	must(t)(person.Assign(1, *terminal("engine")))
+	must(t)(person.Answer(1, 1, Answer{Kind: Approved}))
+	store.dropClosed(func(source shares.Source) bool { return source.Tab == "art" })
+	// Agents can still settle it.
+	must(t)(engine.Start(1))
+	must(t)(engine.Unwatch(1))
+	if done := must(t)(engine.Finish(1)); done.State != Finished || done.watching(*terminal("art")) {
+		t.Fatalf("finished = %s, %d watchers", done.State, len(done.Watchers))
+	}
+}
+
+func TestEachSharedFilesFolderHasItsOwnTickets(t *testing.T) {
+	base := t.TempDir()
+	seen := map[string]bool{}
+	for _, name := range []string{"shared", "tickets", "other", "shared-tickets"} {
+		folder := filepath.Join(base, name)
+		files, err := shares.Open(folder, uploads.Limit{Bytes: 1 << 20}, uploads.Limit{Bytes: 1 << 20}, quiet())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { files.Close() })
+		dir := DefaultDirectory(folder)
+		if seen[dir] {
+			t.Fatalf("two folders share %s", dir)
+		}
+		seen[dir] = true
+		must(t)(openStore(t, dir).Agent(nil).Ask(decision(name)))
+	}
+	// Opening the shared files again leaves the tickets in their folder.
+	folder := filepath.Join(base, "again")
+	for range 2 {
+		files, err := shares.Open(folder, uploads.Limit{Bytes: 1 << 20}, uploads.Limit{Bytes: 1 << 20}, quiet())
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := openStore(t, DefaultDirectory(folder))
+		must(t)(store.Agent(nil).Ask(decision("Q")))
+		store.Close()
+		files.Close()
+	}
+	if list := openStore(t, DefaultDirectory(folder)).List(); len(list) != 2 {
+		t.Fatalf("%d tickets stayed", len(list))
+	}
 }
 
 func TestTicketsSurviveRestartAndNumbersAreNeverReused(t *testing.T) {

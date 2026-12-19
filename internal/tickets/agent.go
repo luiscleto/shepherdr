@@ -94,6 +94,16 @@ func (a Agent) mine(t *Ticket, action string) error {
 	return nil
 }
 
+// addTo is a change the caller could repeat without end, so it is refused once
+// the ticket is as large as agents may make it. Starting, finishing, giving
+// up, withdrawing, no longer watching and linking one of its few files still
+// work, so a full ticket can be settled.
+func (a Agent) addTo(number int, apply func(*Ticket) error) (Ticket, error) {
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	return a.store.changeLocked(number, maxSize, apply)
+}
+
 // AskAgain changes a question still waiting for the person, or asks again
 // once the person asked for changes. Fields left nil stay as they are.
 func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
@@ -101,7 +111,7 @@ func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
 	if err != nil {
 		return Ticket{}, err
 	}
-	return a.store.change(number, func(t *Ticket) error {
+	return a.addTo(number, func(t *Ticket) error {
 		if err := a.mine(t, "change"); err != nil {
 			return err
 		}
@@ -155,21 +165,26 @@ func (a Agent) Drop(number int) (Ticket, error) {
 
 // Comment adds the caller's words to the trail.
 func (a Agent) Comment(number int, text string) (Ticket, error) {
-	return a.store.comment(number, a.who, text)
-}
-
-func (s *Store) comment(number int, who Who, text string) (Ticket, error) {
-	text, err := cleanText("the comment", text)
+	add, err := comment(a.who, text)
 	if err != nil {
 		return Ticket{}, err
 	}
-	if text == "" {
-		return Ticket{}, refuse(Invalid, "the comment is empty")
+	return a.addTo(number, add)
+}
+
+// comment is the change that adds who's words to a trail.
+func comment(who Who, text string) (func(*Ticket) error, error) {
+	text, err := cleanText("the comment", text)
+	if err != nil {
+		return nil, err
 	}
-	return s.change(number, func(t *Ticket) error {
+	if text == "" {
+		return nil, refuse(Invalid, "the comment is empty")
+	}
+	return func(t *Ticket) error {
 		t.add(Entry{Who: who, What: Commented, Text: text})
 		return nil
-	})
+	}, nil
 }
 
 // itself is the caller's checked terminal, or a refusal without one.
@@ -186,7 +201,7 @@ func (a Agent) Watch(number int) (Ticket, error) {
 	if err != nil {
 		return Ticket{}, err
 	}
-	return a.store.change(number, func(t *Ticket) error {
+	return a.addTo(number, func(t *Ticket) error {
 		if t.removed(source) {
 			return refuse(NotAllowed, "the person removed this terminal from #%d's watchers, and only they can add it back", number)
 		}
@@ -226,7 +241,7 @@ func (a Agent) Take(number int) (Ticket, error) {
 	if err != nil {
 		return Ticket{}, err
 	}
-	return a.store.change(number, func(t *Ticket) error {
+	return a.addTo(number, func(t *Ticket) error {
 		if a.assignee(t) {
 			return nil
 		}
