@@ -22,7 +22,7 @@ var person = Who{Kind: ThePerson}
 // approval finishes the ticket; otherwise it is Open for its assignee. Asking
 // for changes always leaves it Open and needs a note.
 func (p Person) Answer(number, revision int, answer Answer) (Ticket, error) {
-	note, err := cleanText("the note", answer.Note)
+	note, err := personText("the note", answer.Note)
 	if err != nil {
 		return Ticket{}, err
 	}

@@ -117,17 +117,38 @@ func checkLine(what, value string, limit int) (string, error) {
 	return value, nil
 }
 
-// cleanText is text of any number of lines without the characters that could
-// act on a terminal, turn the text around or hide in it.
+// lineBreaks writes every way to start a line as a newline.
+var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n")
+
+// acts reports a character that could act on a terminal.
+func acts(r rune) bool { return r != '\n' && r != '\t' && unicode.IsControl(r) }
+
+// cleanText is an agent's text of any number of lines, without the characters
+// that could act on a terminal, turn the text around or hide in it.
 func cleanText(what, value string) (string, error) {
-	value = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n").Replace(strings.ToValidUTF8(value, "\uFFFD"))
+	value = lineBreaks.Replace(strings.ToValidUTF8(value, "\uFFFD"))
 	value = strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && unicode.IsControl(r) || hidden(r) {
+		if acts(r) || hidden(r) {
 			return -1
 		}
 		return r
 	}, value)
-	value = strings.TrimSpace(value)
+	return checkText(what, strings.TrimSpace(value))
+}
+
+// personText is the person's text exactly as they typed it, without the
+// control characters that could act on a terminal.
+func personText(what, value string) (string, error) {
+	value = strings.Map(func(r rune) rune {
+		if acts(r) {
+			return -1
+		}
+		return r
+	}, value)
+	return checkText(what, value)
+}
+
+func checkText(what, value string) (string, error) {
 	if blank(value) {
 		return "", nil
 	}
@@ -151,15 +172,21 @@ func plainLine(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }
 
-// quoted is a name in quotes it can't close itself, because every quotation
-// mark in it becomes an apostrophe.
-func quoted(name string) string {
+// looksQuoted are characters that look like quotation marks and aren't in
+// Unicode's own lists of them: primes and the like, then the ornaments.
+const looksQuoted = "\u02ba\u02dd\u02ee\u02f5\u02f6\u05f4\u2033\u2036\u2057\u3003" +
+	"\u275b\u275c\u275d\u275e\u275f\u2760\u276e\u276f\U0001f676\U0001f677\U0001f678"
+
+// quoted is one line an agent chose, such as a name or a title, in quotes it
+// can't close itself, because every quotation mark in it becomes an
+// apostrophe.
+func quoted(line string) string {
 	return `"` + strings.Map(func(r rune) rune {
-		if unicode.Is(unicode.Quotation_Mark, r) || strings.ContainsRune("\u02ba\u02dd\u02ee\u02f5\u02f6\u05f4\u2033\u2036\u2057\u3003", r) {
+		if unicode.In(r, unicode.Quotation_Mark, unicode.Pi, unicode.Pf) || strings.ContainsRune(looksQuoted, r) {
 			return '\''
 		}
 		return r
-	}, name) + `"`
+	}, line) + `"`
 }
 
 // projectOf is the project a ticket gets from its asker's space name.

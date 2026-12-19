@@ -174,7 +174,11 @@ func (a Agent) Comment(number int, text string) (Ticket, error) {
 
 // comment is the change that adds who's words to a trail.
 func comment(who Who, text string) (func(*Ticket) error, error) {
-	text, err := cleanText("the comment", text)
+	clean := cleanText
+	if who.Kind == ThePerson {
+		clean = personText
+	}
+	text, err := clean("the comment", text)
 	if err != nil {
 		return nil, err
 	}

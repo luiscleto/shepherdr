@@ -101,9 +101,10 @@ Options:
 
 Prints each ticket: the question, its options and files, the answer, who
 watches it, and its trail, for at most 20 tickets at once. A terminal is always
-shown as terminal "its name", and a file's name is in quotes too; the person,
-Outside Herdr and Shepherdr never are. A file marked as deleted was deleted
-from Shared files by the person.
+shown as terminal "its name". The project, the chosen option and a file's name
+are in quotes too; the person, Outside Herdr and Shepherdr never are. A
+quotation mark inside the quotes is shown as an apostrophe. A file marked as
+deleted was deleted from Shared files by the person.
 `,
 	"list": `Usage: shepherdr ticket list [--project P] [--watching]
 
@@ -307,6 +308,11 @@ func parse(flags *flag.FlagSet, arguments []string) ([]string, error) {
 		}
 		// Flags stop at the first word, which this loop takes.
 		if err := flags.Parse(arguments); err != nil {
+			// These two repeat what was typed without quotes.
+			what, typed, _ := strings.Cut(err.Error(), ": ")
+			if what == "bad flag syntax" || what == "flag provided but not defined" {
+				err = fmt.Errorf("%s: %s", what, quoted(plainLine(typed)))
+			}
 			return nil, err
 		}
 		rest := flags.Args()
@@ -454,7 +460,7 @@ func printList(out io.Writer, request Request, list []TicketView) {
 		return
 	}
 	for _, t := range list {
-		fmt.Fprintf(out, "#%d  %s  %s\n", t.Number, t.State.Label(), t.Title)
+		fmt.Fprintf(out, "#%d  %s  %s\n", t.Number, t.State.Label(), quoted(t.Title))
 		details := []string{"asked by " + t.AskedBy.named()}
 		if t.Assignee != nil {
 			details = append(details, "assigned to "+t.Assignee.named())
@@ -479,7 +485,7 @@ func (w WhoView) named() string {
 // quote prints text somebody wrote with a mark before every line, so none of
 // it can pass for what Shepherdr says.
 func quote(out io.Writer, indent, text string) {
-	for line := range strings.SplitSeq(text, "\n") {
+	for line := range strings.SplitSeq(lineBreaks.Replace(text), "\n") {
 		fmt.Fprintf(out, "%s| %s\n", indent, line)
 	}
 }
@@ -487,7 +493,7 @@ func quote(out io.Writer, indent, text string) {
 func printAnswer(out io.Writer, answer Answer, indent string) {
 	switch answer.Kind {
 	case Choice:
-		fmt.Fprintf(out, "%sChoice: %s\n", indent, answer.Option)
+		fmt.Fprintf(out, "%sChoice: %s\n", indent, quoted(answer.Option))
 	case Approved:
 		fmt.Fprintf(out, "%sApproved\n", indent)
 	case Changes:
@@ -506,7 +512,7 @@ func printTicket(out io.Writer, t TicketView) {
 	}
 	fmt.Fprintf(out, "Ticket #%d: %s\n%s. %s", t.Number, t.State.Label(), what, "Asked by "+t.AskedBy.named()+", "+clock(t.AskedAt)+".\n")
 	if t.Project != "" {
-		fmt.Fprintf(out, "Project: %s\n", t.Project)
+		fmt.Fprintf(out, "Project: %s\n", quoted(t.Project))
 	}
 	if t.Assignee == nil {
 		fmt.Fprintln(out, "Assigned to nobody.")

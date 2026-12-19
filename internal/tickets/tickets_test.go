@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/luiscleto/shepherdr/internal/shares"
 	"github.com/luiscleto/shepherdr/internal/uploads"
@@ -349,6 +350,70 @@ func TestJoinersAreKeptButDontTellLabelsApart(t *testing.T) {
 		}
 		// Beside a joiner, the other invisible characters are still refused.
 		refused(t, Invalid)(art.Ask(decision("a" + joiner + "\u200bb")))
+	}
+}
+
+func TestThePersonsTextLosesOnlyControlCharacters(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	art, person := store.Agent(terminal("art")), store.Person()
+	scotland := "\U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f"
+	for typed, kept := range map[string]string{
+		scotland: scotland,
+		"Ship " + scotland + " \U0001f469\u200d\U0001f4bb":                      "Ship " + scotland + " \U0001f469\u200d\U0001f4bb",
+		"\u0645\u0631\u062d\u0628\u0627 C++\u200f!":                             "\u0645\u0631\u062d\u0628\u0627 C++\u200f!",
+		"\tone\n\n  two\tthree \n":                                              "\tone\n\n  two\tthree \n",
+		"\u2067a\u2069\u202eb\u202c\u200b\u00ad\u2060\ufeff\u2028c\u2029\u2800": "\u2067a\u2069\u202eb\u202c\u200b\u00ad\u2060\ufeff\u2028c\u2029\u2800",
+		"a\x1b[31m\x00b\x07\x7f\u0085\u009b0m\r\nc":                             "a[31mb0m\nc",
+	} {
+		number := must(t)(art.Ask(Question{Title: text("Q"), Review: true})).Number
+		must(t)(person.Comment(number, typed))
+		ticket := must(t)(person.Answer(number, 1, Answer{Kind: Changes, Note: typed}))
+		if comment := ticket.Trail[2].Text; comment != kept || ticket.Answer.Note != kept {
+			t.Errorf("%+q was kept as the comment %+q and the note %+q", typed, comment, ticket.Answer.Note)
+		}
+		must(t)(art.Drop(number))
+	}
+	// It is the same after a restart.
+	typed := scotland + "\u200f\n\t\u2028."
+	number := must(t)(art.Ask(Question{Title: text("Q"), Review: true})).Number
+	must(t)(person.Comment(number, typed))
+	store.Close()
+	store = openStore(t, store.dir)
+	if comment := must(t)(store.Get(number)).Trail[2].Text; comment != typed {
+		t.Errorf("after a restart the comment is %+q", comment)
+	}
+	// Text that shows nothing is still no comment and no note.
+	for _, nothing := range []string{"", " \n\t", "\x07", "\u200f", "\u200d"} {
+		refused(t, Invalid)(store.Person().Comment(number, nothing))
+		refused(t, Invalid)(store.Person().Answer(number, 1, Answer{Kind: Changes, Note: nothing}))
+	}
+	refused(t, Invalid)(store.Person().Comment(number, strings.Repeat("x", maxText+1)))
+	// An agent's text keeps its own rules.
+	agents := must(t)(store.Agent(nil).Comment(number, " "+typed+" "))
+	if comment := agents.Trail[3].Text; comment != "\U0001f3f4\n\t\n." {
+		t.Errorf("an agent's comment was kept as %+q", comment)
+	}
+}
+
+func TestNoQuotationMarkIsLeftInsideQuotes(t *testing.T) {
+	marks := []rune("\u275b\u275c\u275d\u275e\u275f\u2760\u276e\u276f\U0001f676\U0001f677\U0001f678\u2033\u3003")
+	for _, table := range []*unicode.RangeTable{unicode.Quotation_Mark, unicode.Pi, unicode.Pf} {
+		for r := rune(0); r <= unicode.MaxRune; r++ {
+			if unicode.Is(table, r) {
+				marks = append(marks, r)
+			}
+		}
+	}
+	for _, mark := range marks {
+		if got := quoted("a" + string(mark) + "b"); got != `"a'b"` {
+			t.Errorf("%U is shown as %s", mark, got)
+		}
+		if got := terminalWho(shares.Source{Place: "a" + string(mark) + "b"}).Name(); got != `terminal "a'b"` {
+			t.Errorf("a space name with %U is shown as %s", mark, got)
+		}
+	}
+	if got := quoted("caf\u00e9 (A) [b] <c> \u2764 \u2713"); got != "\"caf\u00e9 (A) [b] <c> \u2764 \u2713\"" {
+		t.Errorf("ordinary text is shown as %s", got)
 	}
 }
 
