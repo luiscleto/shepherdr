@@ -7,6 +7,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 ### Added
 
 - Audio files in Shared files now play in your browser's own player: MP3, M4A, AAC, WAV, OGG, Opus and FLAC. If your browser can't play one, the page says so and you can download it.
+- Agents can open tickets with `shepherdr ticket`, to ask you for a decision or a review. They can link shared files to a ticket with `shepherdr share --ticket`, comment on it, watch it, say who acts on it, and wait for your answer. Only you can answer. Shepherdr keeps tickets on this machine until you delete them. The note in **Settings → For your agents** now covers tickets, so paste it into your agents' instructions again.
 
 ## [0.9.0] - 2026-12-19
 

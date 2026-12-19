@@ -1,0 +1,348 @@
+package tickets
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/luiscleto/shepherdr/internal/shares"
+)
+
+// Agent is what one caller on the share socket may do. It can act only for
+// its own checked terminal, and it can't answer.
+type Agent struct {
+	store *Store
+	who   Who
+}
+
+// Agent is the caller from a checked terminal, or with nil Outside Herdr.
+func (s *Store) Agent(source *shares.Source) Agent {
+	if source == nil {
+		return Agent{store: s, who: Who{Kind: Outside}}
+	}
+	return Agent{store: s, who: terminalWho(*source)}
+}
+
+// unanswered refuses another question from a caller with too many waiting.
+func (a Agent) unanswered() error {
+	count := 0
+	for _, ticket := range a.store.tickets {
+		if ticket.State == ForYou && ticket.AskedBy.is(a.who) {
+			count++
+		}
+	}
+	if count < maxUnanswered {
+		return nil
+	}
+	from := "this terminal"
+	if a.who.Kind == Outside {
+		from = "outside Herdr"
+	}
+	return refuse(Full, "%d questions from %s are waiting for the person, the most there can be; wait for answers or drop one", count, from)
+}
+
+// Ask opens a ticket with a question for the person.
+func (a Agent) Ask(question Question) (Ticket, error) {
+	question, err := question.Check()
+	if err != nil {
+		return Ticket{}, err
+	}
+	if question.Title == nil {
+		return Ticket{}, refuse(Invalid, "a question needs a title")
+	}
+	if !question.Review && question.Options == nil {
+		return Ticket{}, refuse(Invalid, "give %d to %d options, or ask for a review", minOptions, maxOptions)
+	}
+	ticket := Ticket{AskedBy: a.who, Kind: Review, Title: *question.Title, Options: question.Options, Revision: 1}
+	if !question.Review {
+		ticket.Kind = Decision
+	}
+	if question.Body != nil {
+		ticket.Body = *question.Body
+	}
+	if question.Project != nil {
+		ticket.Project = *question.Project
+	} else if a.who.Terminal != nil {
+		ticket.Project = projectOf(a.who.Terminal.Place)
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	if err := a.unanswered(); err != nil {
+		return Ticket{}, err
+	}
+	ticket.State = ForYou
+	ticket.add(Entry{Who: a.who, What: Asked, To: ForYou})
+	if a.who.Terminal != nil {
+		if err := ticket.watch(*a.who.Terminal, WhyAsked, Who{Kind: Shepherdr}); err != nil {
+			return Ticket{}, err
+		}
+	}
+	return a.store.create(ticket)
+}
+
+// mine refuses a change to a question somebody else asked, or one that is
+// settled.
+func (a Agent) mine(t *Ticket, action string) error {
+	if !t.AskedBy.is(a.who) {
+		return refuse(NotAllowed, "only the terminal that asked #%d can %s it", t.Number, action)
+	}
+	if t.State.Over() {
+		return refuse(WrongState, "#%d is %s; open a new ticket", t.Number, t.State.Label())
+	}
+	if !t.undecided() {
+		return refuse(WrongState, "the person already answered #%d; open a new ticket", t.Number)
+	}
+	return nil
+}
+
+// AskAgain changes a question still waiting for the person, or asks again
+// once the person asked for changes. Fields left nil stay as they are.
+func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
+	question, err := question.Check()
+	if err != nil {
+		return Ticket{}, err
+	}
+	return a.store.change(number, func(t *Ticket) error {
+		if err := a.mine(t, "change"); err != nil {
+			return err
+		}
+		var parts []string
+		set := func(part string, field *string, value *string) {
+			if value != nil && *value != *field {
+				*field = *value
+				parts = append(parts, part)
+			}
+		}
+		set("title", &t.Title, question.Title)
+		set("body", &t.Body, question.Body)
+		if question.Review && t.Kind != Review {
+			t.Kind, t.Options = Review, nil
+			parts = append(parts, "options")
+		}
+		if question.Options != nil && !slices.Equal(question.Options, t.Options) {
+			t.Kind, t.Options = Decision, question.Options
+			parts = append(parts, "options")
+		}
+		set("project", &t.Project, question.Project)
+		changed := strings.Join(parts, ", ")
+		if t.State == ForYou {
+			if changed == "" {
+				return refuse(Invalid, "#%d is already waiting for the person, and nothing in it changed", number)
+			}
+			t.Revision++
+			t.add(Entry{Who: a.who, What: QuestionChanged, Text: changed})
+			return nil
+		}
+		if err := a.unanswered(); err != nil {
+			return err
+		}
+		t.Answer = nil
+		t.Revision++
+		t.move(ForYou, Entry{Who: a.who, What: AskedAgain, Text: changed})
+		return nil
+	})
+}
+
+// Drop withdraws the caller's own question.
+func (a Agent) Drop(number int) (Ticket, error) {
+	return a.store.change(number, func(t *Ticket) error {
+		if err := a.mine(t, "withdraw"); err != nil {
+			return err
+		}
+		t.move(Dropped, Entry{Who: a.who, What: DroppedIt})
+		return nil
+	})
+}
+
+// Comment adds the caller's words to the trail.
+func (a Agent) Comment(number int, text string) (Ticket, error) {
+	return a.store.comment(number, a.who, text)
+}
+
+func (s *Store) comment(number int, who Who, text string) (Ticket, error) {
+	text, err := cleanText("the comment", text)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if text == "" {
+		return Ticket{}, refuse(Invalid, "the comment is empty")
+	}
+	return s.change(number, func(t *Ticket) error {
+		t.add(Entry{Who: who, What: Commented, Text: text})
+		return nil
+	})
+}
+
+// itself is the caller's checked terminal, or a refusal without one.
+func (a Agent) itself(so string) (shares.Source, error) {
+	if a.who.Terminal == nil {
+		return shares.Source{}, refuse(NotAllowed, "Shepherdr can't tell which terminal this is, so %s", so)
+	}
+	return *a.who.Terminal, nil
+}
+
+// Watch adds the caller's own terminal to the watchers.
+func (a Agent) Watch(number int) (Ticket, error) {
+	source, err := a.itself("it can't watch; use shepherdr ticket wait " + itoa(number) + " --change instead")
+	if err != nil {
+		return Ticket{}, err
+	}
+	return a.store.change(number, func(t *Ticket) error {
+		if t.removed(source) {
+			return refuse(NotAllowed, "the person removed this terminal from #%d's watchers, and only they can add it back", number)
+		}
+		return t.watch(source, WhyItself, a.who)
+	})
+}
+
+// Unwatch ends the caller's own watch.
+func (a Agent) Unwatch(number int) (Ticket, error) {
+	source, err := a.itself("it isn't watching")
+	if err != nil {
+		return Ticket{}, err
+	}
+	return a.store.change(number, func(t *Ticket) error {
+		if t.watching(source) {
+			t.unwatch(source, a.who, Unwatched)
+		}
+		return nil
+	})
+}
+
+// Watching is every ticket the caller's terminal watches.
+func (a Agent) Watching() ([]Ticket, error) {
+	source, err := a.itself("it isn't watching anything; use shepherdr ticket list")
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(a.store.List(), func(t Ticket) bool { return !t.watching(source) }), nil
+}
+
+// assignee reports whether the ticket is the caller's.
+func (a Agent) assignee(t *Ticket) bool { return t.Assignee != nil && t.Assignee.Who.is(a.who) }
+
+// Take assigns an unassigned ticket to the caller's own terminal.
+func (a Agent) Take(number int) (Ticket, error) {
+	source, err := a.itself("the ticket can't be assigned to it")
+	if err != nil {
+		return Ticket{}, err
+	}
+	return a.store.change(number, func(t *Ticket) error {
+		if a.assignee(t) {
+			return nil
+		}
+		if err := unassigned(t); err != nil {
+			return err
+		}
+		t.assign(&a.who, a.who)
+		if t.removed(source) {
+			return nil
+		}
+		return t.watch(source, WhyAssigned, Who{Kind: Shepherdr})
+	})
+}
+
+// GiveToPerson assigns the person a ticket that is unassigned or the
+// caller's own.
+func (a Agent) GiveToPerson(number int) (Ticket, error) {
+	return a.store.change(number, func(t *Ticket) error {
+		if t.Assignee != nil && t.Assignee.Who.Kind == ThePerson {
+			return nil
+		}
+		if !a.assignee(t) {
+			if err := unassigned(t); err != nil {
+				return err
+			}
+		} else if err := unfinished(t); err != nil {
+			return err
+		}
+		t.assign(&Who{Kind: ThePerson}, a.who)
+		return nil
+	})
+}
+
+// GiveUp leaves the caller's own ticket assigned to nobody.
+func (a Agent) GiveUp(number int) (Ticket, error) {
+	return a.store.change(number, func(t *Ticket) error {
+		if err := a.own(t, "give it up"); err != nil {
+			return err
+		}
+		t.assign(nil, a.who)
+		return nil
+	})
+}
+
+func unfinished(t *Ticket) error {
+	if t.State.Over() {
+		return refuse(WrongState, "#%d is %s", t.Number, t.State.Label())
+	}
+	return nil
+}
+
+func unassigned(t *Ticket) error {
+	if err := unfinished(t); err != nil {
+		return err
+	}
+	if t.Assignee != nil {
+		return refuse(NotAllowed, "#%d is assigned to %s; only the person can change that", t.Number, t.Assignee.Who.Name())
+	}
+	return nil
+}
+
+func (a Agent) own(t *Ticket, action string) error {
+	if !a.assignee(t) {
+		return refuse(NotAllowed, "#%d isn't assigned to this terminal, and only its assignee can %s", t.Number, action)
+	}
+	return unfinished(t)
+}
+
+// Start says the caller is on its ticket.
+func (a Agent) Start(number int) (Ticket, error) {
+	return a.store.change(number, func(t *Ticket) error {
+		if err := a.own(t, "start it"); err != nil {
+			return err
+		}
+		if t.State == ForYou {
+			return refuse(WrongState, "#%d is waiting for the person's answer", number)
+		}
+		if t.State != Started {
+			t.move(Started, Entry{Who: a.who, What: StartedIt})
+		}
+		return nil
+	})
+}
+
+// Finish completes the caller's ticket, never while it waits for the person.
+func (a Agent) Finish(number int) (Ticket, error) {
+	return a.store.change(number, func(t *Ticket) error {
+		if err := a.own(t, "finish it"); err != nil {
+			return err
+		}
+		if t.State == ForYou {
+			return refuse(WrongState, "#%d is waiting for the person's answer", number)
+		}
+		t.move(Finished, Entry{Who: a.who, What: FinishedIt})
+		return nil
+	})
+}
+
+// canLink refuses a file before its bytes are stored.
+func (a Agent) canLink(t *Ticket) error {
+	if len(t.Files) >= maxFiles {
+		return refuse(Full, "#%d already has %d files, the most a ticket can have", t.Number, maxFiles)
+	}
+	return nil
+}
+
+// LinkFile adds a file the caller just shared.
+func (a Agent) LinkFile(number int, record shares.Record) (Ticket, error) {
+	return a.store.change(number, func(t *Ticket) error {
+		if err := a.canLink(t); err != nil {
+			return err
+		}
+		_, kind := shares.TypeOf(record.Name)
+		t.Files = append(t.Files, File{ShareID: record.ID, Name: record.Name, Size: record.Size, Kind: kind, By: a.who})
+		t.Revision++
+		t.add(Entry{Who: a.who, What: FileLinked, Text: record.Name})
+		return nil
+	})
+}

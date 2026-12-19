@@ -1,0 +1,257 @@
+package tickets
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/luiscleto/shepherdr/internal/shares"
+)
+
+// Request is one shepherdr ticket command on the share socket.
+type Request struct {
+	Op       string   `json:"op"`
+	Number   int      `json:"number,omitempty"`
+	Numbers  []int    `json:"numbers,omitempty"`
+	Question Question `json:"question,omitzero"`
+	Text     string   `json:"text,omitempty"`
+	To       string   `json:"to,omitempty"`
+	Project  string   `json:"project,omitempty"`
+	Watching bool     `json:"watching,omitempty"`
+	Change   bool     `json:"change,omitempty"`
+}
+
+// Response answers a Request. Ticket, Tickets or Error is also what --json
+// prints.
+type Response struct {
+	// Here marks an answer from a Shepherdr that has tickets.
+	Here bool `json:"tickets"`
+	// Outside says the caller is Outside Herdr.
+	Outside bool         `json:"outside,omitempty"`
+	Error   string       `json:"error,omitempty"`
+	Ticket  *TicketView  `json:"ticket,omitempty"`
+	List    []TicketView `json:"list,omitempty"`
+	Changes []EntryView  `json:"changes,omitempty"`
+}
+
+// Service answers the ticket half of the share socket.
+type Service struct {
+	Store *Store
+	// Kept reports whether a shared file is still kept.
+	Kept func(shareID string) bool
+}
+
+func (svc Service) CanLink(number int) error {
+	ticket, err := svc.Store.Get(number)
+	if err != nil {
+		return err
+	}
+	return Agent{}.canLink(&ticket)
+}
+
+func (svc Service) Link(number int, source *shares.Source, record shares.Record) error {
+	_, err := svc.Store.Agent(source).LinkFile(number, record)
+	return err
+}
+
+// Answer runs one request as the agent it came from. Nothing here can answer
+// a question or act for another terminal.
+func (svc Service) Answer(ctx context.Context, source *shares.Source, raw json.RawMessage) any {
+	response := Response{Here: true, Outside: source == nil}
+	var request Request
+	if err := json.Unmarshal(raw, &request); err != nil {
+		response.Error = "Shepherdr couldn't read the request"
+		return response
+	}
+	agent := svc.Store.Agent(source)
+	one := func(ticket Ticket, err error) (Ticket, bool) {
+		if err != nil {
+			response.Error = err.Error()
+			return Ticket{}, false
+		}
+		view := svc.view(ticket, agent.who)
+		response.Ticket = &view
+		return ticket, true
+	}
+	list := func(tickets []Ticket, full bool) {
+		response.List = make([]TicketView, 0, len(tickets))
+		for _, ticket := range tickets {
+			view := svc.view(ticket, agent.who)
+			if !full {
+				view.Body, view.Trail = "", nil
+			}
+			response.List = append(response.List, view)
+		}
+	}
+	switch request.Op {
+	case "ask":
+		if request.Number == 0 {
+			one(agent.Ask(request.Question))
+		} else {
+			one(agent.AskAgain(request.Number, request.Question))
+		}
+	case "drop":
+		one(agent.Drop(request.Number))
+	case "comment":
+		one(agent.Comment(request.Number, request.Text))
+	case "watch":
+		one(agent.Watch(request.Number))
+	case "unwatch":
+		one(agent.Unwatch(request.Number))
+	case "assign":
+		switch request.To {
+		case "me":
+			one(agent.Take(request.Number))
+		case "you":
+			one(agent.GiveToPerson(request.Number))
+		case "none":
+			one(agent.GiveUp(request.Number))
+		default:
+			response.Error = "a ticket can be assigned to me, you or none"
+		}
+	case "start":
+		one(agent.Start(request.Number))
+	case "finish":
+		one(agent.Finish(request.Number))
+	case "show":
+		var tickets []Ticket
+		for _, number := range request.Numbers {
+			ticket, err := svc.Store.Get(number)
+			if err != nil {
+				response.Error = err.Error()
+				return response
+			}
+			tickets = append(tickets, ticket)
+		}
+		list(tickets, true)
+	case "list":
+		tickets := svc.Store.List()
+		if request.Watching {
+			var err error
+			if tickets, err = agent.Watching(); err != nil {
+				response.Error = err.Error()
+				return response
+			}
+		}
+		kept := tickets[:0]
+		for _, ticket := range tickets {
+			if request.Project == "" || ticket.Project == request.Project {
+				kept = append(kept, ticket)
+			}
+		}
+		list(kept, false)
+	case "wait":
+		ticket, seen, err := svc.Store.Wait(ctx, request.Number, request.Change)
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		if _, ok := one(ticket, err); ok && request.Change {
+			response.Changes = response.Ticket.Trail[seen:]
+		}
+	default:
+		response.Error = "this Shepherdr doesn't have that ticket command"
+	}
+	return response
+}
+
+// WhoView is who did something, as agents see it.
+type WhoView struct {
+	Kind WhoKind `json:"kind"`
+	Name string  `json:"name"`
+	// ID tells terminals apart when their names are the same.
+	ID    string `json:"id,omitempty"`
+	Place string `json:"place,omitempty"`
+	Tab   string `json:"tab,omitempty"`
+	Agent string `json:"agent,omitempty"`
+	// Me is the terminal that ran the command.
+	Me bool `json:"me,omitempty"`
+}
+
+type AssigneeView struct {
+	WhoView
+	By WhoView   `json:"by"`
+	At time.Time `json:"at"`
+}
+
+type WatcherView struct {
+	WhoView
+	Why   Why       `json:"why"`
+	Since time.Time `json:"since"`
+}
+
+type FileView struct {
+	Name string      `json:"name"`
+	Size int64       `json:"size"`
+	Kind shares.Kind `json:"kind"`
+	By   WhoView     `json:"by"`
+	// Deleted says the person deleted it from Shared files.
+	Deleted bool `json:"deleted,omitempty"`
+}
+
+type EntryView struct {
+	At     time.Time `json:"at"`
+	Who    WhoView   `json:"who"`
+	What   What      `json:"what"`
+	From   State     `json:"from,omitempty"`
+	To     State     `json:"to,omitempty"`
+	Whom   *WhoView  `json:"whom,omitempty"`
+	Text   string    `json:"text,omitempty"`
+	Answer *Answer   `json:"answer,omitempty"`
+}
+
+// TicketView is a ticket as agents see it. It has no shared file IDs: agents
+// can't list or read shared files.
+type TicketView struct {
+	Number   int           `json:"number"`
+	Project  string        `json:"project"`
+	Kind     Kind          `json:"kind"`
+	Title    string        `json:"title"`
+	Body     string        `json:"body,omitempty"`
+	State    State         `json:"state"`
+	AskedBy  WhoView       `json:"asked_by"`
+	AskedAt  time.Time     `json:"asked_at"`
+	Assignee *AssigneeView `json:"assignee,omitempty"`
+	Watchers []WatcherView `json:"watchers"`
+	Options  []string      `json:"options,omitempty"`
+	Answer   *Answer       `json:"answer,omitempty"`
+	Files    []FileView    `json:"files"`
+	Revision int           `json:"revision"`
+	Changed  time.Time     `json:"changed_at"`
+	Trail    []EntryView   `json:"trail,omitempty"`
+}
+
+func (svc Service) view(t Ticket, caller Who) TicketView {
+	who := func(w Who) WhoView {
+		view := WhoView{Kind: w.Kind, Name: w.Name()}
+		if w.Terminal != nil {
+			view.ID, view.Me = w.Terminal.Handle(), w.is(caller)
+			view.Place, view.Tab, view.Agent = plainLine(w.Terminal.Place), plainLine(w.Terminal.Tab), plainLine(w.Terminal.Agent)
+		}
+		return view
+	}
+	view := TicketView{
+		Number: t.Number, Project: t.Project, Kind: t.Kind, Title: t.Title, Body: t.Body, State: t.State,
+		AskedBy: who(t.AskedBy), AskedAt: t.Trail[0].At, Options: t.Options, Answer: t.Answer,
+		Revision: t.Revision, Changed: t.Trail[len(t.Trail)-1].At,
+		Watchers: []WatcherView{}, Files: []FileView{}, Trail: make([]EntryView, 0, len(t.Trail)),
+	}
+	if t.Assignee != nil {
+		view.Assignee = &AssigneeView{WhoView: who(t.Assignee.Who), By: who(t.Assignee.By), At: t.Assignee.At}
+	}
+	for _, watcher := range t.Watchers {
+		view.Watchers = append(view.Watchers, WatcherView{WhoView: who(terminalWho(watcher.Terminal)), Why: watcher.Why, Since: watcher.Since})
+	}
+	for _, file := range t.Files {
+		view.Files = append(view.Files, FileView{Name: file.Name, Size: file.Size, Kind: file.Kind, By: who(file.By), Deleted: !svc.Kept(file.ShareID)})
+	}
+	for _, entry := range t.Trail {
+		line := EntryView{At: entry.At, Who: who(entry.Who), What: entry.What, From: entry.From, To: entry.To, Text: entry.Text, Answer: entry.Answer}
+		if entry.Whom != nil {
+			whom := who(*entry.Whom)
+			line.Whom = &whom
+		}
+		view.Trail = append(view.Trail, line)
+	}
+	return view
+}

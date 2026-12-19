@@ -1,0 +1,283 @@
+// Package tickets keeps the questions agents ask the person with `shepherdr
+// ticket`: one owner-only file per ticket, holding the ticket and its trail.
+// Agent holds what a caller on the share socket may do and Person what the
+// person may do in the browser, so an agent has no way to answer.
+package tickets
+
+import (
+	"slices"
+	"time"
+
+	"github.com/luiscleto/shepherdr/internal/shares"
+)
+
+// State is where a ticket stands. These are never Herdr's status words.
+type State string
+
+const (
+	Open     State = "open"
+	Started  State = "started"
+	ForYou   State = "for_you"
+	Finished State = "finished"
+	Dropped  State = "dropped"
+)
+
+// Label is the state as Shepherdr shows it.
+func (s State) Label() string {
+	switch s {
+	case Open:
+		return "Open"
+	case Started:
+		return "Started"
+	case ForYou:
+		return "For you"
+	case Finished:
+		return "Finished"
+	case Dropped:
+		return "Dropped"
+	}
+	return ""
+}
+
+// Over reports a state nothing follows.
+func (s State) Over() bool { return s == Finished || s == Dropped }
+
+// Kind is what the ticket asks for.
+type Kind string
+
+const (
+	Decision Kind = "decision"
+	Review   Kind = "review"
+)
+
+type WhoKind string
+
+const (
+	Terminal WhoKind = "terminal"
+	// Outside is Outside Herdr: a caller without a checked terminal. Two of
+	// them can't be told apart.
+	Outside WhoKind = "outside"
+	// ThePerson is whoever uses the browser, shown there as You.
+	ThePerson WhoKind = "person"
+	// Shepherdr is what it does by itself, such as ending the watch of a
+	// terminal that closed.
+	Shepherdr WhoKind = "shepherdr"
+)
+
+// Who did something, or is assigned.
+type Who struct {
+	Kind WhoKind `json:"kind"`
+	// Terminal is the checked terminal, with its labels from that moment.
+	Terminal *shares.Source `json:"terminal,omitempty"`
+}
+
+func terminalWho(source shares.Source) Who { return Who{Kind: Terminal, Terminal: &source} }
+
+// is reports the same terminal, or the same kind of caller.
+func (w Who) is(other Who) bool {
+	if w.Kind != other.Kind {
+		return false
+	}
+	return w.Kind != Terminal || w.Terminal.Key() == other.Terminal.Key()
+}
+
+// Name is how Shepherdr shows w, such as "lantern / art · claude-code". It is
+// one line whatever the labels hold.
+func (w Who) Name() string {
+	switch w.Kind {
+	case Terminal:
+		name := w.Terminal.Place
+		if w.Terminal.Tab != "" {
+			name += " / " + w.Terminal.Tab
+		}
+		if w.Terminal.Agent != "" {
+			name += " · " + w.Terminal.Agent
+		}
+		return plainLine(name)
+	case ThePerson:
+		return "the person"
+	case Shepherdr:
+		return "Shepherdr"
+	}
+	return "Outside Herdr"
+}
+
+type Assignee struct {
+	Who Who       `json:"who"`
+	By  Who       `json:"by"`
+	At  time.Time `json:"at"`
+}
+
+// Why a terminal watches.
+type Why string
+
+const (
+	WhyAsked    Why = "asked"
+	WhyAssigned Why = "assigned"
+	WhyItself   Why = "itself"
+	WhyPerson   Why = "person"
+)
+
+type Watcher struct {
+	Terminal shares.Source `json:"terminal"`
+	Why      Why           `json:"why"`
+	Since    time.Time     `json:"since"`
+}
+
+type AnswerKind string
+
+const (
+	Choice   AnswerKind = "choice"
+	Approved AnswerKind = "approved"
+	Changes  AnswerKind = "changes"
+)
+
+// Answer is the person's answer. Option is the chosen label of a decision.
+type Answer struct {
+	Kind   AnswerKind `json:"kind"`
+	Option string     `json:"option,omitempty"`
+	Note   string     `json:"note,omitempty"`
+	At     time.Time  `json:"at"`
+}
+
+// File is a linked shared file. Its name, size and kind stay when the shared
+// file is deleted.
+type File struct {
+	ShareID string      `json:"share_id"`
+	Name    string      `json:"name"`
+	Size    int64       `json:"size"`
+	Kind    shares.Kind `json:"kind"`
+	By      Who         `json:"by"`
+}
+
+// What a trail entry says happened.
+type What string
+
+const (
+	Asked           What = "asked"
+	QuestionChanged What = "question_changed"
+	AskedAgain      What = "asked_again"
+	Answered        What = "answered"
+	Commented       What = "commented"
+	FileLinked      What = "file_linked"
+	Assigned        What = "assigned" // Whom is nil for nobody
+	StartedIt       What = "started"
+	FinishedIt      What = "finished"
+	DroppedIt       What = "dropped"
+	Watched         What = "watched"
+	Unwatched       What = "unwatched"
+	WatcherRemoved  What = "watcher_removed"
+	WatcherClosed   What = "watcher_closed"
+)
+
+// Entry is one line of the trail. Entries are only ever added.
+type Entry struct {
+	At   time.Time `json:"at"`
+	Who  Who       `json:"who"`
+	What What      `json:"what"`
+	// From and To are the states, when the entry changed it.
+	From State `json:"from,omitempty"`
+	To   State `json:"to,omitempty"`
+	// Whom is the assignee or watcher the entry is about.
+	Whom *Who `json:"whom,omitempty"`
+	// Text is the comment, the linked file's name, the parts of a question
+	// that changed, or why a terminal started to watch.
+	Text   string  `json:"text,omitempty"`
+	Answer *Answer `json:"answer,omitempty"`
+}
+
+// Ticket is one ticket with its trail. The store replaces a ticket as a whole
+// and never changes one it handed out; treat it as read-only.
+type Ticket struct {
+	Version  int             `json:"version"`
+	Number   int             `json:"number"`
+	Project  string          `json:"project"`
+	Kind     Kind            `json:"kind"`
+	Title    string          `json:"title"`
+	Body     string          `json:"body,omitempty"`
+	State    State           `json:"state"`
+	AskedBy  Who             `json:"asked_by"`
+	Assignee *Assignee       `json:"assignee,omitempty"`
+	Watchers []Watcher       `json:"watchers,omitempty"`
+	Removed  []shares.Source `json:"removed,omitempty"`
+	Options  []string        `json:"options,omitempty"`
+	// Answer is the answer to the question as it stands now. Asking again
+	// clears it; the trail keeps every answer.
+	Answer *Answer `json:"answer,omitempty"`
+	Files  []File  `json:"files,omitempty"`
+	// Revision goes up whenever the question, options or files change.
+	Revision int     `json:"revision"`
+	Trail    []Entry `json:"trail"`
+}
+
+func (t Ticket) clone() Ticket {
+	t.Watchers = slices.Clone(t.Watchers)
+	t.Removed = slices.Clone(t.Removed)
+	t.Options = slices.Clone(t.Options)
+	t.Files = slices.Clone(t.Files)
+	t.Trail = slices.Clone(t.Trail)
+	return t
+}
+
+func (t *Ticket) add(entry Entry) {
+	entry.At = now()
+	t.Trail = append(t.Trail, entry)
+}
+
+// move adds entry with the change to state, if it is one.
+func (t *Ticket) move(to State, entry Entry) {
+	if t.State != to {
+		entry.From, entry.To = t.State, to
+		t.State = to
+	}
+	t.add(entry)
+}
+
+// undecided reports a question its asker may still change or withdraw: one
+// the person hasn't answered, or answered by asking for changes.
+func (t *Ticket) undecided() bool {
+	return t.State == ForYou || !t.State.Over() && t.Answer != nil && t.Answer.Kind == Changes
+}
+
+func (t *Ticket) watching(source shares.Source) bool {
+	return slices.ContainsFunc(t.Watchers, func(w Watcher) bool { return w.Terminal.Key() == source.Key() })
+}
+
+func (t *Ticket) removed(source shares.Source) bool {
+	return slices.ContainsFunc(t.Removed, func(r shares.Source) bool { return r.Key() == source.Key() })
+}
+
+func (t *Ticket) watch(source shares.Source, why Why, by Who) error {
+	if t.watching(source) {
+		return nil
+	}
+	if len(t.Watchers) >= maxWatchers {
+		return refuse(Full, "#%d already has %d watchers, the most a ticket can have", t.Number, maxWatchers)
+	}
+	t.Watchers = append(t.Watchers, Watcher{Terminal: source, Why: why, Since: now()})
+	whom := terminalWho(source)
+	t.add(Entry{Who: by, What: Watched, Whom: &whom, Text: string(why)})
+	return nil
+}
+
+func (t *Ticket) unwatch(source shares.Source, by Who, what What) {
+	t.Watchers = slices.DeleteFunc(t.Watchers, func(w Watcher) bool { return w.Terminal.Key() == source.Key() })
+	whom := terminalWho(source)
+	t.add(Entry{Who: by, What: what, Whom: &whom})
+}
+
+// assign sets or, with nil, clears the assignee. A started ticket goes back
+// to Open: the new assignee hasn't started.
+func (t *Ticket) assign(to *Who, by Who) {
+	t.Assignee = nil
+	if to != nil {
+		t.Assignee = &Assignee{Who: *to, By: by, At: now()}
+	}
+	state := t.State
+	if state == Started {
+		state = Open
+	}
+	t.move(state, Entry{Who: by, What: Assigned, Whom: to})
+}
+
+func now() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }

@@ -1,0 +1,167 @@
+package tickets
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	maxTitle      = 120 // characters
+	maxLabel      = 60  // characters, also for a project
+	maxText       = 8 << 10
+	minOptions    = 2
+	maxOptions    = 5
+	maxFiles      = 20
+	maxWatchers   = 20
+	maxUnanswered = 20
+)
+
+// Reason is why a request was refused.
+type Reason string
+
+const (
+	Invalid    Reason = "invalid"
+	NotFound   Reason = "not_found"
+	NotAllowed Reason = "not_allowed"
+	// WrongState is an action the ticket's state doesn't have.
+	WrongState Reason = "wrong_state"
+	// AlreadyAnswered is a second answer: the first one stands.
+	AlreadyAnswered Reason = "already_answered"
+	// Stale is an answer to a question that has changed since it was shown.
+	Stale Reason = "stale"
+	Full  Reason = "full"
+)
+
+// Refusal is a request that changed nothing, with why in plain words.
+type Refusal struct {
+	Reason Reason
+	Text   string
+}
+
+func (r *Refusal) Error() string { return r.Text }
+
+func refuse(reason Reason, format string, values ...any) error {
+	return &Refusal{Reason: reason, Text: fmt.Sprintf(format, values...)}
+}
+
+func itoa(number int) string { return strconv.Itoa(number) }
+
+// turnsText reports a character that changes the direction of the text around
+// it, which can make a label read as something else.
+func turnsText(r rune) bool {
+	return r == '\u061c' || r == '\u200e' || r == '\u200f' || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
+}
+
+func breaksLine(r rune) bool { return r == '\u2028' || r == '\u2029' }
+
+// checkLine accepts one line of plain text. It refuses rather than changes
+// it, because an option is sent back exactly as it was shown.
+func checkLine(what, value string, limit int) (string, error) {
+	value = strings.TrimSpace(value)
+	switch {
+	case value == "":
+		return "", refuse(Invalid, "%s is empty", what)
+	case !utf8.ValidString(value):
+		return "", refuse(Invalid, "%s isn't valid UTF-8 text", what)
+	case strings.ContainsFunc(value, func(r rune) bool { return unicode.IsControl(r) || breaksLine(r) || turnsText(r) }):
+		return "", refuse(Invalid, "%s must be one line without control or direction-changing characters", what)
+	case utf8.RuneCountInString(value) > limit:
+		return "", refuse(Invalid, "%s is longer than %d characters", what, limit)
+	}
+	return value, nil
+}
+
+// cleanText is text of any number of lines without the characters that could
+// act on a terminal or turn the text around.
+func cleanText(what, value string) (string, error) {
+	value = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n").Replace(strings.ToValidUTF8(value, "\uFFFD"))
+	value = strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) || turnsText(r) {
+			return -1
+		}
+		return r
+	}, value)
+	value = strings.TrimSpace(value)
+	if len(value) > maxText {
+		return "", refuse(Invalid, "%s is longer than 8 KiB", what)
+	}
+	return value, nil
+}
+
+// plainLine is a name from Herdr on one line, for showing.
+func plainLine(value string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToValidUTF8(value, "\uFFFD"), func(r rune) bool {
+		return unicode.IsControl(r) || breaksLine(r) || turnsText(r)
+	}), " ")
+}
+
+// projectOf is the project a ticket gets from its asker's space name.
+func projectOf(place string) string {
+	runes := []rune(strings.TrimSpace(plainLine(place)))
+	if len(runes) > maxLabel {
+		runes = runes[:maxLabel]
+	}
+	return strings.TrimSpace(string(runes))
+}
+
+// Question is what a ticket asks. Nil fields keep what an existing ticket
+// has; a new ticket needs a title, and options or Review.
+type Question struct {
+	Title   *string  `json:"title,omitempty"`
+	Body    *string  `json:"body,omitempty"`
+	Project *string  `json:"project,omitempty"`
+	Options []string `json:"options,omitempty"`
+	Review  bool     `json:"review,omitempty"`
+}
+
+// Check returns the question as it will be kept, or why it can't be.
+func (q Question) Check() (Question, error) {
+	var err error
+	line := func(what string, value *string, limit int) *string {
+		if value == nil || err != nil {
+			return value
+		}
+		var checked string
+		checked, err = checkLine(what, *value, limit)
+		return &checked
+	}
+	q.Title = line("the title", q.Title, maxTitle)
+	q.Project = line("the project", q.Project, maxLabel)
+	if err != nil {
+		return q, err
+	}
+	if q.Body != nil {
+		body, err := cleanText("the body", *q.Body)
+		if err != nil {
+			return q, err
+		}
+		q.Body = &body
+	}
+	if q.Review && len(q.Options) > 0 {
+		return q, refuse(Invalid, "ask for a review or give options, not both")
+	}
+	if len(q.Options) == 0 {
+		q.Options = nil
+		return q, nil
+	}
+	if len(q.Options) < minOptions || len(q.Options) > maxOptions {
+		return q, refuse(Invalid, "a decision needs %d to %d options", minOptions, maxOptions)
+	}
+	options := make([]string, 0, len(q.Options))
+	for _, option := range q.Options {
+		checked, err := checkLine("an option", option, maxLabel)
+		if err != nil {
+			return q, err
+		}
+		if slices.Contains(options, checked) {
+			return q, refuse(Invalid, "two options are the same")
+		}
+		options = append(options, checked)
+	}
+	q.Options = options
+	return q, nil
+}

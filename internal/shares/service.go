@@ -21,6 +21,12 @@ import (
 // The share protocol is JSON lines over the owner-only socket. The command
 // opens with {"claim":…}, then for each file sends {"name","size"}, waits for
 // {"ready":true} or an error, streams exactly size bytes and reads the result.
+//
+// shepherdr share --ticket first sends {"size":-1,"link":N} and waits for
+// {"tickets":true} or an error; each file after it is linked to that ticket.
+// shepherdr ticket sends one {"size":-1,"ticket":{…}} and reads its answer.
+// The size makes a Shepherdr from before tickets refuse the line instead of
+// storing an empty file.
 const (
 	maxLineBytes = 64 << 10
 	headerTime   = 10 * time.Second
@@ -52,19 +58,40 @@ type opening struct {
 }
 
 type fileHeader struct {
-	Name string `json:"name"`
-	Size int64  `json:"size"`
+	Name   string          `json:"name"`
+	Size   int64           `json:"size"`
+	Link   int             `json:"link,omitempty"`
+	Ticket json.RawMessage `json:"ticket,omitempty"`
 }
+
+// Tickets is the ticket half of the socket.
+type Tickets interface {
+	// Answer handles one shepherdr ticket request from source, nil for
+	// Outside Herdr. Its result is sent as one JSON line, unless it is nil.
+	// ctx ends when the command goes away.
+	Answer(ctx context.Context, source *Source, request json.RawMessage) any
+	// CanLink reports why a file can't be linked to a ticket.
+	CanLink(number int) error
+	// Link adds a file source just shared to a ticket.
+	Link(number int, source *Source, record Record) error
+}
+
+// ticketsOff answers a ticket request when the tickets folder isn't open.
+const ticketsOff = "tickets are off in this Shepherdr; its log says why"
 
 // Reply is the server's answer to one file: ready, or the stored result,
 // or an error with a message for the agent.
 type Reply struct {
-	Ready   bool   `json:"ready,omitempty"`
-	ID      string `json:"id,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Size    int64  `json:"size,omitempty"`
-	Address string `json:"address,omitempty"`
-	Error   string `json:"error,omitempty"`
+	// Tickets marks an answer from a Shepherdr that has tickets.
+	Tickets bool `json:"tickets,omitempty"`
+	// Unlinked is why a stored file wasn't linked to its ticket.
+	Unlinked string `json:"unlinked,omitempty"`
+	Ready    bool   `json:"ready,omitempty"`
+	ID       string `json:"id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	Address  string `json:"address,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // Terminal is a Herdr terminal as one fresh read shows it: its process and
@@ -153,6 +180,40 @@ func Running(source Source) bool {
 	return err == nil && start == source.Start
 }
 
+// Closed reports that source's terminal process is gone for good. Unlike
+// !Running, a failure to look doesn't count as closed.
+func Closed(source Source) bool {
+	if _, start, err := processFacts(source.PID); err == nil {
+		return start != source.Start
+	}
+	return errors.Is(syscall.Kill(source.PID, 0), syscall.ESRCH)
+}
+
+// AgentTerminal is a terminal the person picked from the live list, read
+// fresh from its Herdr, with an agent in it now; claimed names it as a claim
+// would. It is the same kind of Source as Attribute's, so both match.
+func (h Herdrs) AgentTerminal(ctx context.Context, herdr, claimed string) (*Source, error) {
+	lookup := map[string]Lookup{"tui": h.TUI, "core": h.Core}[herdr]
+	if lookup == nil {
+		return nil, errors.New("that Herdr isn't followed")
+	}
+	terminal, found, err := lookup(ctx, claimed)
+	if err != nil {
+		return nil, err
+	}
+	if !found || terminal.PID <= 1 || terminal.Agent == "" {
+		return nil, errors.New("that terminal has no agent now")
+	}
+	_, start, err := processFacts(terminal.PID)
+	if err != nil {
+		return nil, err
+	}
+	return &Source{
+		Herdr: herdr, PaneID: terminal.PaneID, TerminalID: terminal.TerminalID,
+		PID: terminal.PID, Start: start, Place: terminal.Place, Tab: terminal.Tab, Agent: terminal.Agent,
+	}, nil
+}
+
 // DefaultSocketPath is $XDG_RUNTIME_DIR/shepherdr/share.sock, or beside the
 // access state in the user config folder when XDG_RUNTIME_DIR is unset.
 func DefaultSocketPath(getenv func(string) string) (string, error) {
@@ -221,6 +282,8 @@ type Service struct {
 	// MinRate is the slowest average a share may arrive at, in bytes a
 	// second, after its first 30 s; 0 turns the pace off.
 	MinRate int64
+	// Tickets answers shepherdr ticket; nil when tickets are off.
+	Tickets Tickets
 	// Shared is told about the files one command stored, once it ends.
 	Shared func([]Record)
 	Logger *slog.Logger
@@ -259,7 +322,7 @@ func (svc *Service) handle(ctx context.Context, connection *net.UnixConn) {
 	paced := &pacedConnection{connection: connection, rate: svc.MinRate, start: time.Now()}
 	reader := bufio.NewReaderSize(paced, copyBufferSize)
 	writer := json.NewEncoder(connection)
-	reply := func(value Reply) error {
+	reply := func(value any) error {
 		_ = connection.SetWriteDeadline(time.Now().Add(replyTime))
 		return writer.Encode(value)
 	}
@@ -278,11 +341,39 @@ func (svc *Service) handle(ctx context.Context, connection *net.UnixConn) {
 			svc.Shared(stored)
 		}
 	}()
+	link := 0
 	for {
 		paced.headerDeadline()
 		var header fileHeader
 		if err := readLine(reader, &header); err != nil {
 			return
+		}
+		if header.Ticket != nil {
+			svc.ticket(ctx, connection, reader, paced, source, header.Ticket, reply)
+			return
+		}
+		if header.Link != 0 {
+			if svc.Tickets == nil {
+				_ = reply(Reply{Tickets: true, Error: ticketsOff})
+				return
+			}
+			if err := svc.Tickets.CanLink(header.Link); err != nil {
+				_ = reply(Reply{Tickets: true, Error: err.Error()})
+				return
+			}
+			link = header.Link
+			if reply(Reply{Tickets: true}) != nil {
+				return
+			}
+			continue
+		}
+		if link != 0 {
+			if err := svc.Tickets.CanLink(link); err != nil {
+				if reply(Reply{Error: err.Error()}) != nil {
+					return
+				}
+				continue
+			}
 		}
 		incoming, err := svc.Store.Begin(header.Name, header.Size)
 		if err != nil {
@@ -311,9 +402,38 @@ func (svc *Service) handle(ctx context.Context, connection *net.UnixConn) {
 		if svc.Origin != "" {
 			address = svc.Origin + "/#shared=" + record.ID
 		}
-		if reply(Reply{ID: record.ID, Name: record.Name, Size: record.Size, Address: address}) != nil {
+		unlinked := ""
+		if link != 0 {
+			if err := svc.Tickets.Link(link, source, record); err != nil {
+				unlinked = err.Error()
+			}
+		}
+		if reply(Reply{ID: record.ID, Name: record.Name, Size: record.Size, Address: address, Unlinked: unlinked}) != nil {
 			return
 		}
+	}
+}
+
+// ticket answers one ticket request, the last on its connection. A wait can
+// take as long as the person does, so it ends when the command goes away.
+func (svc *Service) ticket(ctx context.Context, connection *net.UnixConn, reader *bufio.Reader, paced *pacedConnection,
+	source *Source, request json.RawMessage, reply func(any) error) {
+	if svc.Tickets == nil {
+		_ = reply(Reply{Tickets: true, Error: ticketsOff})
+		return
+	}
+	asking, gone := context.WithCancel(ctx)
+	defer gone()
+	paced.pacing = false
+	_ = connection.SetReadDeadline(time.Time{})
+	go func() {
+		// The command sends nothing more, so this ends with the connection,
+		// which the caller closes.
+		_, _ = reader.Peek(1)
+		gone()
+	}()
+	if answer := svc.Tickets.Answer(asking, source, request); answer != nil {
+		_ = reply(answer)
 	}
 }
 

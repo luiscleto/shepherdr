@@ -520,3 +520,57 @@ func TestASecondStoreOnTheSameFolderIsRefusedAndChangesNothing(t *testing.T) {
 		t.Fatalf("after the first closed = %+v", list)
 	}
 }
+
+func TestATicketLineStoresNothingInAShepherdrWithoutTickets(t *testing.T) {
+	// A Shepherdr from before tickets reads only the name and size of these
+	// lines. The size makes it refuse them instead of storing an empty file.
+	server := serve(t, nil, 1<<20, 1<<20)
+	if _, err := server.store.Begin("", -1); err == nil {
+		t.Fatal("a size of -1 was accepted")
+	}
+	_, stderr, code := runShare(t, nil, "-socket", server.path, "--ticket", "3", os.Args[0])
+	if code != 1 || !strings.Contains(stderr, "Nothing was shared: tickets are off") || len(server.store.List()) != 0 {
+		t.Fatalf("share --ticket = %d %q", code, stderr)
+	}
+	line, err := SendTicket(server.path, func(string) string { return "" }, map[string]string{"op": "list"})
+	if err != nil || !strings.Contains(string(line), "tickets are off") {
+		t.Fatalf("ticket = %s %v", line, err)
+	}
+}
+
+func TestPickingALiveAgentTerminalMatchesItsOwnClaim(t *testing.T) {
+	agent := "claude"
+	herdrs := Herdrs{CoreSocket: "/core.sock", Core: func(_ context.Context, claimed string) (Terminal, bool, error) {
+		return Terminal{PID: os.Getppid(), PaneID: claimed, TerminalID: "c:" + claimed, Place: "site", Agent: agent}, claimed == "t1", nil
+	}}
+	claimed := herdrs.Attribute(context.Background(), os.Getpid(), Claim{Core: &CoreClaim{Socket: "/core.sock", Terminal: "t1"}})
+	picked, err := herdrs.AgentTerminal(context.Background(), "core", "t1")
+	if err != nil || claimed == nil || picked.Key() != claimed.Key() {
+		t.Fatalf("picked %+v %v, claimed %+v", picked, err, claimed)
+	}
+	if Closed(*picked) {
+		t.Fatal("a running terminal counts as closed")
+	}
+	later := *picked
+	later.Start++
+	if !Closed(later) {
+		t.Fatal("another process with the same ID counts as the terminal")
+	}
+	if _, err := herdrs.AgentTerminal(context.Background(), "core", "t2"); err == nil {
+		t.Fatal("a missing terminal was picked")
+	}
+	if _, err := herdrs.AgentTerminal(context.Background(), "tui", "t1"); err == nil {
+		t.Fatal("a Herdr that isn't followed was read")
+	}
+	agent = ""
+	if _, err := herdrs.AgentTerminal(context.Background(), "core", "t1"); err == nil {
+		t.Fatal("a terminal without an agent was picked")
+	}
+	gone := exec.Command("true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if !Closed(Source{PID: gone.Process.Pid, Start: 1}) {
+		t.Fatal("an ended process doesn't count as closed")
+	}
+}

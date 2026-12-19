@@ -1,0 +1,344 @@
+package tickets
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/luiscleto/shepherdr/internal/shares"
+	"github.com/luiscleto/shepherdr/internal/uploads"
+)
+
+const (
+	version     = 1
+	lastName    = "last.json" // the highest number given out
+	temporary   = ".ticket-"  // starts the name of a file being written
+	closedCheck = 3 * time.Second
+)
+
+// Store keeps tickets in an owner-only folder, one file each, and holds an
+// exclusive lock on it while open.
+type Store struct {
+	dir    string
+	root   *os.Root
+	lock   *os.File
+	logger *slog.Logger
+
+	mu      sync.Mutex
+	tickets map[int]Ticket
+	// unreadable are tickets whose files are left as they are.
+	unreadable map[int]bool
+	last       int
+	closed     bool
+	// changed is closed and replaced after each change.
+	changed chan struct{}
+}
+
+// DefaultDirectory is the tickets folder beside the shared files folder.
+func DefaultDirectory(shareDirectory string) string {
+	return filepath.Join(filepath.Dir(filepath.Clean(shareDirectory)), "tickets")
+}
+
+// OpenStore opens or creates the store in dir. A ticket that can't be read is
+// logged and left alone; the rest still open.
+func OpenStore(dir string, logger *slog.Logger) (*Store, error) {
+	root, lock, err := shares.OpenFolder(dir, "the tickets folder")
+	if errors.Is(err, shares.ErrInUse) {
+		return nil, fmt.Errorf("another Shepherdr already keeps tickets in %s", dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	store := &Store{dir: dir, root: root, lock: lock, logger: logger,
+		tickets: map[int]Ticket{}, unreadable: map[int]bool{}, changed: make(chan struct{})}
+	if err := store.load(); err != nil {
+		store.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+// Close releases the folder.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	return errors.Join(s.root.Close(), s.lock.Close())
+}
+
+type lastNumber struct {
+	Version int `json:"version"`
+	Last    int `json:"last"`
+}
+
+func fileName(number int) string { return itoa(number) + ".json" }
+
+func (s *Store) load() error {
+	var last lastNumber
+	switch err := s.read(lastName, &last); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("read which ticket numbers were used: %w", err)
+	case last.Version != version || last.Last < 0:
+		return errors.New("read which ticket numbers were used: the file isn't one this Shepherdr can read")
+	}
+	s.last = last.Last
+	entries, err := fs.ReadDir(s.root.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		// A write that stopped before its rename left its temporary file.
+		if strings.HasPrefix(name, temporary) {
+			if err := s.root.Remove(name); err != nil {
+				return err
+			}
+			continue
+		}
+		number, err := strconv.Atoi(strings.TrimSuffix(name, ".json"))
+		if err != nil || number < 1 || name != fileName(number) {
+			continue
+		}
+		s.last = max(s.last, number)
+		var ticket Ticket
+		if err := s.read(name, &ticket); err == nil {
+			err = ticket.check(number)
+			if err == nil {
+				s.tickets[number] = ticket
+				continue
+			}
+			s.logger.Error("A ticket can't be read, so it isn't shown", "ticket", number, "error", err)
+		} else {
+			s.logger.Error("A ticket can't be read, so it isn't shown", "ticket", number, "error", err)
+		}
+		s.unreadable[number] = true
+	}
+	return nil
+}
+
+func (t *Ticket) check(number int) error {
+	whos := []Who{t.AskedBy}
+	if t.Assignee != nil {
+		whos = append(whos, t.Assignee.Who, t.Assignee.By)
+	}
+	for _, file := range t.Files {
+		whos = append(whos, file.By)
+	}
+	for _, entry := range t.Trail {
+		whos = append(whos, entry.Who)
+		if entry.Whom != nil {
+			whos = append(whos, *entry.Whom)
+		}
+	}
+	if t.Version != version || t.Number != number || t.State.Label() == "" || len(t.Trail) == 0 ||
+		slices.ContainsFunc(whos, func(who Who) bool { return (who.Kind == Terminal) != (who.Terminal != nil) }) {
+		return errors.New("the file isn't a ticket this Shepherdr can read")
+	}
+	return nil
+}
+
+func (s *Store) read(name string, value any) error {
+	file, err := uploads.OpenPrivateRegularAt(s.root, name, "ticket file")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(value)
+}
+
+// write replaces one file. Once the store is closed another Shepherdr may
+// have the folder, so nothing is written.
+func (s *Store) write(name string, value any) error {
+	if s.closed {
+		return os.ErrClosed
+	}
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return shares.ReplaceFile(s.root, s.dir, name, temporary, append(data, '\n'))
+}
+
+// couldntSave hides a disk error's detail from the caller; the log has it.
+func (s *Store) couldntSave(number int, err error) error {
+	s.logger.Error("A ticket couldn't be saved", "ticket", number, "error", err)
+	return errors.New("Shepherdr couldn't save the ticket, so nothing changed")
+}
+
+func (s *Store) announce() {
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
+// create gives ticket the next number and keeps it. The number is spent
+// before the ticket is written, so a stop in between skips it and no number
+// is ever used twice, even after its ticket is deleted.
+func (s *Store) create(ticket Ticket) (Ticket, error) {
+	number := s.last + 1
+	if err := s.write(lastName, lastNumber{Version: version, Last: number}); err != nil {
+		return Ticket{}, s.couldntSave(number, err)
+	}
+	s.last = number
+	ticket.Version, ticket.Number = version, number
+	if err := s.write(fileName(number), ticket); err != nil {
+		return Ticket{}, s.couldntSave(number, err)
+	}
+	s.tickets[number] = ticket
+	s.announce()
+	return ticket, nil
+}
+
+func (s *Store) get(number int) (Ticket, error) {
+	ticket, found := s.tickets[number]
+	if !found && s.unreadable[number] {
+		return Ticket{}, refuse(NotFound, "Shepherdr can't read #%d; its log says why", number)
+	}
+	if !found {
+		return Ticket{}, refuse(NotFound, "there's no ticket #%d", number)
+	}
+	return ticket, nil
+}
+
+// change applies one change to a ticket and keeps it, or on an error changes
+// nothing. A change that adds nothing to the trail isn't one.
+func (s *Store) change(number int, apply func(*Ticket) error) (Ticket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changeLocked(number, apply)
+}
+
+func (s *Store) changeLocked(number int, apply func(*Ticket) error) (Ticket, error) {
+	current, err := s.get(number)
+	if err != nil {
+		return Ticket{}, err
+	}
+	next := current.clone()
+	if err := apply(&next); err != nil {
+		return Ticket{}, err
+	}
+	if len(next.Trail) == len(current.Trail) {
+		return current, nil
+	}
+	if err := s.write(fileName(number), next); err != nil {
+		return Ticket{}, s.couldntSave(number, err)
+	}
+	s.tickets[number] = next
+	s.announce()
+	return next, nil
+}
+
+// Get is one ticket.
+func (s *Store) Get(number int) (Ticket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.get(number)
+}
+
+// List is every ticket, lowest number first.
+func (s *Store) List() []Ticket {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := make([]Ticket, 0, len(s.tickets))
+	for _, number := range slices.Sorted(maps.Keys(s.tickets)) {
+		list = append(list, s.tickets[number])
+	}
+	return list
+}
+
+// Changed is closed at the next change to any ticket. Take it before reading,
+// so no change falls in between.
+func (s *Store) Changed() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changed
+}
+
+// Wait returns the ticket once its question is no longer waiting for the
+// person or, with anyChange, at the next change of any kind; seen is how much
+// of the trail there was when the wait began.
+func (s *Store) Wait(ctx context.Context, number int, anyChange bool) (ticket Ticket, seen int, err error) {
+	for first := true; ; first = false {
+		changed := s.Changed()
+		ticket, err := s.Get(number)
+		if err != nil {
+			var refusal *Refusal
+			if !first && errors.As(err, &refusal) {
+				err = refuse(NotFound, "#%d was deleted", number)
+			}
+			return Ticket{}, 0, err
+		}
+		if first {
+			seen = len(ticket.Trail)
+		}
+		if anyChange && len(ticket.Trail) > seen || !anyChange && ticket.State != ForYou {
+			return ticket, seen, nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return Ticket{}, 0, ctx.Err()
+		}
+	}
+}
+
+// Run ends the watch of each terminal that closed, until ctx ends.
+func (s *Store) Run(ctx context.Context) {
+	ticker := time.NewTicker(closedCheck)
+	defer ticker.Stop()
+	for {
+		s.dropClosed(shares.Closed)
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (s *Store) dropClosed(closed func(shares.Source) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	known := map[string]bool{}
+	for number, ticket := range s.tickets {
+		var gone []shares.Source
+		for _, watcher := range ticket.Watchers {
+			key := watcher.Terminal.Key()
+			if _, checked := known[key]; !checked {
+				known[key] = closed(watcher.Terminal)
+			}
+			if known[key] {
+				gone = append(gone, watcher.Terminal)
+			}
+		}
+		if len(gone) == 0 {
+			continue
+		}
+		// A failed save is logged and tried again at the next check.
+		_, _ = s.changeLocked(number, func(t *Ticket) error {
+			for _, source := range gone {
+				t.unwatch(source, Who{Kind: Shepherdr}, WatcherClosed)
+			}
+			return nil
+		})
+	}
+}

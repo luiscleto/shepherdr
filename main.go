@@ -27,6 +27,7 @@ import (
 	"github.com/luiscleto/shepherdr/internal/notifications"
 	"github.com/luiscleto/shepherdr/internal/server"
 	"github.com/luiscleto/shepherdr/internal/shares"
+	"github.com/luiscleto/shepherdr/internal/tickets"
 	"github.com/luiscleto/shepherdr/internal/uploads"
 	"github.com/mdp/qrterminal/v3"
 )
@@ -42,6 +43,10 @@ func main() {
 	// Shepherdr and takes none of the server's flags.
 	if len(os.Args) > 1 && os.Args[1] == "share" {
 		os.Exit(shares.RunShare(os.Args[2:], os.Stdout, os.Stderr, os.Getenv))
+	}
+	// shepherdr ticket is for agents too, over the same socket.
+	if len(os.Args) > 1 && os.Args[1] == "ticket" {
+		os.Exit(tickets.Run(os.Args[2:], os.Stdout, os.Stderr, os.Getenv))
 	}
 	if err := run(); err != nil {
 		slog.Error("Shepherdr stopped", "error", err)
@@ -81,7 +86,7 @@ func run() error {
 	shareTotalText := flag.String("share-total", "10GiB", "most bytes shared files may keep in all: bytes, KiB, MiB, GiB, or none")
 	var shareSocket optionalStringFlag
 	flag.Var(&shareSocket, "share-socket", "owner-only socket shepherdr share streams to (default $XDG_RUNTIME_DIR/shepherdr/share.sock)")
-	showSkill := flag.Bool("skill", false, "print a note for agents about shepherdr share, then exit")
+	showSkill := flag.Bool("skill", false, "print a note for agents about shepherdr share and shepherdr ticket, then exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("shepherdr %s\n", buildVersion(releaseVersion, readBuildInfo()))
@@ -337,6 +342,17 @@ func run() error {
 		defer shareStore.Close()
 		application.SetShares(shareStore)
 	}
+	// Tickets use the share socket, so they are off when sharing is. A tickets
+	// folder that can't be opened turns only tickets off.
+	ticketPath := tickets.DefaultDirectory(sharePath)
+	var ticketStore *tickets.Store
+	if shareStore != nil {
+		if ticketStore, err = tickets.OpenStore(ticketPath, logger); err != nil {
+			logger.Error("Agents can't use tickets with this Shepherdr", "error", err)
+		} else {
+			defer ticketStore.Close()
+		}
+	}
 	shareHerdrs := shares.Herdrs{TUISocket: *socketPath, TUI: server.TUIShareLookup(actionClient)}
 	if coreClient != nil {
 		shareHerdrs.CoreSocket, shareHerdrs.Core = coreSocketPath, server.CoreShareLookup(coreClient, homeFolder)
@@ -369,6 +385,10 @@ func run() error {
 		Shared: func(records []shares.Record) {
 			notifyShared(notificationManager, tuiProjector, coreProjector, records[0].Source)
 		}}
+	if ticketStore != nil {
+		shareService.Tickets = tickets.Service{Store: ticketStore, Kept: shareStore.Has}
+		go ticketStore.Run(ctx)
+	}
 	shareCommand := "shepherdr share FILE"
 	if shareStore != nil {
 		if shareListener, err := shares.Listen(shareSocketPath); err != nil {
@@ -399,7 +419,7 @@ func run() error {
 	} else if signInOffOrigin != nil {
 		address = signInOffOrigin.Value
 	}
-	logger.Info("Shepherdr is ready", "address", address, "local_address", "http://"+listener.Addr().String(), "herdr_socket", *socketPath, "herdr_core_socket", coreSocketPath, "sign_in_off", *noSignIn, "upload_parent", *uploadParent, "upload_limit", *uploadLimitText, "upload_min_rate", *uploadMinRateText, "request_body_time", requestBodyTime, "herdr_reply_limit", *herdrReplyLimitText, "share_dir", sharePath, "share_limit", *shareLimitText, "share_total", *shareTotalText, "share_command", shareCommand)
+	logger.Info("Shepherdr is ready", "address", address, "local_address", "http://"+listener.Addr().String(), "herdr_socket", *socketPath, "herdr_core_socket", coreSocketPath, "sign_in_off", *noSignIn, "upload_parent", *uploadParent, "upload_limit", *uploadLimitText, "upload_min_rate", *uploadMinRateText, "request_body_time", requestBodyTime, "herdr_reply_limit", *herdrReplyLimitText, "share_dir", sharePath, "ticket_dir", ticketPath, "share_limit", *shareLimitText, "share_total", *shareTotalText, "share_command", shareCommand)
 
 	select {
 	case <-ctx.Done():
