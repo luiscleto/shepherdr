@@ -51,12 +51,13 @@ func (s Source) Handle() string {
 	return hex.EncodeToString(sum[:12])
 }
 
-// Kind is how the browser may show a file: image, video, text, pdf or other.
+// Kind is how the browser may show a file: image, video, audio, text, pdf or other.
 type Kind string
 
 const (
 	KindImage Kind = "image"
 	KindVideo Kind = "video"
+	KindAudio Kind = "audio"
 	KindText  Kind = "text"
 	KindPDF   Kind = "pdf"
 	KindOther Kind = "other"
@@ -82,6 +83,14 @@ var fileTypes = map[string]fileType{
 	"m4v":  {"video/mp4", KindVideo},
 	"webm": {"video/webm", KindVideo},
 	"mov":  {"video/quicktime", KindVideo},
+	"mp3":  {"audio/mpeg", KindAudio},
+	"m4a":  {"audio/mp4", KindAudio},
+	"aac":  {"audio/aac", KindAudio},
+	"wav":  {"audio/wav", KindAudio},
+	"ogg":  {"audio/ogg", KindAudio},
+	"oga":  {"audio/ogg", KindAudio},
+	"opus": {"audio/ogg", KindAudio},
+	"flac": {"audio/flac", KindAudio},
 	"pdf":  {"application/pdf", KindPDF},
 }
 

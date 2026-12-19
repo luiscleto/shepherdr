@@ -78,6 +78,7 @@ func TestSharedFilesAreServedWithFixedConfiningHeaders(t *testing.T) {
 		"evil.png":         "<html><script>fetch('/api/home')</script></html>",
 		"notes.md":         "# notes",
 		"clip.mp4":         "0123456789",
+		"evil.mp3":         "<html><script>fetch('/api/home')</script></html>",
 		"naïve report.pdf": "%PDF-1.4",
 	})
 	application := New(nil, nil, herdr.NewNotFollowedProjector(), nil)
@@ -102,6 +103,8 @@ func TestSharedFilesAreServedWithFixedConfiningHeaders(t *testing.T) {
 		{"evil.html", "", "application/octet-stream", `attachment; filename=evil.html`},
 		{"evil.svg", "", "image/svg+xml", `inline; filename=evil.svg`},
 		{"evil.png", "", "image/png", `inline; filename=evil.png`},
+		{"evil.mp3", "", "audio/mpeg", `inline; filename=evil.mp3`},
+		{"evil.mp3", "?download=1", "audio/mpeg", `attachment; filename=evil.mp3`},
 		{"notes.md", "", "text/plain; charset=utf-8", `inline; filename=notes.md`},
 		{"notes.md", "?download=1", "text/plain; charset=utf-8", `attachment; filename=notes.md`},
 		{"naïve report.pdf", "", "application/pdf", `inline; filename*=utf-8''na%C3%AFve%20report.pdf`},
@@ -127,6 +130,13 @@ func TestSharedFilesAreServedWithFixedConfiningHeaders(t *testing.T) {
 	if ranged.StatusCode != http.StatusPartialContent || string(body) != "234" ||
 		ranged.Header.Get("Cache-Control") != "private, max-age=31536000, immutable" || ranged.Header.Get("ETag") != `"`+ids["clip.mp4"]+`"` {
 		t.Fatalf("range = %d %q %v", ranged.StatusCode, body, ranged.Header)
+	}
+	// Audio seeks the same way, under the same headers as the whole file.
+	audio := get(http.MethodGet, "evil.mp3", "", http.Header{"Range": {"bytes=0-1"}})
+	if audio.StatusCode != http.StatusPartialContent || audio.Header.Get("Content-Range") != "bytes 0-1/48" ||
+		audio.Header.Get("Content-Type") != "audio/mpeg" || audio.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		audio.Header.Get("Content-Security-Policy") != sharedFilePolicy || audio.Header.Get("Cache-Control") != sharedFileCache {
+		t.Fatalf("audio range = %d %v", audio.StatusCode, audio.Header)
 	}
 	// A browser asks for the rest of a file it keeps part of with If-Range.
 	rest := get(http.MethodGet, "clip.mp4", "", http.Header{"Range": {"bytes=5-"}, "If-Range": {ranged.Header.Get("ETag")}})
@@ -164,7 +174,7 @@ func TestSharedFileRefusalsCarryTheFixedHeaders(t *testing.T) {
 	application, manager, store, _ := newProtectedTestServer(t, nil)
 	defer manager.Close()
 	defer store.Close()
-	shared, ids := sharedTestStore(t, map[string]string{"a.png": "png"})
+	shared, ids := sharedTestStore(t, map[string]string{"a.png": "png", "a.mp3": "mp3"})
 	application.SetShares(shared)
 	server := httptest.NewServer(application.Handler())
 	defer server.Close()
@@ -178,6 +188,16 @@ func TestSharedFileRefusalsCarryTheFixedHeaders(t *testing.T) {
 		response.Body.Close()
 		requireFixedSharedHeaders(t, "no session"+suffix, response, http.StatusUnauthorized)
 	}
+	// A seek is a request of its own, and is checked like any other.
+	request, _ := http.NewRequest(http.MethodGet, server.URL+"/api/shared/"+ids["a.mp3"], nil)
+	request.Host = "shepherdr.private"
+	request.Header.Set("Range", "bytes=1-")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	requireFixedSharedHeaders(t, "no session, range", response, http.StatusUnauthorized)
 }
 
 func TestThumbnailsAreServedLikeTheirFiles(t *testing.T) {

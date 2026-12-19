@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- Audio files in Shared files now play in your browser's own player: MP3, M4A, AAC, WAV, OGG, Opus and FLAC. If your browser can't play one, the page says so and you can download it.
+
 ## [0.9.0] - 2026-12-19
 
 ### Added

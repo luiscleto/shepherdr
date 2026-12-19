@@ -2,7 +2,7 @@ import type { Herdr, TerminalEntry } from "./home-model";
 
 // A file an agent shared with `shepherdr share`, as the Home connection
 // lists it. Names and labels are untrusted text.
-export type SharedKind = "image" | "video" | "text" | "pdf" | "other";
+export type SharedKind = "image" | "video" | "audio" | "text" | "pdf" | "other";
 
 export interface SharedTarget {
   pane_id: string;
@@ -32,7 +32,7 @@ export interface SharedFile {
   tag: string;
 }
 
-const kinds = new Set<SharedKind>(["image", "video", "text", "pdf", "other"]);
+const kinds = new Set<SharedKind>(["image", "video", "audio", "text", "pdf", "other"]);
 const idPattern = /^[0-9a-f]{32}$/;
 const sourcePattern = /^[0-9a-f]{24}$/;
 const serverEpochPattern = /^[0-9a-f]{32}$/;

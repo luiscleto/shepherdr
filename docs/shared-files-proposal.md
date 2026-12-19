@@ -178,6 +178,7 @@ So one strict header set covers every type, and previews can still use `<img>`.
 Preview allowlist (decision S5):
 - **images** (PNG, JPEG, GIF, WebP, AVIF, and SVG only inside `<img>`) through `<img>` in Shepherdr's page, which already allows `img-src 'self'`;
 - **video** (MP4, WebM, MOV) through `<video>`;
+- **audio** (`.mp3`, `.m4a`, `.aac`, `.wav`, `.ogg`, `.oga`, `.opus`, `.flac`) through `<audio>`. **Amended 2026-12-19 (decided by the human):** audio files play in the browser's own player. They are matched by extension only, like every other type, and served with the same fixed headers and cache rule. The list shows a type tag. If the browser can't play the file, the page says so and offers **Download**;
 - **text** (`.txt`, `.md`, `.log`, `.json`, `.csv` and similar, up to 1 MiB shown) fetched and inserted as `textContent`, like other untrusted text;
 - **PDF** top-level in a new tab, opened in the browser's own viewer;
 - everything else, HTML included: download only.
@@ -221,6 +222,8 @@ The alternative for sign-in off is to disable Shared files there. **Recommend: c
 - Alternative: no previews, download only.
 
 **Recommend 4.4 as written.**
+
+**Amended 2026-12-19 (decided by the human):** audio files play in the browser's own player: `.mp3`, `.m4a`, `.aac`, `.wav`, `.ogg`, `.oga`, `.opus` and `.flac` join the preview allowlist in 4.4.
 
 **S6. What agents can do.**
 - (a) Add only.

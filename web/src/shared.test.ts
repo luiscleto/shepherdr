@@ -277,6 +277,30 @@ test("a PDF shows a card whose Download downloads the file", () => {
   assert.deepEqual(clicked, [`/api/shared/${pdf}?download=1 true`]);
 });
 
+test("audio shows its type in the list and plays in the browser's own player", () => {
+  const id = "e".repeat(32);
+  const audio = file("e", { kind: "audio", name: "briefing.mp3", tag: "MP3" });
+  assert.equal(parseSharedMessage({ type: "shared", epoch, files: [audio] })?.[0].kind, "audio");
+  const { host, view, window, full } = page({ files: [...files(), audio] });
+  assert.equal(host.querySelectorAll(".shared-lists audio").length, 0);
+  assert.equal(texts(host, ".shared-thumb .file-kind").includes("MP3"), true);
+  view.update({ ...full, route: { file: id } });
+  const player = host.querySelector<HTMLAudioElement>(".viewer-stage audio");
+  assert.equal(player?.getAttribute("src"), `/api/shared/${id}`);
+  assert.equal(player?.controls, true);
+  assert.equal(player?.autoplay, false);
+  assert.equal(host.querySelector(".viewer-doc h2")?.textContent, "briefing.mp3");
+  assert.deepEqual(texts(host, ".viewer-foot button"), ["Download", "Delete"]);
+  assert.equal(host.querySelectorAll(".viewer-doc button").length, 0);
+  // A format the browser can't play.
+  player?.dispatchEvent(new window.Event("error") as unknown as Event);
+  assert.equal(host.querySelectorAll(".viewer-stage audio").length, 0);
+  assert.equal(host.querySelector(".viewer-doc p")?.textContent, "This browser couldn't play this file. Download it to open it.");
+  assert.deepEqual(texts(host, ".viewer-doc button"), ["Download"]);
+  view.destroy();
+  window.close();
+});
+
 test("an address with a file waits for the list, then opens that file", () => {
   const id = "a".repeat(32);
   const { calls, host, view, window, full } = page({ files: undefined, route: { file: id } });

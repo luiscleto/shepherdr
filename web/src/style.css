@@ -2299,6 +2299,12 @@ button.terminal-row:hover {
   width: 100%;
 }
 
+.viewer-doc audio {
+  display: block;
+  width: 100%;
+  margin-top: 1rem;
+}
+
 .viewer-text {
   align-self: stretch;
   justify-self: stretch;

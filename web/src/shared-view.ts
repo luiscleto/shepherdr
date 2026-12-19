@@ -698,6 +698,20 @@ export class SharedPage {
     }
     const card = element(document, "div", "viewer-doc");
     card.append(element(document, "div", "doc-glyph", file.tag), element(document, "h2", undefined, file.name));
+    if (file.kind === "audio") {
+      const audio = element(document, "audio");
+      audio.controls = true;
+      audio.preload = "metadata";
+      audio.setAttribute("aria-label", file.name);
+      audio.addEventListener("error", () => {
+        const note = element(document, "p", undefined, "This browser couldn't play this file. Download it to open it.");
+        note.setAttribute("role", "status");
+        audio.replaceWith(note, button(document, "Download", () => this.#download(file.id), "home-action-primary"));
+      }, { once: true });
+      audio.src = url;
+      card.append(audio);
+      return card;
+    }
     const note = file.kind === "pdf"
       ? "Download the PDF to open it in your phone's or computer's PDF viewer."
       : "Shepherdr doesn't show this kind of file. Download it to open it.";

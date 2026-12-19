@@ -469,7 +469,10 @@ func TestAttributionChecksTheClaimedTerminalIsAnAncestor(t *testing.T) {
 func TestFileTypesAndSizes(t *testing.T) {
 	for name, want := range map[string]string{
 		"a.PNG": "image/png image", "a.svg": "image/svg+xml image", "a.mov": "video/quicktime video",
-		"a.md": "text/plain; charset=utf-8 text", "a.pdf": "application/pdf pdf",
+		"a.mp3": "audio/mpeg audio", "a.M4A": "audio/mp4 audio", "a.aac": "audio/aac audio", "a.wav": "audio/wav audio",
+		"a.ogg": "audio/ogg audio", "a.oga": "audio/ogg audio", "a.opus": "audio/ogg audio", "a.flac": "audio/flac audio",
+		"a.mp3.html": "application/octet-stream other",
+		"a.md":       "text/plain; charset=utf-8 text", "a.pdf": "application/pdf pdf",
 		"a.html": "application/octet-stream other", "a": "application/octet-stream other",
 	} {
 		contentType, kind := TypeOf(name)
