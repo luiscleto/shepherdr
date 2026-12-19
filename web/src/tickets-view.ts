@@ -7,6 +7,7 @@ import {
   assignedToPerson,
   nextForYou,
   over,
+  plainFileName,
   terminalKey,
   ticketsByState,
   ticketsForYou,
@@ -201,7 +202,7 @@ export class TicketsPage {
   }
 
   update(model: TicketsPageModel): void {
-    this.#model = model;
+    this.#model = { ...model, files: model.files?.map((file) => ({ ...file, name: plainFileName(file.name) })) };
     const place = model.route.number ?? "list";
     const moved = place !== this.#shown;
     if (moved) {
@@ -213,7 +214,7 @@ export class TicketsPage {
       if (this.#saved && this.#saved.on !== model.route.number) this.#saved = undefined;
       if (model.route.number !== undefined) this.#enterTicket(model.route.number);
     }
-    this.#render(model);
+    this.#render(this.#model);
     if (moved) {
       // Back on the list, the person is where they left it, unless it has
       // something to say at the top.

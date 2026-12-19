@@ -113,15 +113,26 @@ export const ticketKindLabels: Record<TicketKind, string> = { decision: "Decisio
 const entryKinds = new Set<TicketEntryKind>(["asked", "question_changed", "asked_again", "answered", "commented", "file_linked", "assigned",
   "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed"]);
 
-// plainLine is an untrusted name on one line, without the control characters
-// and direction marks that could disturb the text around it. Joiners stay:
-// some emoji and spellings need them.
+// Characters that take up room but draw nothing: the Hangul fillers, the empty
+// braille pattern and the null notehead. Enough of them push the rest of a name
+// out of sight.
+const blanks = /[\p{Cc}\u2028\u2029\u115f\u1160\u2800\u3164\uffa0\u{1d159}]/gu;
+
+// plainLine is an untrusted name on one line, without the control characters,
+// direction marks and invisible characters that could disturb the text around
+// it. Joiners and variation selectors stay beside something visible: some emoji
+// and spellings need them.
 export function plainLine(value: string): string {
-  return value
-    .replace(/[\p{Cc}\u2028\u2029]/gu, " ")
-    .replace(/(?![\u200c\u200d])\p{Cf}/gu, "")
+  const line = value
+    .replace(blanks, " ")
+    .replace(/(?![\u200c\u200d\ufe00-\ufe0f])[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "")
     .replace(/\s+/gu, " ")
     .trim();
+  return /[^\s\u200c\u200d\ufe00-\ufe0f]/u.test(line) ? line : "";
+}
+
+export function plainFileName(name: string): string {
+  return plainLine(name) || "File";
 }
 
 // plainFrom is a terminal with its names as plain lines.
@@ -178,7 +189,7 @@ function parseFile(value: unknown): TicketFile | undefined {
   const file = record(value);
   if (!file || !exactKeys(file, ["id", "kind", "name", "size", "tag"]) || typeof file.id !== "string" || !sharedIDPattern.test(file.id) ||
     !sharedKinds.has(file.kind as SharedKind) || !boundedString(file.name, 1024) || !whole(file.size) || !boundedString(file.tag, 8)) return undefined;
-  return { id: file.id, kind: file.kind as SharedKind, name: plainLine(file.name) || "File", size: file.size, tag: file.tag };
+  return { id: file.id, kind: file.kind as SharedKind, name: plainFileName(file.name), size: file.size, tag: file.tag };
 }
 
 // parseAll reads every item of a list, or none of it.
@@ -213,7 +224,7 @@ function parseSummary(value: unknown, required: readonly string[] = [], optional
     Object.hasOwn(ticket, "answer") && !answer || Object.hasOwn(ticket, "assignee") && !assignee) return undefined;
   return {
     asked_at: ticket.asked_at, asked_by: askedBy, changed_at: ticket.changed_at, changes: ticket.changes, files, kind: ticket.kind, number: ticket.number,
-    options, project, revision: ticket.revision, state: ticket.state as TicketState, title: ticket.title, watchers,
+    options, project: plainLine(project), revision: ticket.revision, state: ticket.state as TicketState, title: ticket.title, watchers,
     ...(answer ? { answer } : {}), ...(assignee ? { assignee } : {}),
   };
 }
@@ -236,7 +247,8 @@ function parseEntry(value: unknown): TicketEntry | undefined {
   const answer = Object.hasOwn(entry, "answer") ? parseAnswer(entry.answer) : undefined;
   const text = entry.text ?? "";
   if (!who || !boundedString(text, 16384) || Object.hasOwn(entry, "whom") && !whom || Object.hasOwn(entry, "answer") && !answer) return undefined;
-  return { at: entry.at, text, what: entry.what as TicketEntryKind, who, ...(whom ? { whom } : {}), ...(answer ? { answer } : {}) };
+  // A linked file's entry has the file's name.
+  return { at: entry.at, text: entry.what === "file_linked" ? plainFileName(text) : text, what: entry.what as TicketEntryKind, who, ...(whom ? { whom } : {}), ...(answer ? { answer } : {}) };
 }
 
 export function parseTicketDetail(value: unknown): TicketDetail | undefined {

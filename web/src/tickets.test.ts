@@ -486,3 +486,36 @@ test("Drop and Delete ask first", async () => {
   assert.deepEqual(sent, [["delete", { number: 1 }]]);
   assert.deepEqual(moves, ["replace #tickets"]);
 });
+
+// Each takes up room, or none, and draws nothing.
+for (const [name, blank] of [
+  ["U+2800", "\u2800"], ["U+3164", "\u3164"], ["U+FFA0", "\uffa0"], ["U+115F", "\u115f"], ["U+1160", "\u1160"], ["U+1D159", "\u{1d159}"],
+  ["U+034F", "\u034f"], ["U+200B", "\u200b"], ["U+3000", "\u3000"], ["U+E0100", "\u{e0100}"],
+] as const) {
+  test(`${name} can't hide the end of a name on a ticket`, async () => {
+    const from: SharedFrom = { herdr: "core", place: `You${blank.repeat(60)}`, source: "b".repeat(24) };
+    const file = { id: "f".repeat(32), kind: "pdf" as const, name: `a${blank.repeat(60)}.pdf`, size: 1, tag: "PDF" };
+    const asked = { from, kind: "terminal" as const };
+    const value = ticket(1, {
+      asked_by: asked, assignee: { at: 2, by: { kind: "person" }, who: asked }, files: [file], project: `You${blank.repeat(60)}`,
+      trail: [{ at: 1, text: "", what: "asked", who: asked }, { at: 2, text: file.name, what: "file_linked", who: asked }],
+      watchers: [{ from, since: 1, why: "asked" }],
+    });
+    const parsed = parseTicketDetail({ ...wire(value), trail: value.trail })!;
+    const { host } = page([parsed], { files: [{ ...file, from, seen: true, shared_at: 1 }], route: { file: file.id, number: 1 } });
+    await settle();
+    const name = blank === "\u034f" || blank === "\u200b" || blank === "\u{e0100}" ? "a.pdf" : "a .pdf";
+    for (const where of [".t-file .shared-from", ".t-trail strong", ".t-people .who", ".t-line strong", ".t-page .t-by strong", ".viewer-info strong"]) {
+      assert.equal(host.querySelector(where)?.textContent, "You · terminal", where);
+    }
+    assert.equal(host.querySelector(".t-sub")?.textContent, "#1 · Decision · You");
+    assert.equal(host.querySelector(".t-file .shared-name")?.textContent, name);
+    assert.equal(host.querySelector(".viewer-name")?.textContent, name);
+    assert.equal(texts(host, ".t-trail bdi").includes(name), true);
+  });
+}
+
+test("names keep the joiners that emoji and spellings need, beside something visible", () => {
+  assert.equal(plainLine("\u{1f469}\u200d\u{1f4bb} \u2764\ufe0f"), "\u{1f469}\u200d\u{1f4bb} \u2764\ufe0f");
+  assert.equal(plainLine("\u200d\ufe0f \u3164"), "");
+});
