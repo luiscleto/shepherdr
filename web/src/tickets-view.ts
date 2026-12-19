@@ -1,7 +1,7 @@
 import { button, element, icon, openSheet } from "./dom";
-import { agentText, formatShared, fromText, placeText, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
+import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import { SharedViewer } from "./shared-viewer";
-import { liveFrom, whoText, type Terminals } from "./ticket-names";
+import { listName, nameNode, sharedBy, whoName, type Terminals, type WhoName } from "./ticket-names";
 import { aboutText, Painter, stateTag, TicketView, type TicketDraft } from "./ticket-view";
 import {
   assignedToPerson,
@@ -42,8 +42,9 @@ export class TicketsAction {
 
 // TicketRow is what a ticket's row on a list shows.
 interface TicketRow {
+  // from is who asked, unless the ticket is in the person's own hands.
+  from: WhoName | undefined;
   here: boolean;
-  line: string;
   number: number;
   picture: string | undefined;
   small: string | undefined;
@@ -51,6 +52,7 @@ interface TicketRow {
   sub: string;
   tag: string | undefined;
   title: string;
+  when: string;
 }
 
 export interface TicketsPageActions {
@@ -384,15 +386,14 @@ export class TicketsPage {
     const document = this.#document;
     const now = new Date();
     const rowFor = (ticket: TicketSummary, grouped: boolean): TicketRow => {
-      const asked = ticket.asked_by.from && liveFrom(ticket.asked_by.from, model.terminals).from;
       const picture = ticket.files.map((linked) => model.files?.find((file) => file.id === linked.id)).find((file) => file?.kind === "image");
       const when = formatShared(ticket.asked_at, now);
       // Tickets in the person's own hands need no answer, so they always carry
       // their state.
       const mine = assignedToPerson(ticket) && ticket.state !== "for_you" && !over(ticket);
       return {
+        from: mine ? undefined : whoName(ticket.asked_by, model.terminals),
         here: ticket.number === model.route.number,
-        line: mine ? "Assigned to you" : `From ${asked ? asked.tab ?? asked.place : whoText(ticket.asked_by, model.terminals)} · ${when.charAt(0).toLowerCase()}${when.slice(1)}`,
         number: ticket.number,
         picture: picture?.id,
         small: picture && sharedThumbnailURL(picture),
@@ -400,6 +401,7 @@ export class TicketsPage {
         sub: `#${ticket.number} · ${aboutText(ticket)}`,
         tag: ticket.files[0]?.tag,
         title: ticket.title,
+        when: `${when.charAt(0).toLowerCase()}${when.slice(1)}`,
       };
     };
     const lists = groups.filter((group) => group.tickets.length > 0)
@@ -452,7 +454,10 @@ export class TicketsPage {
     title.dir = "auto";
     const line = element(document, "span", "t-line");
     if (row.state) line.append(stateTag(document, row.state));
-    line.append(element(document, "bdi", undefined, row.line));
+    const from = element(document, "span");
+    if (row.from) from.append("From ", nameNode(document, row.from), ` · ${row.when}`);
+    else from.append("Assigned to you");
+    line.append(from);
     open.append(title, element(document, "bdi", "t-sub", row.sub), line);
     const item = element(document, "li");
     item.append(open);
@@ -471,7 +476,7 @@ export class TicketsPage {
       this.#closeViewer();
       return;
     }
-    this.#viewer.show(file, fromText(file.from && liveFrom(file.from, model.terminals).from, false));
+    this.#viewer.show(file, nameNode(this.#document, sharedBy(file.from, model.terminals)));
   }
 
   #closeViewer(): void {
@@ -570,15 +575,17 @@ export class TicketsPage {
     const cancel = this.#cancel();
     this.#openSheet(title, copy, (run) => {
       const list = element(document, "div", "t-pick");
-      for (const [label, to] of others) list.append(button(document, label, () => run(change, { to })));
+      for (const [label, to] of others) {
+        const row = button(document, "", () => run(change, { to }));
+        row.append(nameNode(document, { own: true, text: label }));
+        list.append(row);
+      }
       for (const { from, herdr, hint, paneID, status, terminalID } of agents) {
         const row = button(document, "", () => run(change, {
           terminal: { herdr, pane_id: paneID, terminal_id: terminalID }, ...(change === "assign" ? { to: "terminal" } : {}),
         }));
-        const name = element(document, "span");
-        name.append(element(document, "bdi", undefined, placeText(from)));
-        const small = [agentText(from), hint].filter((part): part is string => Boolean(part)).join(" · ");
-        if (small) name.append(element(document, "small", undefined, small));
+        const name = listName(document, from);
+        if (hint) name.append(element(document, "small", undefined, hint));
         row.append(name, ...(status ? [element(document, "span", `status status-${status}`, status)] : []));
         list.append(row);
       }

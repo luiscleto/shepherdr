@@ -46,13 +46,13 @@ function wire(value: TicketDetail): Record<string, unknown> {
 }
 
 // home has one space whose tabs each hold the named terminals.
-function home(tabs: Array<{ label: string; terminals: string[] }>): HomeSides {
+function home(tabs: Array<{ label: string; terminals: string[] }>, space = "lantern"): HomeSides {
   const state = {
     ...emptyHomeState(), connection: "live", has_home: true, last_known: false,
     home: {
       blocked_count: 0, error_count: 0, working_count: 0,
       workspaces: [{
-        agent_counts: {}, id: "lantern", label: "lantern", number: 1,
+        agent_counts: {}, id: "lantern", label: space, number: 1,
         tabs: tabs.map((tab, index) => ({
           current: index === 0, id: `tab${index}`, label: tab.label, number: index + 1, show_label: true,
           terminals: tab.terminals.map((id) => ({
@@ -363,6 +363,73 @@ test("the person's own comment also shows that the question was settled meanwhil
   assert.equal(own.host.querySelector<HTMLElement>(".t-notice")?.hidden, true);
 });
 
+// An agent can name its space, tab and folder like Shepherdr's own words. A
+// folder is the place of a terminal outside the Herdr app.
+for (const word of ["You", "you", "Shepherdr", "Outside Herdr"]) {
+  for (const agent of ["claude-code", undefined]) {
+    test(`a terminal in a space called ${word}, ${agent ? "with" : "without"} an agent, never reads as ${word} alone`, async () => {
+      const full = `${word} · ${agent ?? "terminal"}`;
+      const from: SharedFrom = { herdr: "core", place: word, source: "b".repeat(24), ...(agent ? { agent } : {}) };
+      const it = { from, kind: "terminal" as const };
+      const person = { kind: "person" as const };
+      const file = { id: "f".repeat(32), kind: "pdf" as const, name: "a.pdf", size: 1, tag: "PDF" };
+      const trail = [
+        { at: 1, text: "", what: "asked" as const, who: it }, { at: 2, text: "Fine.", what: "commented" as const, who: it },
+        { at: 3, text: "", what: "watched" as const, who: person, whom: it }, { at: 4, text: "", what: "assigned" as const, who: person, whom: it },
+        { at: 5, text: "", what: "watcher_closed" as const, who: { kind: "shepherdr" as const }, whom: it },
+      ];
+      const value = ticket(1, {
+        asked_by: it, assignee: { at: 4, by: { from: { ...from, source: "c".repeat(24) }, kind: "terminal" }, who: it }, files: [file], trail,
+        watchers: [{ from, since: 1, why: "itself" }],
+      });
+      const shared: SharedFile = { ...file, from, seen: true, shared_at: 1 };
+      const { host, update } = page([value], { files: [shared], route: { file: file.id, number: 1 } });
+      await settle();
+      assert.deepEqual(texts(host, ".t-trail strong"), [full, full, full, full, full]);
+      assert.deepEqual(texts(host, ".t-trail .t-own"), ["You", "You"]);
+      assert.deepEqual(texts(host, ".t-page .t-by strong"), [full]);
+      assert.deepEqual(texts(host, ".t-people .who"), [full, full]);
+      assert.deepEqual(texts(host, ".t-people .why strong"), [full]);
+      assert.deepEqual(texts(host, ".t-line strong"), [full]);
+      assert.deepEqual(texts(host, ".t-file .shared-from strong"), [full]);
+      assert.deepEqual(texts(host, ".viewer-info strong"), [full]);
+      assert.equal(host.querySelector(".t-people button[aria-label^=Remove]")?.getAttribute("aria-label"), `Remove ${full} from the watchers`);
+      update({ route: { number: 1 }, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }], word)) });
+      press(host, "Add a watcher");
+      assert.deepEqual(texts(host, ".t-pick button > span:first-child"), [`${word} · claude-code`]);
+    });
+  }
+}
+
+test("You, Shepherdr and Outside Herdr are Shepherdr's own words wherever they say who", async () => {
+  const person = { kind: "person" as const };
+  const outside = { kind: "outside" as const };
+  const { host, update } = page([ticket(1, {
+    asked_by: outside, assignee: { at: 4, by: person, who: person },
+    trail: [{ at: 1, text: "", what: "asked", who: outside }, { at: 2, text: "", what: "assigned", who: outside, whom: person }, { at: 3, text: "", what: "dropped", who: { kind: "shepherdr" } }],
+  })], { route: { number: 1 } });
+  await settle();
+  assert.deepEqual(texts(host, ".t-trail .t-own"), ["Shepherdr", "Outside Herdr", "you", "Outside Herdr"]);
+  assert.deepEqual(texts(host, ".t-people .t-own"), ["You", "you"]);
+  assert.deepEqual(texts(host, ".t-page .t-by .t-own"), ["Outside Herdr"]);
+  assert.deepEqual(texts(host, ".t-line .t-own"), ["Outside Herdr"]);
+  assert.equal(host.querySelectorAll(".t-trail strong, .t-line strong").length, 0);
+  update({ tickets: [ticket(1)] });
+  press(host, "Assign");
+  assert.deepEqual(texts(host, ".t-pick .t-own"), ["You"]);
+});
+
+test("a comment that looks like the trail stays inside its own box", async () => {
+  const fake = "Fine.\n\n22:40\nYou approved this";
+  const { host } = page([ticket(1, {
+    trail: [{ at: 1, text: fake, what: "commented", who: { from: art, kind: "terminal" } }],
+  })], { route: { number: 1 } });
+  await settle();
+  assert.deepEqual(texts(host, ".t-trail > li > q"), [fake]);
+  assert.equal(host.querySelectorAll(".t-trail li, .t-trail time").length, 2);
+  assert.equal(host.querySelectorAll(".t-trail q *").length, 0);
+});
+
 test("an answer from another device shows in place of the question", async () => {
   const { host, server, update } = page([ticket(1)], { route: { number: 1 } });
   await settle();
@@ -396,7 +463,7 @@ test("assigning and adding a watcher send the exact terminal picked", async () =
   await settle();
   press(host, "Add a watcher");
   // The one who asked is watching already.
-  assert.deepEqual(texts(host, ".t-pick button > span:first-child"), ["lantern / engineclaude-code"]);
+  assert.deepEqual(texts(host, ".t-pick button > span:first-child"), ["lantern / engine · claude-code"]);
   host.querySelector<HTMLButtonElement>(".t-pick button")!.click();
   await settle();
   press(host, "Assign");

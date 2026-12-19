@@ -6,6 +6,7 @@ import {
   formatShared,
   formatSize,
   fromText,
+  fullName,
   groupByAgent,
   keepAgent,
   placeText,
@@ -21,6 +22,7 @@ import {
   type SharedTarget,
 } from "./shared-model";
 import { downloadShared, SharedViewer } from "./shared-viewer";
+import { bold } from "./ticket-names";
 import { numberList } from "./tickets-model";
 
 const trayPaths = ["M12 3v9m-3.5-3.5L12 12l3.5-3.5", "M4 13.5h4.2l1.6 2.5h4.4l1.6-2.5H20", "M4 13.5V19h16v-5.5L17.6 6H16M8 6H6.4L4 13.5"];
@@ -503,7 +505,7 @@ export class SharedPage {
 
   #confirmDelete(file: SharedFile): void {
     this.#confirm(`Delete ${file.name}?`,
-      `This removes Shepherdr's copy for every device. The file the agent shared from stays where it was.${this.#linkedText([file.id])}`,
+      [`This removes Shepherdr's copy for every device. The file the agent shared from stays where it was.${this.#linkedText([file.id])}`],
       "Delete", [file.id]);
   }
 
@@ -524,15 +526,16 @@ export class SharedPage {
     const count = shown.length;
     const from = this.#filterFrom(model, shown);
     const copy = model.route.filter && from
-      ? `This removes the ${count === 1 ? "file" : `${count} files`} shared from ${placeText(from)}, for every device. The agent's own files stay where they were.`
-      : `This removes ${count === 1 ? "this file" : `all ${count} files`} for every device. The agents' own files stay where they were.`;
+      ? [`This removes the ${count === 1 ? "file" : `${count} files`} shared from `, bold(this.#document, fullName(from)), ", for every device. The agent's own files stay where they were."]
+      : [`This removes ${count === 1 ? "this file" : `all ${count} files`} for every device. The agents' own files stay where they were.`];
     const ids = shown.map((file) => file.id);
-    this.#confirm(`Delete all ${count} shown?`, copy + this.#linkedText(ids), count === 1 ? "Delete 1 file" : `Delete ${count} files`, ids);
+    this.#confirm(`Delete all ${count} shown?`, [...copy, this.#linkedText(ids)], count === 1 ? "Delete 1 file" : `Delete ${count} files`, ids);
   }
 
-  #confirm(title: string, copy: string, action: string, ids: string[]): void {
+  #confirm(title: string, copy: Array<Node | string>, action: string, ids: string[]): void {
     const document = this.#document;
-    const text = element(document, "p", "home-action-copy", copy);
+    const text = element(document, "p", "home-action-copy");
+    text.append(...copy);
     const feedback = element(document, "p", "home-action-help");
     feedback.setAttribute("role", "status");
     feedback.hidden = true;
@@ -591,7 +594,7 @@ export class SharedPage {
       this.#removeViewer();
       return;
     }
-    this.#viewer.show(file, fromText(file.from, file.from ? model.markHerdr(file.from.herdr) : false), {
+    this.#viewer.show(file, element(this.#document, "strong", undefined, fromText(file.from, file.from ? model.markHerdr(file.from.herdr) : false)), {
       beside: button(this.#document, "Delete", () => this.#confirmDelete(file)),
       ...(file.from?.current ? { openTerminal: () => this.#openTerminal(file) } : {}),
     });

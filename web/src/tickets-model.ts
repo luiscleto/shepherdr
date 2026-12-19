@@ -1,14 +1,13 @@
 import type { AgentStatus, Herdr, HomeSides } from "./home-model";
 import { allTerminals, type TerminalEntry } from "./home-model";
 import {
-  agentText,
   boundedString,
   clock,
   exactKeys,
+  fullName,
   herdrNames,
   months,
   parseFrom,
-  placeText,
   record,
   sameDay,
   serverEpochPattern,
@@ -125,7 +124,8 @@ export function plainLine(value: string): string {
     .trim();
 }
 
-function plainFrom(from: SharedFrom): SharedFrom {
+// plainFrom is a terminal with its names as plain lines.
+export function plainFrom(from: SharedFrom): SharedFrom {
   const tab = plainLine(from.tab ?? "");
   const agent = plainLine(from.agent ?? "");
   const { agent: _agent, tab: _tab, ...rest } = from;
@@ -338,10 +338,6 @@ export interface LiveTerminal {
   terminalID: string;
 }
 
-function shownName(from: SharedFrom): string {
-  return `${placeText(from)} · ${agentText(from) ?? ""}`;
-}
-
 export function terminalKey(herdr: Herdr, target: Pick<SharedTarget, "pane_id" | "terminal_id">): string {
   return JSON.stringify([herdr, target.pane_id, target.terminal_id]);
 }
@@ -362,7 +358,7 @@ export function liveTerminals(sides: HomeSides): Map<string, LiveTerminal> {
         ...(agent ? { status: agent.status } : {}),
       };
       result.set(terminalKey(herdr, { pane_id, terminal_id }), live);
-      const name = shownName(live.from);
+      const name = fullName(live.from);
       groups.set(name, [...groups.get(name) ?? [], { entry, live }]);
     }
   }

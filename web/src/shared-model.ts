@@ -273,6 +273,13 @@ export function agentText(from: SharedFrom): string | undefined {
   return from.agent && from.agent !== placeText(from) ? from.agent : undefined;
 }
 
+// fullName is a terminal's whole name: its place, then its agent, or the word
+// terminal without one. An agent can choose its space, tab and folder names,
+// and this way none of them reads as You, Shepherdr or Outside Herdr.
+export function fullName(from: SharedFrom): string {
+  return `${placeText(from)} · ${from.agent || "terminal"}`;
+}
+
 // fromText is a file's From line. markHerdr names its Herdr when both are
 // present and Home shows the other one.
 export function fromText(from: SharedFrom | undefined, markHerdr: boolean): string {

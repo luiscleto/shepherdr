@@ -221,6 +221,18 @@ test("deleting a file that tickets link to says which tickets", () => {
   assert.match(copy(), / Tickets #3 and #14 link to some of them and will show only their names\.$/);
 });
 
+test("Delete all shown never names a terminal like Shepherdr's own words", () => {
+  for (const place of ["You", "you", "Shepherdr", "Outside Herdr"]) {
+    for (const agent of ["claude-code", undefined]) {
+      const from = { herdr: "core" as const, place, source: review, ...(agent ? { agent } : {}) };
+      const { host } = page({ files: [file("a", { from })], route: { filter: { herdr: "core", source: review } } });
+      host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-trigger")?.click();
+      host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-popover button")?.click();
+      assert.deepEqual(texts(host, ".shared-sheet .home-action-copy strong"), [`${place} · ${agent ?? "terminal"}`]);
+    }
+  }
+});
+
 test("a gone terminal saved under two places goes by its newest in the bar and Delete all", () => {
   const gone = { herdr: "core" as const, place: "reports", source: review, agent: "claude" };
   const shared = [
@@ -232,7 +244,7 @@ test("a gone terminal saved under two places goes by its newest in the bar and D
   host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-trigger")?.click();
   host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-popover button")?.click();
   assert.equal(host.querySelector(".shared-sheet .home-action-copy")?.textContent,
-    "This removes the 2 files shared from reports / notes, for every device. The agent's own files stay where they were.");
+    "This removes the 2 files shared from reports / notes · claude, for every device. The agent's own files stay where they were.");
 });
 
 test("the empty page says how to share, and the tray button shows only a nonzero count", () => {

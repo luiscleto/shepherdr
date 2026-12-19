@@ -1,6 +1,6 @@
 import { element } from "./dom";
-import { agentText, keepAgent, placeText, type SharedFrom } from "./shared-model";
-import { terminalKey, type LiveTerminal, type TicketWho } from "./tickets-model";
+import { fullName, keepAgent, placeText, type SharedFrom } from "./shared-model";
+import { plainFrom, terminalKey, type LiveTerminal, type TicketWho } from "./tickets-model";
 
 export type Terminals = ReadonlyMap<string, LiveTerminal>;
 
@@ -11,14 +11,29 @@ export function liveFrom(from: SharedFrom, terminals: Terminals): { from: Shared
   return live ? { from: keepAgent(live.from, from.agent), live } : { from };
 }
 
-// whoText is who in one line: lantern / art · claude-code.
-export function whoText(who: TicketWho, terminals: Terminals): string {
-  if (who.kind === "person") return "You";
-  if (who.kind === "shepherdr") return "Shepherdr";
-  if (!who.from) return "Outside Herdr";
-  const { from } = liveFrom(who.from, terminals);
-  const agent = agentText(from);
-  return agent ? `${placeText(from)} · ${agent}` : placeText(from);
+// WhoName is who in one line: a terminal, such as lantern / art · claude-code,
+// or one of Shepherdr's own words for the rest.
+export interface WhoName {
+  own: boolean;
+  text: string;
+}
+
+export const you: WhoName = { own: true, text: "you" };
+
+export function whoName(who: TicketWho, terminals: Terminals): WhoName {
+  if (who.from) return { own: false, text: fullName(liveFrom(who.from, terminals).from) };
+  return { own: true, text: who.kind === "person" ? "You" : who.kind === "shepherdr" ? "Shepherdr" : "Outside Herdr" };
+}
+
+// sharedBy is who shared a file.
+export function sharedBy(from: SharedFrom | undefined, terminals: Terminals): WhoName {
+  return whoName(from ? { from: plainFrom(from), kind: "terminal" } : { kind: "outside" }, terminals);
+}
+
+// nameNode shows a name. Only Shepherdr's own words are plain: a terminal's
+// name is always bold, so it can't pass for one of them.
+export function nameNode(document: Document, { own, text }: WhoName): HTMLElement {
+  return own ? element(document, "span", "t-own", text) : bold(document, text);
 }
 
 // bold puts an untrusted name in its own direction, so it can't reorder the
@@ -29,15 +44,18 @@ export function bold(document: Document, text: string): HTMLElement {
   return strong;
 }
 
-// terminalName is a terminal's line in a list: its name, its agent and the
-// agent's Herdr status.
+// listName is a terminal's full name in a list, with its place standing out.
+export function listName(document: Document, from: SharedFrom): HTMLElement {
+  const name = element(document, "span");
+  name.append(bold(document, placeText(from)), " · ", element(document, "bdi", undefined, from.agent || "terminal"));
+  return name;
+}
+
+// terminalName is a terminal's line in a list: its name and its agent's Herdr
+// status.
 export function terminalName(document: Document, from: SharedFrom, live: LiveTerminal | undefined): HTMLElement {
   const line = element(document, "span", "who");
-  const name = element(document, "span");
-  name.append(bold(document, placeText(from)));
-  const agent = agentText(from);
-  if (agent) name.append(" · ", element(document, "bdi", undefined, agent));
-  line.append(name);
+  line.append(listName(document, from));
   if (live?.status) line.append(element(document, "span", `status status-${live.status}`, live.status));
   return line;
 }

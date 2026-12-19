@@ -68,12 +68,12 @@ export class SharedViewer {
 
   // show opens file, or updates where it is from when it is open already.
   // buttons go beside Download.
-  show(file: SharedFile, from: string, buttons: { beside?: HTMLButtonElement; openTerminal?: () => void } = {}): void {
+  show(file: SharedFile, from: Node, buttons: { beside?: HTMLButtonElement; openTerminal?: () => void } = {}): void {
     if (this.#file !== file.id) this.#build(file);
     const document = this.#document;
     const info = element(document, "div", "viewer-info");
     const where = element(document, "span");
-    where.append("From ", element(document, "strong", undefined, from), element(document, "br"), formatShared(file.shared_at, new Date()));
+    where.append("From ", from, element(document, "br"), formatShared(file.shared_at, new Date()));
     info.append(where);
     if (buttons.openTerminal) info.append(button(document, "Open terminal", buttons.openTerminal));
     const actions = element(document, "div", "viewer-actions");

@@ -2740,6 +2740,16 @@ li:first-child > .t-row {
   overflow-wrap: anywhere;
 }
 
+/* Shepherdr's own words for who: You, Shepherdr, Outside Herdr and Nobody. A
+   terminal's name never looks like this. */
+.t-own {
+  font-weight: 400;
+}
+
+.t-people .who .t-own {
+  color: var(--ink-muted);
+}
+
 .t-by > * {
   min-width: 0;
 }
@@ -3076,6 +3086,7 @@ li:first-child > .t-row {
   font-size: 0.82rem;
   font-weight: 600;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .t-people button,
@@ -3136,9 +3147,15 @@ li:first-child > .t-row {
   font-size: 0.72rem;
 }
 
+/* Someone's words, in a box so nothing in them reads as part of the trail. */
 .t-trail q {
-  margin-top: 0.1rem;
+  overflow: hidden;
+  margin-top: 0.3rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--paper-raised);
   color: var(--ink-muted);
+  padding: 0.4rem 0.55rem;
 }
 
 .t-pick {
@@ -3160,12 +3177,20 @@ li:first-child > .t-row {
   border-top: 1px solid var(--line);
   border-radius: 0;
   font-size: 0.95rem;
+  font-weight: 400;
   overflow-wrap: anywhere;
   text-align: left;
 }
 
 .t-pick button:first-child {
   border-top: 0;
+}
+
+/* The agent's part of a name, never plain like You and Nobody. */
+.t-pick button > span > bdi {
+  color: var(--ink-muted);
+  font-size: 0.88rem;
+  font-weight: 600;
 }
 
 .t-pick small {

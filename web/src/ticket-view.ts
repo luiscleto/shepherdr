@@ -1,7 +1,7 @@
 import { button, element } from "./dom";
-import { formatShared, formatSize, fromText, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
+import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
-import { bold, liveFrom, terminalName, whoText, type Terminals } from "./ticket-names";
+import { liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   clockTime,
   over,
@@ -255,7 +255,7 @@ export class TicketView {
   #renderHead({ summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
     const asked = summary?.asked_by ?? ticket.asked_by;
-    const from = whoText(asked, terminals);
+    const from = whoName(asked, terminals);
     const when = formatShared(ticket.asked_at, new Date());
     const full = ticket.full && !over(ticket);
     this.#paint.paint(this.#head, [ticket.state, ticket.kind, ticket.project, ticket.title, ticket.body, from, when, full], () => {
@@ -263,7 +263,7 @@ export class TicketView {
       about.append(stateTag(document, ticket.state), element(document, "bdi", undefined, aboutText(ticket)));
       const by = element(document, "div", "t-by");
       const line = element(document, "span");
-      line.append("From ", bold(document, from), ` · ${when}`);
+      line.append("From ", nameNode(document, from), ` · ${when}`);
       by.append(line);
       const nodes: Node[] = [about, this.#words("h2", ticket.title), by];
       if (ticket.body) nodes.push(this.#words("p", ticket.body, "t-body"));
@@ -324,8 +324,8 @@ export class TicketView {
       .map((linked) => ({ file: files.find((file) => file.id === linked.id), linked }))
       .filter(({ file, linked }) => !file || linked.kind !== "image");
     this.#files.hidden = cards.length === 0;
-    const lines = cards.map(({ file, linked }) => file
-      ? [fromText(file.from && liveFrom(file.from, terminals).from, false), `${formatShared(file.shared_at, new Date())} · ${formatSize(file.size)}`]
+    const lines = cards.map(({ file, linked }): [string | Node, string] => file
+      ? [nameNode(document, sharedBy(file.from, terminals)), `${formatShared(file.shared_at, new Date())} · ${formatSize(file.size)}`]
       : [`${linked.tag} · ${formatSize(linked.size)}`, "Deleted from Shared files"]);
     // The cards stay as they are while only their times move on, so audio
     // keeps playing.
@@ -333,8 +333,8 @@ export class TicketView {
       [element(document, "h3", undefined, "Files"), ...cards.map(({ file, linked }) => this.#fileCard(linked, file))]);
     Array.from(this.#files.querySelectorAll(".t-file")).forEach((card, index) => {
       const [from, when] = lines[index]!;
-      card.querySelector(".shared-from")!.textContent = from!;
-      card.querySelector(".shared-when")!.textContent = when!;
+      card.querySelector(".shared-from")!.replaceChildren(from);
+      card.querySelector(".shared-when")!.textContent = when;
     });
   }
 
@@ -446,26 +446,31 @@ export class TicketView {
     const done = over(ticket);
     this.#assigned.hidden = done && !assignee;
     const terminal = assignee?.who.from && liveFrom(assignee.who.from, terminals);
-    const why: string[] = [];
+    // why holds sentences, whose names are shown as names.
+    const why: Array<Array<WhoName | string>> = terminal?.live?.hint ? [[terminal.live.hint]] : [];
     if (assignee) {
       const itself = assignee.who.from && assignee.by.from?.source === assignee.who.from.source;
       const at = clockTime(assignee.at, new Date());
-      why.push(itself ? `Took it at ${at}` : `Assigned by ${assignee.by.kind === "person" ? "you" : whoText(assignee.by, terminals)} at ${at}`);
+      why.push(itself ? [`Took it at ${at}`] : ["Assigned by ", assignee.by.kind === "person" ? you : whoName(assignee.by, terminals), ` at ${at}`]);
       if (assignee.who.kind === "terminal" && ticket.state === "for_you") {
-        why.push(ticket.kind === "decision" ? "Gets the ticket once you choose" : "Gets the ticket once you approve");
+        why.push([ticket.kind === "decision" ? "Gets the ticket once you choose" : "Gets the ticket once you approve"]);
       }
     } else if (ticket.state === "for_you") {
-      why.push(ticket.kind === "decision" ? "Your answer finishes this ticket" : "Approving it finishes this ticket");
+      why.push([ticket.kind === "decision" ? "Your answer finishes this ticket" : "Approving it finishes this ticket"]);
     }
     this.#paint.paint(this.#assigned, [assignee, terminal, why, done], () => {
       const row = element(document, "li");
       const words = element(document, "span");
       const name = element(document, "span", "who");
-      if (assignee?.who.kind === "person") name.append(bold(document, "You"));
-      else if (!assignee) name.append("Nobody yet");
+      name.append(nameNode(document, assignee ? whoName(assignee.who, terminals) : { own: true, text: "Nobody yet" }));
       words.append(terminal ? terminalName(document, terminal.from, terminal.live) : name);
-      const reason = [terminal?.live?.hint, ...why].filter((part): part is string => Boolean(part));
-      if (reason.length > 0) words.append(element(document, "span", "why", `${reason.join(". ")}.`));
+      if (why.length > 0) {
+        const line = element(document, "span", "why");
+        why.forEach((sentence, index) => {
+          line.append(index ? " " : "", ...sentence.map((part) => typeof part === "string" ? part : nameNode(document, part)), ".");
+        });
+        words.append(line);
+      }
       row.append(words);
       if (!done) {
         const change = button(document, assignee ? "Change" : "Assign", () => this.#actions.assign());
@@ -499,7 +504,7 @@ export class TicketView {
         const words = element(document, "span");
         words.append(terminalName(document, from, live), element(document, "span", "why", why));
         const remove = button(document, "Remove", () => void this.#removeWatcher(source, remove));
-        remove.setAttribute("aria-label", `Remove ${fromText(from, false)}${live?.hint ? `, ${live.hint}` : ""} from the watchers`);
+        remove.setAttribute("aria-label", `Remove ${fullName(from)}${live?.hint ? `, ${live.hint}` : ""} from the watchers`);
         remove.dataset.keep = source;
         row.append(words, remove);
         list.append(row);
@@ -525,8 +530,8 @@ export class TicketView {
 
   #entry(entry: TicketEntry, ticket: TicketDetail, terminals: Terminals): Array<Node | string> {
     const document = this.#document;
-    const name = (who: TicketWho) => bold(document, whoText(who, terminals));
-    const you = entry.who.kind === "person";
+    const name = (who: TicketWho) => nameNode(document, whoName(who, terminals));
+    const mine = entry.who.kind === "person";
     const same = entry.whom?.from !== undefined && entry.whom.from.source === entry.who.from?.source;
     const quote = (text: string) => text ? [this.#words("q", text)] : [];
     // The command calls a question's text its body.
@@ -549,14 +554,14 @@ export class TicketView {
       case "file_linked":
         return [name(entry.who), " linked ", element(document, "bdi", undefined, entry.text)];
       case "assigned":
-        if (!whom) return [name(entry.who), you ? " assigned this to nobody" : " gave this up"];
+        if (!whom) return [name(entry.who), mine ? " assigned this to nobody" : " gave this up"];
         if (same) return [name(entry.who), " took this"];
-        return [name(entry.who), " assigned this to ", whom.kind === "person" ? "you" : name(whom)];
+        return [name(entry.who), " assigned this to ", whom.kind === "person" ? nameNode(document, you) : name(whom)];
       case "started": return [name(entry.who), " started this"];
       case "finished": return [name(entry.who), " finished this"];
       case "dropped": return [name(entry.who), " dropped this"];
       case "watched":
-        if (you && whom) return [name(entry.who), " added ", name(whom), " as a watcher"];
+        if (mine && whom) return [name(entry.who), " added ", name(whom), " as a watcher"];
         return [name(whom ?? entry.who), " started watching"];
       case "unwatched": return [name(entry.who), " stopped watching"];
       case "watcher_removed": return [name(entry.who), " removed ", ...(whom ? [name(whom)] : []), " from the watchers"];
