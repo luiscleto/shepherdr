@@ -64,6 +64,7 @@ function notificationFor(value) {
       : { title: "Shepherdr", body: `A ${space} closed.`, destination: "/" };
   }
   if (value.kind === "file_shared") return fileSharedNotice(value, destination, workspaceName, core);
+  if (value.kind === "ticket") return ticketNotice(value, destination, workspaceName, core);
   if (value.kind !== "status" || !validOpaqueID(value.pane_id) || !validOpaqueID(value.terminal_id)) {
     return fallbackNotice();
   }
@@ -105,6 +106,30 @@ function fileSharedNotice(value, destination, workspaceName, core) {
     body: place || "A file was shared.",
     destination,
   };
+}
+
+// A ticket notice never carries anything an agent wrote on the ticket: only
+// its number, what happened, and who from by the names the person gave.
+function ticketNotice(value, destination, workspaceName, core) {
+  const number = value.ticket;
+  if (!Number.isSafeInteger(number) || number < 1 || destination !== `/#ticket=${number}`) return fallbackNotice();
+  const name = usableGivenName(value.name);
+  const from = name ? ` from ${name}` : "";
+  const by = name ? ` by ${name}` : "";
+  const titles = {
+    for_you: `Ticket #${number} for you${from}`,
+    assigned: `Ticket #${number} assigned to you${by}`,
+    commented: `New comment on ticket #${number}${from}`,
+    created: `Ticket #${number} created${by}`,
+    open: `Ticket #${number} is Open`,
+    started: `Ticket #${number} is Started`,
+    finished: `Ticket #${number} is Finished`,
+    dropped: `Ticket #${number} is Dropped`,
+  };
+  if (!Object.prototype.hasOwnProperty.call(titles, value.ticket_kind)) return fallbackNotice();
+  const outside = value.herdr !== "core" && value.herdr !== "tui";
+  const place = core && value.other_terminals === true ? "Other terminals" : workspaceName;
+  return { title: titles[value.ticket_kind], body: outside ? "Outside Herdr" : place || "A ticket changed.", destination };
 }
 
 function sharedDestination(destination) {

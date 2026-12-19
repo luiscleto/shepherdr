@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { Window } from "happy-dom";
+
+import { emptyHomeState, type HomeSides, type HomeState } from "./home-model.ts";
+import type { SharedFile, SharedFrom } from "./shared-model.ts";
+import {
+  liveTerminals,
+  nextForYou,
+  numberList,
+  parseTicketDetail,
+  parseTicketRoute,
+  parseTicketsMessage,
+  plainLine,
+  ticketHash,
+  ticketsForYou,
+  ticketsLinking,
+  type TicketDetail,
+  type TicketResult,
+  type TicketSummary,
+} from "./tickets-model.ts";
+import { TicketsPage, type TicketsPageModel } from "./tickets-view.ts";
+
+const epoch = "0123456789abcdef0123456789abcdef";
+const art: SharedFrom = {
+  agent: "claude-code", current: { pane_id: "t1", terminal_id: "core:t1", workspace_id: "lantern" },
+  herdr: "core", place: "lantern", source: "a".repeat(24), tab: "art",
+};
+const hostile = "<img src=x onerror=alert(1)> **bold** [x](javascript:alert(1))";
+
+function ticket(number: number, overrides: Partial<TicketDetail> = {}): TicketDetail {
+  return {
+    asked_at: number * 1000, asked_by: { from: art, kind: "terminal" }, body: "", changes: 1, files: [], full: false,
+    kind: "decision", number, options: ["A. Day", "B. Night"], project: "", revision: 1, state: "for_you", title: `Question ${number}`,
+    trail: [{ at: number * 1000, text: "", what: "asked", who: { from: art, kind: "terminal" } }],
+    watchers: [{ from: art, since: number * 1000, why: "asked" }], ...overrides,
+  };
+}
+
+function wire(value: TicketDetail): Record<string, unknown> {
+  const { body: _body, full: _full, trail: _trail, ...summary } = value;
+  return summary;
+}
+
+// home has one space whose tabs each hold the named terminals.
+function home(tabs: Array<{ label: string; terminals: string[] }>): HomeSides {
+  const state = {
+    ...emptyHomeState(), connection: "live", has_home: true, last_known: false,
+    home: {
+      blocked_count: 0, error_count: 0, working_count: 0,
+      workspaces: [{
+        agent_counts: {}, id: "lantern", label: "lantern", number: 1,
+        tabs: tabs.map((tab, index) => ({
+          current: index === 0, id: `tab${index}`, label: tab.label, number: index + 1, show_label: true,
+          terminals: tab.terminals.map((id) => ({
+            actions: [], agent: { kind: "claude-code", name: "claude-code", status: "idle" }, pane_id: id, terminal_id: `core:${id}`, title: "",
+          })),
+        })),
+      }],
+    },
+  } as unknown as HomeState;
+  return { core: state, tui: emptyHomeState() };
+}
+
+const opened: Array<() => void> = [];
+test.afterEach(() => {
+  for (const close of opened.splice(0)) close();
+});
+
+async function settle(): Promise<void> {
+  for (let index = 0; index < 12; index++) await Promise.resolve();
+}
+
+function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
+  const window = new Window({ url: "http://localhost/" });
+  const host = window.document.createElement("main") as unknown as HTMLElement;
+  window.document.body.append(host as never);
+  const server = new Map(tickets.map((value) => [value.number, value]));
+  const sent: Array<[string, Record<string, unknown>]> = [];
+  const moves: string[] = [];
+  const replies: TicketResult[] = [];
+  let current: TicketsPageModel = { files: [], route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, ...model };
+  const view = new TicketsPage(host, {
+    change: async (change, body) => {
+      sent.push([change, body]);
+      return replies.shift() ?? { ok: true, ticket: server.get(body.number as number)! };
+    },
+    home: () => moves.push("home"),
+    load: async (number) => {
+      const found = server.get(number);
+      return found ? { ok: true, ticket: found } : { ok: false, reason: "not_found" };
+    },
+    navigate: (route, replace) => {
+      moves.push(`${replace ? "replace " : ""}${ticketHash(route)}`);
+      update({ route });
+    },
+  });
+  function update(next: Partial<TicketsPageModel>): void {
+    current = { ...current, ...next };
+    view.update(current);
+  }
+  view.update(current);
+  opened.push(() => { view.destroy(); window.close(); });
+  return { host, moves, replies, sent, server, update, view };
+}
+
+function texts(root: ParentNode, selector: string): string[] {
+  return [...root.querySelectorAll(selector)].map((node) => node.textContent ?? "");
+}
+
+function press(root: ParentNode, text: string): void {
+  const found = [...root.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent === text);
+  if (!found) throw new Error(`missing button ${text}`);
+  found.click();
+}
+
+test("the ticket list and a ticket parse strictly, with names cleaned for display", () => {
+  const value = ticket(14, { files: [{ id: "b".repeat(32), kind: "audio", name: "a\u202eb\u0007.wav", size: 3, tag: "WAV" }] });
+  const list = parseTicketsMessage({ type: "tickets", epoch, tickets: [wire(value)] });
+  assert.equal(list?.[0]?.files[0]?.name, "ab .wav");
+  assert.equal(parseTicketsMessage({ type: "tickets", epoch, tickets: [{ ...wire(value), state: "ready" }] }), undefined);
+  assert.equal(parseTicketsMessage({ type: "tickets", epoch, tickets: [{ ...wire(value), files: [{ id: "../x" }] }] }), undefined);
+  assert.equal(parseTicketsMessage({ type: "tickets", epoch, tickets: [{ ...wire(value), extra: 1 }] }), undefined);
+  assert.equal(parseTicketDetail({ ...wire(value), trail: value.trail })?.trail.length, 1);
+  assert.equal(parseTicketDetail(wire(value)), undefined);
+  assert.equal(plainLine("a\u2028b\u200d\u2066c\u0000"), "a b\u200dc");
+});
+
+test("For you holds waiting questions and the person's own tickets, the longest waiting first", () => {
+  const you = { at: 1500, by: { kind: "person" as const }, who: { kind: "person" as const } };
+  const list: TicketSummary[] = [
+    ticket(3), ticket(1), ticket(2, { assignee: you, state: "started" }), ticket(4, { state: "open" }), ticket(5, { assignee: you, state: "finished" }),
+  ];
+  assert.deepEqual(ticketsForYou(list).map(({ number }) => number), [1, 2, 3]);
+  assert.equal(nextForYou(list, 2), 3);
+  assert.equal(nextForYou(list, 3), 1);
+  assert.equal(nextForYou([ticket(3)], 3), undefined);
+  const file = { id: "c".repeat(32), kind: "image" as const, name: "a.png", size: 1, tag: "PNG" };
+  assert.deepEqual(ticketsLinking([ticket(1, { files: [file] }), ticket(2)], [file.id]), [1]);
+  assert.equal(numberList([1]), "#1");
+  assert.equal(numberList([1, 2, 3, 4, 5, 6, 7]), "#1, #2, #3, #4, #5 and 2 more");
+});
+
+test("ticket links open one ticket, one of its files, or the list", () => {
+  const file = "d".repeat(32);
+  assert.deepEqual(parseTicketRoute("#ticket=14"), { number: 14 });
+  assert.deepEqual(parseTicketRoute(ticketHash({ file, number: 14 })), { file, number: 14 });
+  assert.deepEqual(parseTicketRoute("#ticket=x"), {});
+  assert.deepEqual(parseTicketRoute("#tickets"), {});
+  assert.equal(parseTicketRoute("#terminal=t1"), undefined);
+});
+
+test("terminals that show the same name each say where they are", () => {
+  const live = [...liveTerminals(home([
+    { label: "work", terminals: ["t1", "t2"] }, { label: "work", terminals: ["t3"] }, { label: "art", terminals: ["t4"] },
+  ])).values()];
+  const hints = live.map(({ hint }) => hint);
+  assert.deepEqual(hints, ["Tab 1, terminal 1", "Tab 1, terminal 2", "Tab 2", undefined]);
+});
+
+test("agents' words are only text", async () => {
+  const value = ticket(14, {
+    body: hostile, options: [hostile, "B"], project: hostile, title: hostile,
+    trail: [{ at: 1, text: hostile, what: "commented", who: { from: { ...art, tab: hostile }, kind: "terminal" } }],
+  });
+  const { host, update } = page([value]);
+  assert.equal(host.querySelector(".t-name")?.textContent, hostile);
+  update({ route: { number: 14 } });
+  await settle();
+  assert.equal(host.querySelector(".t-page h2")?.textContent, hostile);
+  assert.equal(host.querySelector(".t-body")?.textContent, hostile);
+  assert.equal(host.querySelector(".t-opts label span")?.textContent, hostile);
+  assert.equal(host.querySelector(".t-trail q")?.textContent, hostile);
+  assert.equal(host.querySelectorAll("img, a, [onerror]").length, 0);
+});
+
+test("saving an answer sends the revision on the page and opens the next ticket", async () => {
+  const { host, moves, sent, update } = page([ticket(1), ticket(2)], { route: { number: 1 } });
+  await settle();
+  assert.equal(host.querySelector(".tickets-open .terminal-connection")?.textContent, "1 of 2 for you");
+  press(host, "Save answer");
+  assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Choose one first.");
+  assert.equal(sent.length, 0);
+  const option = host.querySelectorAll<HTMLInputElement>(".t-opts input")[1]!;
+  option.click();
+  const note = host.querySelector<HTMLTextAreaElement>(".t-answer textarea")!;
+  note.value = "Keep the moon.";
+  // A live update doesn't touch what the person is writing.
+  update({ tickets: [ticket(1), ticket(2), ticket(3)] });
+  assert.equal(note.isConnected && note.value === "Keep the moon.", true);
+  press(host, "Save answer");
+  await settle();
+  assert.deepEqual(sent, [["answer", { answer: "choice", number: 1, option: "B. Night", revision: 1, text: "Keep the moon." }]]);
+  assert.deepEqual(moves, ["replace #ticket=2"]);
+  assert.match(host.querySelector(".tickets-open .t-saved")?.textContent ?? "", /^Your answer to #1 is saved\./);
+});
+
+test("a changed question asks the person to look again and keeps their note", async () => {
+  const { host, replies, sent } = page([ticket(1)], { route: { number: 1 } });
+  await settle();
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  const note = host.querySelector<HTMLTextAreaElement>(".t-answer textarea")!;
+  note.value = "My note";
+  replies.push({ ok: false, reason: "stale", text: "The question changed.", ticket: ticket(1, { changes: 2, options: ["C. Dawn", "D. Dusk"], revision: 2 }) });
+  press(host, "Save answer");
+  await settle();
+  assert.equal(host.querySelector(".t-notice")?.textContent, "This question has changed. Look at it again before you answer.");
+  assert.deepEqual(texts(host, ".t-opts label"), ["C. Dawn", "D. Dusk"]);
+  assert.equal(host.querySelectorAll(".t-opts input:checked").length, 0);
+  assert.equal(note.value, "My note");
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  press(host, "Save answer");
+  await settle();
+  assert.equal(sent[1]?.[1].revision, 2);
+});
+
+test("an answer from another device shows in place of the question", async () => {
+  const { host, server, update } = page([ticket(1)], { route: { number: 1 } });
+  await settle();
+  const answered = ticket(1, { answer: { at: 5, kind: "choice", note: "", option: "A. Day" }, changes: 2, state: "finished" });
+  server.set(1, answered);
+  update({ tickets: [answered] });
+  await settle();
+  assert.match(host.querySelector(".t-notice")?.textContent ?? "", /^This was already answered/);
+  assert.equal(host.querySelector(".t-decided strong")?.textContent, "A. Day");
+  assert.equal(host.querySelector<HTMLElement>(".t-answer")?.hidden, true);
+  // A finished ticket can't be finished again.
+  assert.equal([...host.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent === "Mark finished")?.hidden, true);
+});
+
+test("Ask for changes needs a note, and a linked file that was deleted keeps its name", async () => {
+  const gone = { id: "e".repeat(32), kind: "image" as const, name: "harbour.png", size: 2048, tag: "PNG" };
+  const { host, sent } = page([ticket(1, { files: [gone], kind: "review", options: [] })], { files: [] as SharedFile[], route: { number: 1 } });
+  await settle();
+  assert.equal(host.querySelector(".t-file .shared-name")?.textContent, "harbour.png");
+  assert.equal(host.querySelector(".t-file .shared-when")?.textContent, "Deleted from Shared files");
+  assert.equal(host.querySelectorAll(".t-file button").length, 0);
+  press(host, "Ask for changes");
+  press(host, "Save answer");
+  assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Say what should change.");
+  assert.equal(sent.length, 0);
+});
+
+test("assigning and adding a watcher send the exact terminal picked", async () => {
+  const terminals = liveTerminals(home([{ label: "art", terminals: ["t1"] }, { label: "engine", terminals: ["t2"] }]));
+  const { host, sent } = page([ticket(1)], { route: { number: 1 }, terminals });
+  await settle();
+  press(host, "Add a watcher");
+  // The one who asked is watching already.
+  assert.deepEqual(texts(host, ".t-pick button > span:first-child"), ["lantern / engineclaude-code"]);
+  host.querySelector<HTMLButtonElement>(".t-pick button")!.click();
+  await settle();
+  press(host, "Assign");
+  assert.equal(host.querySelector(".t-pick button")?.textContent, "You");
+  host.querySelectorAll<HTMLButtonElement>(".t-pick button")[2]!.click();
+  await settle();
+  const terminal = { herdr: "core", pane_id: "t2", terminal_id: "core:t2" };
+  assert.deepEqual(sent, [["watchers/add", { number: 1, terminal }], ["assign", { number: 1, terminal, to: "terminal" }]]);
+});
+
+test("Drop and Delete ask first", async () => {
+  const { host, moves, sent } = page([ticket(1)], { route: { number: 1 } });
+  await settle();
+  host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-trigger")!.click();
+  assert.deepEqual(texts(host, ".shared-page-menu .workspace-menu-popover button"), ["Drop", "Delete"]);
+  press(host.querySelector(".shared-page-menu .workspace-menu-popover")!, "Delete");
+  assert.equal(sent.length, 0);
+  press(host, "Delete ticket");
+  await settle();
+  assert.deepEqual(sent, [["delete", { number: 1 }]]);
+  assert.deepEqual(moves, ["replace #tickets"]);
+});

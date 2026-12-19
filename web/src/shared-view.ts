@@ -1,3 +1,4 @@
+import { button, element, icon, openSheet } from "./dom";
 import type { Herdr } from "./home-model";
 import {
   agentText,
@@ -19,35 +20,8 @@ import {
   type SharedSort,
   type SharedTarget,
 } from "./shared-model";
-
-const svgNamespace = "http://www.w3.org/2000/svg";
-
-function element<K extends keyof HTMLElementTagNameMap>(document: Document, tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-function button(document: Document, text: string, run: () => void, className?: string): HTMLButtonElement {
-  const node = element(document, "button", className, text);
-  node.type = "button";
-  node.addEventListener("click", run);
-  return node;
-}
-
-function icon(document: Document, paths: readonly string[]): SVGSVGElement {
-  const svg = document.createElementNS(svgNamespace, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  for (const value of paths) {
-    const path = document.createElementNS(svgNamespace, "path");
-    path.setAttribute("d", value);
-    svg.append(path);
-  }
-  return svg;
-}
+import { downloadShared, SharedViewer } from "./shared-viewer";
+import { numberList } from "./tickets-model";
 
 const trayPaths = ["M12 3v9m-3.5-3.5L12 12l3.5-3.5", "M4 13.5h4.2l1.6 2.5h4.4l1.6-2.5H20", "M4 13.5V19h16v-5.5L17.6 6H16M8 6H6.4L4 13.5"];
 const downloadPaths = ["M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"];
@@ -88,6 +62,8 @@ export interface SharedPageModel {
   canAsk: boolean;
   route: SharedRoute;
   sort: SharedSort;
+  // ticketsLinking are the numbers of the tickets that link to any of files.
+  ticketsLinking(files: readonly string[]): number[];
 }
 
 export interface SharedPageActions {
@@ -143,15 +119,14 @@ export class SharedPage {
   #openMenu: string | undefined;
   #sheet: (() => void) | undefined;
   #sheetFiles: string[] = [];
-  #viewerFile: string | undefined;
+  readonly #viewer: SharedViewer;
   #viewerReturn: string | undefined;
-  #textAbort: AbortController | undefined;
   #clock: number | undefined;
   #keydown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape") return;
     if (this.#sheet) this.#closeSheet();
     else if (this.#openMenu !== undefined) this.#closeMenus(true);
-    else if (this.#viewerFile) this.#closeViewer();
+    else if (this.#viewer.file) this.#closeViewer();
   };
   #documentClick = (event: MouseEvent): void => {
     if (this.#openMenu === undefined) return;
@@ -195,6 +170,7 @@ export class SharedPage {
     this.#lists = element(document, "div", "shared-lists");
     this.#empty = element(document, "section", "shared-empty");
     this.#layer = element(document, "div", "shared-layer");
+    this.#viewer = new SharedViewer(this.#layer, { back: "Back to shared files", close: () => this.#closeViewer() });
     this.#page.append(header, this.#filterBar, this.#tools, this.#columns, this.#lists, this.#empty);
     host.className = "shared-screen";
     host.replaceChildren(this.#page, this.#layer);
@@ -205,7 +181,7 @@ export class SharedPage {
   }
 
   destroy(): void {
-    this.#textAbort?.abort();
+    this.#viewer.remove();
     if (this.#clock !== undefined) this.#document.defaultView?.clearInterval(this.#clock);
     this.#document.removeEventListener("keydown", this.#keydown);
     this.#document.removeEventListener("click", this.#documentClick, true);
@@ -488,13 +464,7 @@ export class SharedPage {
   }
 
   #download(id: string): void {
-    const link = element(this.#document, "a");
-    link.href = sharedFileURL(id, true);
-    link.download = "";
-    link.hidden = true;
-    this.#page.append(link);
-    link.click();
-    link.remove();
+    downloadShared(this.#page, id);
   }
 
   #openTerminal(file: SharedFile): void {
@@ -533,8 +503,18 @@ export class SharedPage {
 
   #confirmDelete(file: SharedFile): void {
     this.#confirm(`Delete ${file.name}?`,
-      "This removes Shepherdr's copy for every device. The file the agent shared from stays where it was.",
+      `This removes Shepherdr's copy for every device. The file the agent shared from stays where it was.${this.#linkedText([file.id])}`,
       "Delete", [file.id]);
+  }
+
+  // #linkedText says which tickets link to files. They keep only the names.
+  #linkedText(files: string[]): string {
+    const linked = this.#model?.ticketsLinking(files) ?? [];
+    if (linked.length === 0) return "";
+    const tickets = `${linked.length === 1 ? "Ticket" : "Tickets"} ${numberList(linked)}`;
+    return files.length === 1
+      ? ` ${tickets} ${linked.length === 1 ? "links" : "link"} to it and will show only its name.`
+      : ` ${tickets} ${linked.length === 1 ? "links" : "link"} to some of them and will show only their names.`;
   }
 
   #confirmDeleteShown(): void {
@@ -546,7 +526,8 @@ export class SharedPage {
     const copy = model.route.filter && from
       ? `This removes the ${count === 1 ? "file" : `${count} files`} shared from ${placeText(from)}, for every device. The agent's own files stay where they were.`
       : `This removes ${count === 1 ? "this file" : `all ${count} files`} for every device. The agents' own files stay where they were.`;
-    this.#confirm(`Delete all ${count} shown?`, copy, count === 1 ? "Delete 1 file" : `Delete ${count} files`, shown.map((file) => file.id));
+    const ids = shown.map((file) => file.id);
+    this.#confirm(`Delete all ${count} shown?`, copy + this.#linkedText(ids), count === 1 ? "Delete 1 file" : `Delete ${count} files`, ids);
   }
 
   #confirm(title: string, copy: string, action: string, ids: string[]): void {
@@ -578,24 +559,8 @@ export class SharedPage {
   }
 
   #showSheet(title: string, content: HTMLElement[], files: string[], returnFocus: HTMLElement | null): void {
-    const document = this.#document;
-    const layer = element(document, "div", "home-action-layer shared-sheet");
-    const panel = element(document, "section", "home-action-panel");
-    panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-modal", "true");
-    const heading = element(document, "h2", "home-action-title", title);
-    heading.id = "shared-sheet-title";
-    panel.setAttribute("aria-labelledby", heading.id);
-    panel.append(heading, ...content);
-    layer.append(panel);
-    layer.addEventListener("click", (event) => { if (event.target === layer) this.#closeSheet(); });
-    this.#layer.querySelector(".shared-sheet")?.remove();
-    this.#layer.append(layer);
     this.#sheetFiles = files;
-    this.#sheet = () => {
-      layer.remove();
-      if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
-    };
+    this.#sheet = openSheet(this.#layer, title, content, () => this.#closeSheet(), returnFocus);
   }
 
   #closeSheet(): void {
@@ -626,129 +591,14 @@ export class SharedPage {
       this.#removeViewer();
       return;
     }
-    if (this.#viewerFile === file.id) {
-      this.#renderViewerInfo(file, model);
-      return;
-    }
-    this.#removeViewer();
-    this.#viewerFile = file.id;
-    const document = this.#document;
-    const backdrop = element(document, "div", "shared-backdrop");
-    backdrop.addEventListener("click", () => this.#closeViewer());
-    const viewer = element(document, "section", "viewer");
-    viewer.setAttribute("role", "dialog");
-    viewer.setAttribute("aria-modal", "true");
-    viewer.setAttribute("aria-label", file.name);
-    const header = element(document, "header", "terminal-header");
-    const back = button(document, "Back", () => this.#closeViewer(), "terminal-home");
-    back.setAttribute("aria-label", "Back to shared files");
-    const title = element(document, "div", "terminal-title");
-    title.append(element(document, "h1", "shared-title viewer-name", file.name), element(document, "span", "terminal-connection", `${file.tag} · ${formatSize(file.size)}`));
-    header.append(back, title);
-    const stage = element(document, "div", "viewer-stage");
-    stage.append(this.#stage(file));
-    const foot = element(document, "div", "viewer-foot");
-    viewer.append(header, stage, foot);
-    this.#layer.querySelectorAll(".shared-backdrop, .viewer").forEach((node) => node.remove());
-    this.#layer.prepend(backdrop, viewer);
-    this.#renderViewerInfo(file, model);
-    back.focus({ preventScroll: true });
-  }
-
-  #renderViewerInfo(file: SharedFile, model: ListedModel): void {
-    const foot = this.#layer.querySelector<HTMLElement>(".viewer-foot");
-    if (!foot) return;
-    const document = this.#document;
-    const info = element(document, "div", "viewer-info");
-    const where = element(document, "span");
-    where.append("From ", element(document, "strong", undefined, fromText(file.from, file.from ? model.markHerdr(file.from.herdr) : false)));
-    where.append(element(document, "br"), formatShared(file.shared_at, new Date()));
-    info.append(where);
-    if (file.from?.current) info.append(button(document, "Open terminal", () => this.#openTerminal(file)));
-    const actions = element(document, "div", "viewer-actions");
-    actions.append(
-      button(document, "Download", () => this.#download(file.id), "home-action-primary"),
-      button(document, "Delete", () => this.#confirmDelete(file)),
-    );
-    foot.replaceChildren(info, actions);
-  }
-
-  #stage(file: SharedFile): HTMLElement {
-    const document = this.#document;
-    const url = sharedFileURL(file.id);
-    if (file.kind === "image") {
-      const image = element(document, "img");
-      image.src = url;
-      image.alt = file.name;
-      return image;
-    }
-    if (file.kind === "video") {
-      const video = element(document, "video");
-      video.src = url;
-      video.controls = true;
-      video.playsInline = true;
-      video.preload = "metadata";
-      return video;
-    }
-    if (file.kind === "text") {
-      const text = element(document, "pre", "viewer-text", "Loading…");
-      text.tabIndex = 0;
-      void this.#loadText(url, text);
-      return text;
-    }
-    const card = element(document, "div", "viewer-doc");
-    card.append(element(document, "div", "doc-glyph", file.tag), element(document, "h2", undefined, file.name));
-    if (file.kind === "audio") {
-      const audio = element(document, "audio");
-      audio.controls = true;
-      audio.preload = "metadata";
-      audio.setAttribute("aria-label", file.name);
-      audio.addEventListener("error", () => {
-        const note = element(document, "p", undefined, "This browser couldn't play this file. Download it to open it.");
-        note.setAttribute("role", "status");
-        audio.replaceWith(note, button(document, "Download", () => this.#download(file.id), "home-action-primary"));
-      }, { once: true });
-      audio.src = url;
-      card.append(audio);
-      return card;
-    }
-    const note = file.kind === "pdf"
-      ? "Download the PDF to open it in your phone's or computer's PDF viewer."
-      : "Shepherdr doesn't show this kind of file. Download it to open it.";
-    card.append(
-      element(document, "p", undefined, note),
-      button(document, "Download", () => this.#download(file.id), "home-action-primary"),
-    );
-    return card;
-  }
-
-  // Text shows as plain text, never rendered, up to its first 1 MiB.
-  async #loadText(url: string, target: HTMLElement): Promise<void> {
-    const limit = 1 << 20;
-    this.#textAbort?.abort();
-    const abort = new AbortController();
-    this.#textAbort = abort;
-    try {
-      const response = await fetch(url, {
-        credentials: "same-origin", headers: { Range: `bytes=0-${limit - 1}` }, signal: abort.signal,
-      });
-      if (!response.ok) throw new Error("text unavailable");
-      const bytes = new Uint8Array(await response.arrayBuffer()).slice(0, limit);
-      const total = Number(response.headers.get("Content-Range")?.split("/")[1] ?? bytes.length);
-      target.textContent = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-      if (Number.isFinite(total) && total > bytes.length) {
-        target.append(this.#document.createTextNode("\n\n"), element(this.#document, "em", "viewer-text-note", "Showing the first 1 MB. Download the file to see the rest."));
-      }
-    } catch {
-      if (!abort.signal.aborted) target.textContent = "This file couldn't be shown. Download it to open it.";
-    }
+    this.#viewer.show(file, fromText(file.from, file.from ? model.markHerdr(file.from.herdr) : false), {
+      beside: button(this.#document, "Delete", () => this.#confirmDelete(file)),
+      ...(file.from?.current ? { openTerminal: () => this.#openTerminal(file) } : {}),
+    });
   }
 
   #removeViewer(): void {
-    if (this.#viewerFile === undefined) return;
-    this.#textAbort?.abort();
-    this.#layer.querySelectorAll(".shared-backdrop, .viewer").forEach((node) => node.remove());
-    this.#viewerFile = undefined;
+    if (!this.#viewer.remove()) return;
     const back = this.#viewerReturn ? this.#rows.get(this.#viewerReturn)?.open : undefined;
     this.#viewerReturn = undefined;
     back?.focus({ preventScroll: true });

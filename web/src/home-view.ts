@@ -27,6 +27,7 @@ import {
 } from "./home-model";
 import { settingsAction } from "./settings-action";
 import { SharedFilesAction } from "./shared-view";
+import { TicketsAction } from "./tickets-view";
 import type { HomeReachability } from "./home-connection";
 import {
   type ConfirmationFacts,
@@ -63,6 +64,7 @@ interface HomeViewActions {
   onOpenCreated: (target: TerminalActionTarget, herdr: Herdr) => void;
   onNotifications?: () => void;
   onShared?: () => void;
+  onTickets?: () => void;
   onShowAll: () => void;
   onShowBlocked: () => void;
   onShowError?: () => void;
@@ -292,6 +294,9 @@ export class HomeView {
   readonly #herdrSwitchButtons: ReadonlyMap<Herdr, HTMLButtonElement>;
   readonly #notificationsAction: HTMLButtonElement;
   readonly #sharedAction: SharedFilesAction;
+  readonly #ticketsAction: TicketsAction;
+  readonly #attentionTickets: HTMLButtonElement;
+  #ticketsForYou = 0;
   readonly #homeTools: HTMLElement;
   readonly #loading: HTMLElement;
   readonly #loadingHeading: HTMLElement;
@@ -364,6 +369,7 @@ export class HomeView {
     connectionIndicator.append(this.#connectionDot, this.#connectionHeading);
     this.#notificationsAction = settingsAction(this.#document, () => actions.onNotifications?.(), "home-notifications");
     this.#sharedAction = new SharedFilesAction(this.#document, () => actions.onShared?.(), "home-shared");
+    this.#ticketsAction = new TicketsAction(this.#document, () => actions.onTickets?.());
     const connectionButtons = element(this.#document, "div", "home-connection-buttons");
     connectionButtons.append(this.#sharedAction.element, this.#notificationsAction);
     this.#connectionPanel.append(connectionIndicator, connectionButtons);
@@ -400,6 +406,8 @@ export class HomeView {
     this.#attentionError = this.#button("", () => actions.onShowError?.());
     this.#attentionPinned = this.#button("", () => actions.onShowPinned?.());
     this.#attentionPinned.className = "attention-pinned";
+    this.#attentionTickets = this.#button("", () => actions.onTickets?.());
+    this.#attentionTickets.className = "attention-pinned";
     this.#attentionShowAll = this.#button("Show all terminals", actions.onShowAll);
     this.#attention.append(this.#attentionWorking, this.#attentionBlocked, this.#attentionError, this.#attentionShowAll);
 
@@ -533,6 +541,18 @@ export class HomeView {
     });
   }
 
+  // setTicketsForYou shows how many tickets wait for the person, or hides
+  // Tickets when there are none to open, with undefined.
+  setTicketsForYou(count: number | undefined): void {
+    this.#ticketsAction.setCount(count ?? 0);
+    const shown = this.#ticketsAction.element.parentElement !== null;
+    if (count === undefined && shown) this.#ticketsAction.element.remove();
+    if (count !== undefined && !shown) this.#sharedAction.element.before(this.#ticketsAction.element);
+    if (this.#ticketsForYou === (count ?? 0)) return;
+    this.#ticketsForYou = count ?? 0;
+    if (this.#attention.isConnected && this.#lastRender) this.#renderAttention(this.#lastRender);
+  }
+
   // setSharedCount shows how many shared files nobody has listed yet.
   setSharedCount(count: number): void {
     this.#sharedAction.setCount(count);
@@ -658,25 +678,7 @@ export class HomeView {
         }
       }
 
-      setText(this.#attentionWorking, `${model.state.home.working_count} working`);
-      const showAll = model.mode !== "all";
-      const showBlocked = !showAll && model.state.home.blocked_count > 0;
-      const showError = !showAll && core && model.state.home.error_count > 0;
-      setText(this.#attentionBlocked, `${model.state.home.blocked_count} blocked`);
-      setHidden(this.#attentionBlocked, !showBlocked);
-      setText(this.#attentionError, `${model.state.home.error_count} error`);
-      setHidden(this.#attentionError, !showError);
-      setHidden(this.#attentionShowAll, !showAll);
-      // Herdr Core shares pins with the Herdr app; only nonzero shows.
-      const pinned = core ? pinnedCount(model.state.home) : 0;
-      setText(this.#attentionPinned, `${pinned} pinned`);
-      reconcileChildren(this.#attention, [
-        this.#attentionWorking,
-        this.#attentionBlocked,
-        this.#attentionError,
-        ...(!showAll && pinned > 0 ? [this.#attentionPinned] : []),
-        this.#attentionShowAll,
-      ]);
+      this.#renderAttention(model);
       desired.push(this.#attention);
     }
 
@@ -704,6 +706,33 @@ export class HomeView {
     const active = this.#document.activeElement;
     if (focusAnchor && (!active || active === this.#document.body)) this.#restoreFocus(focusAnchor);
     if (automaticallyClosedPicker) this.#restoreAutomaticallyClosedPicker(automaticallyClosedPicker);
+  }
+
+  #renderAttention(model: HomeViewRender): void {
+    setText(this.#attentionWorking, `${model.state.home.working_count} working`);
+    const core = model.herdr === "core";
+    const showAll = model.mode !== "all";
+    const showBlocked = !showAll && model.state.home.blocked_count > 0;
+    const showError = !showAll && core && model.state.home.error_count > 0;
+    setText(this.#attentionBlocked, `${model.state.home.blocked_count} blocked`);
+    setHidden(this.#attentionBlocked, !showBlocked);
+    setText(this.#attentionError, `${model.state.home.error_count} error`);
+    setHidden(this.#attentionError, !showError);
+    setHidden(this.#attentionShowAll, !showAll);
+    // Herdr Core shares pins with the Herdr app; only nonzero shows.
+    const pinned = core ? pinnedCount(model.state.home) : 0;
+    setText(this.#attentionPinned, `${pinned} pinned`);
+    setText(this.#attentionTickets, `${this.#ticketsForYou} for you`);
+    const buttons = [showBlocked, showError, pinned > 0, this.#ticketsForYou > 0].filter(Boolean).length;
+    setClass(this.#attention, !showAll && buttons > 1 ? "attention-bar crowded" : "attention-bar");
+    reconcileChildren(this.#attention, [
+      this.#attentionWorking,
+      this.#attentionBlocked,
+      this.#attentionError,
+      ...(!showAll && this.#ticketsForYou > 0 ? [this.#attentionTickets] : []),
+      ...(!showAll && pinned > 0 ? [this.#attentionPinned] : []),
+      this.#attentionShowAll,
+    ]);
   }
 
   // focusAnchor keeps the focused element and, on Home's list, the space,

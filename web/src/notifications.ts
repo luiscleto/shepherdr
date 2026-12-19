@@ -8,6 +8,14 @@ export interface NotificationEvents {
   error: boolean;
   file_shared: boolean;
   idle: boolean;
+  ticket_assigned: boolean;
+  ticket_commented: boolean;
+  ticket_created: boolean;
+  ticket_dropped: boolean;
+  ticket_finished: boolean;
+  ticket_for_you: boolean;
+  ticket_open: boolean;
+  ticket_started: boolean;
   trusted_sign_in_added: boolean;
   trusted_sign_in_removed: boolean;
   unknown: boolean;
@@ -66,6 +74,14 @@ export const defaultNotificationEvents: NotificationEvents = {
   error: true,
   file_shared: false,
   idle: false,
+  ticket_assigned: true,
+  ticket_commented: false,
+  ticket_created: false,
+  ticket_dropped: false,
+  ticket_finished: false,
+  ticket_for_you: true,
+  ticket_open: false,
+  ticket_started: false,
   trusted_sign_in_added: true,
   trusted_sign_in_removed: true,
   unknown: false,
@@ -508,7 +524,12 @@ export class NotificationsController {
         const save = action(this.#document, "Save", () => undefined, "notification-primary");
         save.type = "submit";
         buttons.append(save, action(this.#document, "Turn off notifications", () => void this.#turnOff()));
-        form.append(fields, buttons);
+        const ticketFields = element(this.#document, "fieldset", "ticket-events");
+        ticketFields.append(element(this.#document, "legend", undefined, "Notify me when a ticket is"));
+        for (const [name, label] of ticketChoices) {
+          ticketFields.append(eventCheckbox(this.#document, name, label, this.#events[name]));
+        }
+        form.append(fields, ticketFields, buttons);
         for (const control of Array.from(form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button"))) {
           control.disabled = this.#busy;
         }
@@ -606,7 +627,7 @@ export class NotificationsController {
     content.id = "settings-agents-content";
     const help = element(this.#document, "p");
     help.append(
-      "So agents can share files with you, paste this into their global instructions, such as ",
+      "So agents can share files with you and ask you things with tickets, paste this into their global instructions, such as ",
       element(this.#document, "code", undefined, "~/.claude/CLAUDE.md"),
       " or ",
       element(this.#document, "code", undefined, "~/.codex/AGENTS.md"),
@@ -665,6 +686,17 @@ const eventChoices: ReadonlyArray<[keyof NotificationEvents, string]> = [
   ["file_shared", "File shared"],
 ];
 
+const ticketChoices: ReadonlyArray<[keyof NotificationEvents, string]> = [
+  ["ticket_for_you", "For you"],
+  ["ticket_assigned", "Assigned to you"],
+  ["ticket_commented", "Commented on"],
+  ["ticket_created", "Created"],
+  ["ticket_open", "Open"],
+  ["ticket_started", "Started"],
+  ["ticket_finished", "Finished"],
+  ["ticket_dropped", "Dropped"],
+];
+
 export interface PresentHerdrs {
   core: boolean;
   tui: boolean;
@@ -711,6 +743,14 @@ function eventsFromForm(form: HTMLFormElement, previous: NotificationEvents, pre
     error: present.core ? data.has("error") : previous.error,
     file_shared: data.has("file_shared"),
     idle: data.has("idle"),
+    ticket_assigned: data.has("ticket_assigned"),
+    ticket_commented: data.has("ticket_commented"),
+    ticket_created: data.has("ticket_created"),
+    ticket_dropped: data.has("ticket_dropped"),
+    ticket_finished: data.has("ticket_finished"),
+    ticket_for_you: data.has("ticket_for_you"),
+    ticket_open: data.has("ticket_open"),
+    ticket_started: data.has("ticket_started"),
     trusted_sign_in_added: data.has("trusted_sign_in_added"),
     trusted_sign_in_removed: data.has("trusted_sign_in_removed"),
     unknown: data.has("unknown"),
@@ -726,6 +766,12 @@ function parseEvents(value: unknown): NotificationEvents {
   for (const [name] of eventChoices) {
     if (typeof object[name] !== "boolean") throw new Error("invalid notification settings");
     result[name] = object[name];
+  }
+  // A Shepherdr from before tickets says nothing about them.
+  for (const [name] of ticketChoices) {
+    const choice = object[name] ?? result[name];
+    if (typeof choice !== "boolean") throw new Error("invalid notification settings");
+    result[name] = choice;
   }
   return result;
 }

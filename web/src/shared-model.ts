@@ -32,21 +32,21 @@ export interface SharedFile {
   tag: string;
 }
 
-const kinds = new Set<SharedKind>(["image", "video", "audio", "text", "pdf", "other"]);
-const idPattern = /^[0-9a-f]{32}$/;
+export const sharedKinds: ReadonlySet<SharedKind> = new Set<SharedKind>(["image", "video", "audio", "text", "pdf", "other"]);
+export const sharedIDPattern = /^[0-9a-f]{32}$/;
 const sourcePattern = /^[0-9a-f]{24}$/;
-const serverEpochPattern = /^[0-9a-f]{32}$/;
+export const serverEpochPattern = /^[0-9a-f]{32}$/;
 
-function record(value: unknown): Record<string, unknown> | undefined {
+export function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function exactKeys(value: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): boolean {
+export function exactKeys(value: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): boolean {
   const allowed = new Set([...required, ...optional]);
   return required.every((key) => Object.hasOwn(value, key)) && Object.keys(value).every((key) => allowed.has(key));
 }
 
-function boundedString(value: unknown, max = 512): value is string {
+export function boundedString(value: unknown, max = 512): value is string {
   return typeof value === "string" && value.length <= max;
 }
 
@@ -58,7 +58,7 @@ function parseTarget(value: unknown): SharedTarget | undefined {
   return { pane_id: target.pane_id, terminal_id: target.terminal_id, workspace_id: target.workspace_id };
 }
 
-function parseFrom(value: unknown): SharedFrom | undefined {
+export function parseFrom(value: unknown): SharedFrom | undefined {
   const from = record(value);
   if (!from || !exactKeys(from, ["herdr", "place", "source"], ["agent", "current", "tab"]) ||
     (from.herdr !== "tui" && from.herdr !== "core") || !boundedString(from.place, 2048) ||
@@ -80,7 +80,7 @@ function parseFrom(value: unknown): SharedFrom | undefined {
 function parseFile(value: unknown): SharedFile | undefined {
   const file = record(value);
   if (!file || !exactKeys(file, ["id", "kind", "name", "seen", "shared_at", "size", "tag"], ["from"]) ||
-    typeof file.id !== "string" || !idPattern.test(file.id) || typeof file.kind !== "string" || !kinds.has(file.kind as SharedKind) ||
+    typeof file.id !== "string" || !sharedIDPattern.test(file.id) || typeof file.kind !== "string" || !sharedKinds.has(file.kind as SharedKind) ||
     !boundedString(file.name, 1024) || file.name === "" || typeof file.seen !== "boolean" ||
     !Number.isSafeInteger(file.shared_at) || !Number.isSafeInteger(file.size) || (file.size as number) < 0 ||
     !boundedString(file.tag, 8)) return undefined;
@@ -296,13 +296,13 @@ export function formatSize(size: number): string {
   return `${trimSize(size / 1000 ** 3)} GB`;
 }
 
-const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function clock(date: Date): string {
+export function clock(date: Date): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-function sameDay(a: Date, b: Date): boolean {
+export function sameDay(a: Date, b: Date): boolean {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
@@ -341,7 +341,7 @@ export function parseSharedRoute(hash: string): SharedRoute | undefined {
   const source = parameters.get("source");
   const all = parameters.get("all") === "1";
   const route: SharedRoute = {};
-  if (idPattern.test(file)) route.file = file;
+  if (sharedIDPattern.test(file)) route.file = file;
   if (herdr) {
     const terminal: SharedTerminal | undefined = paneID && terminalID ? { herdr, paneID, terminalID } : undefined;
     const knownSource = source && sourcePattern.test(source) ? source : undefined;

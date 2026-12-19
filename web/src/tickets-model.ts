@@ -1,0 +1,420 @@
+import type { AgentStatus, Herdr, HomeSides } from "./home-model";
+import { allTerminals, type TerminalEntry } from "./home-model";
+import {
+  agentText,
+  boundedString,
+  clock,
+  exactKeys,
+  herdrNames,
+  months,
+  parseFrom,
+  placeText,
+  record,
+  sameDay,
+  serverEpochPattern,
+  sharedIDPattern,
+  sharedKinds,
+  terminalFrom,
+  type SharedFrom,
+  type SharedKind,
+  type SharedTarget,
+} from "./shared-model";
+
+// A ticket is a question an agent asked the person with `shepherdr ticket`.
+// Every title, body, option, comment and name in it is untrusted text.
+export type TicketKind = "decision" | "review";
+export type TicketState = "open" | "started" | "for_you" | "finished" | "dropped";
+
+// TicketWho is who did something: a terminal, a caller Outside Herdr, the
+// person, or Shepherdr itself.
+export interface TicketWho {
+  from?: SharedFrom;
+  kind: "terminal" | "outside" | "person" | "shepherdr";
+}
+
+export interface TicketAssignee {
+  at: number;
+  by: TicketWho;
+  who: TicketWho;
+}
+
+export interface TicketWatcher {
+  from: SharedFrom;
+  since: number;
+  why: "asked" | "assigned" | "itself" | "person";
+}
+
+export interface TicketFile {
+  id: string;
+  kind: SharedKind;
+  name: string;
+  size: number;
+  tag: string;
+}
+
+export interface TicketAnswer {
+  at: number;
+  kind: "choice" | "approved" | "changes";
+  note: string;
+  option: string;
+}
+
+// TicketSummary is a ticket in the list the Home connection sends.
+export interface TicketSummary {
+  answer?: TicketAnswer;
+  asked_at: number;
+  asked_by: TicketWho;
+  assignee?: TicketAssignee;
+  // changes goes up with every change to the ticket.
+  changes: number;
+  files: TicketFile[];
+  kind: TicketKind;
+  number: number;
+  options: string[];
+  project: string;
+  // revision goes up whenever the question, its options or files change.
+  revision: number;
+  state: TicketState;
+  title: string;
+  watchers: TicketWatcher[];
+}
+
+export type TicketEntryKind = "asked" | "question_changed" | "asked_again" | "answered" | "commented" | "file_linked" | "assigned" |
+  "started" | "finished" | "dropped" | "watched" | "unwatched" | "watcher_removed" | "watcher_closed";
+
+export interface TicketEntry {
+  answer?: TicketAnswer;
+  at: number;
+  text: string;
+  what: TicketEntryKind;
+  who: TicketWho;
+  whom?: TicketWho;
+}
+
+// TicketDetail is one ticket as its page loads it.
+export interface TicketDetail extends TicketSummary {
+  body: string;
+  // full says agents may have no room left to ask on this ticket again.
+  full: boolean;
+  trail: TicketEntry[];
+}
+
+export const ticketStateLabels: Record<TicketState, string> = {
+  dropped: "Dropped",
+  finished: "Finished",
+  for_you: "For you",
+  open: "Open",
+  started: "Started",
+};
+
+export const ticketKindLabels: Record<TicketKind, string> = { decision: "Decision", review: "Review" };
+
+const entryKinds = new Set<TicketEntryKind>(["asked", "question_changed", "asked_again", "answered", "commented", "file_linked", "assigned",
+  "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed"]);
+
+// plainLine is an untrusted name on one line, without the control characters
+// and direction marks that could disturb the text around it. Joiners stay:
+// some emoji and spellings need them.
+export function plainLine(value: string): string {
+  return value
+    .replace(/[\p{Cc}\u2028\u2029]/gu, " ")
+    .replace(/(?![\u200c\u200d])\p{Cf}/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function plainFrom(from: SharedFrom): SharedFrom {
+  const tab = plainLine(from.tab ?? "");
+  const agent = plainLine(from.agent ?? "");
+  const { agent: _agent, tab: _tab, ...rest } = from;
+  return { ...rest, place: plainLine(from.place) || "Terminal", ...(tab ? { tab } : {}), ...(agent ? { agent } : {}) };
+}
+
+function parseWho(value: unknown): TicketWho | undefined {
+  const who = record(value);
+  if (!who || !exactKeys(who, ["kind"], ["from"])) return undefined;
+  if (who.kind === "terminal") {
+    const from = parseFrom(who.from);
+    return from && { from: plainFrom(from), kind: "terminal" };
+  }
+  if (Object.hasOwn(who, "from") || who.kind !== "outside" && who.kind !== "person" && who.kind !== "shepherdr") return undefined;
+  return { kind: who.kind };
+}
+
+function whole(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function parseAnswer(value: unknown): TicketAnswer | undefined {
+  const answer = record(value);
+  if (!answer || !exactKeys(answer, ["at", "kind"], ["note", "option"]) || !whole(answer.at) ||
+    answer.kind !== "choice" && answer.kind !== "approved" && answer.kind !== "changes") return undefined;
+  const note = answer.note ?? "";
+  const option = answer.option ?? "";
+  if (!boundedString(note, 16384) || !boundedString(option)) return undefined;
+  return { at: answer.at, kind: answer.kind, note, option };
+}
+
+function parseAssignee(value: unknown): TicketAssignee | undefined {
+  const assignee = record(value);
+  if (!assignee || !exactKeys(assignee, ["at", "by", "who"]) || !whole(assignee.at)) return undefined;
+  const by = parseWho(assignee.by);
+  const who = parseWho(assignee.who);
+  return by && who && { at: assignee.at, by, who };
+}
+
+function parseWatcher(value: unknown): TicketWatcher | undefined {
+  const watcher = record(value);
+  if (!watcher || !exactKeys(watcher, ["from", "since", "why"]) || !whole(watcher.since)) return undefined;
+  const from = parseFrom(watcher.from);
+  const why = watcher.why;
+  if (!from || why !== "asked" && why !== "assigned" && why !== "itself" && why !== "person") return undefined;
+  return { from: plainFrom(from), since: watcher.since, why };
+}
+
+function parseFile(value: unknown): TicketFile | undefined {
+  const file = record(value);
+  if (!file || !exactKeys(file, ["id", "kind", "name", "size", "tag"]) || typeof file.id !== "string" || !sharedIDPattern.test(file.id) ||
+    !sharedKinds.has(file.kind as SharedKind) || !boundedString(file.name, 1024) || !whole(file.size) || !boundedString(file.tag, 8)) return undefined;
+  return { id: file.id, kind: file.kind as SharedKind, name: plainLine(file.name) || "File", size: file.size, tag: file.tag };
+}
+
+// parseAll reads every item of a list, or none of it.
+function parseAll<T>(value: unknown, parse: (item: unknown) => T | undefined): T[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items: T[] = [];
+  for (const candidate of value) {
+    const item = parse(candidate);
+    if (item === undefined) return undefined;
+    items.push(item);
+  }
+  return items;
+}
+
+const summaryKeys = ["asked_at", "asked_by", "changes", "files", "kind", "number", "revision", "state", "title", "watchers"] as const;
+const optionalSummaryKeys = ["answer", "assignee", "options", "project"] as const;
+
+function parseSummary(value: unknown, required: readonly string[] = [], optional: readonly string[] = []): TicketSummary | undefined {
+  const ticket = record(value);
+  if (!ticket || !exactKeys(ticket, [...summaryKeys, ...required], [...optionalSummaryKeys, ...optional]) ||
+    !whole(ticket.number) || ticket.number === 0 || !whole(ticket.asked_at) || !whole(ticket.changes) || !whole(ticket.revision) ||
+    ticket.kind !== "decision" && ticket.kind !== "review" || typeof ticket.state !== "string" || !Object.hasOwn(ticketStateLabels, ticket.state) ||
+    !boundedString(ticket.title)) return undefined;
+  const askedBy = parseWho(ticket.asked_by);
+  const files = parseAll(ticket.files, parseFile);
+  const watchers = parseAll(ticket.watchers, parseWatcher);
+  const options = parseAll(ticket.options ?? [], (option) => boundedString(option) ? option : undefined);
+  const answer = Object.hasOwn(ticket, "answer") ? parseAnswer(ticket.answer) : undefined;
+  const assignee = Object.hasOwn(ticket, "assignee") ? parseAssignee(ticket.assignee) : undefined;
+  const project = ticket.project ?? "";
+  if (!askedBy || !files || !watchers || !options || !boundedString(project) ||
+    Object.hasOwn(ticket, "answer") && !answer || Object.hasOwn(ticket, "assignee") && !assignee) return undefined;
+  return {
+    asked_at: ticket.asked_at, asked_by: askedBy, changes: ticket.changes, files, kind: ticket.kind, number: ticket.number,
+    options, project, revision: ticket.revision, state: ticket.state as TicketState, title: ticket.title, watchers,
+    ...(answer ? { answer } : {}), ...(assignee ? { assignee } : {}),
+  };
+}
+
+// parseTicketsMessage reads the complete ticket list the Home connection
+// sends, or undefined for any other or malformed message.
+export function parseTicketsMessage(value: unknown): TicketSummary[] | undefined {
+  const message = record(value);
+  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "tickets", "type"]) ||
+    typeof message.epoch !== "string" || !serverEpochPattern.test(message.epoch)) return undefined;
+  return parseAll(message.tickets, (ticket) => parseSummary(ticket));
+}
+
+function parseEntry(value: unknown): TicketEntry | undefined {
+  const entry = record(value);
+  if (!entry || !exactKeys(entry, ["at", "what", "who"], ["answer", "text", "whom"]) || !whole(entry.at) ||
+    !entryKinds.has(entry.what as TicketEntryKind)) return undefined;
+  const who = parseWho(entry.who);
+  const whom = Object.hasOwn(entry, "whom") ? parseWho(entry.whom) : undefined;
+  const answer = Object.hasOwn(entry, "answer") ? parseAnswer(entry.answer) : undefined;
+  const text = entry.text ?? "";
+  if (!who || !boundedString(text, 16384) || Object.hasOwn(entry, "whom") && !whom || Object.hasOwn(entry, "answer") && !answer) return undefined;
+  return { at: entry.at, text, what: entry.what as TicketEntryKind, who, ...(whom ? { whom } : {}), ...(answer ? { answer } : {}) };
+}
+
+export function parseTicketDetail(value: unknown): TicketDetail | undefined {
+  const summary = parseSummary(value, ["trail"], ["body", "full"]);
+  const detail = record(value);
+  const trail = parseAll(detail?.trail, parseEntry);
+  const body = detail?.body ?? "";
+  if (!summary || !trail || !boundedString(body, 16384)) return undefined;
+  return { ...summary, body, full: detail?.full === true, trail };
+}
+
+export function over(ticket: TicketSummary): boolean {
+  return ticket.state === "finished" || ticket.state === "dropped";
+}
+
+export function assignedToPerson(ticket: TicketSummary): boolean {
+  return ticket.assignee?.who.kind === "person";
+}
+
+// waitingSince is when a ticket started to need the person.
+function waitingSince(ticket: TicketSummary): number {
+  return ticket.state === "for_you" ? ticket.asked_at : ticket.assignee?.at ?? ticket.asked_at;
+}
+
+// ticketsForYou are the questions waiting for the person and the unfinished
+// tickets assigned to them, the longest waiting first.
+export function ticketsForYou(tickets: readonly TicketSummary[]): TicketSummary[] {
+  return tickets
+    .filter((ticket) => ticket.state === "for_you" || assignedToPerson(ticket) && !over(ticket))
+    .sort((a, b) => waitingSince(a) - waitingSince(b) || a.number - b.number);
+}
+
+// nextForYou is the ticket to open once number is answered: the one after it
+// on the list, or the first when it was the last.
+export function nextForYou(tickets: readonly TicketSummary[], number: number): number | undefined {
+  const list = ticketsForYou(tickets);
+  const at = list.findIndex((ticket) => ticket.number === number);
+  const rest = list.filter((ticket) => ticket.number !== number);
+  return (rest[at] ?? rest[0])?.number;
+}
+
+// ticketsLinking are the numbers of the tickets that link to any of files.
+export function ticketsLinking(tickets: readonly TicketSummary[], files: readonly string[]): number[] {
+  const wanted = new Set(files);
+  return tickets.filter((ticket) => ticket.files.some((file) => wanted.has(file.id))).map((ticket) => ticket.number);
+}
+
+// numberList writes ticket numbers as "#3, #4 and #9", or the first few of
+// many and how many more there are.
+export function numberList(numbers: readonly number[]): string {
+  const most = 5;
+  const names = numbers.slice(0, most).map((number) => `#${number}`);
+  if (numbers.length > most) names.push(`${numbers.length - most} more`);
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+// LiveTerminal is a terminal on Home now.
+export interface LiveTerminal {
+  from: SharedFrom;
+  herdr: Herdr;
+  // hint tells terminals with the same shown name apart.
+  hint?: string;
+  paneID: string;
+  status?: AgentStatus;
+  terminalID: string;
+}
+
+function shownName(from: SharedFrom): string {
+  return `${placeText(from)} · ${agentText(from) ?? ""}`;
+}
+
+export function terminalKey(herdr: Herdr, target: Pick<SharedTarget, "pane_id" | "terminal_id">): string {
+  return JSON.stringify([herdr, target.pane_id, target.terminal_id]);
+}
+
+// liveTerminals are the terminals of both Herdrs as Home names them, by
+// terminalKey. Terminals that show the same name each get a hint: their Herdr
+// and their place in Home's order, as far as those differ.
+export function liveTerminals(sides: HomeSides): Map<string, LiveTerminal> {
+  const groups = new Map<string, Array<{ entry: TerminalEntry; live: LiveTerminal }>>();
+  const result = new Map<string, LiveTerminal>();
+  for (const herdr of ["core", "tui"] as const) {
+    const state = sides[herdr];
+    if (!state.has_home || state.connection !== "live" || state.last_known) continue;
+    for (const entry of allTerminals(state.home)) {
+      const { pane_id, terminal_id, agent } = entry.terminal;
+      const live: LiveTerminal = {
+        from: plainFrom(terminalFrom(herdr, entry)), herdr, paneID: pane_id, terminalID: terminal_id,
+        ...(agent ? { status: agent.status } : {}),
+      };
+      result.set(terminalKey(herdr, { pane_id, terminal_id }), live);
+      const name = shownName(live.from);
+      groups.set(name, [...groups.get(name) ?? [], { entry, live }]);
+    }
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const hints = group.map((self) => {
+      const { entry, live } = self;
+      const parts: string[] = [];
+      if (group.some((other) => other.live.herdr !== live.herdr)) parts.push(herdrNames[live.herdr]);
+      if (group.some((other) => other.entry.tab.id !== entry.tab.id)) parts.push(`tab ${entry.tab.number}`);
+      if (group.some((other) => other !== self && other.entry.tab.id === entry.tab.id)) {
+        parts.push(`terminal ${entry.tab.terminals.indexOf(entry.terminal) + 1}`);
+      }
+      return parts.join(", ");
+    });
+    group.forEach(({ live }, index) => {
+      const hint = hints[index]!;
+      const unique = hint !== "" && hints.filter((other) => other === hint).length === 1;
+      live.hint = capital(unique ? hint : `${hint ? `${hint}, ` : ""}${index + 1} of ${group.length} in Home's order`);
+    });
+  }
+  return result;
+}
+
+export function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+// clockTime is when something happened: the time today, else with the date.
+export function clockTime(at: number, now: Date): string {
+  const date = new Date(at);
+  if (sameDay(date, now)) return clock(date);
+  const year = date.getFullYear() === now.getFullYear() ? "" : ` ${date.getFullYear()}`;
+  return `${months[date.getMonth()]} ${date.getDate()}${year}, ${clock(date)}`;
+}
+
+// TicketRoute is the Tickets page's place in the address: the list, or one
+// ticket, with one of its files open.
+export interface TicketRoute {
+  file?: string;
+  number?: number;
+}
+
+export function parseTicketRoute(hash: string): TicketRoute | undefined {
+  if (hash === "#tickets") return {};
+  if (!hash.startsWith("#ticket=")) return undefined;
+  const parameters = new URLSearchParams(hash.slice(1));
+  const number = parameters.get("ticket") ?? "";
+  const file = parameters.get("file") ?? "";
+  if (!/^[1-9][0-9]{0,8}$/.test(number)) return {};
+  return { number: Number(number), ...(sharedIDPattern.test(file) ? { file } : {}) };
+}
+
+export function ticketHash(route: TicketRoute): string {
+  if (route.number === undefined) return "#tickets";
+  return `#ticket=${route.number}${route.file ? `&file=${route.file}` : ""}`;
+}
+
+// TicketResult is what a ticket request came back with: the ticket as it is
+// now, when there is one, and why nothing changed when it was refused.
+export interface TicketResult {
+  ok: boolean;
+  reason?: string;
+  text?: string;
+  ticket?: TicketDetail;
+}
+
+// TicketChange is one of the person's changes, by its route.
+export type TicketChange = "answer" | "assign" | "watchers/add" | "watchers/remove" | "comment" | "finish" | "drop" | "delete";
+
+export async function ticketRequest(path: string, body?: Record<string, unknown>): Promise<TicketResult> {
+  try {
+    const response = await fetch(`/api/tickets/${path}`, {
+      cache: "no-store",
+      credentials: "same-origin",
+      mode: "same-origin",
+      ...(body ? { body: JSON.stringify(body), headers: { "Content-Type": "application/json" }, method: "POST" } : {}),
+    });
+    const value = record(await response.json().catch(() => undefined));
+    const ticket = value?.ticket === undefined ? undefined : parseTicketDetail(value.ticket);
+    const text = typeof value?.text === "string" && value.text ? `${capital(plainLine(value.text))}.` : "That didn't work. Try again.";
+    return {
+      ok: response.ok,
+      ...(ticket ? { ticket } : {}),
+      ...(response.ok ? {} : { text }),
+      ...(typeof value?.reason === "string" ? { reason: value.reason } : {}),
+    };
+  } catch {
+    return { ok: false, text: "Shepherdr couldn't be reached. Try again." };
+  }
+}

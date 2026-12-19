@@ -119,7 +119,7 @@ function page(model: Partial<SharedPageModel> = {}) {
     remove: async (ids) => { calls.push(`remove ${ids.length}`); return true; },
     sort: (sort) => calls.push(`sort ${sort}`),
   });
-  const full: SharedPageModel = { canAsk: false, files: files(), markHerdr: () => false, route: {}, sort: "newest", ...model };
+  const full: SharedPageModel = { canAsk: false, files: files(), markHerdr: () => false, route: {}, sort: "newest", ticketsLinking: () => [], ...model };
   view.update(full);
   opened.push(() => { view.destroy(); window.close(); });
   return { calls, host, view, window, full };
@@ -201,6 +201,24 @@ test("delete asks first and Delete all shown removes exactly what is shown", asy
   assert.equal(host.querySelectorAll(".shared-sheet").length, 0);
   view.destroy();
   window.close();
+});
+
+test("deleting a file that tickets link to says which tickets", () => {
+  const { host, view, full } = page({ ticketsLinking: (ids) => ids.length === 1 ? [14] : [3, 14] });
+  const copy = () => host.querySelector(".shared-sheet .home-action-copy")?.textContent ?? "";
+  const openMenu = () => {
+    host.querySelector<HTMLButtonElement>(".shared-item .workspace-menu-trigger")?.click();
+    [...host.querySelectorAll<HTMLButtonElement>(".shared-item .workspace-menu-popover button")].find((node) => node.textContent === "Delete")?.click();
+  };
+  openMenu();
+  assert.match(copy(), / Ticket #14 links to it and will show only its name\.$/);
+  view.update({ ...full, ticketsLinking: () => [3, 9, 14] });
+  openMenu();
+  assert.match(copy(), / Tickets #3, #9 and #14 link to it and will show only its name\.$/);
+  view.update({ ...full, ticketsLinking: () => [3, 14] });
+  host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-trigger")?.click();
+  host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-popover button")?.click();
+  assert.match(copy(), / Tickets #3 and #14 link to some of them and will show only their names\.$/);
 });
 
 test("a gone terminal saved under two places goes by its newest in the bar and Delete all", () => {

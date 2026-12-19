@@ -61,6 +61,17 @@ import {
   type SharedTerminal,
 } from "./shared-model";
 import { SharedPage } from "./shared-view";
+import {
+  liveTerminals,
+  parseTicketRoute,
+  parseTicketsMessage,
+  ticketHash,
+  ticketRequest,
+  ticketsForYou,
+  ticketsLinking,
+  type TicketSummary,
+} from "./tickets-model";
+import { TicketsPage } from "./tickets-view";
 import { askForFileMessage } from "./agent-note";
 
 interface HomeHeartbeat {
@@ -95,6 +106,10 @@ let sides: HomeSides = { core: emptyHomeState(), tui: emptyHomeState() };
 let sharedFiles: SharedFile[] | undefined;
 let sharedSort = readSharedSort(() => window.localStorage);
 let sharedPage: SharedPage | undefined;
+// The tickets as the Home connection last listed them; undefined until the
+// first list arrives, and for good while tickets are off in Shepherdr.
+let tickets: TicketSummary[] | undefined;
+let ticketsPage: TicketsPage | undefined;
 // The list in view that this browser last told the server about, so it can
 // mark those files seen; "" when none is.
 let sentSharedView = "";
@@ -167,6 +182,7 @@ const homeView = new HomeView(app, {
   onOpenCreated: openCreatedTerminal,
   onNotifications: () => notifications.openSettings(),
   onShared: () => openSharedFiles(),
+  onTickets: () => { window.location.hash = ticketHash({}); },
   onShowAll: showAllTerminals,
   onShowBlocked: () => showStatusTerminals("blocked"),
   onShowError: () => showStatusTerminals("error"),
@@ -203,7 +219,7 @@ function webSocketURL(endpoint: string): URL {
 }
 
 function createHomeSocket(): WebSocket {
-  return new WebSocket(webSocketURL("/api/home"));
+  return new WebSocket(webSocketURL("/api/home?tickets=1"));
 }
 
 function activateHomeSocket(socket: WebSocket): void {
@@ -233,6 +249,17 @@ function activateHomeSocket(socket: WebSocket): void {
         homeConnections.recordValidFrame(socket);
         lastValidHomeFrameAt = now;
         sharedFiles = shared;
+        renderShared();
+        renderTickets();
+        scheduleHomeCheck();
+        return;
+      }
+      const listed = parseTicketsMessage(parsed);
+      if (listed) {
+        homeConnections.recordValidFrame(socket);
+        lastValidHomeFrameAt = now;
+        tickets = listed;
+        renderTickets();
         renderShared();
         scheduleHomeCheck();
         return;
@@ -385,7 +412,8 @@ function terminalPaneFromHash(): string | undefined {
 }
 
 function homeInterfaceActive(): boolean {
-  return (accessMode === "active" || accessMode === "sign-in-off") && !terminalPaneFromHash() && !parseSharedRoute(window.location.hash);
+  return (accessMode === "active" || accessMode === "sign-in-off") && !terminalPaneFromHash() &&
+    !parseSharedRoute(window.location.hash) && !parseTicketRoute(window.location.hash);
 }
 
 // sharedViewMessage is what this browser tells the server about the Shared
@@ -443,18 +471,53 @@ function renderShared(): void {
       markHerdr: sharedMarkHerdr,
       route,
       sort: sharedSort,
+      ticketsLinking: (files) => ticketsLinking(tickets ?? [], files),
       ...(label ? { terminalLabel: label } : {}),
     });
   }
   syncSharedView();
 }
 
-function renderSharedPage(): void {
+// putTerminalAway makes room for a page that isn't a terminal, and keeps the
+// terminal's unsent message.
+function putTerminalAway(): void {
   const draft = terminalPage?.draft();
   if (terminalPage && draft) drafts.set(draftKey(terminalPage), draft);
   terminalPage?.destroy();
   terminalPage = undefined;
   document.body.classList.remove("terminal-active");
+}
+
+// renderTickets shows the tickets wherever they appear: Home's count and the
+// Tickets page.
+function renderTickets(): void {
+  homeView.setTicketsForYou(tickets && ticketsForYou(tickets).length);
+  const route = parseTicketRoute(window.location.hash);
+  if (ticketsPage && route) ticketsPage.update({ files: sharedFiles, route, terminals: liveTerminals(sides), tickets });
+}
+
+function renderTicketsPage(): void {
+  putTerminalAway();
+  ticketsPage ??= new TicketsPage(app, {
+    change: (change, body) => ticketRequest(change, body),
+    home: () => { window.location.hash = ""; },
+    load: (number) => ticketRequest(String(number)),
+    navigate: (route, replace) => {
+      if (replace) window.location.replace(ticketHash(route));
+      else window.location.hash = ticketHash(route);
+    },
+  });
+  renderTickets();
+  syncSharedView();
+}
+
+function closeTicketsPage(): void {
+  ticketsPage?.destroy();
+  ticketsPage = undefined;
+}
+
+function renderSharedPage(): void {
+  putTerminalAway();
   if (!sharedPage) {
     window.scrollTo(0, 0);
     sharedPage = new SharedPage(app, {
@@ -512,6 +575,7 @@ function render(): void {
     terminalPage?.destroy();
     terminalPage = undefined;
     closeSharedPage();
+    closeTicketsPage();
     accessController.renderTrust(app, trustToken ?? "");
     return;
   }
@@ -519,6 +583,7 @@ function render(): void {
     terminalPage?.destroy();
     terminalPage = undefined;
     closeSharedPage();
+    closeTicketsPage();
     accessController.renderSignIn(app);
     return;
   }
@@ -526,14 +591,21 @@ function render(): void {
     terminalPage?.destroy();
     terminalPage = undefined;
     closeSharedPage();
+    closeTicketsPage();
     accessController.renderChecking(app);
     return;
   }
   if (parseSharedRoute(window.location.hash)) {
+    closeTicketsPage();
     renderSharedPage();
     return;
   }
   closeSharedPage();
+  if (parseTicketRoute(window.location.hash)) {
+    renderTicketsPage();
+    return;
+  }
+  closeTicketsPage();
   const route = parseTerminalRoute(window.location.hash);
   const paneID = route?.paneID;
   if (returningToHome(renderedTerminalPane, paneID)) {
@@ -591,6 +663,7 @@ function renderHome(): void {
     suggestedFolders: suggestedFolders(sides),
   });
   homeView.setSharedCount(unseenCount(sharedFiles ?? []));
+  homeView.setTicketsForYou(tickets && ticketsForYou(tickets).length);
   syncSharedView();
   homeFocusPane = undefined;
   homeFocusWorkspace = undefined;
@@ -664,6 +737,7 @@ function accessSignedOut(): void {
   homeTimer = undefined;
   homeAuthorityReady = false;
   sides = { core: emptyHomeState(), tui: emptyHomeState() };
+  tickets = undefined;
   showHerdr(undefined);
   publishedStateSignature = "";
   selectedTerminal = undefined;

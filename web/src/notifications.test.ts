@@ -774,3 +774,48 @@ test("a File shared notice names the place, never the files, and opens that term
   assert.equal(worker.shownTitle(), "Shepherdr");
   assert.equal(worker.shownDestination(), "/");
 });
+
+test("a ticket notice says what happened by number and opens that ticket", async () => {
+  const worker = serviceWorkerHarness();
+  const from = { kind: "ticket", ticket: 14, destination: "/#ticket=14", herdr: "core", workspace_name: "lantern", name: "art" };
+  const titles: Array<[string, string]> = [
+    ["for_you", "Ticket #14 for you from art"], ["assigned", "Ticket #14 assigned to you by art"],
+    ["commented", "New comment on ticket #14 from art"], ["created", "Ticket #14 created by art"], ["started", "Ticket #14 is Started"],
+  ];
+  for (const [ticket_kind, title] of titles) {
+    await worker.push({ ...from, ticket_kind });
+    assert.equal(worker.shownTitle(), title);
+    assert.equal(worker.shownBody(), "lantern");
+    assert.equal(worker.shownDestination(), "/#ticket=14");
+  }
+  await worker.click(worker.shownDestination());
+  assert.equal(worker.opened(), "https://shepherdr.example/#ticket=14");
+  // A caller Outside Herdr has no name or space.
+  await worker.push({ kind: "ticket", ticket: 3, ticket_kind: "for_you", destination: "/#ticket=3" });
+  assert.equal(worker.shownTitle(), "Ticket #3 for you");
+  assert.equal(worker.shownBody(), "Outside Herdr");
+  // A link to anything but that ticket, or an unknown kind, falls back to Home.
+  for (const bad of [{ destination: "/#ticket=15" }, { destination: "https://evil.example/#ticket=14" }, { ticket: "14" }, { ticket_kind: "toString" }]) {
+    await worker.push({ ...from, ticket_kind: "for_you", ...bad });
+    assert.equal(worker.shownTitle(), "Shepherdr");
+    assert.equal(worker.shownDestination(), "/");
+  }
+});
+
+test("ticket choices have their own group, and their defaults apply when missing", async () => {
+  const { api, controller, platform, root } = notificationView();
+  api.configValue = { public_key: "AQID", setup: true };
+  api.enabled = true;
+  platform.permissionValue = "granted";
+  platform.subscription = new FakeSubscription();
+  await controller.init();
+  controller.openSettings();
+  await settle();
+  if (root.querySelector(".ticket-events") === null) buttonWithText(root, "Notifications").click();
+  await settle();
+  const choices = [...root.querySelectorAll<HTMLInputElement>(".ticket-events input")].map((input) => [input.name, input.checked]);
+  assert.deepEqual(choices, [
+    ["ticket_for_you", true], ["ticket_assigned", true], ["ticket_commented", false], ["ticket_created", false],
+    ["ticket_open", false], ["ticket_started", false], ["ticket_finished", false], ["ticket_dropped", false],
+  ]);
+});

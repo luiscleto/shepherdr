@@ -1,0 +1,625 @@
+import { button, element } from "./dom";
+import { formatShared, formatSize, fromText, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
+import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
+import { bold, liveFrom, terminalName, whoText, type Terminals } from "./ticket-names";
+import {
+  clockTime,
+  over,
+  ticketKindLabels,
+  ticketStateLabels,
+  type TicketChange,
+  type TicketDetail,
+  type TicketEntry,
+  type TicketFile,
+  type TicketResult,
+  type TicketState,
+  type TicketSummary,
+  type TicketWho,
+} from "./tickets-model";
+
+// TicketDraft is what the person wrote on a ticket and hasn't sent.
+export interface TicketDraft {
+  approval?: "approved" | "changes";
+  comment: string;
+  image?: string;
+  note: string;
+  option?: string;
+  revision: number;
+}
+
+export interface TicketViewActions {
+  addWatcher(): void;
+  answered(): void;
+  assign(): void;
+  change(change: TicketChange, body?: Record<string, unknown>): Promise<TicketResult>;
+  openFile(id: string): void;
+}
+
+export interface TicketViewModel {
+  // files is undefined until the shared files list arrives.
+  files: readonly SharedFile[] | undefined;
+  // summary is the ticket in the live list, which knows which terminals are
+  // current.
+  summary: TicketSummary | undefined;
+  terminals: Terminals;
+  ticket: TicketDetail;
+}
+
+const excerptBytes = 2048;
+const excerptLines = 8;
+const largePicture = 4 << 20;
+
+export function stateTag(document: Document, state: TicketState): HTMLElement {
+  const look = state === "for_you" ? "tag you" : state === "finished" || state === "dropped" ? "tag fin" : "tag";
+  return element(document, "span", look, ticketStateLabels[state]);
+}
+
+export function aboutText(ticket: TicketSummary): string {
+  return [ticketKindLabels[ticket.kind], ...(ticket.project ? [ticket.project] : [])].join(" · ");
+}
+
+// Painter rebuilds a part of the page only when what it shows changes, so a
+// live update leaves focus, selection and playing audio alone.
+export class Painter {
+  readonly #shown = new Map<HTMLElement, string>();
+
+  paint(host: HTMLElement, shows: unknown, build: () => Array<Node | string>): void {
+    const key = JSON.stringify(shows);
+    if (this.#shown.get(host) === key) return;
+    this.#shown.set(host, key);
+    const active = host.ownerDocument.activeElement;
+    const focused = active && host.contains(active) ? (active as HTMLElement).dataset.keep : undefined;
+    host.replaceChildren(...build());
+    if (focused !== undefined) {
+      Array.from(host.querySelectorAll<HTMLElement>("[data-keep]")).find((node) => node.dataset.keep === focused)?.focus({ preventScroll: true });
+    }
+  }
+}
+
+// TicketView is one ticket: the question with its files, the person's answer,
+// who it is assigned to, who watches it, its trail and comments. Agents' words
+// are only ever text.
+export class TicketView {
+  readonly element: HTMLElement;
+  readonly number: number;
+  readonly #actions: TicketViewActions;
+  readonly #document: Document;
+  readonly #paint = new Painter();
+  readonly #abort = new AbortController();
+  readonly #note: HTMLTextAreaElement;
+  readonly #comment: HTMLTextAreaElement;
+  readonly #head: HTMLElement;
+  readonly #main: HTMLElement;
+  readonly #side: HTMLElement;
+  readonly #notice: HTMLElement;
+  readonly #images: HTMLElement;
+  readonly #files: HTMLElement;
+  readonly #answer: HTMLElement;
+  readonly #choices: HTMLElement;
+  readonly #noteHeading: HTMLElement;
+  readonly #answerFeedback: HTMLElement;
+  readonly #save: HTMLButtonElement;
+  readonly #decided: HTMLElement;
+  readonly #assigned: HTMLElement;
+  readonly #watchers: HTMLElement;
+  readonly #watcherFeedback: HTMLElement;
+  readonly #trail: HTMLElement;
+  readonly #commentFeedback: HTMLElement;
+  readonly #commentFoot: HTMLElement;
+  readonly #addComment: HTMLButtonElement;
+  readonly #finish: HTMLButtonElement;
+  readonly #excerpts = new Map<string, HTMLElement>();
+  #approval: "approved" | "changes" | undefined;
+  #option: string | undefined;
+  #image: string | undefined;
+  #model: TicketViewModel | undefined;
+  #busy = false;
+
+  constructor(document: Document, number: number, actions: TicketViewActions, draft: TicketDraft | undefined) {
+    this.number = number;
+    this.#actions = actions;
+    this.#document = document;
+    this.#option = draft?.option;
+    this.#approval = draft?.approval;
+    this.#image = draft?.image;
+    this.element = element(document, "div", "cols");
+    this.#main = element(document, "div", "t-page t-main");
+    this.#side = element(document, "div", "t-page t-side");
+
+    this.#notice = element(document, "div", "t-notice");
+    this.#notice.setAttribute("role", "status");
+    this.#notice.hidden = true;
+    this.#head = element(document, "div");
+    this.#images = element(document, "section");
+    this.#images.setAttribute("aria-label", "Images");
+    this.#files = element(document, "section");
+
+    this.#answer = element(document, "section", "t-answer");
+    this.#choices = element(document, "div");
+    this.#noteHeading = element(document, "h3", undefined, "Note (optional)");
+    this.#noteHeading.id = "ticket-note-heading";
+    this.#note = element(document, "textarea", "t-note");
+    this.#note.setAttribute("aria-labelledby", this.#noteHeading.id);
+    this.#note.value = draft?.note ?? "";
+    this.#note.addEventListener("input", () => this.#say(this.#answerFeedback, undefined));
+    this.#answerFeedback = this.#feedback();
+    this.#save = button(document, "Save answer", () => void this.#saveAnswer(), "home-action-primary");
+    const answerFoot = element(document, "div", "t-foot");
+    answerFoot.append(this.#answerFeedback, this.#save);
+    this.#answer.append(this.#choices, this.#noteHeading, this.#note, answerFoot);
+
+    this.#decided = element(document, "section");
+    this.#assigned = element(document, "section");
+    this.#watchers = element(document, "section");
+    this.#watcherFeedback = this.#feedback();
+    this.#trail = element(document, "section");
+
+    const comment = element(document, "section", "t-page t-comment");
+    const commentHeading = element(document, "h3", undefined, "Comment");
+    commentHeading.id = "ticket-comment-heading";
+    this.#comment = element(document, "textarea", "t-note");
+    this.#comment.setAttribute("aria-labelledby", commentHeading.id);
+    this.#comment.placeholder = "Write to everyone on this ticket";
+    this.#comment.value = draft?.comment ?? "";
+    this.#comment.addEventListener("input", () => this.#say(this.#commentFeedback, undefined));
+    const hint = element(document, "p", "t-hint", "Agents see it when they check this ticket.");
+    this.#commentFeedback = this.#feedback();
+    this.#addComment = button(document, "Add comment", () => void this.#saveComment());
+    this.#finish = button(document, "Mark finished", () => void this.#markFinished());
+    this.#commentFoot = element(document, "div");
+    this.#commentFoot.append(this.#commentFeedback, this.#addComment, this.#finish);
+    comment.append(commentHeading, this.#comment, hint, this.#commentFoot);
+
+    this.#main.append(this.#notice, this.#head, this.#decided, this.#images, this.#files, this.#answer);
+    this.#side.append(this.#assigned, this.#watchers, this.#watcherFeedback, this.#trail);
+    this.element.append(this.#main, this.#side, comment);
+  }
+
+  destroy(): void {
+    this.#abort.abort();
+    this.element.remove();
+  }
+
+  // draft is what the person would lose if this view went away.
+  draft(): TicketDraft | undefined {
+    const revision = this.#model?.ticket.revision;
+    if (revision === undefined) return undefined;
+    return {
+      comment: this.#comment.value, note: this.#note.value, revision,
+      ...(this.#option !== undefined ? { option: this.#option } : {}),
+      ...(this.#approval ? { approval: this.#approval } : {}),
+      ...(this.#image ? { image: this.#image } : {}),
+    };
+  }
+
+  // notify says something about the ticket above it, until it is replaced.
+  notify(text: string | undefined): void {
+    this.#notice.hidden = text === undefined;
+    this.#notice.textContent = text ?? "";
+  }
+
+  // lookAgain clears the choice, because the question isn't the one it was
+  // made for. The note stays.
+  lookAgain(): void {
+    this.#option = undefined;
+    this.#approval = undefined;
+    this.#say(this.#answerFeedback, undefined);
+  }
+
+  update(model: TicketViewModel): void {
+    this.#model = model;
+    const { ticket } = model;
+    const forYou = ticket.state === "for_you";
+    // A decision's answer sits beside its images on a wide screen; a review's
+    // follows the files it is about.
+    const home = ticket.kind === "decision" ? this.#side : this.#main;
+    if (this.#answer.parentElement !== home) {
+      if (home === this.#side) this.#side.prepend(this.#answer);
+      else this.#files.after(this.#answer);
+    }
+    this.#answer.hidden = !forYou;
+    this.#renderHead(model);
+    this.#renderImages(model);
+    this.#renderFiles(model);
+    if (forYou) this.#renderChoices(ticket);
+    this.#renderDecided(ticket);
+    this.#renderAssigned(model);
+    this.#renderWatchers(model);
+    this.#renderTrail(model);
+    // The ticket's main action stays at the bottom of the screen: the answer
+    // while there is one to give, else the comment.
+    this.#commentFoot.className = forYou ? "t-inline" : "t-foot";
+    this.#addComment.className = forYou ? "" : "home-action-primary";
+    this.#finish.hidden = forYou || over(ticket);
+  }
+
+  #feedback(): HTMLElement {
+    const node = element(this.#document, "p", "t-feedback");
+    node.setAttribute("role", "status");
+    node.hidden = true;
+    return node;
+  }
+
+  #say(node: HTMLElement, text: string | undefined): void {
+    node.hidden = text === undefined;
+    node.textContent = text ?? "";
+  }
+
+  // #words is untrusted text in its own direction.
+  #words<K extends keyof HTMLElementTagNameMap>(tag: K, text: string, className?: string): HTMLElementTagNameMap[K] {
+    const node = element(this.#document, tag, className, text);
+    node.dir = "auto";
+    return node;
+  }
+
+  #renderHead({ summary, terminals, ticket }: TicketViewModel): void {
+    const document = this.#document;
+    const asked = summary?.asked_by ?? ticket.asked_by;
+    const from = whoText(asked, terminals);
+    const when = formatShared(ticket.asked_at, new Date());
+    const full = ticket.full && !over(ticket);
+    this.#paint.paint(this.#head, [ticket.state, ticket.kind, ticket.project, ticket.title, ticket.body, from, when, full], () => {
+      const about = element(document, "div", "t-by");
+      about.append(stateTag(document, ticket.state), element(document, "bdi", undefined, aboutText(ticket)));
+      const by = element(document, "div", "t-by");
+      const line = element(document, "span");
+      line.append("From ", bold(document, from), ` · ${when}`);
+      by.append(line);
+      const nodes: Node[] = [about, this.#words("h2", ticket.title), by];
+      if (ticket.body) nodes.push(this.#words("p", ticket.body, "t-body"));
+      if (full) {
+        nodes.push(element(document, "p", "t-hint",
+          "This ticket is nearly full. Agents may not be able to add to it or ask on it again. If more is needed, they can open a new ticket."));
+      }
+      return nodes;
+    });
+  }
+
+  #renderImages({ files, ticket }: TicketViewModel): void {
+    const document = this.#document;
+    const images = (files ?? []).filter((file) => file.kind === "image" && ticket.files.some((linked) => linked.id === file.id));
+    images.sort((a, b) => ticket.files.findIndex((file) => file.id === a.id) - ticket.files.findIndex((file) => file.id === b.id));
+    this.#images.hidden = images.length === 0;
+    const shown = images.find((file) => file.id === this.#image) ?? images[0];
+    this.#paint.paint(this.#images, [images.map((file) => file.id), shown?.id], () => {
+      if (!shown) return [];
+      const picture = element(document, "img", "t-shot");
+      picture.src = sharedFileURL(shown.id);
+      picture.alt = shown.name;
+      const open = button(document, "", () => this.#actions.openFile(shown.id), "t-open-shot");
+      open.setAttribute("aria-label", `Open ${shown.name}`);
+      open.dataset.keep = "image";
+      open.append(picture);
+      if (images.length === 1) return [open];
+      const strip = element(document, "div", "t-strip");
+      for (const file of images) {
+        const pick = button(document, "", () => {
+          this.#image = file.id;
+          if (this.#model) this.#renderImages(this.#model);
+        }, file.id === shown.id ? "on" : undefined);
+        pick.setAttribute("aria-pressed", String(file.id === shown.id));
+        pick.dataset.keep = file.id;
+        const small = element(document, "img");
+        small.alt = "";
+        small.decoding = "async";
+        small.loading = "lazy";
+        // The list's thumbnails are cut to a small square, which can hide what
+        // differs between two pictures. Only a large picture uses its own.
+        const original = sharedFileURL(file.id);
+        const thumbnail = file.size > largePicture ? sharedThumbnailURL(file) : undefined;
+        if (thumbnail) small.addEventListener("error", () => { small.src = original; }, { once: true });
+        small.src = thumbnail ?? original;
+        pick.append(small, this.#words("span", file.name));
+        strip.append(pick);
+      }
+      return [open, strip];
+    });
+  }
+
+  #renderFiles({ files, terminals, ticket }: TicketViewModel): void {
+    const document = this.#document;
+    // Until the shared files list arrives, whether a file is still kept isn't
+    // known, so nothing is said about it.
+    const cards = files === undefined ? [] : ticket.files
+      .map((linked) => ({ file: files.find((file) => file.id === linked.id), linked }))
+      .filter(({ file, linked }) => !file || linked.kind !== "image");
+    this.#files.hidden = cards.length === 0;
+    const lines = cards.map(({ file, linked }) => file
+      ? [fromText(file.from && liveFrom(file.from, terminals).from, false), `${formatShared(file.shared_at, new Date())} · ${formatSize(file.size)}`]
+      : [`${linked.tag} · ${formatSize(linked.size)}`, "Deleted from Shared files"]);
+    // The cards stay as they are while only their times move on, so audio
+    // keeps playing.
+    this.#paint.paint(this.#files, cards.map(({ file, linked }) => [linked.id, file !== undefined]), () =>
+      [element(document, "h3", undefined, "Files"), ...cards.map(({ file, linked }) => this.#fileCard(linked, file))]);
+    Array.from(this.#files.querySelectorAll(".t-file")).forEach((card, index) => {
+      const [from, when] = lines[index]!;
+      card.querySelector(".shared-from")!.textContent = from!;
+      card.querySelector(".shared-when")!.textContent = when!;
+    });
+  }
+
+  #fileCard(linked: TicketFile, file: SharedFile | undefined): HTMLElement {
+    const document = this.#document;
+    const card = element(document, "div", file ? "t-file" : "t-file gone");
+    const thumb = element(document, "span", "shared-thumb");
+    thumb.append(element(document, "span", "file-kind", linked.tag));
+    const main = element(document, "span", "shared-main");
+    main.append(this.#words("span", linked.name, "shared-name"), element(document, "span", "shared-from"), element(document, "span", "shared-when"));
+    card.append(thumb, main);
+    if (!file) return card;
+    if (file.kind === "audio") {
+      card.append(sharedAudio(document, file, () => downloadShared(card, file.id)));
+      return card;
+    }
+    const open = button(document, "Open", () => this.#actions.openFile(file.id));
+    open.setAttribute("aria-label", `Open ${linked.name}`);
+    open.dataset.keep = file.id;
+    card.append(open);
+    if (file.kind === "text") card.append(this.#excerpt(file.id));
+    return card;
+  }
+
+  // #excerpt is the start of a text file, as plain text.
+  #excerpt(id: string): HTMLElement {
+    const known = this.#excerpts.get(id);
+    if (known) return known;
+    const excerpt = element(this.#document, "pre", "t-excerpt");
+    excerpt.hidden = true;
+    this.#excerpts.set(id, excerpt);
+    void readSharedText(id, excerptBytes, this.#abort.signal).then(({ text }) => {
+      // The last character may have been cut in half.
+      excerpt.textContent = text.replace(/\ufffd+$/u, "").split("\n").slice(0, excerptLines).join("\n").trimEnd();
+      excerpt.hidden = excerpt.textContent === "";
+    }).catch(() => this.#excerpts.delete(id));
+    return excerpt;
+  }
+
+  #renderChoices(ticket: TicketDetail): void {
+    const document = this.#document;
+    if (ticket.kind === "decision") {
+      this.#noteHeading.hidden = false;
+      this.#note.placeholder = "";
+      this.#paint.paint(this.#choices, [ticket.options, this.#option], () => {
+        const heading = element(document, "h3", undefined, "Choose one");
+        heading.id = "ticket-choices-heading";
+        const list = element(document, "div", "t-opts");
+        list.setAttribute("role", "radiogroup");
+        list.setAttribute("aria-labelledby", heading.id);
+        for (const option of ticket.options) {
+          const row = element(document, "label");
+          const input = element(document, "input");
+          input.type = "radio";
+          input.name = "ticket-option";
+          input.value = option;
+          input.checked = option === this.#option;
+          input.dataset.keep = option;
+          input.addEventListener("change", () => {
+            this.#option = option;
+            this.#say(this.#answerFeedback, undefined);
+            this.#renderChoices(ticket);
+          });
+          row.append(input, this.#words("span", option));
+          list.append(row);
+        }
+        return [heading, list];
+      });
+      return;
+    }
+    // Asking for changes needs a note; approving doesn't.
+    this.#noteHeading.hidden = true;
+    this.#noteHeading.textContent = "Note";
+    this.#note.placeholder = this.#approval === "changes" ? "Say what should change" : "Add a note (optional)";
+    this.#paint.paint(this.#choices, ["review", this.#approval], () => {
+      const two = element(document, "div", "t-two");
+      for (const [kind, label] of [["approved", "Approve"], ["changes", "Ask for changes"]] as const) {
+        const pick = button(document, label, () => {
+          this.#approval = kind;
+          this.#say(this.#answerFeedback, undefined);
+          this.#renderChoices(ticket);
+        }, this.#approval === kind ? "on" : undefined);
+        pick.setAttribute("aria-pressed", String(this.#approval === kind));
+        pick.dataset.keep = kind;
+        two.append(pick);
+      }
+      return [element(document, "h3", undefined, "Your answer"), two];
+    });
+  }
+
+  #renderDecided(ticket: TicketDetail): void {
+    const document = this.#document;
+    const answer = ticket.answer;
+    this.#decided.hidden = !answer;
+    this.#paint.paint(this.#decided, [answer, answer && clockTime(answer.at, new Date())], () => {
+      if (!answer) return [];
+      const box = element(document, "div", "t-decided");
+      const words = answer.kind === "choice" ? answer.option : answer.kind === "approved" ? "Approved" : "Asked for changes";
+      box.append(this.#words("strong", words));
+      if (answer.note) box.append(this.#words("q", answer.note));
+      box.append(element(document, "span", undefined, clockTime(answer.at, new Date())));
+      return [element(document, "h3", undefined, answer.kind === "changes" ? "Your answer" : "Decided by you"), box];
+    });
+  }
+
+  #renderAssigned({ summary, terminals, ticket }: TicketViewModel): void {
+    const document = this.#document;
+    const assignee = (summary?.changes === ticket.changes ? summary : ticket).assignee;
+    const done = over(ticket);
+    this.#assigned.hidden = done && !assignee;
+    const terminal = assignee?.who.from && liveFrom(assignee.who.from, terminals);
+    const why: string[] = [];
+    if (assignee) {
+      const itself = assignee.who.from && assignee.by.from?.source === assignee.who.from.source;
+      const at = clockTime(assignee.at, new Date());
+      why.push(itself ? `Took it at ${at}` : `Assigned by ${assignee.by.kind === "person" ? "you" : whoText(assignee.by, terminals)} at ${at}`);
+      if (assignee.who.kind === "terminal" && ticket.state === "for_you") {
+        why.push(ticket.kind === "decision" ? "Gets the ticket once you choose" : "Gets the ticket once you approve");
+      }
+    } else if (ticket.state === "for_you") {
+      why.push(ticket.kind === "decision" ? "Your answer finishes this ticket" : "Approving it finishes this ticket");
+    }
+    this.#paint.paint(this.#assigned, [assignee, terminal, why, done], () => {
+      const row = element(document, "li");
+      const words = element(document, "span");
+      const name = element(document, "span", "who");
+      if (assignee?.who.kind === "person") name.append(bold(document, "You"));
+      else if (!assignee) name.append("Nobody yet");
+      words.append(terminal ? terminalName(document, terminal.from, terminal.live) : name);
+      const reason = [terminal?.live?.hint, ...why].filter((part): part is string => Boolean(part));
+      if (reason.length > 0) words.append(element(document, "span", "why", `${reason.join(". ")}.`));
+      row.append(words);
+      if (!done) {
+        const change = button(document, assignee ? "Change" : "Assign", () => this.#actions.assign());
+        change.dataset.keep = "assign";
+        if (assignee) change.setAttribute("aria-label", "Change who this is assigned to");
+        row.append(change);
+      }
+      const list = element(document, "ul", "t-people");
+      list.append(row);
+      return [element(document, "h3", undefined, "Assigned to"), list];
+    });
+  }
+
+  #renderWatchers({ summary, terminals, ticket }: TicketViewModel): void {
+    const document = this.#document;
+    const watchers = (summary?.changes === ticket.changes ? summary : ticket).watchers.map((watcher) => ({ watcher, ...liveFrom(watcher.from, terminals) }));
+    const now = new Date();
+    const reason = { asked: () => "Asked this", assigned: () => "Assigned", itself: (since: number) => `Watching since ${clockTime(since, now)}`, person: () => "Added by you" };
+    const rows = watchers.map(({ from, live, watcher }) => ({
+      from, live, source: watcher.from.source,
+      why: [reason[watcher.why](watcher.since), ...(live?.hint ? [live.hint] : []), ...(live && !live.status ? ["no agent there now"] : [])].join(" · "),
+    }));
+    this.#paint.paint(this.#watchers, rows, () => {
+      const add = button(document, "Add a watcher", () => this.#actions.addWatcher(), "t-add");
+      add.dataset.keep = "add";
+      const heading = element(document, "h3", undefined, "Watchers");
+      if (rows.length === 0) return [heading, element(document, "p", "t-hint", "Nobody is watching this ticket."), add];
+      const list = element(document, "ul", "t-people");
+      for (const { from, live, source, why } of rows) {
+        const row = element(document, "li");
+        const words = element(document, "span");
+        words.append(terminalName(document, from, live), element(document, "span", "why", why));
+        const remove = button(document, "Remove", () => void this.#removeWatcher(source, remove));
+        remove.setAttribute("aria-label", `Remove ${fromText(from, false)}${live?.hint ? `, ${live.hint}` : ""} from the watchers`);
+        remove.dataset.keep = source;
+        row.append(words, remove);
+        list.append(row);
+      }
+      return [heading, list, element(document, "p", "t-hint", "These agents see changes when they check."), add];
+    });
+  }
+
+  #renderTrail({ terminals, ticket }: TicketViewModel): void {
+    const document = this.#document;
+    const now = new Date();
+    // The trail keeps each terminal's name from that moment.
+    this.#paint.paint(this.#trail, [ticket.number, ticket.changes, ticket.kind, now.toDateString()], () => {
+      const list = element(document, "ol", "t-trail");
+      for (const entry of [...ticket.trail].reverse()) {
+        const line = element(document, "li", entry.who.kind === "shepherdr" ? "minor" : undefined);
+        line.append(element(document, "time", undefined, clockTime(entry.at, now)), ...this.#entry(entry, ticket, terminals));
+        list.append(line);
+      }
+      return [element(document, "h3", undefined, "Trail"), list];
+    });
+  }
+
+  #entry(entry: TicketEntry, ticket: TicketDetail, terminals: Terminals): Array<Node | string> {
+    const document = this.#document;
+    const name = (who: TicketWho) => bold(document, whoText(who, terminals));
+    const you = entry.who.kind === "person";
+    const same = entry.whom?.from !== undefined && entry.whom.from.source === entry.who.from?.source;
+    const quote = (text: string) => text ? [this.#words("q", text)] : [];
+    // The command calls a question's text its body.
+    const changed = entry.text.replace("body", "text").replace(/, ([^,]*)$/, " and $1");
+    const whom = entry.whom;
+    switch (entry.what) {
+      case "asked":
+        return [name(entry.who), ticket.kind === "decision" ? " asked you to decide" : " asked you to review"];
+      case "question_changed":
+        return [name(entry.who), ` changed the ${changed}`];
+      case "asked_again":
+        return [name(entry.who), " asked you again", ...(changed ? [`, and changed the ${changed}`] : [])];
+      case "answered": {
+        const answer = entry.answer;
+        if (answer?.kind === "choice") return [name(entry.who), " chose ", element(document, "bdi", undefined, answer.option), ...quote(answer.note)];
+        return [name(entry.who), answer?.kind === "approved" ? " approved this" : " asked for changes", ...quote(answer?.note ?? "")];
+      }
+      case "commented":
+        return [name(entry.who), " commented", ...quote(entry.text)];
+      case "file_linked":
+        return [name(entry.who), " linked ", element(document, "bdi", undefined, entry.text)];
+      case "assigned":
+        if (!whom) return [name(entry.who), you ? " assigned this to nobody" : " gave this up"];
+        if (same) return [name(entry.who), " took this"];
+        return [name(entry.who), " assigned this to ", whom.kind === "person" ? "you" : name(whom)];
+      case "started": return [name(entry.who), " started this"];
+      case "finished": return [name(entry.who), " finished this"];
+      case "dropped": return [name(entry.who), " dropped this"];
+      case "watched":
+        if (you && whom) return [name(entry.who), " added ", name(whom), " as a watcher"];
+        return [name(whom ?? entry.who), " started watching"];
+      case "unwatched": return [name(entry.who), " stopped watching"];
+      case "watcher_removed": return [name(entry.who), " removed ", ...(whom ? [name(whom)] : []), " from the watchers"];
+      case "watcher_closed": return [...(whom ? [name(whom)] : []), " closed, so it stopped watching"];
+    }
+  }
+
+  // #run makes one change at a time and says in feedback why it was refused.
+  async #run(feedback: HTMLElement, change: TicketChange, body?: Record<string, unknown>): Promise<TicketResult | undefined> {
+    if (this.#busy) return undefined;
+    this.#busy = true;
+    this.#say(feedback, undefined);
+    for (const control of [this.#save, this.#addComment, this.#finish]) control.disabled = true;
+    const result = await this.#actions.change(change, body);
+    this.#busy = false;
+    for (const control of [this.#save, this.#addComment, this.#finish]) control.disabled = false;
+    // A changed or already answered question says so above the ticket.
+    if (!result.ok && result.reason !== "stale" && result.reason !== "already_answered") this.#say(feedback, result.text);
+    return result;
+  }
+
+  async #saveAnswer(): Promise<void> {
+    const ticket = this.#model?.ticket;
+    if (!ticket) return;
+    const answer = ticket.kind === "decision" ? this.#option !== undefined ? "choice" : undefined : this.#approval;
+    if (!answer) {
+      this.#say(this.#answerFeedback, ticket.kind === "decision" ? "Choose one first." : "Choose Approve or Ask for changes first.");
+      return;
+    }
+    if (answer === "changes" && this.#note.value.trim() === "") {
+      this.#say(this.#answerFeedback, "Say what should change.");
+      this.#note.focus();
+      return;
+    }
+    const result = await this.#run(this.#answerFeedback, "answer", {
+      answer, revision: ticket.revision, text: this.#note.value, ...(ticket.kind === "decision" ? { option: this.#option } : {}),
+    });
+    if (result?.ok) {
+      this.#note.value = "";
+      this.#actions.answered();
+    }
+  }
+
+  async #saveComment(): Promise<void> {
+    if (this.#comment.value.trim() === "") {
+      this.#say(this.#commentFeedback, "Write a comment first.");
+      this.#comment.focus();
+      return;
+    }
+    const result = await this.#run(this.#commentFeedback, "comment", { text: this.#comment.value });
+    if (result?.ok) {
+      this.#comment.value = "";
+      this.#say(this.#commentFeedback, "Comment added.");
+    }
+  }
+
+  async #markFinished(): Promise<void> {
+    await this.#run(this.#commentFeedback, "finish");
+  }
+
+  async #removeWatcher(source: string, control: HTMLButtonElement): Promise<void> {
+    control.disabled = true;
+    await this.#run(this.#watcherFeedback, "watchers/remove", { watcher: source });
+    control.disabled = false;
+  }
+}
