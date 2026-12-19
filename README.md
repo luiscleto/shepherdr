@@ -156,7 +156,7 @@ An HTTPS website is also accepted.
 
 | On by default | Off by default |
 | --- | --- |
-| `blocked`, `error` (Herdr app), `done`, trusted sign-in added/removed | `working`, `idle`, `unknown`, workspace opened/closed, file shared |
+| `blocked`, `error` (Herdr app), `done`, trusted sign-in added/removed, ticket for you or assigned to you | `working`, `idle`, `unknown`, workspace opened/closed, file shared, other ticket changes |
 
 iPhone or iPad: add Shepherdr to the Home Screen and open it there before enabling. Android Chrome does not need that.
 

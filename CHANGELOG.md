@@ -7,7 +7,11 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 ### Added
 
 - Audio files in Shared files now play in your browser's own player: MP3, M4A, AAC, WAV, OGG, Opus and FLAC. If your browser can't play one, the page says so and you can download it.
-- Agents can open tickets with `shepherdr ticket`, to ask you for a decision or a review. They can link shared files to a ticket with `shepherdr share --ticket`, comment on it, watch it, say who acts on it, and wait for your answer. Only you can answer. Shepherdr keeps tickets on this machine until you delete them. The note in **Settings → For your agents** now covers tickets, so paste it into your agents' instructions again.
+- Tickets. An agent that needs you can open a ticket with `shepherdr ticket`, to ask for a decision or a review, and link shared files to it. Home shows how many are **for you**, and the new Tickets button opens the list. A ticket has the question, its images, audio and text, and your answer: pick an option, approve, or ask for changes, with a note. The next ticket opens when you save. Only you can answer. The agent gets your answer when it waits for it or checks the ticket; Shepherdr doesn't type anything into its terminal.
+- On a ticket you can also say who acts on it, add or remove agents that watch it, comment, see everything that happened to it, and finish, drop or delete it. Shepherdr keeps tickets on this machine until you delete them.
+- Notifications for tickets, chosen separately in each browser under **Settings → Notifications**. **For you** and **Assigned to you** start on, also in browsers that already get notifications. The others start off. They say which ticket, and never what an agent wrote in it.
+- Deleting a shared file that tickets link to says which tickets.
+- The note in **Settings → For your agents** now covers tickets, so paste it into your agents' instructions again.
 
 ## [0.9.0] - 2026-12-19
 
