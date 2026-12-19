@@ -1,6 +1,6 @@
 # Projects and new tickets proposal
 
-Status: **proposal, not approved.** Each recommendation below is written as the default the build will follow unless the human changes it. Section 9 lists the decisions and marks the security ones.
+Status: **accepted 2026-12-19 with every section 9 default.** The human asked for projects and person-created tickets, said "it's mostly a filter/grouping", and chose to QA the built feature instead of reviewing mocks ("no need to send more mocks. I'll qa when done"). The security defaults (7 to 11) are the conservative options and are shown to the human at QA, where any can be changed.
 
 Base: `2db3a71` (tickets pages, unmerged). Date: 2026-12-19. It extends `docs/tracker-proposal.md`. There are no mocks: the human asked to check the built feature instead.
 
