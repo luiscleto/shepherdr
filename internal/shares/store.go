@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -134,43 +133,14 @@ func DefaultDirectory(getenv func(string) string, goos string) (string, error) {
 // removes folders the index doesn't name. If another process holds the
 // folder it returns ErrInUse and changes nothing.
 func Open(dir string, limit, total uploads.Limit, logger *slog.Logger) (*Store, error) {
-	if !filepath.IsAbs(dir) {
-		return nil, errors.New("the shared files folder must be an absolute path")
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("create the shared files folder: %w", err)
-	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return nil, err
-	}
-	if !uploads.OwnerOnlyDirectory(info) {
-		return nil, fmt.Errorf("the shared files folder %s must be an owner-only 0700 folder", dir)
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	lock, err := root.Open(".")
-	if err != nil {
-		root.Close()
-		return nil, err
-	}
-	opened, err := lock.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		lock.Close()
-		root.Close()
-		return nil, errors.New("the shared files folder changed while it was opened")
-	}
 	// Two Shepherdrs on one folder would each keep their own list and drop
 	// the other's files.
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		lock.Close()
-		root.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("%w in %s; give this one -share-dir", ErrInUse, dir)
-		}
-		return nil, fmt.Errorf("lock the shared files folder: %w", err)
+	root, lock, err := OpenFolder(dir, "the shared files folder")
+	if errors.Is(err, ErrInUse) {
+		return nil, fmt.Errorf("%w in %s; give this one -share-dir", ErrInUse, dir)
+	}
+	if err != nil {
+		return nil, err
 	}
 	store := &Store{
 		dir: dir, root: root, lock: lock, limit: limit, total: total, logger: logger,
@@ -315,40 +285,10 @@ func (s *Store) writeIndex() error {
 		return err
 	}
 	data = append(data, '\n')
-	temporary, err := os.CreateTemp(s.dir, indexTemporary+"*")
-	if err != nil {
+	if err := ReplaceFile(s.root, s.dir, indexName, indexTemporary, data); err != nil {
 		return fmt.Errorf("write the shared files index: %w", err)
 	}
-	name := temporary.Name()
-	defer os.Remove(name)
-	if err := temporary.Chmod(0o600); err != nil {
-		temporary.Close()
-		return err
-	}
-	if _, err := temporary.Write(data); err != nil {
-		temporary.Close()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		temporary.Close()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(name, filepath.Join(s.dir, indexName)); err != nil {
-		return err
-	}
-	return syncDirectory(s.root, ".")
-}
-
-func syncDirectory(root *os.Root, name string) error {
-	directory, err := root.Open(name)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return directory.Sync()
+	return nil
 }
 
 // List is every shared file, newest last.
@@ -404,6 +344,13 @@ func (s *Store) SetView(owner any, view *View) {
 		s.logger.Error("Couldn't save which shared files were seen", "error", err)
 	}
 	s.notifyLocked()
+}
+
+// Has reports whether the file is still kept.
+func (s *Store) Has(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(s.records, func(record Record) bool { return record.ID == id })
 }
 
 // Open opens a shared file's copy for reading.
