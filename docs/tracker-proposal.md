@@ -2,6 +2,8 @@
 
 Status: **approved by the human 2026-12-19, with every section 10 recommendation.** Section 8's document changes are applied. Nothing here is built yet. It answers a request for a phone-first tracker for issues, decisions and approvals.
 
+**Amended 2026-12-19 by `docs/projects-proposal.md`** (accepted): projects replace the loose `project` text, tasks join the first version, the project and space filter moves to the first version, and **Create and send** may type the fixed "assigned to you" line. See its section 7 for the exact changes to sections 4 to 7 here.
+
 Base: `9277d81` (v0.9.0). Date: 2026-12-19. Mock names such as **mock 02b** refer to images delivered with this proposal. They use the real page's markup and CSS, captured from an isolated Shepherdr with herdr-core 0.1.23. The tests marked *tested* below ran on that same setup, with stand-in programs instead of real agents.
 
 Second draft, after the person's feedback: tickets now have watchers and an assignee, waking watchers is a setting, and the person gets ticket notification choices. Mocks ending in `-v2` replace the earlier ones.

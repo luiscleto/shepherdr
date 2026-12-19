@@ -96,7 +96,7 @@ Use only capabilities Herdr already exposes. Do not invent Herdr interfaces.
 
 Approved by the human 2026-12-19 (`docs/tracker-proposal.md`).
 
-**Tickets.** An agent can ask the person for a decision or a review with `shepherdr ticket`. The person answers in Shepherdr. An answer is sent only when the person taps, only to the terminal that asked, and only as the text shown. Only the person can answer. Agents can watch a ticket. When the person turns on **Wake watching agents**, Shepherdr types a fixed notice to an idle or done watcher when its ticket changes. Shepherdr never assigns, starts, schedules or retries agents on its own.
+**Tickets.** An agent can ask the person for a decision or a review with `shepherdr ticket`. The person answers in Shepherdr. An answer is sent only when the person taps, only to the terminal that asked, and only as the text shown. Only the person can answer. Agents can watch a ticket. When the person turns on **Wake watching agents**, Shepherdr types a fixed notice to an idle or done watcher when its ticket changes. Shepherdr never assigns, starts, schedules or retries agents on its own. The person and agents can also create tasks and projects. A project is a name and a list of spaces that filters tickets. Only the person links other spaces (`docs/projects-proposal.md`, 2026-12-19).
 
 ## Outside the current product
 

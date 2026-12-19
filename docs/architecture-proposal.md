@@ -14,7 +14,7 @@ The current shape is small:
 2. One Go process talks to Herdr, serves the embedded browser UI on loopback, protects it with passkeys by default, and keeps only the latest complete Home in memory. The same process owns notification state and exact workspace-upload associations outside the repository.
 3. The phone renders Home, manages trusted sign-ins and notification choices, opens the accepted Terminal destination, and sends local file paths while a recognized agent is present.
 
-There is no Home database, stored grouping, second runtime, or public hosting support. Tickets are stored by Shepherdr, one owner-only file each; they are not Herdr state (decided by the human 2026-12-19, `docs/tracker-proposal.md`). Protected access and uploads extend the same application boundary; they do not create another runtime or authority.
+There is no Home database, stored grouping, second runtime, or public hosting support. Tickets are stored by Shepherdr, one owner-only file each; they are not Herdr state (decided by the human 2026-12-19, `docs/tracker-proposal.md`). Projects group tickets only. Shepherdr stores them with tickets. They never change how Home groups spaces (`docs/projects-proposal.md`, 2026-12-19). Protected access and uploads extend the same application boundary; they do not create another runtime or authority.
 
 ## What Herdr provides
 
