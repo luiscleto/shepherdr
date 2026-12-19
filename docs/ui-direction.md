@@ -17,7 +17,7 @@ Write for a person checking Herdr workspaces, terminals, and agents from a phone
 
 Use familiar words: **workspace**, **terminal**, **agent**, **worktree**, **group**, **device**, and **notification**. When Home shows **Herdr Core**, the runtime behind the Herdr app, say **space** and **tab** instead of workspace, matching the app. Keep internal words such as source, pane, route, and session off the screen. **Linked workspace** may appear only when someone needs to understand the additional work an action affects.
 
-Use Herdr's status words unchanged: **working**, **blocked**, **idle**, **done**, and **unknown**, plus **error** from the Herdr app. Treat **error** like **blocked** for attention: when nonzero, **N error** follows **N blocked** and opens a temporary **Error** view. Supporting text may say a blocked agent “needs you,” but that is not another status. Show paths and raw errors only when they help someone act. Do not show internal IDs.
+Use Herdr's status words unchanged: **working**, **blocked**, **idle**, **done**, and **unknown**, plus **error** from the Herdr app. Treat **error** like **blocked** for attention: when nonzero, **N error** follows **N blocked** and opens a temporary **Error** view. Supporting text may say a blocked agent “needs you,” but that is not another status. Ticket states are **Open**, **Started**, **For you**, **Finished** and **Dropped** (decided by the human 2026-12-19, `docs/tracker-proposal.md`). They never use Herdr's status words or style. Ticket numbers such as #14 may appear on screen. Show paths and raw errors only when they help someone act. Do not show internal IDs.
 
 ## Screens and settings
 
@@ -26,7 +26,7 @@ The product has two main screens:
 - **Home** shows every current workspace and terminal, with agent status and attention when an agent is present.
 - **Terminal** reads one exact current terminal and sends text, shortcuts, and, for a recognized agent, local file paths.
 
-Workspace actions use small sheets from Home. Home and Terminal both open **Settings**, which contains **Notifications** and, in protected mode, **Devices**. Home and Terminal also open **Shared files**, the files agents shared with `shepherdr share` (`docs/shared-files-proposal.md`); its icon shows a count only of files nobody has listed yet. Do not add another main screen or placeholder controls.
+Workspace actions use small sheets from Home. Home and Terminal both open **Settings**, which contains **Notifications** and, in protected mode, **Devices**. Home and Terminal also open **Shared files**, the files agents shared with `shepherdr share` (`docs/shared-files-proposal.md`); its icon shows a count only of files nobody has listed yet. Home also opens **Tickets**, the questions agents asked the person and their answers (decided by the human 2026-12-19). **Settings** gains **Wake watching agents**, which applies to every device, and **Notifications** gains the ticket choices. Do not add another main screen or placeholder controls.
 
 ## Access and devices
 

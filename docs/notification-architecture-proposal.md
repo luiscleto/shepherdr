@@ -22,6 +22,7 @@ Shepherdr reports events only from consecutive complete, validated Herdr snapsho
 | Trusted sign-in added | Protected access commits a new trusted passkey. Other selected subscriptions may name its untrusted display label; the new trust does not notify itself before owning a subscription. |
 | Trusted sign-in removed | Protected access commits revocation of a passkey. Its subscriptions are removed; other selected active subscriptions may name its untrusted display label. |
 | File shared | One `shepherdr share` command stores files. One notice per command, never per file. It names the workspace or space and the name the person gave the tab, never the files, and opens **Shared files** filtered to that terminal, or the whole list for files from outside Herdr. |
+| Ticket events | Decided by the human 2026-12-19 (`docs/tracker-proposal.md` section 7): for you, assigned to you, commented on, created, each ticket state, and waking agents too often, chosen per browser like the others. A notice names the ticket number and the space and tab name of the terminal that made the change, never a title, option, comment or file name, and opens that ticket. The person's own changes don't notify them, and one change sends at most one notice. |
 
 The first valid snapshot after startup, reconnect, or an event gap is a silent baseline. Real changes during that gap and fast intermediate statuses may be missed. Terminal output, prompts, focus changes, renames, and ordering changes are not notification events.
 

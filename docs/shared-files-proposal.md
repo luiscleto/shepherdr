@@ -231,6 +231,8 @@ The alternative for sign-in off is to disable Shared files there. **Recommend: c
 
 (b) widens a one-way channel into a read and delete API for every local process. **Recommend (a).**
 
+**Note 2026-12-19 (decided by the human, `docs/tracker-proposal.md`):** tickets, and the names of files linked to them, are readable by agents through `shepherdr ticket`. Shared files themselves still are not: agents can't list, read or delete shares.
+
 **S7. The printed address.**
 - (a) The CLI prints `…/#shared=<id>` when Shepherdr knows its address.
 - (b) Never print one.

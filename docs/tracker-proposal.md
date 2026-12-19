@@ -1,6 +1,6 @@
 # Tickets proposal
 
-Status: **proposal, not approved.** Nothing here is built. It answers a request for a phone-first tracker for issues, decisions and approvals. It changes product direction, so section 8 lists the document changes it would need.
+Status: **approved by the human 2026-12-19, with every section 10 recommendation.** Section 8's document changes are applied. Nothing here is built yet. It answers a request for a phone-first tracker for issues, decisions and approvals.
 
 Base: `9277d81` (v0.9.0). Date: 2026-12-19. Mock names such as **mock 02b** refer to images delivered with this proposal. They use the real page's markup and CSS, captured from an isolated Shepherdr with herdr-core 0.1.23. The tests marked *tested* below ran on that same setup, with stand-in programs instead of real agents.
 

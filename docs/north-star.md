@@ -92,9 +92,15 @@ Treat Herdr output, names, agents, terminal identities and content, repository f
 
 Use only capabilities Herdr already exposes. Do not invent Herdr interfaces.
 
+## Tickets
+
+Approved by the human 2026-12-19 (`docs/tracker-proposal.md`).
+
+**Tickets.** An agent can ask the person for a decision or a review with `shepherdr ticket`. The person answers in Shepherdr. An answer is sent only when the person taps, only to the terminal that asked, and only as the text shown. Only the person can answer. Agents can watch a ticket. When the person turns on **Wake watching agents**, Shepherdr types a fixed notice to an idle or done watcher when its ticket changes. Shepherdr never assigns, starts, schedules or retries agents on its own.
+
 ## Outside the current product
 
-Project planning, architecture management, public hosting, team accounts, roles, organizations, remote recovery, provider-specific prompt handling, and a second agent runtime are outside the product. Shortcuts for a recognized agent, which send ordinary keys or fill in text for the person to send, are not prompt handling: Shepherdr does not read or answer an agent's prompts.
+Project planning beyond tickets (schedules, estimates, sprints, automatic assignment), architecture management, public hosting, team accounts, roles, organizations, remote recovery, provider-specific prompt handling, and a second agent runtime are outside the product. Shortcuts for a recognized agent, which send ordinary keys or fill in text for the person to send, are not prompt handling: Shepherdr does not read or answer an agent's prompts.
 
 ## How we know it works
 
