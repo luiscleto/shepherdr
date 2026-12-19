@@ -60,7 +60,7 @@ Shepherdr should not show the failed claim as a hint. The background server keep
 
 ## 4. Data
 
-One file per ticket in an owner-only `tickets` folder beside the shared files, replaced atomically. Each file holds the ticket and its own trail, so one write is always complete.
+One file per ticket in an owner-only `tickets` folder inside the `-share-dir` folder, replaced atomically (changed from "beside" by the orchestrator on 2026-12-19, a technical choice, so two Shepherdrs never share one tickets folder; the share store never lists, counts or deletes it, but deleting the share folder by hand deletes tickets too). Each file holds the ticket and its own trail, so one write is always complete.
 
 ```
 number        12, shown as #12, counted across all projects, never reused
