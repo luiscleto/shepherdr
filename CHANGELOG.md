@@ -4,6 +4,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-19
+
 ### Added
 
 - While Claude Code, Codex, Gemini, Antigravity, Grok, oh-my-pi or OpenCode runs in the open terminal, a second row under the shortcuts has that agent's own keys and slash commands. Keys are sent at once. A command is filled into Message, or typed at the cursor in the full terminal, for you to send. Send keys and Edit shortcuts can pin to that row and change it. Your existing shortcuts stay as they are.
@@ -335,7 +337,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Works with Herdr 0.8.0 through 0.8.2. Older versions do not start; newer versions start with a warning that they have not been tested.
 - macOS downloads are unsigned and not notarized, so macOS may show a system warning before the first run.
 
-[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/luiscleto/shepherdr/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/luiscleto/shepherdr/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/luiscleto/shepherdr/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/luiscleto/shepherdr/compare/v0.8.3...v0.8.4
