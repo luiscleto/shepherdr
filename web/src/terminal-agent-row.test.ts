@@ -43,8 +43,8 @@ test("every shipped shortcut is valid, sourced, sendable on Herdr Core and reada
         : typeof does === "string" && validateKey(rest) !== undefined && coreCanSend(validateKey(rest)!);
       assert.equal(good, true, `${key} ${JSON.stringify(item)}`);
     }
-    const tint = rgb(entry.accent!).map((value, index) => value * 0.13 + rgb("#f7f3f1")[index] * 0.87);
-    assert.equal(contrast(rgb("#635c57"), tint) >= 4.5, true, key);
+    const tint = rgb(entry.accent!).map((value, index) => value * 0.22 + rgb("#f7f3f1")[index] * 0.78);
+    assert.equal(contrast(rgb("#57504b"), tint) >= 4.5, true, key);
   }
   assert.equal(defaults.join(" "), "claude codex gemini antigravity grok omp opencode");
 });

@@ -1698,8 +1698,8 @@ button.terminal-row:hover {
    gets the neutral ink. */
 .terminal-agent-bar {
   --agent: #4b4743;
-  border-top-color: color-mix(in srgb, var(--agent) 30%, var(--paper));
-  background: color-mix(in srgb, var(--agent) 13%, var(--paper));
+  border-top-color: color-mix(in srgb, var(--agent) 40%, var(--paper));
+  background: color-mix(in srgb, var(--agent) 22%, var(--paper));
 }
 
 .terminal-agent-bar button {
@@ -1714,15 +1714,15 @@ button.terminal-row:hover {
 }
 
 .terminal-agent-bar button + button {
-  border-left-color: color-mix(in srgb, var(--agent) 22%, var(--paper));
+  border-left-color: color-mix(in srgb, var(--agent) 32%, var(--paper));
 }
 
 .terminal-agent-bar button:not(.agent-command) + .agent-command {
-  border-left-color: color-mix(in srgb, var(--agent) 40%, var(--paper));
+  border-left-color: color-mix(in srgb, var(--agent) 50%, var(--paper));
 }
 
 .terminal-agent-bar small {
-  color: #635c57;
+  color: #57504b;
   font-size: 0.64rem;
 }
 
