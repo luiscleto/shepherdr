@@ -212,6 +212,13 @@ type Ticket struct {
 	Trail    []Entry `json:"trail"`
 }
 
+// Full reports a ticket agents may not have room to ask on again: less is left
+// than a question of the largest size can take.
+func (t Ticket) Full() bool {
+	data, err := encode(t)
+	return err != nil || len(data)+2*maxText > maxSize
+}
+
 func (t Ticket) clone() Ticket {
 	t.Watchers = slices.Clone(t.Watchers)
 	t.Removed = slices.Clone(t.Removed)

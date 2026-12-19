@@ -21,6 +21,7 @@ import (
 	"github.com/luiscleto/shepherdr/internal/herdr"
 	"github.com/luiscleto/shepherdr/internal/notifications"
 	"github.com/luiscleto/shepherdr/internal/shares"
+	"github.com/luiscleto/shepherdr/internal/tickets"
 	"github.com/luiscleto/shepherdr/internal/uploads"
 )
 
@@ -42,6 +43,8 @@ type Server struct {
 	fileUploadState  TerminalStateSource
 	notifications    *notifications.Manager
 	shares           *shares.Store
+	tickets          *tickets.Store
+	agentTerminals   AgentTerminals
 	origin           access.Origin
 	requestBodyTime  time.Duration
 	uploadMinRate    int64
@@ -136,6 +139,12 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /api/shared/{id}", s.sharedFileResponse)
 		mux.HandleFunc("GET /api/shared/{id}"+sharedThumbnailSuffix, s.sharedThumbnailResponse)
 		mux.HandleFunc("POST /api/shared/delete", s.sharedDelete)
+	}
+	if s.tickets != nil {
+		mux.HandleFunc("GET "+ticketsPath, s.ticketShow)
+		for name := range ticketRoutes {
+			mux.HandleFunc("POST "+ticketsPath+name, s.ticketChange(name))
+		}
 	}
 	if s.notifications != nil {
 		mux.HandleFunc("POST /api/notifications/config", s.notificationConfig)
@@ -382,31 +391,47 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 	if err := writeHome(); err != nil {
 		return
 	}
-	// The shared files list is its own complete message, sent when it opens
-	// and again only when it changes.
+	// The shared files and ticket lists are their own complete messages, sent
+	// when this opens and again only when they change. Files go first, since a
+	// ticket links to them.
 	var sharedChanges <-chan struct{}
-	lastShared := []byte(nil)
-	writeShared := func() error {
-		if s.shares == nil {
-			return nil
-		}
-		data, err := json.Marshal(s.sharedList())
-		if err != nil || string(data) == string(lastShared) {
+	if s.shares != nil {
+		changes, unsubscribe := s.shares.Subscribe()
+		defer unsubscribe()
+		sharedChanges = changes
+	}
+	// A page from before tickets would take their list for a broken connection,
+	// so only a page that asks gets it.
+	showTickets := s.tickets != nil && request.URL.Query().Get("tickets") == "1"
+	var ticketChanges <-chan struct{}
+	var lastShared, lastTickets []byte
+	writeList := func(list any, last *[]byte) error {
+		data, err := json.Marshal(list)
+		if err != nil || string(data) == string(*last) {
 			return err
 		}
-		lastShared = data
+		*last = data
 		return withCommitAuthority(request, func() error {
 			_ = connection.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			return connection.WriteMessage(websocket.TextMessage, data)
 		})
 	}
-	if s.shares != nil {
-		changes, unsubscribe := s.shares.Subscribe()
-		defer unsubscribe()
-		sharedChanges = changes
-		if err := writeShared(); err != nil {
-			return
+	writeLists := func() error {
+		if showTickets {
+			ticketChanges = s.tickets.Changed()
 		}
+		if s.shares != nil {
+			if err := writeList(s.sharedList(), &lastShared); err != nil {
+				return err
+			}
+		}
+		if showTickets {
+			return writeList(s.ticketList(), &lastTickets)
+		}
+		return nil
+	}
+	if err := writeLists(); err != nil {
+		return
 	}
 	closed := make(chan struct{})
 	go func() {
@@ -426,9 +451,9 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 			if err := writeHome(); err != nil {
 				return
 			}
-			// A terminal that closed or opened may change which files are
-			// from a current terminal.
-			if err := writeShared(); err != nil {
+			// A terminal that closed or opened may change which files and
+			// tickets are from a current terminal.
+			if err := writeLists(); err != nil {
 				return
 			}
 		case state, ok := <-coreUpdates:
@@ -439,11 +464,15 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 			if err := writeHome(); err != nil {
 				return
 			}
-			if err := writeShared(); err != nil {
+			if err := writeLists(); err != nil {
 				return
 			}
 		case <-sharedChanges:
-			if err := writeShared(); err != nil {
+			if err := writeLists(); err != nil {
+				return
+			}
+		case <-ticketChanges:
+			if err := writeLists(); err != nil {
 				return
 			}
 		case <-heartbeat.C:

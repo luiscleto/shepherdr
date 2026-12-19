@@ -36,11 +36,22 @@ type EventSettings struct {
 	// FileShared is an agent sharing files with shepherdr share. It starts
 	// off.
 	FileShared bool `json:"file_shared"`
+	// The ticket choices. A change that matches several is one notice, for the
+	// first of them in this order.
+	TicketForYou    bool `json:"ticket_for_you"`
+	TicketAssigned  bool `json:"ticket_assigned"`
+	TicketCommented bool `json:"ticket_commented"`
+	TicketCreated   bool `json:"ticket_created"`
+	TicketOpen      bool `json:"ticket_open"`
+	TicketStarted   bool `json:"ticket_started"`
+	TicketFinished  bool `json:"ticket_finished"`
+	TicketDropped   bool `json:"ticket_dropped"`
 }
 
 func DefaultEventSettings() EventSettings {
 	return EventSettings{
 		Blocked: true, Error: true, Done: true, TrustedSignInAdded: true, TrustedSignInRemoved: true,
+		TicketForYou: true, TicketAssigned: true,
 	}
 }
 
@@ -57,6 +68,14 @@ func (s *EventSettings) UnmarshalJSON(data []byte) error {
 		TrustedSignInAdded   *bool `json:"trusted_sign_in_added"`
 		TrustedSignInRemoved *bool `json:"trusted_sign_in_removed"`
 		FileShared           bool  `json:"file_shared"`
+		TicketForYou         *bool `json:"ticket_for_you"`
+		TicketAssigned       *bool `json:"ticket_assigned"`
+		TicketCommented      bool  `json:"ticket_commented"`
+		TicketCreated        bool  `json:"ticket_created"`
+		TicketOpen           bool  `json:"ticket_open"`
+		TicketStarted        bool  `json:"ticket_started"`
+		TicketFinished       bool  `json:"ticket_finished"`
+		TicketDropped        bool  `json:"ticket_dropped"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -71,9 +90,17 @@ func (s *EventSettings) UnmarshalJSON(data []byte) error {
 		Working: value.Working, Blocked: value.Blocked, Idle: value.Idle, Done: value.Done,
 		Unknown: value.Unknown, WorkspaceOpened: value.WorkspaceOpened, WorkspaceClosed: value.WorkspaceClosed,
 		Error: true, TrustedSignInAdded: true, TrustedSignInRemoved: true, FileShared: value.FileShared,
+		TicketForYou: true, TicketAssigned: true, TicketCommented: value.TicketCommented, TicketCreated: value.TicketCreated,
+		TicketOpen: value.TicketOpen, TicketStarted: value.TicketStarted, TicketFinished: value.TicketFinished, TicketDropped: value.TicketDropped,
 	}
-	// Settings saved before the Herdr app's error status existed start with
-	// error on, like blocked.
+	// Settings saved before the Herdr app's error status or tickets existed, or
+	// sent by a page from then, have these on.
+	if value.TicketForYou != nil {
+		s.TicketForYou = *value.TicketForYou
+	}
+	if value.TicketAssigned != nil {
+		s.TicketAssigned = *value.TicketAssigned
+	}
 	if value.Error != nil {
 		s.Error = *value.Error
 	}
@@ -114,6 +141,7 @@ const (
 	EventTrustedSignInAdded   EventKind = "trusted_sign_in_added"
 	EventTrustedSignInRemoved EventKind = "trusted_sign_in_removed"
 	EventFileShared           EventKind = "file_shared"
+	EventTicket               EventKind = "ticket"
 )
 
 type Event struct {
@@ -131,11 +159,14 @@ type Event struct {
 	TerminalID     string
 	Destination    string
 	TrustLabel     string
+	ticket         *ticketChange
 	pending        *sync.WaitGroup
 }
 
 func (e Event) selected(settings EventSettings) bool {
 	switch e.Kind {
+	case EventTicket:
+		return e.ticketKind(settings) != ""
 	case EventWorkspaceOpened:
 		return settings.WorkspaceOpened
 	case EventWorkspaceClosed:
@@ -257,23 +288,28 @@ func fileSharedEvent(backend herdr.Backend, snapshot herdr.Snapshot, paneID, ter
 		Kind: EventFileShared, Herdr: backend, PaneID: paneID, TerminalID: terminalID,
 		Destination: "/#shared&herdr=" + url.QueryEscape(string(backend)) + "&source=" + url.QueryEscape(source),
 	}
+	event.nameTerminal(snapshot)
+	return event
+}
+
+// nameTerminal names the event's terminal as its Herdr's snapshot shows it.
+func (e *Event) nameTerminal(snapshot herdr.Snapshot) {
 	for _, pane := range snapshot.Panes {
-		if pane.PaneID != paneID || pane.TerminalID != terminalID {
+		if pane.PaneID != e.PaneID || pane.TerminalID != e.TerminalID {
 			continue
 		}
 		for _, workspace := range snapshot.Workspaces {
 			if workspace.WorkspaceID == pane.WorkspaceID {
-				event.WorkspaceName = notificationWorkspaceName(workspace.Label)
+				e.WorkspaceName = notificationWorkspaceName(workspace.Label)
 			}
 		}
 		for _, tab := range snapshot.Tabs {
 			if tab.TabID == pane.TabID {
-				event.GivenName = notificationGivenName(givenName(backend, pane, tab))
+				e.GivenName = notificationGivenName(givenName(e.Herdr, pane, tab))
 			}
 		}
-		event.OtherTerminals = backend == herdr.BackendCore && pane.WorkspaceID == herdr.OtherTerminalsID
+		e.OtherTerminals = e.Herdr == herdr.BackendCore && pane.WorkspaceID == herdr.OtherTerminalsID
 	}
-	return event
 }
 
 func singleWorkspaceName(workspaces []herdr.WorkspaceInfo) string {

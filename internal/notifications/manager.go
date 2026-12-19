@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/luiscleto/shepherdr/internal/herdr"
+	"github.com/luiscleto/shepherdr/internal/tickets"
 )
 
 const (
@@ -24,6 +25,7 @@ type Manager struct {
 	logger    *slog.Logger
 	events    chan Event
 	authority TrustAuthority
+	held      ticketHold
 
 	pending sync.WaitGroup
 }
@@ -178,6 +180,17 @@ func (m *Manager) FileShared(backend herdr.Backend, snapshot herdr.Snapshot, pan
 	m.enqueue(event)
 }
 
+// TicketChanged notifies about one change to a ticket, unless the person or
+// Shepherdr itself made it. snapshot is what a Herdr shows now.
+func (m *Manager) TicketChanged(change tickets.Change, snapshot func(herdr.Backend) herdr.Snapshot) {
+	event, notify := ticketEvent(change, snapshot)
+	if !notify {
+		return
+	}
+	m.logger.Info("Ticket changed", notificationLogFields(event)...)
+	m.enqueue(event)
+}
+
 func (m *Manager) RemoveTrustSubscriptions(trustID, label string) error {
 	label = notificationTrustLabel(label)
 	event := Event{Kind: EventTrustedSignInRemoved, Destination: "/", TrustLabel: label}
@@ -236,23 +249,37 @@ func (m *Manager) deliverEvent(ctx context.Context, event Event) {
 	if !configured {
 		return
 	}
+	changed := event
 	for _, subscription := range subscriptions {
-		if !event.selected(subscription.Events) {
+		if !changed.selected(subscription.Events) {
+			continue
+		}
+		event := changed
+		if event.Kind == EventTicket {
+			event.ticket = &ticketChange{changed.ticket.number, []TicketKind{changed.ticketKind(subscription.Events)}}
+		}
+		release, allowed := m.held.take(event, subscription.Endpoint, time.Now())
+		if !allowed {
 			continue
 		}
 		outcome := sendFailed
 		if m.authority != nil {
 			if subscription.TrustID == "" {
+				release()
 				continue
 			}
 			if err := m.authority.WithActiveTrustRead(subscription.TrustID, func() error {
 				outcome = m.sender.Send(ctx, event, subscription, contact, publicKey, privateKey)
 				return nil
 			}); err != nil {
+				release()
 				continue
 			}
 		} else {
 			outcome = m.sender.Send(ctx, event, subscription, contact, publicKey, privateKey)
+		}
+		if outcome != sendAccepted {
+			release()
 		}
 		switch outcome {
 		case sendAccepted:
@@ -283,6 +310,8 @@ func notificationLogFields(event Event) []any {
 			fields = append(fields, "other_terminals", true)
 		}
 		return fields
+	case EventTicket:
+		return append(fields, "ticket", event.ticket.number, "ticket_changes", event.ticket.kinds, "workspace_name", event.WorkspaceName)
 	case EventWorkspaceOpened, EventWorkspaceClosed, EventFileShared:
 		return append(fields, "workspace_name", event.WorkspaceName)
 	case EventTrustedSignInAdded, EventTrustedSignInRemoved:

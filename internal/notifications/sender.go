@@ -125,6 +125,8 @@ type pushPayload struct {
 	PaneID         string `json:"pane_id,omitempty"`
 	Status         string `json:"status,omitempty"`
 	TerminalID     string `json:"terminal_id,omitempty"`
+	Ticket         int    `json:"ticket,omitempty"`
+	TicketKind     string `json:"ticket_kind,omitempty"`
 }
 
 func eventPayload(event Event) ([]byte, error) {
@@ -132,9 +134,13 @@ func eventPayload(event Event) ([]byte, error) {
 		Destination: event.Destination, Herdr: string(event.Herdr), Kind: string(event.Kind), TrustLabel: event.TrustLabel,
 		WorkspaceName: event.WorkspaceName,
 	}
-	if event.Kind == EventFileShared {
+	if event.Kind == EventFileShared || event.Kind == EventTicket {
 		payload.Name = event.GivenName
 		payload.OtherTerminals = event.OtherTerminals
+	}
+	if event.Kind == EventTicket {
+		payload.Ticket = event.ticket.number
+		payload.TicketKind = string(event.ticket.kinds[0])
 	}
 	if event.Kind == EventStatus {
 		payload.Name = event.GivenName

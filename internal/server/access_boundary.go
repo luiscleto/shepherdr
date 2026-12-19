@@ -170,6 +170,9 @@ func classifyProtectedRoute(path, method string) protectedRoute {
 		if rest, found := strings.CutPrefix(path, "/api/shared/"); found && shares.ValidID(strings.TrimSuffix(rest, sharedThumbnailSuffix)) {
 			return routeProtected
 		}
+		if _, valid := ticketNumber(path); valid {
+			return routeProtected
+		}
 		if path != "/api" && !strings.HasPrefix(path, "/api/") {
 			return routePublic
 		}
@@ -185,7 +188,9 @@ func classifyProtectedRoute(path, method string) protectedRoute {
 			"/api/devices/invitations", "/api/devices/revoke", "/api/workspace-actions/prepare", "/api/workspace-actions",
 			"/api/terminal-actions/prepare", "/api/terminal-actions",
 			"/api/notifications/config", "/api/notifications/settings/read", "/api/notifications/settings", "/api/terminal/files",
-			"/api/shared/delete":
+			"/api/shared/delete",
+			"/api/tickets/answer", "/api/tickets/assign", "/api/tickets/watchers/add", "/api/tickets/watchers/remove",
+			"/api/tickets/comment", "/api/tickets/finish", "/api/tickets/drop", "/api/tickets/delete":
 			if method == http.MethodPost || path == "/api/notifications/settings" && method == http.MethodDelete {
 				return routeProtected
 			}

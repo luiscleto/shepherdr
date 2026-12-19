@@ -386,6 +386,15 @@ func run() error {
 			notifyShared(notificationManager, tuiProjector, coreProjector, records[0].Source)
 		}}
 	if ticketStore != nil {
+		ticketStore.Observe(func(change tickets.Change) {
+			notificationManager.TicketChanged(change, func(backend herdr.Backend) herdr.Snapshot {
+				if backend == herdr.BackendCore {
+					return coreProjector.Current().Snapshot
+				}
+				return tuiProjector.Current().Snapshot
+			})
+		})
+		application.SetTickets(ticketStore, shareHerdrs.AgentTerminal)
 		shareService.Tickets = tickets.Service{Store: ticketStore, Kept: shareStore.Has}
 		go ticketStore.Run(ctx)
 	}

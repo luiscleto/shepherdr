@@ -45,7 +45,19 @@ type Store struct {
 	closed     bool
 	// changed is closed and replaced after each change.
 	changed chan struct{}
+	observe func(Change)
 }
+
+// Change is one change to one ticket, just saved, with the entries it added
+// to the trail. A deleted ticket isn't one.
+type Change struct {
+	Ticket Ticket
+	Added  []Entry
+}
+
+// Observe is told about every change, in order. Set it before anything uses
+// the store. It must return quickly and not call the store.
+func (s *Store) Observe(observe func(Change)) { s.observe = observe }
 
 // DefaultDirectory is the tickets folder in the shared files folder, beside
 // the files. Each shared files folder has its own, whatever it is called.
@@ -200,6 +212,15 @@ func (s *Store) announce() {
 	s.changed = make(chan struct{})
 }
 
+// keep holds a ticket that was just saved and tells everyone about it.
+func (s *Store) keep(ticket Ticket, before int) {
+	s.tickets[ticket.Number] = ticket
+	s.announce()
+	if s.observe != nil {
+		s.observe(Change{Ticket: ticket, Added: ticket.Trail[before:]})
+	}
+}
+
 // create gives ticket the next number and keeps it. The number is spent
 // before the ticket is written, so a stop in between skips it and no number
 // is ever used twice, even after its ticket is deleted.
@@ -213,8 +234,7 @@ func (s *Store) create(ticket Ticket) (Ticket, error) {
 	if err := s.write(fileName(number), ticket); err != nil {
 		return Ticket{}, s.couldntSave(number, err)
 	}
-	s.tickets[number] = ticket
-	s.announce()
+	s.keep(ticket, 0)
 	return ticket, nil
 }
 
@@ -261,8 +281,7 @@ func (s *Store) changeLocked(number, limit int, apply func(*Ticket) error) (Tick
 	if err := s.writeData(fileName(number), data); err != nil {
 		return Ticket{}, s.couldntSave(number, err)
 	}
-	s.tickets[number] = next
-	s.announce()
+	s.keep(next, len(current.Trail))
 	return next, nil
 }
 
