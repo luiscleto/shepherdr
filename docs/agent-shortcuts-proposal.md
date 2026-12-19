@@ -10,7 +10,7 @@ This changes approved direction. Section 8 has the exact amendments, as proposal
 
 A second row sits directly under the shortcut bar, which this document calls the **common row**. The agent row:
 
-- has a soft background tint of the agent's own color (13% of the accent mixed into paper, dividers tinted to match), with no name button and no logos; its accessible name says which agent it is for, such as “Claude Code shortcuts”;
+- has a soft background tint of the agent's own color (22% of the accent mixed into paper, dividers tinted to match; raised from 13% by the human on 2026-12-19 so the cooler colors are told apart), with no name button and no logos; its accessible name says which agent it is for, such as “Claude Code shortcuts”;
 - shows keys, each with one or two grey words saying what it does (**Shift + Tab** / mode);
 - then shows slash commands in monospace (**/compact**); and
 - scrolls sideways and is one 44-pixel target high.
@@ -23,7 +23,7 @@ A second row sits directly under the shortcut bar, which this document calls the
 - In the full terminal, on a phone or a desktop, the tap types the command at the cursor without Enter, as **Insert files** does. It needs control.
 - If Message already has text or files, they stay as they are and nothing is added. A notice says “Send or clear your message first.” Adding a command after a draft would send the wrong thing.
 
-**Send keys → Edit shortcuts** edits the agent's row; there is no button on the row itself for it. The grey words on the tinted row use `#635c57`, which keeps at least 4.85:1 on every proposed tint (Grok lowest), above the 4.5:1 minimum.
+**Send keys → Edit shortcuts** edits the agent's row; there is no button on the row itself for it. The grey words on the tinted row use `#57504b`, which keeps at least 5.2:1 on every proposed tint, above the 4.5:1 minimum.
 
 ### When the row shows
 
