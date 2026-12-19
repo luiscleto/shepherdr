@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- While Claude Code, Codex, Gemini, Antigravity, Grok, oh-my-pi or OpenCode runs in the open terminal, a second row under the shortcuts has that agent's own keys and slash commands. Keys are sent at once. A command is filled into Message, or typed at the cursor in the full terminal, for you to send. Send keys and Edit shortcuts can pin to that row and change it. Your existing shortcuts stay as they are.
+
 ### Fixed
 
 - In a Herdr app terminal, typing and then pressing Enter or another key no longer says "Could not confirm the key" for a key that did arrive. Herdr waits about 3 seconds after the last typing before it presses a key, and Shepherdr now waits long enough to hear back. The message can still appear if someone keeps typing in the same terminal in another window at the same time.
