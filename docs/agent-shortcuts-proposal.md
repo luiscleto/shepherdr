@@ -39,7 +39,7 @@ The row follows the open terminal, not its space. A space can hold several agent
 | The person removed everything from the row | Hidden; Edit shortcuts still offers it and **Restore defaults** |
 | Observing, occupied or reconnecting | Shown. Keys are disabled, as in the common row. Commands follow Message's own availability |
 
-Showing or hiding the row changes the terminal's height by 47 pixels, so the program redraws once. With a 336-pixel keyboard on a 390×844 phone, the full terminal measured **19 lines with the row and 21 without**.
+Showing or hiding the row changes the terminal's height by 45 pixels, so the program redraws once. With a 336-pixel keyboard on a 390×844 phone, the full terminal measured **19 lines with the row and 21 without**.
 
 ### Pinning and editing
 
