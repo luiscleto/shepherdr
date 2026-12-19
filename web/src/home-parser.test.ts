@@ -46,6 +46,7 @@ function completeSide(): Record<string, unknown> {
           terminals: [{
             actions: ["split_terminal", "rename_terminal", "close_terminal"],
             agent: { kind: "codex", name: "Builder", status: "working" },
+            agent_key: "codex",
             manual_name: "Builder",
             pane_id: "opaque-pane",
             terminal_id: "opaque-terminal",

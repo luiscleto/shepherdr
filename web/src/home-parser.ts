@@ -52,10 +52,11 @@ function parseAgent(value: unknown): Agent | undefined {
 
 function parseTerminal(value: unknown): Terminal | undefined {
   const terminal = record(value);
-  if (!terminal || !exactKeys(terminal, ["actions", "pane_id", "terminal_id", "title"], ["agent", "manual_name"]) ||
+  if (!terminal || !exactKeys(terminal, ["actions", "pane_id", "terminal_id", "title"], ["agent", "agent_key", "manual_name"]) ||
     !Array.isArray(terminal.actions) ||
     typeof terminal.pane_id !== "string" || typeof terminal.terminal_id !== "string" ||
     typeof terminal.title !== "string" ||
+    (Object.hasOwn(terminal, "agent_key") && typeof terminal.agent_key !== "string") ||
     (Object.hasOwn(terminal, "manual_name") && typeof terminal.manual_name !== "string")) return undefined;
   const actions: TerminalAction[] = [];
   for (const action of terminal.actions) {
@@ -72,6 +73,7 @@ function parseTerminal(value: unknown): Terminal | undefined {
     terminal_id: terminal.terminal_id,
     title: terminal.title,
     ...(agent ? { agent } : {}),
+    ...(typeof terminal.agent_key === "string" ? { agent_key: terminal.agent_key } : {}),
     ...(typeof terminal.manual_name === "string" ? { manual_name: terminal.manual_name } : {}),
   };
 }

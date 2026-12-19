@@ -151,12 +151,15 @@ type Agent struct {
 }
 
 type Terminal struct {
-	Actions    []TerminalAction `json:"actions"`
-	Agent      *Agent           `json:"agent,omitempty"`
-	ManualName *string          `json:"manual_name,omitempty"`
-	PaneID     string           `json:"pane_id"`
-	TerminalID string           `json:"terminal_id"`
-	Title      string           `json:"title"`
+	Actions []TerminalAction `json:"actions"`
+	Agent   *Agent           `json:"agent,omitempty"`
+	// AgentKey picks the agent shortcut row and nothing else: a known agent's
+	// short key, or empty.
+	AgentKey   string  `json:"agent_key,omitempty"`
+	ManualName *string `json:"manual_name,omitempty"`
+	PaneID     string  `json:"pane_id"`
+	TerminalID string  `json:"terminal_id"`
+	Title      string  `json:"title"`
 }
 
 type TerminalAction string
@@ -302,6 +305,7 @@ func Project(snapshot Snapshot) (Home, error) {
 	}
 
 	agentsByPane := make(map[string]Agent, len(snapshot.Agents))
+	agentKeysByPane := make(map[string]string, len(snapshot.Agents))
 	home := Home{Workspaces: []Workspace{}}
 	for _, source := range snapshot.Agents {
 		if !source.AgentStatus.Valid() {
@@ -323,6 +327,8 @@ func Project(snapshot Snapshot) (Home, error) {
 			name = "Agent"
 		}
 		agentsByPane[source.PaneID] = Agent{Kind: kind, Name: name, Status: source.AgentStatus}
+		// The detected agent, never display_agent, which is free text.
+		agentKeysByPane[source.PaneID] = agentKey(valueOrEmpty(source.Agent))
 		switch source.AgentStatus {
 		case StatusWorking:
 			home.WorkingCount++
@@ -364,7 +370,7 @@ func Project(snapshot Snapshot) (Home, error) {
 					terminalActions = []TerminalAction{TerminalActionRename}
 				}
 				terminal := Terminal{
-					Actions: terminalActions, PaneID: pane.PaneID, TerminalID: pane.TerminalID,
+					Actions: terminalActions, AgentKey: agentKeysByPane[pane.PaneID], PaneID: pane.PaneID, TerminalID: pane.TerminalID,
 				}
 				if agent, exists := agentsByPane[pane.PaneID]; exists {
 					copy := agent

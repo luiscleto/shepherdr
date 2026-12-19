@@ -19,6 +19,8 @@ export interface Agent {
 export interface Terminal {
   actions: TerminalAction[];
   agent?: Agent;
+  // A known agent's short key, only for the agent shortcut row.
+  agent_key?: string;
   manual_name?: string;
   pane_id: string;
   terminal_id: string;
