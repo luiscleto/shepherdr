@@ -10,7 +10,7 @@ This changes approved direction. Section 8 has the exact amendments, as proposal
 
 A second row sits directly under the shortcut bar, which this document calls the **common row**. The agent row:
 
-- has a soft background tint of the agent's own color (22% of the accent mixed into paper, dividers tinted to match; raised from 13% by the human on 2026-12-19 so the cooler colors are told apart) and a 3-pixel line in the full accent along its top (added by the human on 2026-12-19, because the tint alone was hard to tell apart), with no name button and no logos; its accessible name says which agent it is for, such as “Claude Code shortcuts”;
+- has a soft background tint of the agent's own color (22% of the accent mixed into paper, dividers tinted to match; raised from 13% by the human on 2026-12-19 so the cooler colors are told apart), with no name button and no logos; its accessible name says which agent it is for, such as “Claude Code shortcuts”;
 - shows keys, each with one or two grey words saying what it does (**Shift + Tab** / mode);
 - then shows slash commands in monospace (**/compact**); and
 - scrolls sideways and is one 44-pixel target high.
