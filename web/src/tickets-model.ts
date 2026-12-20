@@ -393,13 +393,13 @@ export function rememberTicketList(storage: () => Storage, list: TicketList): vo
   }
 }
 
-// nextForYou is the ticket to open once number is answered: the one after it
-// on the list, or the first when it was the last.
-export function nextForYou(tickets: readonly TicketSummary[], number: number): number | undefined {
-  const list = ticketsForYou(tickets);
-  const at = list.findIndex((ticket) => ticket.number === number);
-  const rest = list.filter((ticket) => ticket.number !== number);
-  return (rest[at] ?? rest[0])?.number;
+// nextForYou is the ticket to open once this question is answered: the one after
+// it on the list, or the first when it was the last. The list may have lost the
+// answered one already, so its place comes from when it was asked.
+export function nextForYou(tickets: readonly TicketSummary[], { asked_at, number }: Pick<TicketSummary, "asked_at" | "number">): number | undefined {
+  const rest = ticketsForYou(tickets).filter((ticket) => ticket.number !== number);
+  const after = rest.find((ticket) => waitingSince(ticket) > asked_at || waitingSince(ticket) === asked_at && ticket.number > number);
+  return (after ?? rest[0])?.number;
 }
 
 // ticketsLinking are the numbers of the tickets that link to any of files.
@@ -524,29 +524,49 @@ export interface TicketResult {
   reason?: string;
   text?: string;
   ticket?: TicketDetail;
+  // unsure says no reply came, so the change may have been made all the same.
+  unsure?: boolean;
+}
+
+// requestTime is how long the person waits for a reply at most.
+const requestTime = 15_000;
+
+// requestKey names one change for Shepherdr. Sent again with the same key, the
+// change is still made only once.
+export function requestKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 // TicketChange is one of the person's changes, by its route.
 export type TicketChange = "answer" | "assign" | "watchers/add" | "watchers/remove" | "comment" | "finish" | "drop" | "delete" | "move";
 
+// ticketRequest sends a request and gives up on it after the time limit. A reply
+// that comes later is never read.
 export async function ticketRequest(path: string, body?: Record<string, unknown>): Promise<TicketResult> {
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), requestTime);
   try {
     const response = await fetch(`/api/tickets/${path}`, {
       cache: "no-store",
       credentials: "same-origin",
       mode: "same-origin",
+      signal: limit.signal,
       ...(body ? { body: JSON.stringify(body), headers: { "Content-Type": "application/json" }, method: "POST" } : {}),
     });
     const value = record(await response.json().catch(() => undefined));
-    const ticket = value?.ticket === undefined ? undefined : parseTicketDetail(value.ticket);
-    const text = typeof value?.text === "string" && value.text ? `${capital(plainLine(value.text))}.` : "That didn't work. Try again.";
+    if (!value) throw new Error("no reply");
+    const ticket = value.ticket === undefined ? undefined : parseTicketDetail(value.ticket);
+    const text = typeof value.text === "string" && value.text ? `${capital(plainLine(value.text))}.` : "That didn't work. Try again.";
     return {
       ok: response.ok,
       ...(ticket ? { ticket } : {}),
       ...(response.ok ? {} : { text }),
-      ...(typeof value?.reason === "string" ? { reason: value.reason } : {}),
+      ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
     };
   } catch {
-    return { ok: false, text: "Shepherdr couldn't be reached. Try again." };
+    const text = limit.signal.aborted ? "Shepherdr took too long to answer, so this may not be saved. Try again." : "Shepherdr couldn't be reached. Try again.";
+    return { ok: false, text, unsure: true };
+  } finally {
+    clearTimeout(timer);
   }
 }

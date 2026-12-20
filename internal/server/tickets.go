@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/luiscleto/shepherdr/internal/shares"
@@ -25,6 +27,43 @@ const (
 // AgentTerminals checks a terminal the person picked from the live list, as
 // shares.Herdrs.AgentTerminal does.
 type AgentTerminals func(ctx context.Context, herdr, paneID string) (*shares.Source, error)
+
+// madeOnce remembers the person's last changes by the key the page gave each. A
+// page that got no reply in time sends a change again with the same key, and it
+// is still made only once.
+type madeOnce struct {
+	mu      sync.Mutex
+	tickets map[string]int
+	keys    []string
+}
+
+const maxMadeKeys = 1000
+
+// run makes a change, unless one with this key was made already, and returns
+// the number of its ticket. A change without a key is always made.
+func (m *madeOnce) run(key string, change func() (int, error)) (int, error) {
+	if key == "" {
+		return change()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if number, made := m.tickets[key]; made {
+		return number, nil
+	}
+	number, err := change()
+	if err != nil {
+		return number, err
+	}
+	if m.tickets == nil {
+		m.tickets = map[string]int{}
+	}
+	m.tickets[key] = number
+	if m.keys = append(m.keys, key); len(m.keys) > maxMadeKeys {
+		delete(m.tickets, m.keys[0])
+		m.keys = m.keys[1:]
+	}
+	return number, nil
+}
 
 // SetTickets serves the questions agents asked, kept in store. Only these
 // routes reach store.Person.
@@ -74,7 +113,9 @@ func ticketNumber(path string) (int, bool) {
 
 // ticketRequest is one change. Each route uses only its own fields.
 type ticketRequest struct {
-	Number int `json:"number"`
+	// Key is the page's own for a change that mustn't be made twice.
+	Key    string `json:"key"`
+	Number int    `json:"number"`
 	// Revision is the question as the person saw it when they answered.
 	Revision int                `json:"revision"`
 	Answer   tickets.AnswerKind `json:"answer"`
@@ -92,6 +133,8 @@ type ticketRequest struct {
 
 	terminal *shares.Source
 }
+
+var ticketKey = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type pickedTerminal struct {
 	Herdr      string `json:"herdr"`
@@ -416,7 +459,7 @@ func (s *Server) writeTicket(writer http.ResponseWriter, number int, refused err
 func (s *Server) ticketChange(name string) http.HandlerFunc {
 	change := ticketRoutes[name]
 	return personChange(s, func(body ticketRequest) bool {
-		return body.Number >= 1 && (body.Terminal != nil) == (name == "watchers/add" || name == "assign" && body.To == "terminal")
+		return body.Number >= 1 && (body.Key == "" || ticketKey.MatchString(body.Key)) && (body.Terminal != nil) == (name == "watchers/add" || name == "assign" && body.To == "terminal")
 	}, func(writer http.ResponseWriter, request *http.Request, body ticketRequest) error {
 		var err error
 		if body.Terminal != nil {
@@ -424,7 +467,10 @@ func (s *Server) ticketChange(name string) http.HandlerFunc {
 		}
 		return withCommitAuthority(request, func() error {
 			if err == nil {
-				_, err = change(s, body)
+				_, err = s.ticketsMade.run(body.Key, func() (int, error) {
+					ticket, err := change(s, body)
+					return ticket.Number, err
+				})
 			}
 			if err == nil && name == "delete" {
 				writer.Header().Set("Cache-Control", "no-store")

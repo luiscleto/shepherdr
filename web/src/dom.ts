@@ -28,6 +28,17 @@ export function icon(document: Document, paths: readonly string[]): SVGSVGElemen
   return svg;
 }
 
+// A double tap's second half lands this long after the first at most.
+export const doubleTap = 600;
+
+const sheetClosed = new WeakMap<Document, number>();
+
+// sheetJustClosed says a sheet closed so lately that the tap being handled may
+// be the second half of the one that closed it, on what was under the sheet.
+export function sheetJustClosed(document: Document): boolean {
+  return Date.now() - (sheetClosed.get(document) ?? -Infinity) < doubleTap;
+}
+
 // openSheet shows a dialog over the page, in host, and returns what closes
 // it. A tap outside it calls dismiss.
 export function openSheet(host: HTMLElement, title: string, content: readonly HTMLElement[], dismiss: () => void, returnFocus: HTMLElement | null): () => void {
@@ -45,6 +56,7 @@ export function openSheet(host: HTMLElement, title: string, content: readonly HT
   host.querySelector(".shared-sheet")?.remove();
   host.append(layer);
   return () => {
+    sheetClosed.set(document, Date.now());
     layer.remove();
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
   };

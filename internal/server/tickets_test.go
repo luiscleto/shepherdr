@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -218,4 +219,74 @@ func TestThePersonsChangesToATicket(t *testing.T) {
 	want("delete", `{"number":1,"extra":true}`, http.StatusBadRequest, "invalid_request")
 	want("delete", `{"number":1}`, http.StatusOK, "")
 	want("delete", `{"number":1}`, http.StatusNotFound, tickets.NotFound)
+}
+
+func TestAChangeSentAgainWithItsKeyIsMadeOnce(t *testing.T) {
+	store := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	application.SetTickets(store, nil)
+	server := signInOffServer(t, application)
+	post := func(path, body string) (status, number, changes int) {
+		t.Helper()
+		request, _ := http.NewRequest(http.MethodPost, server.URL+ticketsPath+path, strings.NewReader(body))
+		request.Header.Set("Origin", server.URL)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer response.Body.Close()
+		var answer ticketResponse
+		if json.NewDecoder(response.Body).Decode(&answer); answer.Ticket != nil {
+			number, changes = answer.Ticket.Number, answer.Ticket.Changes
+		}
+		return response.StatusCode, number, changes
+	}
+	key := func(digit string) string { return `"key":"` + strings.Repeat(digit, 32) + `"` }
+	title := "Which?"
+	for range 3 {
+		if _, err := store.Agent(nil).Ask(tickets.Question{Title: &title, Options: []string{"A", "B"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Also when both arrive at once.
+	var both sync.WaitGroup
+	for range 8 {
+		both.Go(func() {
+			if status, _, _ := post("comment", `{"number":2,"text":"once",`+key("a")+`}`); status != http.StatusOK {
+				t.Errorf("comment = %d", status)
+			}
+		})
+	}
+	both.Wait()
+	if ticket, _ := store.Get(2); len(ticket.Trail) != 2 {
+		t.Errorf("%d changes, want 2", len(ticket.Trail))
+	}
+	// A refused one can be sent again and made.
+	if status, _, _ := post("comment", `{"number":1,"text":"",`+key("b")+`}`); status != http.StatusConflict {
+		t.Errorf("empty comment = %d", status)
+	}
+	if status, _, _ := post("comment", `{"number":2,"text":"again",`+key("b")+`}`); status != http.StatusOK {
+		t.Errorf("sent again = %d", status)
+	}
+	for _, test := range []struct {
+		digit   string
+		changes int
+	}{{"c", 2}, {"c", 2}, {"d", 3}} {
+		if status, _, changes := post("comment", `{"number":1,"text":"ok",`+key(test.digit)+`}`); status != http.StatusOK || changes != test.changes {
+			t.Errorf("comment %s = %d with %d changes, want %d", test.digit, status, changes, test.changes)
+		}
+	}
+	for _, test := range []struct {
+		digit, option string
+		status        int
+	}{{"e", "A", http.StatusOK}, {"e", "A", http.StatusOK}, {"f", "B", http.StatusConflict}} {
+		if status, _, changes := post("answer", `{"number":3,"revision":1,"answer":"choice","option":"`+test.option+`",`+key(test.digit)+`}`); status != test.status || changes != 2 {
+			t.Errorf("answer %s = %d with %d changes", test.digit, status, changes)
+		}
+	}
+	if ticket, _ := store.Get(3); ticket.Answer.Option != "A" {
+		t.Errorf("answer = %+v", ticket.Answer)
+	}
 }

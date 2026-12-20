@@ -224,6 +224,17 @@ export class TicketView {
     this.#answerTouched();
   }
 
+  // saved says an answer or a comment that got no reply was saved after all.
+  saved(change: TicketChange, text: string): void {
+    if (change === "comment") {
+      if (this.#comment.value === text) this.#comment.value = "";
+      this.#say(this.#commentFeedback, "Comment added.");
+      return;
+    }
+    if (this.#note.value === text) this.#note.value = "";
+    this.lookAgain(false);
+  }
+
   update(model: TicketViewModel): void {
     this.#model = model;
     const { ticket } = model;

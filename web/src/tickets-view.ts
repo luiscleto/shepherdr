@@ -1,4 +1,4 @@
-import { button, element, icon, openSheet } from "./dom";
+import { button, doubleTap, element, icon, openSheet, sheetJustClosed } from "./dom";
 import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import { SharedViewer } from "./shared-viewer";
 import {
@@ -20,6 +20,7 @@ import {
   nextForYou,
   over,
   plainFileName,
+  requestKey,
   terminalKey,
   ticketsByState,
   ticketsForYou,
@@ -35,10 +36,6 @@ import {
   type TicketState,
   type TicketSummary,
 } from "./tickets-model";
-
-// The rest of a double tap on Save answer lands on the next ticket, which opens
-// by itself in the same place. Nothing is saved there for this long.
-const openedByItself = 600;
 
 const ticketPaths = ["M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4z", "M14 6v2m0 3v2m0 3v2"];
 
@@ -65,6 +62,29 @@ export class TicketsAction {
   setCount(count: number): void {
     this.element.setAttribute("aria-label", count ? `Tickets, ${count} for you` : "Tickets");
   }
+}
+
+// SentChange is an answer or a comment that got no reply, so it may have been
+// saved.
+interface SentChange {
+  body: Record<string, unknown>;
+  change: TicketChange;
+  // changes is how long the trail was when it was sent.
+  changes: number;
+  key: string;
+}
+
+// saved finds an answer or a comment in the ticket's trail.
+function saved(ticket: TicketDetail, { body, change, changes }: SentChange): boolean {
+  const same = (text: string) => text.trim() === String(body.text).trim();
+  return ticket.trail.slice(changes).some(({ answer, text, what, who }) => who.kind === "person" && (change === "comment"
+    ? what === "commented" && same(text)
+    : answer !== undefined && answer.kind === body.answer && answer.option === (body.option ?? "") && same(answer.note)));
+}
+
+// question is everything the person answers.
+function question({ body, files, kind, options, title }: TicketDetail): string {
+  return JSON.stringify([kind, title, body, options, files.map(({ id }) => id)]);
 }
 
 // TicketRow is what a ticket's row on a list shows.
@@ -136,6 +156,7 @@ export class TicketsPage {
   // saving is the person's change on its way for each ticket. It outlasts the
   // ticket's view, so leaving and coming back can't send another.
   readonly #saving = new Map<number, TicketChange>();
+  readonly #unsure = new Map<number, SentChange[]>();
   #model: TicketsPageModel | undefined;
   #view: TicketView | undefined;
   #detail: TicketDetail | undefined;
@@ -297,7 +318,7 @@ export class TicketsPage {
       addWatcher: () => this.#pickWatcher(),
       answered: () => this.#answered(number),
       assign: () => this.#pickAssignee(),
-      change: (change, body) => this.#change(number, change, body),
+      change: async (change, body) => sheetJustClosed(this.#document) ? undefined : this.#change(number, change, body),
       move: () => this.#pickProject(),
       openFile: (id) => this.#go({ file: id, number }),
     }, this.#drafts.get(number));
@@ -348,18 +369,23 @@ export class TicketsPage {
     if (view?.number !== ticket.number || before && ticket.changes < before.changes) return;
     this.#failed = undefined;
     this.#detail = ticket;
+    const unsure = this.#unsure.get(ticket.number) ?? [];
+    const late = unsure.filter((sent) => saved(ticket, sent));
+    this.#unsure.set(ticket.number, unsure.filter((sent) => !late.includes(sent)));
+    for (const { body, change } of late) view.saved(change, String(body.text));
     if (!before && this.#saved?.on === ticket.number) this.#appeared = Date.now();
     const seen = before?.revision ?? this.#drafts.get(ticket.number)?.revision;
     if (ticket.state === "for_you") {
       if (before && before.state !== "for_you") {
-        view.lookAgain(false);
-        view.notify("You've been asked again.");
+        const changed = question(before) !== question(ticket);
+        view.lookAgain(changed);
+        view.notify(changed ? "You've been asked again, and the question has changed. Look at it again before you answer." : "You've been asked again.");
       } else if (seen !== undefined && seen !== ticket.revision) {
         view.lookAgain(true);
         view.notify("This question has changed. Look at it again before you answer.");
       }
     } else if (before?.state === "for_you" && own !== "answer" && own !== "drop") {
-      view.notify(ticket.answer
+      view.notify(late.some(({ change }) => change === "answer") ? "Your earlier answer was saved after all. The answer below is the one that counts." : ticket.answer
         ? "This was already answered, in another window or on another device. The answer below is the one that counts."
         : ticket.state === "dropped" ? "This question was dropped." : undefined);
     }
@@ -367,13 +393,28 @@ export class TicketsPage {
 
   // #change makes one change at a time to a ticket, and ignores any other.
   async #change(number: number, change: TicketChange, body: Record<string, unknown> = {}): Promise<TicketResult | undefined> {
-    if (this.#saving.has(number) || this.#appeared !== undefined && Date.now() - this.#appeared < openedByItself) return undefined;
+    if (this.#saving.has(number) || this.#appeared !== undefined && Date.now() - this.#appeared < doubleTap) return undefined;
     this.#saving.set(number, change);
     if (this.#model) this.#render(this.#model);
-    const result = await this.#actions.change(change, { ...body, number });
+    const result = await this.#send(number, change, body);
     this.#saving.delete(number);
     if (result.ticket) this.#take(result.ticket, result.ok ? change : undefined);
     if (this.#model) this.#render(this.#model);
+    return result;
+  }
+
+  // #send sends one change. An answer or a comment has a key, the same one when
+  // it is sent again because no reply came, so it is saved only once.
+  async #send(number: number, change: TicketChange, body: Record<string, unknown>): Promise<TicketResult> {
+    if (change !== "answer" && change !== "comment") return this.#actions.change(change, { ...body, number });
+    const unsure = () => this.#unsure.get(number) ?? [];
+    const again = unsure().find((other) => other.change === change && JSON.stringify(other.body) === JSON.stringify(body));
+    const sent = again ?? { body, change, changes: this.#detail?.changes ?? 0, key: requestKey() };
+    const reply = await this.#actions.change(change, { ...body, key: sent.key, number });
+    // The live list can have shown it saved before the wait for a reply ended.
+    const detail = this.#detail;
+    const result = reply.unsure && detail?.number === number && saved(detail, sent) ? { ok: true, ticket: detail } : reply;
+    this.#unsure.set(number, [...unsure().filter((other) => other !== sent), ...(result.unsure ? [sent] : [])]);
     return result;
   }
 
@@ -386,7 +427,7 @@ export class TicketsPage {
     if (draft?.comment.trim()) this.#drafts.set(number, { comment: draft.comment, note: "", revision: draft.revision });
     else this.#drafts.delete(number);
     if (!view) return;
-    const next = nextForYou(this.#filtered(), number);
+    const next = nextForYou(this.#filtered(), { asked_at: this.#detail?.asked_at ?? 0, number });
     this.#saved = { number, on: next };
     // The next ticket has nothing chosen, even from an earlier visit, so only a
     // choice made now can be saved.
