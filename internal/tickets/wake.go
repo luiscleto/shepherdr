@@ -42,8 +42,8 @@ type Wake struct {
 	// ByPerson says the person's own change is one it is for. Such a wake comes
 	// even when the ticket stopped waking agents.
 	ByPerson bool `json:"by_person,omitempty"`
-	// WasStarted says one of the changes ended the terminal's work on a ticket
-	// that was Started, such as dropping it.
+	// WasStarted says one of the changes ended a ticket assigned to the terminal
+	// that was Open or Started, such as dropping it.
 	WasStarted bool `json:"was_started,omitempty"`
 }
 
@@ -112,8 +112,8 @@ func (t *Ticket) queueWakes(added []Entry) {
 			if entry.wakes(t, source) {
 				byPerson = byPerson || entry.Who.Kind == ThePerson
 				byAgent = byAgent || entry.Who.Kind != ThePerson
-				// A new assignee hasn't started.
-				wasStarted = wasStarted || entry.From == Started && entry.What != Assigned && t.assignedTo(source)
+				// Assigning a Started ticket makes it Open, which doesn't end it.
+				wasStarted = wasStarted || entry.From.wakesWorking() && entry.What != Assigned && t.assignedTo(source)
 			}
 		}
 		if index := slices.IndexFunc(t.Wakes, func(w Wake) bool { return w.waitsFor(source) }); index >= 0 {
@@ -125,11 +125,15 @@ func (t *Ticket) queueWakes(added []Entry) {
 	}
 }
 
+// wakesWorking reports a state in which a change wakes the assignee while it
+// works too.
+func (s State) wakesWorking() bool { return s == Open || s == Started }
+
 // evenWorking reports a wake that is typed while its agent works too: the ticket
-// is Started and assigned to it, or was until one of the changes. Agents read
-// such a line at their next step.
+// is Open or Started and assigned to it, or was until one of the changes. Agents
+// read such a line at their next step.
 func (t *Ticket) evenWorking(w Wake) bool {
-	return t.assignedTo(w.Terminal) && (t.State == Started || w.WasStarted)
+	return t.assignedTo(w.Terminal) && (t.State.wakesWorking() || w.WasStarted)
 }
 
 // Waking reports a watcher with a wake that waits or is being typed.

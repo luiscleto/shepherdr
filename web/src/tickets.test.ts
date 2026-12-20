@@ -2517,7 +2517,7 @@ test("with waking on, the page says who an answer and a comment wake", async () 
   assert.equal(watchersOf(host).querySelector(".t-hint")?.textContent, "Shepherdr wakes these agents when this ticket changes, once they are idle or done.");
 });
 
-test("the page says that the agent working on a Started ticket is woken right away", async () => {
+test("the page says that the assignee of an Open or Started ticket is woken right away", async () => {
   const art1 = { from: art, since: 1, wakes: true as const, why: "asked" as const }, music1 = { from: musicHere, since: 1, wakes: true as const, why: "assigned" as const };
   const assignee = { at: 1, by: { kind: "person" as const }, who: { from: musicHere, kind: "terminal" as const } };
   const hints = async (more: Partial<TicketDetail>) => {
@@ -2526,11 +2526,12 @@ test("the page says that the agent working on a Started ticket is woken right aw
     return [host.querySelector(".t-comment .t-hint")?.textContent, watchersOf(host).querySelector(".t-hint")?.textContent];
   };
   const usual = "Shepherdr wakes these agents when this ticket changes, once they are idle or done.";
-  const started = "Shepherdr wakes these agents when this ticket changes, once they are idle or done, or right away for the agent working on it.";
-  assert.deepEqual(await hints({ watchers: [art1, music1] }), ["A comment wakes lantern / art and lantern / music once they are idle or done, or right away for the agent working on it.", started]);
-  assert.deepEqual(await hints({ watchers: [music1] }), ["A comment wakes lantern / music once it is working, idle or done.", started]);
-  // Not while it is Open, nor for a watcher that isn't the assignee.
-  assert.deepEqual(await hints({ state: "open", watchers: [music1] }), ["A comment wakes lantern / music once it is idle or done.", usual]);
+  const rightAway = "Shepherdr wakes these agents when this ticket changes, once they are idle or done, or right away for the agent assigned to it.";
+  assert.deepEqual(await hints({ watchers: [art1, music1] }), ["A comment wakes lantern / art and lantern / music once they are idle or done, or right away for the agent assigned to it.", rightAway]);
+  assert.deepEqual(await hints({ watchers: [music1] }), ["A comment wakes lantern / music once it is working, idle or done.", rightAway]);
+  assert.deepEqual(await hints({ state: "open", watchers: [music1] }), ["A comment wakes lantern / music once it is working, idle or done.", rightAway]);
+  // Not in another state, nor for a watcher that isn't the assignee.
+  assert.deepEqual(await hints({ state: "for_you", watchers: [music1] }), ["A comment wakes lantern / music once it is idle or done.", usual]);
   assert.deepEqual(await hints({ watchers: [art1] }), ["A comment wakes lantern / art once it is idle or done.", usual]);
 });
 
