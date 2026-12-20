@@ -227,7 +227,8 @@ func TestTwoAgentsThatAnswerEachOtherStopAfterTenWakes(t *testing.T) {
 		if ticket, _ := store.Get(1); ticket.WakingStopped() {
 			t.Fatal("the person's comment didn't start it again")
 		}
-		if woken := loop(); woken != 10 || stopped != 2 {
+		// Their comment wakes both agents, and that doesn't count.
+		if woken := loop(); woken != 12 || stopped != 2 {
 			t.Fatalf("woke %d times after the person's comment, and stopped %d times", woken, stopped)
 		}
 	})
@@ -241,17 +242,19 @@ func TestWhatStartsWakingAgain(t *testing.T) {
 		task   bool
 		change func(*Store) (Ticket, error)
 		again  bool
+		// wakes is how many the change itself wakes, which doesn't count.
+		wakes int
 	}{
-		{"their comment", true, func(s *Store) (Ticket, error) { return s.Person().Comment(1, "Go on", "") }, true},
+		{"their comment", true, func(s *Store) (Ticket, error) { return s.Person().Comment(1, "Go on", "") }, true, 2},
 		{"their answer", false, func(s *Store) (Ticket, error) {
 			return s.Person().Answer(1, 1, Answer{Kind: Choice, Option: "A. Day"}, "")
-		}, true},
-		{"their assignment to an agent", true, func(s *Store) (Ticket, error) { return s.Person().Assign(1, *terminal("music")) }, false},
-		{"their assignment to themselves", true, func(s *Store) (Ticket, error) { return s.Person().AssignToMe(1) }, false},
-		{"finishing it", true, func(s *Store) (Ticket, error) { return s.Person().Finish(1) }, false},
-		{"dropping it", true, func(s *Store) (Ticket, error) { return s.Person().Drop(1) }, false},
-		{"dropping the question", false, func(s *Store) (Ticket, error) { return s.Person().Drop(1) }, false},
-		{"an agent's comment", true, func(s *Store) (Ticket, error) { return s.Agent(terminal("engine")).Comment(1, "Hm") }, false},
+		}, true, 0},
+		{"their assignment to an agent", true, func(s *Store) (Ticket, error) { return s.Person().Assign(1, *terminal("music")) }, false, 1},
+		{"their assignment to themselves", true, func(s *Store) (Ticket, error) { return s.Person().AssignToMe(1) }, false, 0},
+		{"finishing it", true, func(s *Store) (Ticket, error) { return s.Person().Finish(1) }, false, 2},
+		{"dropping it", true, func(s *Store) (Ticket, error) { return s.Person().Drop(1) }, false, 2},
+		{"dropping the question", false, func(s *Store) (Ticket, error) { return s.Person().Drop(1) }, false, 2},
+		{"an agent's comment", true, func(s *Store) (Ticket, error) { return s.Agent(terminal("engine")).Comment(1, "Hm") }, false, 0},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
@@ -286,15 +289,71 @@ func TestWhatStartsWakingAgain(t *testing.T) {
 				t.Errorf("%s: it still says stopped: %v", test.name, !test.again)
 			}
 			must(t)(store.Agent(terminal("art")).Comment(1, "And now?"))
-			want := 0
+			want := test.wakes
 			if test.again {
-				want = 10
+				want += 10
 			}
 			if woken := loop(); woken != want {
 				t.Errorf("%s: woke %d times more, want %d", test.name, woken, want)
 			}
 		})
 	}
+}
+
+// The person's own changes wake everyone the page names, however many watch, and
+// count for nothing.
+func TestThePersonsChangesNeverStopWaking(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+		stopped := 0
+		store.Observe(func(change Change) {
+			if change.StoppedWaking() {
+				stopped++
+			}
+		})
+		if err := store.Person().SetWaking(true); err != nil {
+			t.Fatal(err)
+		}
+		must(t)(store.Agent(terminal("art")).Ask(Question{Title: text("Good?"), Review: true}))
+		for number := range 12 {
+			must(t)(store.Agent(terminal("w" + itoa(number))).Watch(1))
+		}
+		// woken are the terminals that a change wakes within two minutes.
+		woken := func(change Ticket, err error) (count int) {
+			must(t)(change, err)
+			for range 12 {
+				time.Sleep(10 * time.Second)
+				count += len(wakeAll(store, Sent))
+			}
+			return count
+		}
+		person := store.Person()
+		is := func(what string, got, want, stops int) {
+			t.Helper()
+			if got != want || stopped != stops {
+				t.Fatalf("%s woke %d, want %d, and it stopped %d times, want %d", what, got, want, stopped, stops)
+			}
+		}
+		is("a comment", woken(person.Comment(1, "Hm", "")), 13, 0)
+		is("another comment", woken(person.Comment(1, "Hm", "")), 13, 0)
+		answer := Answer{Kind: Changes, Note: "Brighter"}
+		ticket, _, err := person.AnswerAndSend(1, 1, answer, "", Reply{Source: terminal("art").Handle(), Text: AnswerText(1, answer), Now: Whole})
+		// The agent that asked gets the answer itself.
+		is("an answer", woken(ticket, err), 12, 0)
+		ticket, err = store.Agent(terminal("art")).AskAgain(1, Question{})
+		is("an agent that asks again", woken(ticket, err), 10, 1)
+		is("a new assignee, once waking stopped", woken(person.Assign(1, *terminal("new"))), 1, 1)
+		is("an agent's comment, once waking stopped", woken(store.Agent(terminal("w1")).Comment(1, "Hm")), 0, 1)
+		is("a comment that starts it again", woken(person.Comment(1, "Hm", "")), 14, 1)
+		// What an agent does while the person's change waits takes nothing away.
+		must(t)(store.Agent(terminal("w1")).Comment(1, "Hm"))
+		is("a comment right after an agent's", woken(person.Comment(1, "Hm", "")), 14, 1)
+		is("dropping it", woken(person.Drop(1)), 14, 1)
+		ticket, _ = store.Get(1)
+		if ticket.WakingStopped() {
+			t.Fatalf("trail = %s", whats(ticket))
+		}
+	})
 }
 
 func lastReasons(ticket Ticket) string {

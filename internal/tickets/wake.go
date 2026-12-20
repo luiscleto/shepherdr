@@ -23,7 +23,8 @@ const (
 	gatherTime = 10 * time.Second
 	wakeEvery  = time.Minute
 	// maxWakes is how many wakes one ticket gets since the person last answered or
-	// commented. Two agents answering each other would go on forever.
+	// commented. Two agents answering each other would go on forever. A loop needs
+	// the agents' changes, so wakes for the person's own don't count.
 	maxWakes = 10
 )
 
@@ -36,6 +37,9 @@ type Wake struct {
 	// Herdr says that it typed nothing because Shepherdr stopped it for another
 	// ticket.
 	Tried bool `json:"tried,omitempty"`
+	// ByPerson says the person's own change is one it is for. Such a wake comes
+	// even when the ticket stopped waking agents.
+	ByPerson bool `json:"by_person,omitempty"`
 }
 
 func (w Wake) waitsFor(source shares.Source) bool {
@@ -92,16 +96,22 @@ func (e Entry) aboutWaking() bool {
 func (t *Ticket) queueWakes(added []Entry) {
 	for _, watcher := range t.Watchers {
 		source := watcher.Terminal
-		if source.Herdr != "core" || t.waiting(source) || t.saidTooMany(source) ||
-			!slices.ContainsFunc(added, func(entry Entry) bool { return entry.wakes(t, source) }) {
+		if source.Herdr != "core" {
 			continue
 		}
-		t.Wakes = append(t.Wakes, Wake{Terminal: source, Since: now()})
+		byAgent, byPerson := false, false
+		for _, entry := range added {
+			if entry.wakes(t, source) {
+				byPerson = byPerson || entry.Who.Kind == ThePerson
+				byAgent = byAgent || entry.Who.Kind != ThePerson
+			}
+		}
+		if index := slices.IndexFunc(t.Wakes, func(w Wake) bool { return w.waitsFor(source) }); index >= 0 {
+			t.Wakes[index].ByPerson = t.Wakes[index].ByPerson || byPerson
+		} else if byPerson || byAgent && !t.saidTooMany(source) {
+			t.Wakes = append(t.Wakes, Wake{Terminal: source, Since: now(), ByPerson: byPerson})
+		}
 	}
-}
-
-func (t *Ticket) waiting(source shares.Source) bool {
-	return slices.ContainsFunc(t.Wakes, func(w Wake) bool { return w.waitsFor(source) })
 }
 
 // Waking reports a watcher that is about to be woken.
@@ -121,16 +131,17 @@ func (t *Ticket) sinceThePerson() []Entry {
 }
 
 // tooMany reports a ticket that woke agents as often as it may, until the person
-// answers or comments. A wake that couldn't be confirmed counts.
+// answers or comments. A wake that couldn't be confirmed counts, and one for the
+// person's own change doesn't.
 func (t *Ticket) tooMany() bool {
 	count := 0
 	for _, entry := range t.sinceThePerson() {
-		if entry.What == Woke || entry.What == WakeUnconfirmed {
+		if (entry.What == Woke || entry.What == WakeUnconfirmed) && !entry.ByPerson {
 			count++
 		}
 	}
 	for _, wake := range t.Wakes {
-		if wake.Tried {
+		if wake.Tried && !wake.ByPerson {
 			count++
 		}
 	}
@@ -161,13 +172,14 @@ func (c Change) StoppedWaking() bool {
 
 // wakeResult ends the wakes of one terminal, waiting or tried, with how it went.
 func (t *Ticket) wakeResult(source shares.Source, tried bool, what What, why Unsent) {
-	kept := slices.DeleteFunc(t.Wakes, func(w Wake) bool { return w.Tried == tried && w.Terminal.Key() == source.Key() })
-	if len(kept) == len(t.Wakes) {
+	index := slices.IndexFunc(t.Wakes, func(w Wake) bool { return w.Tried == tried && w.Terminal.Key() == source.Key() })
+	if index < 0 {
 		return
 	}
-	t.Wakes = kept
+	byPerson := t.Wakes[index].ByPerson
+	t.Wakes = slices.Delete(t.Wakes, index, index+1)
 	whom := terminalWho(source)
-	t.add(Entry{Who: Who{Kind: Shepherdr}, What: what, Whom: &whom, Text: string(why)})
+	t.add(Entry{Who: Who{Kind: Shepherdr}, What: what, Whom: &whom, Text: string(why), ByPerson: byPerson})
 }
 
 // wakingSetting is Wake watching agents, for every device.
@@ -274,7 +286,7 @@ func (s *Store) DueWakes() []shares.Source {
 			return
 		}
 		for _, wake := range slices.Clone(t.Wakes) {
-			if gathered(wake) {
+			if gathered(wake) && !wake.ByPerson {
 				t.wakeResult(wake.Terminal, false, NotWoken, UnsentTooMany)
 			}
 		}
@@ -342,15 +354,12 @@ func (s *Store) StartWake(to shares.Source) *Waker {
 	for _, number := range slices.Sorted(maps.Keys(s.tickets)) {
 		ticket := s.tickets[number]
 		// More than one show can print wait for the next wake.
-		if !ticket.waiting(to) || ticket.tooMany() || len(waker.numbers) == maxShow {
+		index := slices.IndexFunc(ticket.Wakes, func(w Wake) bool { return w.waitsFor(to) })
+		if index < 0 || ticket.tooMany() && !ticket.Wakes[index].ByPerson || len(waker.numbers) == maxShow {
 			continue
 		}
 		next := ticket.clone()
-		for index := range next.Wakes {
-			if next.Wakes[index].waitsFor(to) {
-				next.Wakes[index].Tried = true
-			}
-		}
+		next.Wakes[index].Tried = true
 		// Unless it is on disk, a Shepherdr that stops now would say it wasn't
 		// typed.
 		if err := s.write(fileName(number), next); err != nil {
@@ -410,10 +419,11 @@ func (s *Store) waitAgain(number int, to shares.Source) {
 	}
 	next := ticket.clone()
 	// A change meanwhile may wait already.
+	later := slices.ContainsFunc(next.Wakes, func(w Wake) bool { return w.waitsFor(to) && w.ByPerson })
 	next.Wakes = slices.DeleteFunc(next.Wakes, func(w Wake) bool { return w.waitsFor(to) })
 	for index := range next.Wakes {
-		if next.Wakes[index].Terminal.Key() == to.Key() {
-			next.Wakes[index].Tried = false
+		if wake := &next.Wakes[index]; wake.Terminal.Key() == to.Key() {
+			wake.Tried, wake.ByPerson = false, wake.ByPerson || later
 		}
 	}
 	if err := s.write(fileName(number), next); err != nil {

@@ -212,6 +212,9 @@ type Entry struct {
 	Send bool `json:"send,omitempty"`
 	// Of is the place in the trail of the entry with Send that this one is about.
 	Of int `json:"of,omitempty"`
+	// ByPerson says a wake was for the person's own change. It doesn't count as
+	// one of maxWakes.
+	ByPerson bool `json:"by_person,omitempty"`
 }
 
 // Ticket is one ticket with its trail. The store replaces a ticket as a whole
