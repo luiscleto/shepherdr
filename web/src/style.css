@@ -2640,10 +2640,13 @@ button.terminal-row:hover {
   padding: 0;
 }
 
+/* A thumbnail is beside the title and the line under it only. If it is taller
+   than both, the second row takes the spare height, so they stay together. */
 .t-row {
   display: grid;
   width: 100%;
   grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
   align-items: start;
   gap: 0.1rem 0.75rem;
   border: 0;
@@ -2669,7 +2672,7 @@ li:first-child > .t-row {
 .t-row .shared-thumb {
   width: 52px;
   height: 52px;
-  grid-row: span 3;
+  grid-row: span 2;
 }
 
 .t-name {
@@ -2689,6 +2692,7 @@ li:first-child > .t-row {
 
 .t-line {
   display: flex;
+  grid-column: 1 / -1;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.3rem 0.5rem;
