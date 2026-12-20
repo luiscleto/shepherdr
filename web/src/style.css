@@ -3358,8 +3358,21 @@ li:first-child > .t-row {
   display: none;
 }
 
+/* The menu lines up with the header's edge, not its button, so it has the whole
+   width of a phone. */
+.terminal-screen > .terminal-header {
+  position: relative;
+}
+
+.terminal-tickets {
+  position: static;
+}
+
 .terminal-tickets .workspace-menu-popover {
   top: calc(100% + 0.2rem);
+  right: max(0.4rem, env(safe-area-inset-right));
+  max-height: calc(100dvh - 4rem);
+  overflow-y: auto;
 }
 
 .terminal-tickets .workspace-menu-popover button {
