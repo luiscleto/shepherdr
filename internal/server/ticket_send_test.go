@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -431,4 +433,86 @@ func (typer heldTyper) Send(ctx context.Context, _, _ string, _ herdr.Status) (h
 	<-ctx.Done()
 	typer.held <- time.Since(started)
 	return "", &herdr.APIError{Code: herdr.SendCancelled}
+}
+
+// The page offers to send, and says that a watcher is woken, only with a Herdr
+// Core that Send types with. This is the page's own check; Send has another.
+func TestThePageOffersNothingWithAnOldCore(t *testing.T) {
+	// Its process must be running, so it is this one.
+	herdrs := shares.Herdrs{Core: func(context.Context, string) (shares.Terminal, bool, error) {
+		return shares.Terminal{PID: os.Getpid(), PaneID: "t5", TerminalID: "core:t5", Place: "lantern", Agent: "claude-code"}, true, nil
+	}}
+	asker, err := herdrs.AgentTerminal(t.Context(), "core", "t5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range map[string]ticketReply{
+		"0.1.19": {Form: tickets.Nothing, Why: tickets.UnsentOldCore},
+		"0.1.20": {Form: tickets.Whole},
+	} {
+		core := herdr.NewCoreProjector(herdr.NewCoreClient(idleCore(t, version), nil), "/home/user")
+		updates, unsubscribe := core.Subscribe()
+		defer unsubscribe()
+		go core.Run(t.Context())
+		for deadline := time.After(5 * time.Second); core.Current().Connection != herdr.ConnectionLive; {
+			select {
+			case <-updates:
+			case <-deadline:
+				t.Fatalf("%s isn't live: %+v", version, core.Current())
+			}
+		}
+		store := openTickets(t)
+		application := New(nil, herdr.NewProjector(nil), core, nil)
+		application.SetTickets(store, nil)
+		application.SetTicketTyper(&testTyper{})
+		title := "Good?"
+		if _, err := store.Agent(&asker.Source).Ask(tickets.Question{Title: &title, Review: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Person().SetWaking(true); err != nil {
+			t.Fatal(err)
+		}
+		list := application.ticketList()
+		ticket, old := list.Tickets[0], want.Why != ""
+		if *ticket.Reply != want || list.OldCore != old || len(ticket.Watchers) != 1 || ticket.Watchers[0].Wakes == old {
+			t.Errorf("%s: reply %+v, old core %v, watchers %+v", version, *ticket.Reply, list.OldCore, ticket.Watchers)
+		}
+	}
+}
+
+// idleCore is the socket of a Herdr Core of this version, with one idle agent.
+func idleCore(t *testing.T, version string) string {
+	t.Helper()
+	path := shortSocketPath(t)
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	results := map[string]any{
+		"hello": map[string]any{"core": map[string]any{"id": "core"}, "generation": 1, "version": version, "features": []string{"events", "framed", "attach"},
+			"methods": []string{"hello", "events.subscribe", "terminal.list", "doc.get", "terminal.attach", "terminal.keys", "terminal.kill", "terminal.run", "terminal.send"}},
+		"terminal.list":    map[string]any{"terminals": []any{map[string]any{"address": "t5", "argv": []string{"agent"}, "cwd": "/", "status": map[string]any{"app": "claude-code", "state": "idle"}}}},
+		"doc.get":          map[string]any{"value": nil},
+		"events.subscribe": map[string]any{"seq": 1},
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				var request struct {
+					ID     int    `json:"id"`
+					Method string `json:"method"`
+				}
+				for decoder := json.NewDecoder(conn); decoder.Decode(&request) == nil; {
+					_ = json.NewEncoder(conn).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": results[request.Method]})
+				}
+			}()
+		}
+	}()
+	return path
 }
