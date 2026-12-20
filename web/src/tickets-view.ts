@@ -184,6 +184,8 @@ export class TicketsPage {
   #appeared: number | undefined;
   // entered is when the person came to the open ticket.
   #entered = 0;
+  // moved is when what is on the open ticket last moved.
+  #moved = -Infinity;
   // listScroll is how far down the list was when a ticket opened.
   #listScroll = 0;
   #shownFilter: TicketFilter | undefined;
@@ -259,6 +261,16 @@ export class TicketsPage {
     this.#missing.hidden = true;
     const ticketBody = element(document, "div", "tickets-scroll");
     ticketBody.append(this.#ticketSaved, this.#missing, this.#body);
+    // A tap right after that was meant for what was there before, or is the rest of
+    // a double tap. It presses nothing and gives nothing the focus.
+    for (const type of ["mousedown", "click"] as const) {
+      ticketBody.addEventListener(type, (event) => {
+        if (Date.now() - this.#moved >= doubleTap) return;
+        this.#moved = Date.now();
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      }, true);
+    }
     open.append(header, ticketBody);
 
     this.#page.append(side, open);
@@ -354,22 +366,26 @@ export class TicketsPage {
   }
 
   #enterTicket(number: number): void {
+    // The rest of a double tap that opened the ticket, or closed a sheet over
+    // it, stays on the ticket.
+    const early = () => Date.now() - this.#entered < doubleTap || sheetJustClosed(this.#document);
     this.#view = new TicketView(this.#document, number, {
       addWatcher: () => this.#pickWatcher(),
       answered: () => this.#answered(number),
       assign: () => this.#pickAssignee(),
       change: async (change, body) => sheetJustClosed(this.#document) ? undefined : this.#change(number, change, body),
+      early,
       move: () => this.#pickProject(),
+      moved: () => { this.#moved = Date.now(); },
       openFile: (id) => this.#go({ file: id, number }),
-      // The rest of a double tap that opened the ticket, or closed a sheet over
-      // it, stays on the ticket.
       openTerminal: (terminal) => {
-        if (Date.now() - this.#entered >= doubleTap && !sheetJustClosed(this.#document)) this.#actions.openTerminal(terminal);
+        if (!early()) this.#actions.openTerminal(terminal);
       },
     }, this.#drafts.get(number));
     this.#detail = undefined;
     this.#appeared = undefined;
     this.#entered = Date.now();
+    this.#moved = -Infinity;
     this.#failed = undefined;
     this.#body.replaceChildren(this.#view.element);
   }

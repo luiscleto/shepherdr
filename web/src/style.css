@@ -3237,6 +3237,33 @@ li:first-child > .t-row {
   margin-top: 0.2rem;
 }
 
+/* Watchers and Trail open and close on a phone, so the comment below them is near.
+   Wider screens show both, under their own headings. */
+.t-fold > h3 {
+  display: none;
+}
+
+@media (max-width: 520px) {
+  .t-fold > h3 {
+    display: block;
+    border-top: 1px solid var(--line);
+    margin: 0.85rem 0 0;
+  }
+
+  .t-feedback[hidden] + .t-fold > h3 {
+    margin-top: 0;
+  }
+
+  .t-fold > section > h3,
+  .t-fold > h3:has([aria-expanded="false"]) + section {
+    display: none;
+  }
+
+  .t-fold > section {
+    padding-bottom: 0.85rem;
+  }
+}
+
 .t-trail {
   margin: 0 0 0 5px;
   border-left: 2px solid var(--line-strong);

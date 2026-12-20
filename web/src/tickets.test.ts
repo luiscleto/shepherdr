@@ -987,6 +987,99 @@ for (const place of places) {
   });
 }
 
+// folds are the headings that open and close a part of the ticket, and whether it is open.
+const folds = (host: ParentNode) => [...host.querySelectorAll<HTMLButtonElement>(".t-fold > h3 > button")];
+const open = (host: ParentNode) => folds(host).map((node) => `${node.textContent} ${node.getAttribute("aria-expanded")}`);
+
+test("Watchers and Trail start closed on every ticket with their counts, and a double tap opens one and presses nothing else", async (t) => {
+  const pass = passing(t);
+  const long = { trail: Array.from({ length: 12 }, () => ticket(1).trail[0]!) };
+  const { host, moves, sent, server, update } = page([ticket(1, long), ticket(2, { watchers: [] })], { route: { number: 1 } });
+  await settle();
+  assert.deepEqual(open(host), ["Watchers (1) false", "Trail (12) false"]);
+  for (const node of folds(host)) assert.equal(node.closest(".t-fold")!.querySelector(":scope > section")!.id, node.getAttribute("aria-controls"));
+  // The rest of the double tap that opened the ticket.
+  folds(host)[1]!.click();
+  assert.deepEqual(open(host), ["Watchers (1) false", "Trail (12) false"]);
+  pass(600);
+  folds(host)[0]!.click();
+  for (const wait of [0, 300, 599]) {
+    pass(wait);
+    folds(host)[0]!.click();
+    press(host, "Remove");
+    press(host, "Add a watcher");
+    host.querySelector<HTMLButtonElement>(".t-terminal")!.click();
+  }
+  await settle();
+  assert.deepEqual([open(host), sent, moves, host.querySelectorAll(".shared-sheet").length], [["Watchers (1) true", "Trail (12) false"], [], [], 0]);
+  pass(600);
+  press(host, "Add a watcher");
+  assert.equal(host.querySelectorAll(".shared-sheet").length, 1);
+  press(host, "Cancel");
+  pass(600);
+  folds(host)[1]!.click();
+  // A change that arrives leaves them as they are.
+  server.set(1, ticket(1, { ...long, changes: 2, trail: [...long.trail, ...ticket(1).trail] }));
+  update({ tickets: [...server.values()] });
+  await settle();
+  assert.deepEqual(open(host), ["Watchers (1) true", "Trail (13) true"]);
+  pass(600);
+  folds(host)[0]!.click();
+  assert.deepEqual(open(host), ["Watchers (1) false", "Trail (13) true"]);
+  for (const [number, shown] of [[2, ["Watchers (0) false", "Trail (1) false"]], [1, ["Watchers (1) false", "Trail (13) false"]]] as const) {
+    update({ route: { number } });
+    await settle();
+    assert.deepEqual(open(host), shown);
+  }
+});
+
+test("what asks the person to look in Watchers or Trail opens it", async (t) => {
+  const pass = passing(t);
+  const refused = { ok: false, text: "Shepherdr couldn't save the ticket, so nothing changed." };
+  const away = async (reply: TicketResult, change: (host: HTMLElement) => void) => {
+    const { host, replies, update } = page([ticket(1), ticket(2)], { route: { number: 1 } });
+    await settle();
+    pass(600);
+    let answer!: (result: TicketResult) => void;
+    replies.push(new Promise((resolve) => { answer = resolve; }));
+    change(host);
+    update({ route: { number: 2 } });
+    answer(reply);
+    await settle();
+    update({ route: { number: 1 } });
+    await settle();
+    return open(host);
+  };
+  const comment = (host: HTMLElement) => {
+    host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value = "Which one?";
+    press(host, "Add comment");
+  };
+  const both = ["Watchers (1) false", "Trail (1) false"];
+  assert.deepEqual(await away(noReply, comment), ["Watchers (1) false", "Trail (1) true"]);
+  assert.deepEqual(await away(refused, comment), both);
+  assert.deepEqual(await away(noReply, (host) => press(host, "Remove")), ["Watchers (1) true", "Trail (1) false"]);
+
+  // Closed while the change was on its way.
+  const { host, replies } = page([ticket(1)], { route: { number: 1 } });
+  await settle();
+  pass(600);
+  let answer!: (result: TicketResult) => void;
+  replies.push(new Promise((resolve) => { answer = resolve; }));
+  folds(host)[0]!.click();
+  pass(600);
+  press(host, "Remove");
+  folds(host)[0]!.click();
+  assert.deepEqual(open(host), both);
+  answer(refused);
+  await settle();
+  assert.deepEqual(open(host), ["Watchers (1) true", "Trail (1) false"]);
+});
+
+test("Watchers and Trail close only on a phone", () => {
+  const styles = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+  assert.match(styles, /\n\.t-fold > h3 \{\s*display: none;\s*\}\n\n@media \(max-width: 520px\) \{[^@]*\.t-fold > h3:has\(\[aria-expanded="false"\]\) \+ section \{\s*display: none;/);
+});
+
 test("an answer or another change that stalled says so once, and a refused one says it wasn't saved", async () => {
   const assigned = ticket(1, { assignee: { at: 1, by: { kind: "person" }, who: { kind: "person" } }, options: [], state: "started" });
   for (const [value, tap, reply, text] of [

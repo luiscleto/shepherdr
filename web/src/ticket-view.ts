@@ -2,6 +2,7 @@ import { button, doubleTap, element, icon } from "./dom";
 import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile, type SharedFrom } from "./shared-model";
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
+import { TicketFold } from "./ticket-fold";
 import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, scrolledTo, sentText, unconfirmedWhy, whyOnlySaved } from "./ticket-send";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
@@ -40,6 +41,11 @@ export interface TicketViewActions {
   // change is undefined when it was ignored, because another one is on its way
   // or the ticket has only just opened by itself.
   change(change: TicketChange, body?: Record<string, unknown>): Promise<TicketResult | undefined>;
+  // early says a tap may be the rest of one that opened the ticket or closed a
+  // sheet over it.
+  early(): boolean;
+  // moved says that what is on the ticket moved under the person's finger.
+  moved(): void;
   move(): void;
   openFile(id: string): void;
   openTerminal(terminal: LiveTerminal): void;
@@ -142,8 +148,10 @@ export class TicketView {
   readonly #assigned: HTMLElement;
   readonly #project: HTMLElement;
   readonly #watchers: HTMLElement;
+  readonly #watchersFold: TicketFold;
   readonly #watcherFeedback: HTMLElement;
   readonly #trail: HTMLElement;
+  readonly #trailFold: TicketFold;
   readonly #commentFeedback: HTMLElement;
   readonly #commentFoot: HTMLElement;
   readonly #addComment: HTMLButtonElement;
@@ -208,8 +216,10 @@ export class TicketView {
     this.#assigned = element(document, "section");
     this.#project = element(document, "section");
     this.#watchers = element(document, "section");
+    this.#watchersFold = new TicketFold(document, "ticket-watchers", this.#watchers, actions.early, actions.moved);
     this.#watcherFeedback = this.#feedback();
     this.#trail = element(document, "section");
+    this.#trailFold = new TicketFold(document, "ticket-trail", this.#trail, actions.early, actions.moved);
 
     const comment = element(document, "section", "t-page t-comment");
     const commentHeading = element(document, "h3", undefined, "Comment");
@@ -228,7 +238,7 @@ export class TicketView {
     comment.append(commentHeading, this.#comment, hint, this.#commentFoot);
 
     this.#main.append(this.#notice, this.#unsaved, this.#head, this.#decided, this.#delivery, this.#images, this.#files, this.#answer);
-    this.#side.append(this.#assigned, this.#project, this.#watchers, this.#watcherFeedback, this.#trail);
+    this.#side.append(this.#assigned, this.#project, this.#watchersFold.element, this.#watcherFeedback, this.#trailFold.element);
     this.element.append(this.#main, this.#side, comment);
   }
 
@@ -305,6 +315,8 @@ export class TicketView {
     this.#renderProject(model);
     this.#renderWatchers(model);
     this.#renderTrail(model);
+    this.#watchersFold.say(`Watchers (${this.#latest(model.summary, ticket).watchers.length})`);
+    this.#trailFold.say(`Trail (${ticket.trail.length})`);
     // The ticket's main action stays at the bottom of the screen: the answer
     // while there is one to give, else the comment.
     this.#commentFoot.className = forYou ? "t-inline" : "t-foot";
@@ -338,12 +350,14 @@ export class TicketView {
   }
 
   // #renderUnsaved says so above the ticket, and why beside what to tap again,
-  // since the notice can be off the screen.
+  // since the notice can be off the screen. What it asks the person to check opens.
   #renderUnsaved(unsaved: UnsavedChange | undefined): void {
     const text = unsaved ? unsavedText(unsaved) : "";
     if (this.#unsaved.textContent === text) return;
     this.#say(this.#unsaved, text || undefined);
     if (unsaved?.change === "answer" && !this.#changed) this.#say(this.#answerFeedback, unsaved.text);
+    if (unsaved?.change === "comment" && unsaved.unsure) this.#trailFold.open();
+    if (unsaved?.change === "watchers/add" || unsaved?.change === "watchers/remove") this.#watchersFold.open();
     if (unsaved?.change === "comment" || unsaved?.change === "finish") this.#say(this.#commentFeedback, unsaved.text);
   }
 
@@ -875,6 +889,7 @@ export class TicketView {
   async #removeWatcher(source: string, control: HTMLButtonElement): Promise<void> {
     control.disabled = true;
     await this.#run(this.#watcherFeedback, "watchers/remove", { watcher: source });
+    if (!this.#watcherFeedback.hidden) this.#watchersFold.open();
     control.disabled = false;
   }
 }
