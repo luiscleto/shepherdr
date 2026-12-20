@@ -24,6 +24,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 ### Fixed
 
 - While **Settings** or another sheet is open over a terminal, what you type stays out of the terminal. On a computer, going back to a terminal with Settings still open sent your typing to the program running there.
+- Tapping twice on a button that closes **Settings**, **Send keys** or another sheet over a terminal no longer presses the key under it. Nor does tapping a terminal twice on Home.
+- Holding Escape or Enter to close **Open link?**, or Enter to open a terminal from Home, no longer sends that key to the terminal.
 
 ## [0.9.0] - 2026-12-19
 
