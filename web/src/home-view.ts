@@ -21,10 +21,13 @@ import {
   type TemporaryView,
   type HomeState,
   type Tab,
+  type Terminal,
   type TerminalAction,
   type TerminalEntry,
   type Workspace,
 } from "./home-model";
+import { ignoreRest, ignoreTaps, tapsIgnored } from "./dom";
+import { assignedItem } from "./assigned-filter";
 import { settingsAction } from "./settings-action";
 import { SharedFilesAction } from "./shared-view";
 import { noGroups, openSpace, spaceTicketsItems, type SpaceTicketsItem } from "./projects-model";
@@ -1586,9 +1589,9 @@ export class HomeView {
   }
 
   // #hasTerminalMenu says whether a terminal's own row has something to offer:
-  // its actions, or New ticket for its agent.
+  // its actions, or its tickets.
   #hasTerminalMenu({ terminal, workspace }: TerminalEntry): boolean {
-    return terminal.actions.length > 0 || terminal.agent !== undefined && this.#ticketSpace(workspace) !== undefined;
+    return terminal.actions.length > 0 || this.#ticketSpace(workspace) !== undefined;
   }
 
   // #newTicketItem is New ticket for a space, or for the agent in paneID.
@@ -1600,9 +1603,9 @@ export class HomeView {
   }
 
   // #spaceMenuItems are a space's actions, with New ticket, New project and its
-  // tickets before what closes it. agent is the pane of the one agent whose row
-  // stands for the space.
-  #spaceMenuItems(nodes: WorkspaceMenuNodes, workspace: Workspace, agent?: string): Node[] {
+  // tickets before what closes it. terminal is the one whose row stands for the
+  // space: New ticket is for its agent, and its own tickets come before the space's.
+  #spaceMenuItems(nodes: WorkspaceMenuNodes, workspace: Workspace, terminal?: Terminal): Node[] {
     const labels = workspaceActionLabels(this.#shownHerdr());
     const actions = (order: SpaceMenuAction[]) => order.filter((action) => workspace.actions.includes(action)).map((action) =>
       this.#menuItem(nodes, `workspace:${action}`, () => this.#chooseWorkspaceAction(workspace.id, action, nodes.trigger), [labels[action]]));
@@ -1610,17 +1613,29 @@ export class HomeView {
     const space = this.#ticketSpace(workspace);
     return [
       ...actions(["new_tab", "rename_space", "create_worktree"]),
-      ...(space ? [this.#newTicketItem(nodes, space, agent)] : []),
+      ...(space ? [this.#newTicketItem(nodes, space, terminal?.agent && terminal.pane_id)] : []),
       ...(tickets.length > 0 && space ? [this.#menuItem(nodes, `new-project:${space}`, () => {
         this.#closeMenu(true);
         this.#actions.onNewProject?.(space);
       }, ["New project"])] : []),
-      ...tickets.map((item) => this.#menuItem(nodes, `tickets:${JSON.stringify(item.filter)}`, () => {
-        this.#closeMenu();
-        this.#actions.onFilteredTickets?.(item.filter);
-      }, itemLabel(this.#document, item))),
+      ...(space && terminal ? [this.#assignedTicketsItem(nodes, terminal)] : []),
+      ...tickets.map((item) => this.#ticketsItem(nodes, item)),
       ...actions(["close_workspace", "close_group", "delete_checkout"]),
     ];
+  }
+
+  // #ticketsItem opens the tickets of its filter.
+  #ticketsItem(nodes: WorkspaceMenuNodes, item: SpaceTicketsItem): Node {
+    return this.#menuItem(nodes, `tickets:${JSON.stringify(item.filter)}`, () => {
+      this.#closeMenu();
+      this.#ignoreDoubleTap();
+      this.#actions.onFilteredTickets?.(item.filter);
+    }, itemLabel(this.#document, item));
+  }
+
+  // #assignedTicketsItem is Terminal's item for the tickets assigned to it.
+  #assignedTicketsItem(nodes: WorkspaceMenuNodes, { agent, pane_id, terminal_id }: Terminal): Node {
+    return this.#ticketsItem(nodes, assignedItem({ herdr: this.#shownHerdr(), paneID: pane_id, terminalID: terminal_id }, agent !== undefined));
   }
 
   #menuItem(nodes: WorkspaceMenuNodes, key: string, run: () => void, label: Array<Node | string>): HTMLButtonElement {
@@ -1755,10 +1770,12 @@ export class HomeView {
       }
       items.push(item);
     }
-    const agent = entry.terminal.agent ? entry.terminal.pane_id : undefined;
     const space = this.#ticketSpace(entry.workspace);
-    if (includeWorkspace) items.push(...this.#spaceMenuItems(nodes, entry.workspace, agent));
-    else if (agent && space) items.push(this.#newTicketItem(nodes, space, agent));
+    if (includeWorkspace) items.push(...this.#spaceMenuItems(nodes, entry.workspace, entry.terminal));
+    else if (space) {
+      if (entry.terminal.agent) items.push(this.#newTicketItem(nodes, space, entry.terminal.pane_id));
+      items.push(this.#assignedTicketsItem(nodes, entry.terminal));
+    }
     reconcileChildren(nodes.menu, items);
     const open = this.#openMenuKey === `terminal:${entry.terminal.pane_id}`;
     setHidden(nodes.menu, !open);
@@ -1827,6 +1844,14 @@ export class HomeView {
     setHidden(nodes.menu, false);
     setHidden(this.#terminalActionSheet.layer, false);
     this.#terminalActionSheet.close.focus({ preventScroll: true });
+    this.#ignoreDoubleTap();
+  }
+
+  // #ignoreDoubleTap keeps the rest of a double tap from pressing what a tap just
+  // brought under the finger: the sheet of a terminal's actions, or a ticket.
+  #ignoreDoubleTap(): void {
+    ignoreTaps(this.#document);
+    ignoreRest(this.#document, tapsIgnored);
   }
 
   #updateTerminalActionSheet(managementAvailable: boolean, paneIDs: Set<string>): void {
