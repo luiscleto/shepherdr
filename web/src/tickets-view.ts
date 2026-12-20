@@ -1,3 +1,4 @@
+import { assignedRows } from "./assigned-filter";
 import { button, doubleTap, element, escapeCloses, icon, openSheet, sheetJustClosed } from "./dom";
 import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import { SharedViewer } from "./shared-viewer";
@@ -568,7 +569,7 @@ export class TicketsPage {
 
   // #renderFilter names the filter on its button.
   #renderFilter(model: TicketsPageModel): void {
-    const { name, own } = filterName(model.groups, model.route.filter, model.word);
+    const { name, own } = filterName(model, model.route.filter);
     this.#filterButton.hidden = model.tickets === undefined;
     this.#filterButton.classList.toggle("on", model.route.filter !== undefined);
     this.#paint.paint(this.#filterButton, [name, own], () => {
@@ -829,7 +830,8 @@ export class TicketsPage {
   }
 
   // #pickFilter lists what the tickets can be filtered by, with how many are for
-  // the person in each, and Edit projects.
+  // the person in each, and Edit projects. Only an assignee's row has words of
+  // Shepherdr's before the name: the headings say what the others are.
   #pickFilter(): void {
     const model = this.#model;
     if (!model) return;
@@ -845,10 +847,11 @@ export class TicketsPage {
       });
       if (this.#filtered({ space: "closed" }).length > 0) rows.push({ filter: { space: "closed" } });
     }
+    assignedRows(model.tickets ?? [], model.terminals).forEach((row, index) => rows.push({ ...row, ...(index === 0 ? { heading: "Assigned" } : {}) }));
     const list = element(document, "div", "t-pick t-filters");
     for (const { filter, heading, hint } of rows) {
       if (heading) list.append(element(document, "h3", undefined, heading));
-      const { name, own } = filterName(groups, filter, word);
+      const { name, own } = filterName(model, filter);
       const row = button(document, "", () => {
         this.#closeSheet();
         // A ticket the filter leaves out closes, so the list shows.
@@ -858,7 +861,8 @@ export class TicketsPage {
       });
       if (sameFilter(filter, model.route.filter)) row.setAttribute("aria-current", "true");
       const text = element(document, "span");
-      text.append(name === undefined ? nameNode(document, { own: true, text: own }) : bold(document, name));
+      if (name === undefined) text.append(nameNode(document, { own: true, text: own }));
+      else text.append(...(filter && "assigned" in filter ? [nameNode(document, { own: true, text: own }), " "] : []), bold(document, name));
       if (hint) text.append(element(document, "small", undefined, hint));
       row.append(text);
       const count = ticketsForYou(filterTickets(model.tickets ?? [], groups, filter)).length;

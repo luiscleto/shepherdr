@@ -14,6 +14,7 @@ import {
   sharedIDPattern,
   sharedKinds,
   terminalFrom,
+  type SharedFilter,
   type SharedFrom,
   type SharedKind,
   type SharedTarget,
@@ -506,9 +507,35 @@ export function clockTime(at: number, now: Date): string {
   return `${months[date.getMonth()]} ${date.getDate()}${year}, ${clock(date)}`;
 }
 
+// AssignedTo is whose tickets are shown: the person's, nobody's, or one exact
+// terminal's, by its opaque source once known, else by its current IDs.
+export type AssignedTo = "you" | "nobody" | SharedFilter;
+
 // TicketFilter is the one project or space whose tickets are shown: its ID or
-// key, or "none" for no project and "closed" for every closed space.
-export type TicketFilter = { project: string } | { space: string };
+// key, or "none" for no project and "closed" for every closed space. Or it is who
+// they are assigned to.
+export type TicketFilter = { project: string } | { space: string } | { assigned: AssignedTo };
+
+// parseAssigned reads the filter from the address, as assignedParameters wrote it.
+function parseAssigned(parameters: URLSearchParams): TicketFilter | undefined {
+  const named = parameters.get("assigned");
+  if (named === "you" || named === "nobody") return { assigned: named };
+  if (named !== "core" && named !== "tui") return undefined;
+  const herdr: Herdr = named;
+  const paneID = parameters.get("pane");
+  const terminalID = parameters.get("terminal_id");
+  const source = parameters.get("source") ?? "";
+  const to: SharedFilter = { herdr, ...(/^[0-9a-f]{24}$/.test(source) ? { source } : {}), ...(paneID && terminalID ? { terminal: { herdr, paneID, terminalID } } : {}) };
+  return to.source || to.terminal ? { assigned: to } : undefined;
+}
+
+function assignedParameters(to: AssignedTo): string {
+  if (typeof to === "string") return `&assigned=${to}`;
+  const { herdr, source, terminal } = to;
+  return `&${new URLSearchParams({
+    assigned: herdr, ...(source ? { source } : {}), ...(terminal ? { pane: terminal.paneID, terminal_id: terminal.terminalID } : {}),
+  })}`;
+}
 
 // TicketRoute is the Tickets page's place in the address: the list, or one
 // ticket, with one of its files open, and the filter on the list.
@@ -524,7 +551,7 @@ export function parseTicketRoute(hash: string): TicketRoute | undefined {
   const project = parameters.get("project") ?? "";
   const space = parameters.get("space") ?? "";
   const filter: TicketFilter | undefined = project === "none" || keyPattern.test(project) ? { project }
-    : space === "closed" || keyPattern.test(space) ? { space } : undefined;
+    : space === "closed" || keyPattern.test(space) ? { space } : parseAssigned(parameters);
   const number = parameters.get("ticket") ?? "";
   const file = parameters.get("file") ?? "";
   return {
@@ -534,7 +561,7 @@ export function parseTicketRoute(hash: string): TicketRoute | undefined {
 }
 
 export function ticketHash({ file, filter, number }: TicketRoute): string {
-  const shown = !filter ? "" : "project" in filter ? `&project=${filter.project}` : `&space=${filter.space}`;
+  const shown = !filter ? "" : "project" in filter ? `&project=${filter.project}` : "space" in filter ? `&space=${filter.space}` : assignedParameters(filter.assigned);
   return (number === undefined ? "#tickets" : `#ticket=${number}${file ? `&file=${file}` : ""}`) + shown;
 }
 

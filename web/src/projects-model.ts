@@ -1,5 +1,7 @@
+import { assignedName, assignedTo } from "./assigned-filter";
 import type { Herdr } from "./home-model";
 import { herdrNames } from "./shared-model";
+import type { Terminals } from "./ticket-names";
 import type { TicketFilter, TicketGroups, TicketProject, TicketSpace, TicketSummary } from "./tickets-model";
 
 // PlaceWord is what the page calls a space: workspace when the Herdr TUI is the
@@ -9,7 +11,13 @@ export type PlaceWord = "space" | "workspace";
 export const noGroups: TicketGroups = { projects: [], spaces: [], unreadable: false };
 
 export function sameFilter(a: TicketFilter | undefined, b: TicketFilter | undefined): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return JSON.stringify(same(a)) === JSON.stringify(same(b));
+}
+
+// same is what tells filters apart. A terminal's IDs say nothing more once its
+// source is known.
+function same(filter: TicketFilter | undefined): unknown {
+  return filter && "assigned" in filter && typeof filter.assigned !== "string" && filter.assigned.source || filter;
 }
 
 export function findSpace(groups: TicketGroups, key: string | undefined): TicketSpace | undefined {
@@ -28,9 +36,9 @@ export function projectsWith(groups: TicketGroups, space: TicketSpace): TicketPr
 }
 
 // knownFilter is the filter while what it names is there. A project that was
-// deleted filters nothing.
+// deleted filters nothing. A terminal that closed keeps its tickets.
 export function knownFilter(groups: TicketGroups, filter: TicketFilter | undefined): TicketFilter | undefined {
-  if (!filter) return undefined;
+  if (!filter || "assigned" in filter) return filter;
   if ("project" in filter) return filter.project === "none" || groups.projects.some(({ id }) => id === filter.project) ? filter : undefined;
   return filter.space === "closed" || findSpace(groups, filter.space) ? filter : undefined;
 }
@@ -40,20 +48,34 @@ export function knownFilter(groups: TicketGroups, filter: TicketFilter | undefin
 export function filterTickets<T extends TicketSummary>(tickets: readonly T[], groups: TicketGroups, filter: TicketFilter | undefined): T[] {
   return tickets.filter((ticket) => {
     if (!filter) return true;
+    if ("assigned" in filter) return assignedTo(ticket, filter.assigned);
     if ("project" in filter) return filter.project === "none" ? ticket.projects.length === 0 : ticket.projects.includes(filter.project);
     return filter.space === "closed" ? findSpace(groups, ticket.space)?.closed === true : ticket.space === filter.space;
   });
 }
 
-// FilterName is a filter in words: Shepherdr's own, and after them the project's
-// or space's name.
+// FilterName is a filter in words: Shepherdr's own, and after them the project's,
+// space's or terminal's name.
 export interface FilterName {
   name?: string;
   own: string;
 }
 
-export function filterName(groups: TicketGroups, filter: TicketFilter | undefined, word: PlaceWord): FilterName {
+export interface FilterNames {
+  groups: TicketGroups;
+  terminals: Terminals;
+  // tickets is undefined until the first list arrives.
+  tickets: readonly TicketSummary[] | undefined;
+  word: PlaceWord;
+}
+
+export function filterName({ groups, terminals, tickets, word }: FilterNames, filter: TicketFilter | undefined): FilterName {
   if (!filter) return { own: `All projects and ${word}s` };
+  if ("assigned" in filter) {
+    if (typeof filter.assigned === "string") return { own: `Assigned to ${filter.assigned}` };
+    const name = assignedName(tickets ?? [], terminals, filter.assigned);
+    return name === undefined ? { own: "Assigned to an unavailable terminal" } : { name, own: "Assigned to" };
+  }
   if ("project" in filter) {
     const project = groups.projects.find(({ id }) => id === filter.project);
     return project ? { name: project.name, own: "Project" } : { own: "No project" };
