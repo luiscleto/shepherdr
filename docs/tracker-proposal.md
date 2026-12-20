@@ -260,6 +260,7 @@ The agent that made a change is never woken for it.
 | A wake submits text the person left unfinished | Shepherdr gives up after 15 seconds. It can't prevent this once about 45 seconds have passed since the last key, and Core doesn't report unfinished text. The setting says so. |
 | An agent fakes a "[Shepherdr]" message | Any same-account process can already type into terminals. The ticket is the record, so the text points to `ticket show`. |
 | A ticket contains hostile text | Shown as plain text: no Markdown, links or HTML. Files keep today's preview rules. |
+| A prompt appears just as a wake reaches a working assignee | Herdr Core 0.1.23 checks the status, pastes, then presses Enter about 0.2 s later without checking again, so Enter could accept a prompt that appeared in between. Wakes come at most once a minute, and the person accepted this and asked to raise it with Herdr: re-check the status before Enter (decided by the human 2026-12-20). Answers sent after a tap have the same gap. |
 
 ## 7. The pages and notifications
 
