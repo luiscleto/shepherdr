@@ -391,7 +391,7 @@ With the production build, real Herdr Core, a real phone, and real Claude Code a
 8. Delete a linked file, restart Shepherdr, and stop it during a write. Tickets and trails stay whole.
 9. **Waking, off.** Nothing is typed for any change. `wait --change`, `show` and `list --watching` still report it.
 10. **Waking, on.** A comment by one Claude Code agent wakes another that is idle, and one that is done, with exactly the fixed text. The agent that commented isn't woken. The agent that asked gets the answer once and no wake.
-11. Change a ticket while its watcher is working, then blocked. Nothing is typed until it is idle or done, then one notice covers every change. The assignee of a Started ticket is the exception: it gets the notice right away while working, and nothing while blocked (2026-12-20).
+11. Change a ticket while its watcher is working, then blocked. Nothing is typed until it is idle or done, then one notice covers every change. The assignee of an Open or Started ticket is the exception: it gets the notice right away while working, and nothing while blocked (2026-12-20).
 12. Exit a watcher to its shell, close it, and start a new terminal. Nothing is typed, and the trail gives the reason. Repeat with someone typing in that terminal: they aren't interrupted.
 13. A Codex terminal added by the person is woken by the person's comment. A comment from Outside Herdr wakes nobody.
 14. Two agents that always comment when woken stop after 10 wakes. The person gets one notice, and a comment from them starts it again.
