@@ -210,7 +210,7 @@ class Renderer {
 
   #inline(host: HTMLElement, text: string, inLink = false): void {
     const links = linksIn(text);
-    const unclosed = new Set<number>();
+    let runs: Runs | undefined;
     const frames: Frame[] = [{ mark: "", nodes: [] }];
     const add = (node: Node | string) => {
       const { nodes } = frames.at(-1)!;
@@ -235,7 +235,8 @@ class Renderer {
       }
       if (character === "`") {
         const ticks = runAt(text, at);
-        const end = codeEnd(text, at, ticks, unclosed);
+        runs ??= runsIn(text);
+        const end = codeEnd(at, ticks, runs);
         add(end === undefined ? text.slice(at, at + ticks) : element(this.#document, "code", undefined, codeText(text.slice(at + ticks, end - ticks))));
         at = end ?? at + ticks;
         continue;
@@ -348,7 +349,7 @@ function withoutEnd(address: string): string {
 // linksIn finds every [label](address), by where its label starts.
 function linksIn(text: string): Map<number, Destination> {
   const found = new Map<number, Destination>();
-  const unclosed = new Set<number>();
+  let runs: Runs | undefined;
   const open: number[] = [];
   let stops: Stops | undefined;
   for (let at = 0; at < text.length; at += 1) {
@@ -356,7 +357,8 @@ function linksIn(text: string): Map<number, Destination> {
     if (character === "\\") at += 1;
     else if (character === "`") {
       const ticks = runAt(text, at);
-      at = (codeEnd(text, at, ticks, unclosed) ?? at + ticks) - 1;
+      runs ??= runsIn(text);
+      at = (codeEnd(at, ticks, runs) ?? at + ticks) - 1;
     } else if (character === "[") open.push(at);
     else if (character === "]") {
       const start = open.pop();
@@ -445,17 +447,30 @@ function runAt(text: string, at: number): number {
   return end - at;
 }
 
-// codeEnd is where the code that starts with these ticks ends. unclosed keeps
-// the lengths that nothing closes, so the text is searched once for each.
-function codeEnd(text: string, at: number, ticks: number, unclosed: Set<number>): number | undefined {
-  if (unclosed.has(ticks)) return undefined;
-  for (let next = text.indexOf("`", at + ticks); next >= 0;) {
-    const run = runAt(text, next);
-    if (run === ticks) return next + run;
-    next = text.indexOf("`", next + run);
+// Runs is where each run of backticks starts, by its length, last first.
+type Runs = Map<number, number[]>;
+
+function runsIn(text: string): Runs {
+  const runs: Runs = new Map();
+  for (let at = text.indexOf("`"); at >= 0;) {
+    const run = runAt(text, at);
+    const starts = runs.get(run) ?? [];
+    starts.push(at);
+    runs.set(run, starts);
+    at = text.indexOf("`", at + run);
   }
-  unclosed.add(ticks);
-  return undefined;
+  for (const starts of runs.values()) starts.reverse();
+  return runs;
+}
+
+// codeEnd is where the code that starts with these ticks ends: after the next
+// run of as many. Asked in reading order, it drops the runs it has passed, so
+// the text is read once however many runs it has.
+function codeEnd(at: number, ticks: number, runs: Runs): number | undefined {
+  const later = runs.get(ticks) ?? [];
+  while (later.length > 0 && later.at(-1)! <= at) later.pop();
+  const next = later.at(-1);
+  return next === undefined ? undefined : next + ticks;
 }
 
 function codeText(text: string): string {
