@@ -1,7 +1,7 @@
 import { closeDialog, sheetClosing } from "../dom";
 
-// Terminal output chooses link addresses, so only web addresses can open, and
-// only in a separate tab after the person has seen the exact address.
+// Terminal output and tickets choose link addresses, so only web addresses can
+// open, and only in a separate tab after the person has seen the exact address.
 export function openableLink(uri: string): string | undefined {
   try {
     const url = new URL(uri);
@@ -12,19 +12,23 @@ export function openableLink(uri: string): string | undefined {
 }
 
 export class LinkSheet {
-  #dialog = document.createElement("dialog");
-  #address = document.createElement("p");
-  #cancel = document.createElement("button");
+  #dialog: HTMLDialogElement;
+  #address: HTMLElement;
+  #cancel: HTMLButtonElement;
   #href: string | undefined;
 
-  constructor(host: HTMLElement) {
+  constructor(host: HTMLElement, from = "the terminal") {
+    const document = host.ownerDocument;
+    this.#dialog = document.createElement("dialog");
+    this.#address = document.createElement("p");
+    this.#cancel = document.createElement("button");
     this.#dialog.className = "link-sheet";
     const heading = document.createElement("h2");
     heading.id = "link-sheet-heading";
     heading.textContent = "Open link?";
     this.#dialog.setAttribute("aria-labelledby", heading.id);
     const help = document.createElement("p");
-    help.textContent = "This address comes from the terminal. Check it before opening.";
+    help.textContent = `This address comes from ${from}. Check it before opening.`;
     this.#address.className = "link-sheet-address";
     const actions = document.createElement("div");
     actions.className = "link-sheet-actions";
@@ -36,7 +40,7 @@ export class LinkSheet {
     open.className = "link-sheet-open";
     open.textContent = "Open";
     open.addEventListener("click", () => {
-      if (this.#href) window.open(this.#href, "_blank", "noopener,noreferrer");
+      if (this.#href) document.defaultView?.open(this.#href, "_blank", "noopener,noreferrer");
       closeDialog(this.#dialog);
     });
     actions.append(this.#cancel, open);
@@ -52,7 +56,7 @@ export class LinkSheet {
     this.#href = href;
     // A fresh box always starts at the host; a reused one keeps the scroll
     // position from an earlier link, however that sheet was closed.
-    const address = document.createElement("p");
+    const address = this.#dialog.ownerDocument.createElement("p");
     address.className = "link-sheet-address";
     address.textContent = href;
     this.#address.replaceWith(address);

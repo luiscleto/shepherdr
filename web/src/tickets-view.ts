@@ -4,6 +4,7 @@ import { button, doubleTap, element, escapeCloses, focusSheet, icon, ignoreRest,
 import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import type { Herdr } from "./home-model";
 import { SharedViewer } from "./shared-viewer";
+import { LinkSheet } from "./terminal/link-sheet";
 import {
   filterName,
   filterTickets,
@@ -184,6 +185,11 @@ export class TicketsPage {
   #showing = false;
   #model: TicketsPageModel | undefined;
   #view: TicketView | undefined;
+  // linkSheet is there from the first link tapped on a ticket until it is left.
+  #linkSheet: LinkSheet | undefined;
+  readonly #links: HTMLElement;
+  // linkAsked is when the page last asked whether to open a link.
+  #linkAsked = -Infinity;
   #detail: TicketDetail | undefined;
   #loading = false;
   // failed is the list there was when loading the ticket failed. A newer list
@@ -284,7 +290,13 @@ export class TicketsPage {
     }
     open.append(header, ticketBody);
 
-    this.#page.append(side, open);
+    // The rest of a double tap on a link must not open it before the person has
+    // seen its address.
+    this.#links = element(document, "div");
+    this.#links.addEventListener("click", (event) => {
+      if (Date.now() - this.#linkAsked < doubleTap) event.stopImmediatePropagation();
+    }, true);
+    this.#page.append(side, open, this.#links);
     this.#layer = element(document, "div", "shared-layer");
     this.#viewer = new SharedViewer(this.#layer, { back: "Back to the ticket", close: () => this.#closeViewer() });
     this.show();
@@ -395,6 +407,12 @@ export class TicketsPage {
       move: () => this.#pickProject(),
       moved: () => { this.#moved = Date.now(); },
       openFile: (id) => this.#go({ file: id, number }),
+      openLink: (address) => {
+        if (early()) return;
+        this.#linkAsked = Date.now();
+        this.#linkSheet ??= new LinkSheet(this.#links, "the ticket");
+        this.#linkSheet.open(address);
+      },
       openTerminal: (terminal) => {
         if (!early()) this.#actions.openTerminal(terminal);
       },
@@ -409,7 +427,13 @@ export class TicketsPage {
     this.#body.replaceChildren(this.#view.element);
   }
 
+  #closeLink(): void {
+    this.#linkSheet?.destroy();
+    this.#linkSheet = undefined;
+  }
+
   #leaveTicket(): void {
+    this.#closeLink();
     const view = this.#view;
     if (!view) return;
     // What they were told on the ticket they leave isn't said again.
@@ -545,6 +569,7 @@ export class TicketsPage {
       const { approval: _approval, option: _option, ...rest } = kept;
       this.#drafts.set(next, rest);
     }
+    this.#closeLink();
     view.destroy();
     this.#view = undefined;
     this.#go(next === undefined ? {} : { number: next }, true);
