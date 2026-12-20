@@ -533,6 +533,7 @@ for (const reader of [true, false]) {
     const did = () => `${sent()} ${composer.hidden} ${host.querySelector<HTMLDialogElement>(".keys-sheet")!.open} ${sockets.length}`;
     for (const [what, open] of closes) {
       const close = open(opened);
+      pass(600);
       close!();
       for (const ms of [0, 80, 220]) {
         pass(ms);
@@ -1286,6 +1287,7 @@ test("Tickets opens the tickets of the terminal's space, and shows only when it 
 });
 
 test("More opens the header's other buttons in a strip, and an outside tap, Escape or a choice closes it", async t => {
+  const pass = passing(t);
   const did: string[] = [];
   const { host, browser, page } = pageBrowser(t, true, undefined, "tui", {
     onFilteredTickets: () => did.push("tickets"), onNotifications: () => did.push("settings"), onShared: () => did.push("shared"),
@@ -1295,6 +1297,8 @@ test("More opens the header's other buttons in a strip, and an outside tap, Esca
   const more = host.querySelector<HTMLButtonElement>(".terminal-more")!;
   const strip = host.querySelector<HTMLElement>(`#${more.getAttribute("aria-controls")}`)!;
   const named = (name: string) => strip.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+  // choose opens the strip and takes the button that name is on, once it can be.
+  const choose = (name: string) => { more.click(); pass(600); named(name).click(); };
   const open = () => more.getAttribute("aria-expanded") === "true";
   const focused = () => browser.document.activeElement?.className;
   const press = (target: unknown) => (target as { dispatchEvent(event: unknown): void }).dispatchEvent(new browser.Event("pointerdown", { bubbles: true }));
@@ -1315,23 +1319,101 @@ test("More opens the header's other buttons in a strip, and an outside tap, Esca
   more.click(); escape();
   assert.equal(`${open()} ${focused()}`, "false terminal-more");
 
-  more.click(); named("Settings").click();
+  choose("Settings");
   assert.equal(`${open()} ${focused()}`, "false terminal-more");
-  more.click(); named("Shared files from this terminal").click();
-  more.click(); named("Full terminal").click();
+  choose("Shared files from this terminal");
+  choose("Full terminal");
   assert.equal(`${open()} ${named("Reader") !== null}`, "false true");
   assert.equal(did.join("|"), "settings|shared");
 
   // Tickets leaves its own menu in the strip's place.
   const popover = strip.querySelector<HTMLElement>(".workspace-menu-popover")!;
-  more.click(); named("Tickets").click();
+  choose("Tickets");
   assert.equal(`${open()} ${popover.hidden}`, "false false");
   escape();
   assert.equal(`${popover.hidden} ${focused()}`, "true terminal-more");
-  more.click(); named("Tickets").click(); press(host);
+  choose("Tickets"); press(host);
   assert.equal(popover.hidden, true);
-  more.click(); named("Tickets").click(); popover.querySelectorAll("button")[1]!.click();
+  choose("Tickets"); pass(600); popover.querySelectorAll("button")[1]!.click();
   assert.equal(`${popover.hidden} ${did.at(-1)}`, "true tickets");
+});
+
+test("the rest of a double tap on the header strip or the Tickets menu presses nothing that just came there", async t => {
+  const pass = passing(t);
+  const did: string[] = [];
+  const { host, page } = pageBrowser(t, true, undefined, "core", {
+    onFilteredTickets: () => did.push("tickets"), onNewTicket: () => did.push("new ticket"), onNotifications: () => did.push("settings"),
+  });
+  await tick();
+  const items = (...own: string[]) => own.map((name) => ({ filter: { space: "1" }, own: name }));
+  page.setTickets(items("Tickets for this space"));
+  const popover = host.querySelector<HTMLElement>(".terminal-tickets .workspace-menu-popover")!;
+  const open = () => `${named(host, "More").getAttribute("aria-expanded")} ${!popover.hidden} ${did.join()}`;
+  // early taps name within the guard's time, and then just after it.
+  const early = (name: string, stays: string) => {
+    for (const ms of [0, 80, 220]) {
+      pass(ms);
+      named(host, name).click();
+      assert.equal(open(), stays, `${name}, ${ms} ms more`);
+    }
+    pass(300);
+    named(host, name).click();
+  };
+  pass(600);
+  named(host, "More").click();
+  early("Settings", "true false ");
+  assert.equal(open(), "false false settings");
+  named(host, "More").click();
+  pass(600);
+  named(host, "Tickets").click();
+  early("New ticket", "false true settings");
+  assert.equal(open(), "false false settings,new ticket");
+  // Other items came while the menu was open.
+  named(host, "More").click();
+  pass(600);
+  named(host, "Tickets").click();
+  pass(600);
+  page.setTickets(items("Assigned to this agent", "Tickets for this space"));
+  early("Assigned to this agent", "false true settings,new ticket");
+  assert.equal(open(), "false false settings,new ticket,tickets");
+});
+
+test("the rest of a double tap on a choice in the header strip doesn't close the sheet it opens", async t => {
+  const pass = passing(t);
+  let closed = 0;
+  const { browser, host, page } = pageBrowser(t, true, undefined, "core", { onFilteredTickets() {}, onNewTicket: () => sheet(), onNotifications: () => sheet() });
+  const sheet = () => openSheet(browser.document.body, "A sheet", [], () => { closed += 1; }, null);
+  await tick();
+  page.setTickets([{ filter: { space: "1" }, own: "Tickets for this space" }]);
+  // A tap beside the sheet closes it.
+  const beside = () => (browser.document.querySelector(".shared-sheet") as unknown as HTMLElement).click();
+  for (const path of [["Settings"], ["Tickets", "New ticket"]]) {
+    closed = 0;
+    pass(600);
+    named(host, "More").click();
+    for (const name of path) {
+      pass(600);
+      named(host, name).click();
+    }
+    for (const ms of [80, 220]) {
+      pass(ms);
+      beside();
+    }
+    assert.equal(closed, 0, path.join());
+    pass(300);
+    beside();
+    assert.equal(closed, 1, path.join());
+  }
+});
+
+test("the Tickets menu on a desktop, which opens below its button, works at once", async t => {
+  const did: string[] = [];
+  const { host, page } = pageBrowser(t, false, undefined, "core", { onFilteredTickets() {}, onNewTicket: () => did.push("new ticket") });
+  await tick();
+  page.setTickets([{ filter: { space: "1" }, own: "Tickets for this space" }]);
+  named(host, "Tickets").click();
+  named(host, "New ticket").click();
+  assert.equal(did.join(), "new ticket");
 });
 
 test("More says when Shared files behind it has new ones", async t => {

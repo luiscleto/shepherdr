@@ -3,7 +3,7 @@ import { isCommand, keyPurpose, knownAgent, readAgentRow, rowKeyLabel, type Know
 import { coreCanSend, keyLabel, spokenKeyLabel, type KeySelection } from "./terminal/keys";
 import { KeysSheet } from "./terminal/keys-sheet";
 import { LinkSheet } from "./terminal/link-sheet";
-import { doubleTap, ignoreTaps, sheetClosedSince, sheetJustClosed, tapsIgnored } from "./dom";
+import { doubleTap, ignoreRest, ignoreTaps, sheetClosedSince, sheetJustClosed, tapsIgnored } from "./dom";
 import { settingsAction } from "./settings-action";
 import { personInputFilter, type TerminalDimensions } from "./terminal/adapter";
 import { terminalReaderForDevice } from "./terminal/device";
@@ -142,6 +142,9 @@ export class TerminalPage {
   #more: HTMLButtonElement;
   #moreDot = element("span", "terminal-more-dot");
   #strip = element("div", "terminal-header-strip");
+  // When the strip opened, or the Tickets menu opened in its place or got other
+  // items, so that they are now where something else was.
+  #stripChangedAt = -Infinity;
   #headerKeydown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape" || !this.#stripOpen() && this.#ticketsPopover?.hidden !== false) return;
     event.preventDefault();
@@ -302,6 +305,7 @@ export class TerminalPage {
   // be meant for what was there before. The notices stay at the top of the
   // terminal when its end moves.
   #justMoved(event: Event): boolean {
+    if (Date.now() - this.#stripChangedAt < doubleTap && this.#strip.contains(event.target as Node)) return true;
     this.#notePlaces();
     for (let node = event.target as Node | null; node && node !== this.#notices; node = node.parentNode) {
       const known = this.#places.get(node);
@@ -356,8 +360,9 @@ export class TerminalPage {
   // in the header everywhere else.
   #mountStrip(): HTMLButtonElement {
     const more = action("⋮", () => {
-      if (this.#stripOpen()) this.#closeStrip(false);
-      else more.setAttribute("aria-expanded", "true");
+      if (this.#stripOpen()) return this.#closeStrip(false);
+      more.setAttribute("aria-expanded", "true");
+      this.#stripChangedAt = Date.now();
     }, "terminal-more");
     more.title = "More";
     more.setAttribute("aria-expanded", "false");
@@ -368,9 +373,12 @@ export class TerminalPage {
     more.setAttribute("aria-label", "More");
     more.append(this.#moreDot);
     // A choice closes the strip before the button acts, so what it opens
-    // returns focus to More and not to a button that is gone.
+    // returns focus to More and not to a button that is gone. The rest of a double
+    // tap must not press that either, such as beside a sheet, which closes it.
     this.#strip.addEventListener("click", (event) => {
-      if ((event.target as Element).closest("button")) this.#closeStrip(true);
+      if (!this.#stripOpen() || !(event.target as Element).closest("button")) return;
+      this.#closeStrip(true);
+      ignoreRest(document, tapsIgnored);
     }, true);
     document.addEventListener("keydown", this.#headerKeydown, true);
     document.addEventListener("pointerdown", this.#headerPointerdown, true);
@@ -401,6 +409,7 @@ export class TerminalPage {
       const popover = this.#ticketsPopover!;
       if (!popover.hidden) return this.#closeTickets(false);
       this.#ticketsReturn = document.activeElement === this.#more ? this.#more : trigger;
+      if (this.#ticketsReturn === this.#more) this.#stripChangedAt = Date.now();
       popover.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
       popover.querySelector("button")?.focus({ preventScroll: true });
@@ -441,10 +450,12 @@ export class TerminalPage {
     if (!this.#ticketsMenu || key === this.#ticketsItems) return;
     this.#ticketsItems = key;
     this.#ticketsMenu.hidden = items === undefined;
+    if (!this.#ticketsPopover!.hidden) this.#stripChangedAt = Date.now();
     const focused = this.#ticketsPopover!.contains(document.activeElement);
     const item = (label: Array<Node | string>, restoreFocus: boolean, run: () => void) => {
       const node = action("", () => {
         this.#closeTickets(restoreFocus);
+        if (this.#ticketsReturn === this.#more) ignoreRest(document, tapsIgnored);
         run();
       });
       node.setAttribute("role", "menuitem");

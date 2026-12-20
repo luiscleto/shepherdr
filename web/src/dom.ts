@@ -64,16 +64,16 @@ export function sheetJustClosed(document: Document): boolean {
   return Date.now() - (sheetClosed.get(document) ?? -Infinity) < doubleTap;
 }
 
-// ignoreRest ignores the rest of the press that closed a sheet, on whatever has
-// its place or the focus now: a key that is still down until it is pressed again,
-// and the second half of a double tap.
-export function ignoreRest(document: Document): void {
+// ignoreRest ignores the rest of the press that closed a sheet, or a menu with
+// closed as tapsIgnored, on whatever has its place or the focus now: a key that is
+// still down until it is pressed again, and the second half of a double tap.
+export function ignoreRest(document: Document, closed = sheetJustClosed): void {
   const drop = (event: Event) => {
     event.preventDefault();
     event.stopImmediatePropagation();
   };
   const key = (event: KeyboardEvent) => event.repeat ? drop(event) : document.removeEventListener("keydown", key, true);
-  const click = (event: Event) => sheetJustClosed(document) ? drop(event) : document.removeEventListener("click", click, true);
+  const click = (event: Event) => closed(document) ? drop(event) : document.removeEventListener("click", click, true);
   document.addEventListener("keydown", key, true);
   document.addEventListener("click", click, true);
 }
