@@ -212,11 +212,7 @@ func (s *Store) loadProjects() {
 	}
 	// Names are checked when they are given, but the file may have been edited.
 	for i, project := range file.Projects {
-		if name := plainLine(project.Name); !blank(name) {
-			file.Projects[i].Name = name
-		} else {
-			file.Projects[i].Name = "Project"
-		}
+		file.Projects[i].Name = shown(project.Name, maxProjectName, "Project")
 	}
 	s.projects = file.Projects
 	for _, space := range file.Spaces {
@@ -703,17 +699,23 @@ func (t Ticket) PutBy() Who {
 	return t.AskedBy
 }
 
+// shown is a name on one line of at most limit characters, or otherwise if
+// that shows nothing.
+func shown(name string, limit int, otherwise string) string {
+	runes := []rune(plainLine(name))
+	if len(runes) > limit {
+		runes = append(runes[:limit-1], '…')
+	}
+	if name = string(runes); blank(name) {
+		return otherwise
+	}
+	return name
+}
+
 // ShownName is the space's name on one line, for showing.
 func (s Space) ShownName() string {
-	runes := []rune(plainLine(s.Name))
-	if len(runes) > maxTitle {
-		runes = append(runes[:maxTitle-1], '…')
-	}
-	if name := string(runes); !blank(name) {
-		return name
-	}
 	if s.Herdr == tui {
-		return "Workspace"
+		return shown(s.Name, maxTitle, "Workspace")
 	}
-	return "Space"
+	return shown(s.Name, maxTitle, "Space")
 }

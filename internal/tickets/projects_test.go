@@ -183,6 +183,15 @@ func TestProjectNames(t *testing.T) {
 	if _, err := person.SaveProject(saved.ID, saved.Revision, `Say 'hi' <b>now</b>`, nil); err != nil {
 		t.Fatalf("its own name in another form: %v", err)
 	}
+	// The limit counts characters, and holds for a rename and for an agent too.
+	longest := strings.Repeat("é", maxProjectName)
+	long := project(t)(person.SaveProject("", 0, longest, nil))
+	_, err := person.SaveProject(long.ID, long.Revision, longest+"é", nil)
+	because(t, Invalid, err)
+	agent := store.Agent(terminal("art")).In(space("sp1", "lantern"))
+	_, err = agent.NewProject(strings.Repeat("x", maxProjectName+1))
+	because(t, Invalid, err)
+	project(t)(agent.NewProject(strings.Repeat("x", maxProjectName)))
 }
 
 func TestTwoDevicesEditAProject(t *testing.T) {
@@ -384,7 +393,7 @@ func TestOnlySpacesInUseAreKept(t *testing.T) {
 	}
 }
 
-func TestAProjectNameEditedInTheFileIsOneLine(t *testing.T) {
+func TestAProjectNameEditedInTheFileIsOneShortLine(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tickets")
 	store := openStore(t, dir)
 	if _, err := store.Person().SaveProject("", 0, "Game", nil); err != nil {
@@ -396,14 +405,18 @@ func TestAProjectNameEditedInTheFileIsOneLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for written, want := range map[string]string{`\u001b[2JGa\u202eme\n#8 For you`: "[2JGame #8 For you", `\u202e\n`: "Project"} {
+	for written, want := range map[string]string{`\u001b[2JGa\u202eme\n#8 For you`: "[2JGame #8 For you", `\u202e\n`: "Project",
+		strings.Repeat("W", 10_000): strings.Repeat("W", maxProjectName-1) + "…"} {
 		if err := os.WriteFile(name, bytes.Replace(data, []byte(`"Game"`), []byte(`"`+written+`"`), 1), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		store := openStore(t, dir)
 		if got := store.Groups().Projects[0].Name; got != want {
-			t.Fatalf("%s is shown as %q", written, got)
+			t.Fatalf("%.50s is shown as %q", written, got)
 		}
+		// It can still be edited and saved.
+		game := store.Groups().Projects[0]
+		project(t)(store.Person().SaveProject(game.ID, game.Revision, game.Name, nil))
 		store.Close()
 	}
 }

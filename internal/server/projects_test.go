@@ -1,8 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -96,5 +100,37 @@ func TestOpenSpacesHaveTheirParentsAndOnlySpaces(t *testing.T) {
 		if space := terminalSpace(spaces, snapshot, pane); space != nil {
 			t.Fatalf("%s is in %+v", pane, space)
 		}
+	}
+}
+
+// The pages refuse a list with a name over 512 characters, and then close the
+// connection.
+func TestALongProjectNameInTheFileReachesThePagesShort(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tickets")
+	store, err := tickets.OpenStore(dir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Person().SaveProject("", 0, "Game", nil); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	name := filepath.Join(dir, "projects.json")
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, bytes.Replace(data, []byte("Game"), bytes.Repeat([]byte("W"), 10_000), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err = tickets.OpenStore(dir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	application.SetTickets(store, nil)
+	if projects := application.ticketList().Projects; len(projects) != 1 || len([]rune(projects[0].Name)) != 40 {
+		t.Fatalf("projects = %.200v", projects)
 	}
 }
