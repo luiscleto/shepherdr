@@ -153,8 +153,10 @@ export class TicketView {
   readonly #watchers: HTMLElement;
   readonly #watchersFold: TicketFold;
   readonly #watcherFeedback: HTMLElement;
-  // stopped is whether the page last said that waking stopped.
+  // stopped is whether the page last said that waking stopped, and stoppedNote
+  // says so below the comment box while the person writes in it.
   #stopped = false;
+  readonly #stoppedNote: HTMLElement;
   readonly #trail: HTMLElement;
   readonly #trailFold: TicketFold;
   readonly #commentHint: HTMLElement;
@@ -235,13 +237,15 @@ export class TicketView {
     this.#comment.placeholder = "Write to everyone on this ticket";
     this.#comment.value = draft?.comment ?? "";
     this.#comment.addEventListener("input", () => this.#say(this.#commentFeedback, undefined));
+    this.#stoppedNote = this.#feedback();
+    this.#stoppedNote.className = "t-stopped";
     this.#commentHint = element(document, "p", "t-hint");
     this.#commentFeedback = this.#feedback();
     this.#addComment = button(document, "Add comment", () => void this.#saveComment());
     this.#finish = button(document, "Mark finished", () => void this.#markFinished());
     this.#commentFoot = element(document, "div");
     this.#commentFoot.append(this.#commentFeedback, this.#addComment, this.#finish);
-    comment.append(commentHeading, this.#comment, this.#commentHint, this.#commentFoot);
+    comment.append(commentHeading, this.#comment, this.#stoppedNote, this.#commentHint, this.#commentFoot);
 
     this.#main.append(this.#notice, this.#unsaved, this.#head, this.#decided, this.#delivery, this.#images, this.#files, this.#answer);
     this.#side.append(this.#assigned, this.#project, this.#watchersFold.element, this.#watcherFeedback, this.#trailFold.element);
@@ -789,7 +793,12 @@ export class TicketView {
       return [heading, list, element(document, "p", "t-hint", hint), add];
     });
     // The notification that waking stopped opens the ticket, and why is in here.
-    if (stopped && !this.#stopped) this.#watchersFold.open();
+    // Opening it would move the comment box away while the person writes in it.
+    if (stopped && !this.#stopped) {
+      if (document.activeElement === this.#comment || this.#comment.value !== "") this.#say(this.#stoppedNote, hint);
+      else this.#watchersFold.open();
+    }
+    if (!stopped) this.#say(this.#stoppedNote, undefined);
     this.#stopped = stopped;
   }
 

@@ -2739,7 +2739,8 @@ li:first-child > .t-row {
   white-space: pre-wrap;
 }
 
-.t-page .t-hint {
+.t-page .t-hint,
+.t-page .t-stopped {
   color: var(--ink-muted);
   font-size: 0.82rem;
   font-weight: 600;
@@ -3274,6 +3275,13 @@ li:first-child > .t-row {
 
   .t-fold > section {
     padding-bottom: 0.85rem;
+  }
+}
+
+/* Wider screens always show Watchers, which says the same. */
+@media (min-width: 521px) {
+  .t-stopped {
+    display: none;
   }
 }
 

@@ -2558,6 +2558,34 @@ test("Watchers opens once when waking stopped, and stays closed for a wake that 
   assert.equal(await set(5, { waking_stopped: true }), "Watchers (1) true");
 });
 
+test("Watchers stays closed while the person writes a comment, and what it says is below the box", async () => {
+  const watchers = [{ from: art, since: 1, wakes: true as const, why: "asked" as const }];
+  const said = "Waking stopped after 10 wakes. An answer or a comment from you starts it again.";
+  for (const [text, focused] of [["", true], ["Half a com", false], ["", false]] as const) {
+    const { host, server, update } = wakingPage({ watchers });
+    await settle();
+    const box = host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!;
+    const note = host.querySelector<HTMLElement>(".t-stopped")!;
+    const set = async (changes: number, more: Partial<TicketDetail>) => {
+      server.set(1, ticket(1, { changes, watchers, ...more }));
+      update({ tickets: [...server.values()] });
+      await settle();
+      return `${open(host)[0]}, ${note.hidden ? "" : note.textContent}`;
+    };
+    box.value = text;
+    if (focused) box.focus();
+    const writing = text !== "" || focused;
+    const stopped = writing ? `Watchers (1) false, ${said}` : "Watchers (1) true, ";
+    assert.equal(await set(2, { waking_stopped: true }), stopped);
+    // It doesn't open later either, such as at the next change.
+    box.value = "";
+    box.blur();
+    assert.equal(await set(3, { waking_stopped: true }), stopped);
+    assert.equal(box.compareDocumentPosition(note) & 4, 4);
+    assert.equal(await set(4, {}), writing ? "Watchers (1) false, " : "Watchers (1) true, ");
+  }
+});
+
 test("the trail says who was woken, who wasn't and why", async () => {
   const who = { kind: "shepherdr" as const };
   const whom = { from: musicHere, kind: "terminal" as const };
@@ -2567,12 +2595,14 @@ test("the trail says who was woken, who wasn't and why", async () => {
     { at: 3, text: "too_many", what: "not_woken", who, whom },
     { at: 4, text: "", what: "wake_unconfirmed", who, whom },
     { at: 5, text: "no_agent", what: "wake_unconfirmed", who, whom },
+    { at: 6, text: "unwatched", what: "not_woken", who, whom },
   ] });
   await settle();
   const trail = host.querySelector(".t-trail")!.textContent!;
   for (const line of [
     "Woke lantern / music · claude-code", "Didn't wake lantern / music · claude-code — its terminal had closed",
     "Didn't wake lantern / music · claude-code — waking stopped after too many wakes",
+    "Didn't wake lantern / music · claude-code — it no longer watches this ticket",
     "Couldn't confirm waking lantern / music · claude-code", "Couldn't confirm waking lantern / music · claude-code — its agent had ended",
   ]) assert.equal(trail.includes(line), true, line);
 });
