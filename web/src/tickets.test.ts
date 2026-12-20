@@ -2143,6 +2143,37 @@ test("every character a person couldn't see is shown by its code", () => {
   assert.equal(marked("\tTwo  spaces, 5' \u2033 “quotes” – 漢字 한국어 עברית 👍🏽 🇵🇹 1.5 €\n"), "");
 });
 
+test("a joined emoji has no codes, and a joiner or a selector anywhere else does", () => {
+  const { host } = page([], {});
+  const marked = (text: string) => {
+    const shown = sentText(host.ownerDocument, text);
+    assert.equal(shown.textContent, text);
+    return Array.from(codes(shown).join(""), (mark) => mark.codePointAt(0)!.toString(16)).join(" ");
+  };
+  // A coder, a family, the rainbow flag, a heart on fire with and without its
+  // selector, a dark coder, a fair runner, a couple with two skin tones, a heart.
+  const [coder, ...others] = ["\u{1f469}\u200d\u{1f4bb}", "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}\u200d\u{1f466}", "\u{1f3f3}\ufe0f\u200d\u{1f308}",
+    "\u2764\ufe0f\u200d\u{1f525}", "\u2764\u200d\u{1f525}", "\u{1f469}\u{1f3ff}\u200d\u{1f4bb}", "\u{1f3c3}\u{1f3fb}\u200d\u2640\ufe0f",
+    "\u{1f9d1}\u{1f3fb}\u200d\u2764\ufe0f\u200d\u{1f9d1}\u{1f3ff}", "\u2764\ufe0f"];
+  for (const emoji of [coder!, ...others]) assert.equal(marked(`${emoji}Go ${emoji}${emoji}.\n${emoji}`), "");
+  for (const [text, shown] of [
+    // Between letters, digits and symbols that aren't emoji, or on one side of an emoji.
+    ["a\u200db", "200d"], ["1\u200d2", "200d"], ["\u2605\u200d\u2605", "200d"], ["a\u200d\u{1f4bb}", "200d"], ["\u{1f469}\u200da", "200d"],
+    ["\u{1f469}\u200d \u{1f4bb}", "200d"], ["\u{1f469}\u200d\n\u{1f4bb}", "200d"],
+    // Alone, and at the start or end of a text or an emoji.
+    ["\u200d", "200d"], [`\u200d${coder}`, "200d"], [`${coder}\u200d`, "200d"], ["\u200dGo", "200d"], ["Go\u200d", "200d"],
+    // In a row, and with other hidden characters between them.
+    ["\u{1f469}\u200d\u200d\u{1f4bb}", "200d 200d"], [`${coder}\u200d\u200d\u200d${coder}`, "200d 200d 200d"],
+    ["\u{1f469}\u200d\u{e0047}\u200d\u{1f4bb}", "200d e0047 200d"], ["\u{1f469}\u200b\u200d\u{1f4bb}", "200b 200d"],
+    ["\u{1f469}\u200d\u{e0100}\u{1f4bb}", "200d e0100"],
+    [`${coder}\u{e0047}\u{e006f}`, "e0047 e006f"],
+    // A selector that changes nothing, is there twice or is another one, and a skin
+    // tone on what has none.
+    ["\u{1f469}\ufe0f", "fe0f"], ["\u{1f469}\ufe0f\u200d\u{1f4bb}", "fe0f 200d"], ["\u2764\ufe0f\ufe0f", "fe0f"], ["\u2764\ufe0e", "fe0e"],
+    ["\u2764\ufe0e\u200d\u{1f525}", "fe0e 200d"], ["a\ufe0f", "fe0f"], ["\u{1f355}\u{1f3fb}\u200d\u{1f355}", "200d"],
+  ] as const) assert.equal(marked(text), shown);
+});
+
 test("an option shows the same codes where it is chosen", async () => {
   const { host } = page([ticket(1, { ...whole, options: ["A. Day\u200d", "B. Night"] })], { route: { number: 1 }, ...twoTabs });
   await settle();

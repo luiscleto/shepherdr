@@ -32,6 +32,13 @@ export function answerText(number: number, { kind, note, option }: Pick<TicketAn
 // the ones Unicode doesn't know yet. Last are blanks that it counts as visible.
 const unseen = /(?![ \n\t])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u2800\ufffc\u{13441}\u{13442}\u{16fe4}\u{1d159}]/u;
 
+// emoji is one emoji by Unicode's rules for sequences: plain, with a skin tone,
+// or a symbol that a selector turns into one, such as the heart. Joiners between
+// emoji make them one, such as a family. The person sees what is in it as the
+// emoji, but not a joiner or a selector anywhere else.
+const emoji = /(?:\p{Emoji_Modifier_Base}\p{Emoji_Modifier}|(?=\p{Emoji})\p{Extended_Pictographic}(?:(?<!\p{Emoji_Presentation})\ufe0f)?)/u.source;
+const piece = new RegExp(`(${emoji}(?:\\u200d${emoji})*)|.`, "gsu");
+
 // joins says the combining mark next belongs on letter, which already has marks.
 // Any other may show nothing there, or cover what is around it. An accent
 // must make one letter with it, as in é. Scripts with marks of their own can put
@@ -51,7 +58,12 @@ export function markedText(document: Document, text: string): Array<HTMLElement 
   let plain = "";
   let letter = "";
   let marks = "";
-  for (const character of text) {
+  for (const [character, joined] of text.matchAll(piece)) {
+    if (joined) {
+      plain += joined;
+      letter = marks = "";
+      continue;
+    }
     const combines = /\p{M}/u.test(character);
     if (unseen.test(character) || combines && !joins(letter, marks, character)) {
       const mark = element(document, "span", "t-mark", character);
