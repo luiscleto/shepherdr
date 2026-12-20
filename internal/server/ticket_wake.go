@@ -33,8 +33,8 @@ func (s *Server) wakingChange() http.HandlerFunc {
 	})
 }
 
-// canWake reports a watcher that a change wakes, at once or when its agent is
-// idle or done, by the Home the page has now.
+// canWake reports a watcher that a change wakes, at once or when its agent's
+// status allows it, by the Home the page has now.
 func (s *Server) canWake(watcher shares.Source) bool {
 	reply := s.shownReply(tickets.Who{Kind: tickets.Terminal, Terminal: &watcher})
 	if reply.Form != tickets.Nothing {
@@ -69,14 +69,26 @@ func (s *Server) RunWakes(ctx context.Context) {
 	}
 }
 
-// wake types the notice if the watcher's agent is idle or done. It ends the wake
-// of one that is gone or that Herdr Core is too old for, and leaves any other to wait. state is Herdr Core's Home.
+// waitsToWake reports a watcher whose wake waits for its agent, or for the minute
+// since the last one. One that is about to be typed into a working agent doesn't.
+func (s *Server) waitsToWake(ticket tickets.Ticket, watcher shares.Source) bool {
+	if !ticket.Waking(watcher) {
+		return false
+	}
+	state := s.coreProjector.Current()
+	return !live(state) || shownStatus(state, watcher) != herdr.StatusWorking || !s.canWake(watcher) || !s.tickets.WakesSoon(ticket, watcher)
+}
+
+// wake types the notice if the watcher's agent is idle or done, or working on a
+// ticket it started. It ends the wake of one that is gone or that Herdr Core is
+// too old for, and leaves any other to wait. state is Herdr Core's Home.
 func (s *Server) wake(ctx context.Context, state herdr.State, to shares.Source) {
 	if coreTooOld(state) {
 		s.tickets.DropWake(to, tickets.UnsentOldCore)
 		return
 	}
-	if !worthReading(state, to) {
+	evenWorking := s.tickets.WakesWorking(to)
+	if !worthReading(state, to, evenWorking) {
 		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, terminalCheckTime)
@@ -90,12 +102,16 @@ func (s *Server) wake(ctx context.Context, state herdr.State, to shares.Source) 
 	onlyIf := herdr.Status(status)
 	switch onlyIf {
 	case herdr.StatusIdle:
+	case herdr.StatusWorking:
+		if !evenWorking {
+			return
+		}
 	case herdr.StatusDone:
 		onlyIf = "" // Core has no condition for done
 	default:
 		return
 	}
-	waker := s.tickets.StartWake(to)
+	waker := s.tickets.StartWake(to, onlyIf == herdr.StatusWorking)
 	if waker == nil {
 		return
 	}
@@ -106,16 +122,33 @@ func (s *Server) wake(ctx context.Context, state herdr.State, to shares.Source) 
 	s.tickets.EndWake(waker, what, why)
 }
 
-// worthReading reports a terminal in a live Home whose agent seems idle, done or
-// gone. While an agent works, or Herdr can't be reached, its wake only waits.
-func worthReading(state herdr.State, to shares.Source) bool {
-	if state.Connection != herdr.ConnectionLive || state.LastKnown {
-		return false
-	}
+func live(state herdr.State) bool {
+	return state.Connection == herdr.ConnectionLive && !state.LastKnown
+}
+
+// shownStatus is the status of the terminal's agent in this Home, or empty without
+// one.
+func shownStatus(state herdr.State, terminal shares.Source) herdr.Status {
 	for _, agent := range state.Snapshot.Agents {
-		if agent.PaneID == to.PaneID && agent.TerminalID == to.TerminalID {
-			return agent.AgentStatus == herdr.StatusIdle || agent.AgentStatus == herdr.StatusDone
+		if agent.PaneID == terminal.PaneID && agent.TerminalID == terminal.TerminalID {
+			return agent.AgentStatus
 		}
 	}
-	return true
+	return ""
+}
+
+// worthReading reports a terminal in a live Home whose agent seems gone or at a
+// status to wake it at. At any other, or when Herdr can't be reached, its wake
+// only waits.
+func worthReading(state herdr.State, to shares.Source, evenWorking bool) bool {
+	if !live(state) {
+		return false
+	}
+	switch shownStatus(state, to) {
+	case "", herdr.StatusIdle, herdr.StatusDone:
+		return true
+	case herdr.StatusWorking:
+		return evenWorking
+	}
+	return false
 }

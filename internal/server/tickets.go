@@ -368,7 +368,7 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 	}
 	for _, watcher := range ticket.Watchers {
 		view.Watchers = append(view.Watchers, ticketWatcher{From: v.from(watcher.Terminal), Why: watcher.Why, Since: watcher.Since.UnixMilli(),
-			Wakes: v.waking && v.server.canWake(watcher.Terminal), Waiting: ticket.Waking(watcher.Terminal)})
+			Wakes: v.waking && v.server.canWake(watcher.Terminal), Waiting: v.server.waitsToWake(ticket, watcher.Terminal)})
 	}
 	for _, file := range ticket.Files {
 		view.Files = append(view.Files, ticketFile{ID: file.ShareID, Name: file.Name, Size: file.Size, Kind: file.Kind, Tag: shares.Tag(file.Name)})

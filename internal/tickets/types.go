@@ -236,7 +236,7 @@ type Ticket struct {
 	Assignee *Assignee       `json:"assignee,omitempty"`
 	Watchers []Watcher       `json:"watchers,omitempty"`
 	Removed  []shares.Source `json:"removed,omitempty"`
-	// Wakes are the watchers to wake, once their agents are idle or done.
+	// Wakes are the watchers to wake, once their agents' status allows it.
 	Wakes   []Wake   `json:"wakes,omitempty"`
 	Options []string `json:"options,omitempty"`
 	// Answer is the answer to the question as it stands now. Asking again
