@@ -2935,14 +2935,17 @@ li:first-child > .t-row {
   overflow-wrap: anywhere;
 }
 
-/* It names two terminals, so it wraps rather than being cut off. */
+/* It names two terminals, so it wraps rather than being cut off. Only their
+   names are bold, so no name can pass for the words around it. */
 .t-file .shared-from {
+  font-weight: 400;
   overflow-wrap: anywhere;
   white-space: normal;
 }
 
 .t-open-shot + .t-hint {
   margin: 0.35rem 0 0;
+  font-weight: 400;
   overflow-wrap: anywhere;
 }
 
@@ -2957,7 +2960,14 @@ li:first-child > .t-row {
   grid-column: 1 / -1;
 }
 
-.t-file button {
+/* Download takes the place of audio the browser can't play. It is as wide as the
+   card, so it needs no room at its sides, where large text would be cut off. */
+.t-file .home-action-primary {
+  grid-column: 1 / -1;
+  padding-inline: 0;
+}
+
+.t-file button:not(.home-action-primary) {
   border-color: var(--line-strong);
   background: var(--paper-recessed);
   font-size: 0.86rem;
