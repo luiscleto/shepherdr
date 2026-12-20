@@ -3,7 +3,7 @@
 <table>
   <tr>
     <td rowspan="2" width="33%" align="center" valign="top">
-      <a href="docs/images/home.png"><strong>Home</strong><br><img src="docs/images/home.png" width="270" alt="Home in the Herdr Core view with spaces, their tabs, agent statuses, pins, and the working, for you, and pinned counts"></a>
+      <a href="docs/images/home.png"><strong>Home</strong><br><img src="docs/images/home.png" width="270" alt="Home in the Herdr Core view with spaces, their tabs, agent statuses, pins, and the working, blocked, for you, and pinned counts"></a>
     </td>
     <td width="33%" height="1" align="center" valign="top">
       <a href="docs/images/send-files.png"><strong>Reader and files</strong><br><img src="docs/images/send-files.png" width="270" alt="Reader with terminal output, a message, two selected photos, terminal controls, and Claude Code's own shortcuts"></a>
@@ -14,10 +14,10 @@
   </tr>
   <tr>
     <td align="center" valign="top">
-      <a href="docs/images/notifications.png"><strong>Notifications</strong><br><img src="docs/images/notifications.png" width="270" alt="Shepherdr notifications in the phone's notification panel"></a>
+      <a href="docs/images/notifications.png"><strong>Notification settings</strong><br><img src="docs/images/notifications.png" width="270" alt="Notifications in Settings, with the agent statuses, other events, and ticket changes to be notified about"></a>
     </td>
     <td align="center" valign="top">
-      <a href="docs/images/shared-files.png"><strong>Shared files</strong><br><img src="docs/images/shared-files.png" width="270" alt="Shared files from an agent, grouped by agent"></a>
+      <a href="docs/images/shared-files.png"><strong>Shared files</strong><br><img src="docs/images/shared-files.png" width="270" alt="Shared files from three agents, grouped by agent, with image previews"></a>
     </td>
   </tr>
   <tr>
