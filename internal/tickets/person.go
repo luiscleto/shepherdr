@@ -23,12 +23,24 @@ var person = Who{Kind: ThePerson}
 // for changes always leaves it Open and needs a note. Sent again with its key,
 // an answer already made changes nothing.
 func (p Person) Answer(number, revision int, answer Answer, key string) (Ticket, error) {
+	ticket, _, err := p.answer(number, revision, answer, key, nil)
+	return ticket, err
+}
+
+// AnswerAndSend is Answer when the person also tapped to send it to the terminal
+// that asked. of is the place in the trail that SendResult needs, or 0 when there
+// is nothing to send, also because this answer was made before.
+func (p Person) AnswerAndSend(number, revision int, answer Answer, key string, reply Reply) (ticket Ticket, of int, err error) {
+	return p.answer(number, revision, answer, key, &reply)
+}
+
+func (p Person) answer(number, revision int, answer Answer, key string, reply *Reply) (ticket Ticket, of int, err error) {
 	note, err := personText("the note", answer.Note)
 	if err != nil {
-		return Ticket{}, err
+		return Ticket{}, 0, err
 	}
 	answer.Note, answer.At = note, now()
-	return p.store.change(number, func(t *Ticket) error {
+	ticket, err = p.store.change(number, func(t *Ticket) error {
 		if t.made(key) {
 			return nil
 		}
@@ -51,14 +63,24 @@ func (p Person) Answer(number, revision int, answer Answer, key string) (Ticket,
 		default:
 			return refuse(Invalid, "that isn't an answer to #%d", number)
 		}
+		if reply != nil {
+			if err := reply.check(t, answer); err != nil {
+				return err
+			}
+			of = len(t.Trail)
+		}
 		t.Answer = &answer
 		to := Finished
 		if t.Assignee != nil || answer.Kind == Changes {
 			to = Open
 		}
-		t.move(to, Entry{Who: person, What: Answered, Answer: &answer, Key: key})
+		t.move(to, Entry{Who: person, What: Answered, Answer: &answer, Key: key, Send: reply != nil})
 		return nil
 	})
+	if err != nil {
+		of = 0
+	}
+	return ticket, of, err
 }
 
 // NewTask is a task the person creates.
@@ -98,47 +120,69 @@ func (s *Store) created(key string) (Ticket, bool) {
 
 // New creates a task.
 func (p Person) New(task NewTask) (Ticket, error) {
+	ticket, _, err := p.create(task, false, "")
+	return ticket, err
+}
+
+// NewAndSend is New when the person also tapped to send AssignedLine to its
+// terminal. of is as AnswerAndSend's. Without a terminal, unsent is why the one
+// they picked is gone.
+func (p Person) NewAndSend(task NewTask, unsent Unsent) (ticket Ticket, of int, err error) {
+	return p.create(task, true, unsent)
+}
+
+func (p Person) create(task NewTask, send bool, unsent Unsent) (ticket Ticket, of int, err error) {
 	title, err := checkLine("the title", task.Title, maxTitle)
 	if err != nil {
-		return Ticket{}, err
+		return Ticket{}, 0, err
 	}
 	body, err := personText("the details", task.Body)
 	if err != nil {
-		return Ticket{}, err
+		return Ticket{}, 0, err
 	}
 	s := p.store
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if made, found := s.created(task.Key); found {
-		return made, nil
+		return made, 0, nil
 	}
-	ticket := Ticket{AskedBy: person, Kind: Task, Title: title, Body: body, State: Open, Revision: 1}
+	ticket = Ticket{AskedBy: person, Kind: Task, Title: title, Body: body, State: Open, Revision: 1}
 	if task.Project != "" {
 		if err := s.changeable(); err != nil {
-			return Ticket{}, err
+			return Ticket{}, 0, err
 		}
 		if _, found := s.groups().Put(Ticket{Project: task.Project}); !found {
-			return Ticket{}, refuse(NotFound, "that project was deleted; pick another one")
+			return Ticket{}, 0, refuse(NotFound, "that project was deleted; pick another one")
 		}
 		ticket.Project = task.Project
 	}
 	space := s.adopt(task.In)
 	if space == nil && task.Space != "" {
 		if space = s.space(func(space *Space) bool { return space.Key == task.Space }); space == nil {
-			return Ticket{}, refuse(NotFound, "where you opened this has closed; try again")
+			return Ticket{}, 0, refuse(NotFound, "where you opened this has closed; try again")
 		}
 	}
 	ticket.add(Entry{Who: person, What: Created, To: Open, Key: task.Key})
 	if task.Terminal != nil {
 		who := terminalWho(*task.Terminal)
 		ticket.assign(&who, person)
+		if send {
+			of = len(ticket.Trail) - 1
+			ticket.Trail[of].Send = true
+		}
 		if err := ticket.watch(*task.Terminal, WhyAssigned, Who{Kind: Shepherdr}); err != nil {
-			return Ticket{}, err
+			return Ticket{}, 0, err
 		}
 	} else if task.Mine {
 		ticket.assign(&person, person)
 	}
-	return s.create(ticket, space)
+	if unsent != "" {
+		ticket.add(Entry{Who: Who{Kind: Shepherdr}, What: NotSent, Text: string(unsent)})
+	}
+	if ticket, err = s.create(ticket, space); err != nil {
+		return Ticket{}, 0, err
+	}
+	return ticket, of, nil
 }
 
 // AssignToMe assigns the ticket to the person.

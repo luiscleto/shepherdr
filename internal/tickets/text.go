@@ -40,7 +40,9 @@ const (
 	AlreadyAnswered Reason = "already_answered"
 	// Stale is an answer to a question that has changed since it was shown.
 	Stale Reason = "stale"
-	Full  Reason = "full"
+	// Differs is a text to send that isn't what would be typed now.
+	Differs Reason = "differs"
+	Full    Reason = "full"
 )
 
 // Refusal is a request that changed nothing, with why in plain words.

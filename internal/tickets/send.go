@@ -1,0 +1,252 @@
+package tickets
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/luiscleto/shepherdr/internal/shares"
+)
+
+// An answer or a line about a new task is typed only after the person tapped to
+// send it, once, and only as the text their page showed.
+
+// Unsent is why nothing is typed into a terminal.
+type Unsent string
+
+const (
+	// UnsentOutside is an asker Outside Herdr, and UnsentTUI one in the Herdr
+	// TUI. Neither is ever typed to.
+	UnsentOutside Unsent = "outside"
+	UnsentTUI     Unsent = "tui"
+	// UnsentClosed is a terminal that closed, also when another has its place.
+	UnsentClosed     Unsent = "closed"
+	UnsentNoAgent    Unsent = "no_agent"
+	UnsentOtherAgent Unsent = "other_agent"
+	UnsentBlocked    Unsent = "blocked"
+	UnsentError      Unsent = "error"
+	UnsentUnknown    Unsent = "unknown"
+	// UnsentChanged is a status that changed just before the text was typed.
+	UnsentChanged Unsent = "changed"
+	// UnsentUnreachable is a Herdr that couldn't be read, and UnsentUnsupported
+	// one that can't type.
+	UnsentUnreachable Unsent = "unreachable"
+	UnsentUnsupported Unsent = "unsupported"
+	// UnsentSignedOut is a device that was signed out or removed right after.
+	UnsentSignedOut Unsent = "signed_out"
+)
+
+// words are the reason, after "because".
+func (u Unsent) words() string {
+	switch u {
+	case UnsentOutside:
+		return "it was asked from outside Herdr"
+	case UnsentTUI:
+		return "Shepherdr doesn't type into Herdr TUI terminals"
+	case UnsentClosed:
+		return "its terminal had closed"
+	case UnsentNoAgent:
+		return "its agent had ended"
+	case UnsentOtherAgent:
+		return "a different agent was there"
+	case UnsentBlocked:
+		return "its agent was blocked"
+	case UnsentError:
+		return "its agent was in error"
+	case UnsentUnknown:
+		return "its agent's status was unknown"
+	case UnsentChanged:
+		return "its agent's status changed just before"
+	case UnsentUnsupported:
+		return "this Herdr can't do that"
+	case UnsentSignedOut:
+		return "the person's device was signed out just then"
+	}
+	return "Shepherdr couldn't reach its Herdr"
+}
+
+// Form is what may be typed into a terminal with an answer.
+type Form string
+
+const (
+	// Whole is AnswerText. Herdr Core types it only while the agent's status is
+	// still idle or working.
+	Whole Form = "whole"
+	// Notice is AnsweredLine. Core has no such condition for an agent that is
+	// done, so it could end first and leave the text to its shell.
+	Notice Form = "notice"
+	// Nothing means the answer is only saved.
+	Nothing Form = "nothing"
+)
+
+// FormFor is what may be typed for an agent with this status, in Herdr Core's
+// own word, or why nothing may.
+func FormFor(status string) (Form, Unsent) {
+	switch status {
+	case "idle", "working":
+		return Whole, ""
+	case "done":
+		return Notice, ""
+	case "blocked":
+		return Nothing, UnsentBlocked
+	case "error":
+		return Nothing, UnsentError
+	}
+	return Nothing, UnsentUnknown
+}
+
+// AnswerText is an answer as it is typed into the terminal that asked. The
+// option and the note are fenced as shepherdr ticket show prints them, so none
+// of their lines can pass for Shepherdr's. The page builds the same text;
+// testdata/sent.json holds both to it.
+func AnswerText(number int, answer Answer) string {
+	var text strings.Builder
+	text.WriteString("[Shepherdr] Ticket #" + itoa(number) + " was answered.\n")
+	if answer.Kind == Changes {
+		text.WriteString("Changes asked\n")
+		answer.Kind = ""
+	}
+	printAnswer(&text, answer, "")
+	text.WriteString("Details: shepherdr ticket show " + itoa(number))
+	return text.String()
+}
+
+// AnsweredLine is the fixed line for an agent that is done. If the agent ends
+// first, its shell only says it doesn't know the command.
+func AnsweredLine(number int) string {
+	return "Shepherdr: ticket " + itoa(number) + " was answered. Read it with: shepherdr ticket show " + itoa(number)
+}
+
+// AssignedLine is the fixed line about a new task, as safe in a shell.
+func AssignedLine(number int) string { return assignedLine(itoa(number)) }
+
+// AssignedPreview is that line as the page shows it before the task has its
+// number.
+var AssignedPreview = assignedLine("N")
+
+func assignedLine(number string) string {
+	return "Shepherdr: ticket " + number + " is assigned to you. Read it with: shepherdr ticket show " + number
+}
+
+// Reply is what the person's page showed when they tapped to send their answer.
+type Reply struct {
+	// Source is the shares.Source handle of the terminal.
+	Source string
+	Text   string
+	// Now is what may be typed there as of a fresh read.
+	Now Form
+}
+
+// Form is which text the page showed, or an empty one for neither.
+func (r Reply) Form(number int, answer Answer) Form {
+	switch r.Text {
+	case AnswerText(number, answer):
+		return Whole
+	case AnsweredLine(number):
+		return Notice
+	}
+	return ""
+}
+
+// check refuses a reply to another terminal, or with a text other than the one
+// that would be typed now. When nothing may be typed now, the answer is kept all
+// the same, and the trail says why it wasn't sent.
+func (r Reply) check(t *Ticket, answer Answer) error {
+	shown := r.Form(t.Number, answer)
+	if t.AskedBy.Terminal == nil || t.AskedBy.Terminal.Handle() != r.Source || shown == "" || r.Now != Nothing && r.Now != shown {
+		return refuse(Differs, "what will be sent has changed; look at it again")
+	}
+	return nil
+}
+
+// SendResult adds how sending the entry at of went to the trail, once.
+func (s *Store) SendResult(number, of int, what What, why Unsent) error {
+	_, err := s.change(number, func(t *Ticket) error {
+		t.sendResult(of, what, why)
+		return nil
+	})
+	return err
+}
+
+func (t *Ticket) sendResult(of int, what What, why Unsent) {
+	if of < 1 || of >= len(t.Trail) || !t.Trail[of].Send || t.resultOf(of) != nil {
+		return
+	}
+	t.add(Entry{Who: Who{Kind: Shepherdr}, What: what, Whom: t.sentTo(of), Text: string(why), Of: of})
+}
+
+func (t *Ticket) resultOf(of int) *Entry {
+	if index := slices.IndexFunc(t.Trail, func(entry Entry) bool { return entry.Of == of }); index >= 0 {
+		return &t.Trail[index]
+	}
+	return nil
+}
+
+// sentTo is the terminal the entry at of is sent to.
+func (t *Ticket) sentTo(of int) *Who {
+	if whom := t.Trail[of].Whom; whom != nil {
+		return whom
+	}
+	asked := t.AskedBy
+	return &asked
+}
+
+// Delivery is how sending the current answer, or a new task, is going.
+type Delivery struct {
+	// Result is Sent, NotSent or Unconfirmed, or empty while it is on its way.
+	Result What
+	// To is nil when the terminal the person picked was gone already.
+	To  *shares.Source
+	Why Unsent
+}
+
+// Delivery is nil when there was nothing to send, or the ticket has moved on
+// since: it was asked again, or somebody else has the task.
+func (t Ticket) Delivery() *Delivery {
+	if t.Kind == Task && t.State != Open || t.Kind != Task && t.Answer == nil {
+		return nil
+	}
+	for of, entry := range slices.Backward(t.Trail) {
+		switch {
+		case entry.What == NotSent && entry.Of == 0:
+			if t.Assignee != nil {
+				return nil
+			}
+			return &Delivery{Result: NotSent, Why: Unsent(entry.Text)}
+		case entry.What == Answered && !entry.Send:
+			return nil
+		case entry.Send:
+			to := t.sentTo(of).Terminal
+			if t.Kind == Task && !t.assignedTo(*to) {
+				return nil
+			}
+			delivery := &Delivery{To: to}
+			if result := t.resultOf(of); result != nil {
+				delivery.Result, delivery.Why = result.What, Unsent(result.Text)
+			}
+			return delivery
+		}
+	}
+	return nil
+}
+
+// ToldToSend reports a ticket the person created with a tap that also sent it.
+func (t Ticket) ToldToSend() bool {
+	return slices.ContainsFunc(t.Trail, func(entry Entry) bool { return entry.Send || entry.What == NotSent && entry.Of == 0 })
+}
+
+// endSends closes the sends a Shepherdr that stopped left without a result. They
+// may have been typed, so they are never tried again.
+func (s *Store) endSends() {
+	for number, ticket := range s.tickets {
+		if !slices.ContainsFunc(ticket.Trail, func(entry Entry) bool { return entry.Send }) {
+			continue
+		}
+		// A failed save is logged, and tried again at the next start.
+		_, _ = s.changeLocked(number, 0, func(t *Ticket) error {
+			for of := range len(t.Trail) {
+				t.sendResult(of, Unconfirmed, "")
+			}
+			return nil
+		})
+	}
+}

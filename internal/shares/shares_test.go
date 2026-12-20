@@ -544,26 +544,27 @@ func TestPickingALiveAgentTerminalMatchesItsOwnClaim(t *testing.T) {
 		return Terminal{PID: os.Getppid(), PaneID: claimed, TerminalID: "c:" + claimed, Place: "site", Agent: agent}, claimed == "t1", nil
 	}}
 	claimed, _ := herdrs.Attribute(context.Background(), os.Getpid(), Claim{Core: &CoreClaim{Socket: "/core.sock", Terminal: "t1"}})
-	picked, _, err := herdrs.AgentTerminal(context.Background(), "core", "t1")
+	live, err := herdrs.AgentTerminal(context.Background(), "core", "t1")
+	picked := live.Source
 	if err != nil || claimed == nil || picked.Key() != claimed.Key() {
 		t.Fatalf("picked %+v %v, claimed %+v", picked, err, claimed)
 	}
-	if Closed(*picked) {
+	if Closed(picked) {
 		t.Fatal("a running terminal counts as closed")
 	}
-	later := *picked
+	later := picked
 	later.Start++
 	if !Closed(later) {
 		t.Fatal("another process with the same ID counts as the terminal")
 	}
-	if _, _, err := herdrs.AgentTerminal(context.Background(), "core", "t2"); err == nil {
+	if _, err := herdrs.AgentTerminal(context.Background(), "core", "t2"); !errors.Is(err, ErrNoTerminal) {
 		t.Fatal("a missing terminal was picked")
 	}
-	if _, _, err := herdrs.AgentTerminal(context.Background(), "tui", "t1"); err == nil {
+	if _, err := herdrs.AgentTerminal(context.Background(), "tui", "t1"); err == nil {
 		t.Fatal("a Herdr that isn't followed was read")
 	}
 	agent = ""
-	if _, _, err := herdrs.AgentTerminal(context.Background(), "core", "t1"); err == nil {
+	if _, err := herdrs.AgentTerminal(context.Background(), "core", "t1"); !errors.Is(err, ErrNoAgent) {
 		t.Fatal("a terminal without an agent was picked")
 	}
 	gone := exec.Command("true")

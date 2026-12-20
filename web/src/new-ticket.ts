@@ -1,6 +1,7 @@
 import { button, doubleTap, element, escapeCloses, FailedSheets, focusSheet, ignoreRest, openSheet } from "./dom";
 import { findSpace, noGroups, openSpace, type PlaceWord } from "./projects-model";
 import { followLabel } from "./projects-view";
+import { assignedPreview, canTell } from "./ticket-send";
 import { agentName, bold, nameNode, type Terminals } from "./ticket-names";
 import { requestKey, type LatestProjects, type LiveTerminal, type TicketDetail, type TicketGroups, type TicketResult, type TicketSpace } from "./tickets-model";
 
@@ -194,11 +195,24 @@ export class NewTicketSheet {
     };
     say(undefined);
     const justPicked = () => Date.now() - picked < doubleTap;
+    // Enter in the title only creates it: sending always takes a tap on its button.
     const create = button(document, "Create ticket", () => undefined, "home-action-primary");
     create.type = "submit";
+    const send = button(document, "Create and send", () => submit(true), "home-action-primary");
+    // telling is whether the agent can be told now, and turned when that last
+    // changed by itself.
+    let telling: boolean | undefined;
+    let turned = -Infinity;
+    const sending = element(document, "div", "t-sending");
+    const line = element(document, "pre", undefined, assignedPreview);
+    line.dir = "ltr";
+    sending.append(line);
+    const what = element(document, "div", "home-action-field");
+    what.append(element(document, "span", undefined, "What will be sent"), sending,
+      element(document, "p", "home-action-help", "N is the number the ticket gets. With Create only, nothing is typed, and this agent sees the ticket when it checks."));
     const buttons = element(document, "div", "home-action-buttons");
-    buttons.append(button(document, "Cancel", () => { if (!justPicked()) this.#dismiss(); }), create);
-    form.append(field("Title", title), field("Details (optional)", details), assign.element, projects.element, feedback, buttons);
+    buttons.append(button(document, "Cancel", () => { if (!justPicked()) this.#dismiss(); }), create, send);
+    form.append(field("Title", title), field("Details (optional)", details), assign.element, projects.element, what, feedback, buttons);
 
     // space is where the ticket will belong: its agent's space first.
     const space = (): TicketSpace | undefined => {
@@ -222,7 +236,16 @@ export class NewTicketSheet {
       if (typeof to === "object") to = { key: to.key, live: terminals.get(to.key) ?? to.live };
       const agents = Array.from(terminals).filter(([, live]) => live.status !== undefined);
       const place = space();
-      const key = JSON.stringify([groups, word, agents, to, project]);
+      const tell = typeof to === "object" && terminals.has(to.key) && canTell(to.live);
+      if (tell !== telling) {
+        if (telling !== undefined) turned = Date.now();
+        telling = tell;
+        what.hidden = !tell;
+        send.hidden = !tell;
+        create.textContent = tell ? "Create only" : "Create ticket";
+        create.className = tell ? "" : "home-action-primary";
+      }
+      const key = JSON.stringify([groups, word, agents, to, project, tell]);
       if (key === shown) return;
       shown = key;
       const pick = (list: Dropdown, choose: () => void) => () => {
@@ -242,7 +265,8 @@ export class NewTicketSheet {
         ...(["nobody", "person"] as const).map((who) => ({ label: [own(ownWords[who])], now: to === who, pick: assignTo(who) })),
         ...agents.map(([key, live]) => ({ label: agentName(document, live), now: key === toKey(), pick: assignTo({ key, live }) })),
       ]);
-      hint.textContent = typeof to === "object" ? "This agent sees it when it checks its tickets. Nothing is typed into its terminal."
+      hint.hidden = tell;
+      hint.textContent = typeof to === "object" ? `${to.live.status === "blocked" ? "This agent is blocked. It" : "This agent"} sees it when it checks its tickets. Nothing is typed into its terminal.`
         : to === "person" ? "It shows under For you." : "An agent can take it.";
       const putIn = (id: string) => pick(projects, () => {
         project = id;
@@ -261,9 +285,9 @@ export class NewTicketSheet {
       ]);
     };
 
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      if (saving || justPicked()) return;
+    const submit = (tell: boolean) => {
+      // The buttons just changed, so the tap was meant for what was there before.
+      if (saving || justPicked() || Date.now() - turned < doubleTap) return;
       if (title.value.trim() === "") {
         say("Give it a title.");
         title.focus();
@@ -275,6 +299,7 @@ export class NewTicketSheet {
         ...(typeof to === "object"
           ? { terminal: { herdr: to.live.herdr, pane_id: to.live.paneID, terminal_id: to.live.terminalID }, to: "terminal" }
           : { to }),
+        ...(tell ? { send: { text: assignedPreview } } : {}),
       };
       // Sent again because no reply came, the same ticket keeps its key, so it is
       // created only once. It is the same one if only its project was deleted.
@@ -283,12 +308,12 @@ export class NewTicketSheet {
       const key = unsure?.asks === asks && there(unsure.project) === there(put) ? unsure.key : requestKey();
       saving = true;
       say(undefined);
-      create.disabled = true;
+      create.disabled = send.disabled = true;
       focusSheet(this.#host);
       const { forgotten } = this.#failed;
       void this.#actions.create({ ...body, key }).then((result) => {
         saving = false;
-        create.disabled = false;
+        create.disabled = send.disabled = false;
         unsure = result.unsure ? { asks, key, project: put } : undefined;
         const closed = !form.isConnected;
         if (result.ok && result.ticket) {
@@ -301,8 +326,12 @@ export class NewTicketSheet {
         if (forgotten !== this.#failed.forgotten) return;
         say(result.text ?? "That didn't work. Try again.");
         if (closed) this.#failed.add(() => show(null));
-        else focusSheet(this.#host, create);
+        else focusSheet(this.#host, tell && !send.hidden ? send : create);
       });
+    };
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submit(false);
     });
     const escape = () => {
       const list = [assign, projects].find(({ open }) => open);

@@ -178,6 +178,11 @@ const (
 	// Moved is the person putting the ticket in a project, named by Text, or
 	// without Text letting it follow its space again.
 	Moved What = "moved"
+	// Sent, NotSent and Unconfirmed say how typing an answer, or the line about
+	// a new task, into Whom's terminal went. Text is why it wasn't typed.
+	Sent        What = "sent"
+	NotSent     What = "not_sent"
+	Unconfirmed What = "unconfirmed"
 )
 
 // Entry is one line of the trail. Entries are only ever added.
@@ -191,12 +196,17 @@ type Entry struct {
 	// Whom is the assignee or watcher the entry is about.
 	Whom *Who `json:"whom,omitempty"`
 	// Text is the comment, the linked file's name, the parts of a question
-	// that changed, or why a terminal started to watch.
+	// that changed, why a terminal started to watch, or why nothing was sent.
 	Text   string  `json:"text,omitempty"`
 	Answer *Answer `json:"answer,omitempty"`
 	// Key is the page's own for what the person created, answered or commented.
 	// Sent again with the same key, because no reply came, it isn't made twice.
 	Key string `json:"key,omitempty"`
+	// Send says the person also chose to send this, an answer or the assignment
+	// of a new task. A later entry says how that went, with Of.
+	Send bool `json:"send,omitempty"`
+	// Of is the place in the trail of the entry with Send that this one is about.
+	Of int `json:"of,omitempty"`
 }
 
 // Ticket is one ticket with its trail. The store replaces a ticket as a whole

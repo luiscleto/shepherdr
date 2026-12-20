@@ -1,0 +1,88 @@
+package herdr
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCoreSendAsksOnceWithoutForceOrCaller(t *testing.T) {
+	core, path := newTestCore(t)
+	client := NewCoreClient(path, discardLogger())
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	// A core without terminal.send is asked nothing.
+	if err := client.Send(ctx, "t1", "text", StatusIdle); !errors.Is(err, ErrSendUnsupported) || MutationMayHaveRun(err) {
+		t.Fatalf("unsupported = %v", err)
+	}
+	core.set(func(core *testCore) {
+		core.hello["methods"] = append(core.hello["methods"].([]string), "terminal.send")
+		core.requests = nil
+	})
+	for _, status := range []Status{StatusIdle, StatusWorking, ""} {
+		if err := client.Send(ctx, "t1", "one\ntwo", status); err != nil {
+			t.Fatalf("send while %q = %v", status, err)
+		}
+	}
+	want := `hello {"generation":1}
+terminal.send {"if":"idle","terminal":"t1","text":"one\ntwo"}
+hello {"generation":1}
+terminal.send {"if":"working","terminal":"t1","text":"one\ntwo"}
+hello {"generation":1}
+terminal.send {"terminal":"t1","text":"one\ntwo"}`
+	if got := strings.Join(core.methods(), "\n"); got != want {
+		t.Fatalf("requests = %s", got)
+	}
+	for _, wrong := range []struct {
+		address string
+		status  Status
+	}{{"", StatusIdle}, {"other/t1", StatusIdle}, {"t1", StatusDone}, {"t1", StatusBlocked}} {
+		if err := client.Send(ctx, wrong.address, "text", wrong.status); err == nil || MutationMayHaveRun(err) {
+			t.Errorf("%+v = %v", wrong, err)
+		}
+	}
+}
+
+func TestCoreSendSaysWhetherTheTextMayHaveBeenTyped(t *testing.T) {
+	core, path := newTestCore(t)
+	core.set(func(core *testCore) {
+		core.hello["methods"] = append(core.hello["methods"].([]string), "terminal.send")
+	})
+	client := NewCoreClient(path, discardLogger())
+	for kind, typed := range map[string]bool{"blocked": false, "status_mismatch": false, "not_found": false, "finished": false, "some_new_error": true} {
+		core.set(func(core *testCore) { core.send = kind })
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := client.Send(ctx, "t1", "text", StatusIdle)
+		cancel()
+		var refused *APIError
+		if MutationMayHaveRun(err) != typed || !errors.As(err, &refused) || refused.Code != kind {
+			t.Errorf("%s = %v, may have run %v", kind, err, MutationMayHaveRun(err))
+		}
+	}
+	// Somebody is typing there: core doesn't answer, and the wait ends with ctx.
+	core.set(func(core *testCore) { core.send = "waits" })
+	for name, end := range map[string]func(context.Context) (context.Context, context.CancelFunc){
+		"time is up": func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(ctx, 50*time.Millisecond)
+		},
+		"stopped": func(ctx context.Context) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			time.AfterFunc(50*time.Millisecond, cancel)
+			return ctx, cancel
+		},
+	} {
+		ctx, cancel := end(context.Background())
+		started := time.Now()
+		err := client.Send(ctx, "t1", "text", StatusIdle)
+		cancel()
+		if !MutationMayHaveRun(err) || time.Since(started) > 5*time.Second {
+			t.Errorf("%s = %v after %v", name, err, time.Since(started))
+		}
+	}
+	if err := NewCoreClient(path+"-gone", discardLogger()).Send(context.Background(), "t1", "text", StatusIdle); err == nil || MutationMayHaveRun(err) {
+		t.Errorf("no core = %v", err)
+	}
+}

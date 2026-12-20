@@ -12,20 +12,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luiscleto/shepherdr/internal/access"
 	"github.com/luiscleto/shepherdr/internal/shares"
 	"github.com/luiscleto/shepherdr/internal/tickets"
 )
 
 // A note or comment is at most 8 KiB, which JSON can write as up to six times
-// as many bytes.
+// as many bytes. An answer to send has the note again in its text, where each
+// line also has a mark.
 const (
-	maxTicketBody     = 64 << 10
+	maxTicketBody     = 128 << 10
 	terminalCheckTime = 5 * time.Second
 )
 
 // AgentTerminals checks a terminal the person picked from the live list, as
 // shares.Herdrs.AgentTerminal does.
-type AgentTerminals func(ctx context.Context, herdr, paneID string) (*shares.Source, *shares.Space, error)
+type AgentTerminals func(ctx context.Context, herdr, paneID string) (shares.LiveAgent, error)
 
 // SetTickets serves the questions agents asked, kept in store. Only these
 // routes reach store.Person.
@@ -37,13 +39,9 @@ func (s *Server) SetTickets(store *tickets.Store, terminals AgentTerminals) {
 // ticketRoutes are the person's changes to a ticket, each a POST under
 // ticketsPath.
 var ticketRoutes = map[string]func(*Server, ticketRequest) (tickets.Ticket, error){
-	"answer": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
-		return s.tickets.Person().Answer(r.Number, r.Revision, tickets.Answer{Kind: r.Answer, Option: r.Option, Note: r.Text}, r.Key)
-	},
-	newTicket: func(s *Server, r ticketRequest) (tickets.Ticket, error) {
-		return s.tickets.Person().New(tickets.NewTask{Title: r.Title, Body: r.Text, Terminal: r.terminal, In: r.in, Mine: r.To == "person", Space: r.Space, Project: r.Project, Key: r.Key})
-	},
-	"assign": (*Server).ticketAssign,
+	"answer":  (*Server).answerTicket,
+	newTicket: (*Server).createTicket,
+	"assign":  (*Server).ticketAssign,
 	"watchers/add": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
 		return s.tickets.Person().AddWatcher(r.Number, *r.terminal)
 	},
@@ -102,14 +100,22 @@ type ticketRequest struct {
 	Watcher string `json:"watcher"`
 	// Project is the ID of the one to put it in, or empty to follow its space.
 	Project string `json:"project"`
+	// Send is set when the person tapped to send too.
+	Send *ticketSend `json:"send"`
 
 	terminal *shares.Source
 	in       *shares.Space
+	// unsent is why the picked terminal of a new ticket to send is gone.
+	unsent tickets.Unsent
+	// now is what may be typed into the terminal that asked.
+	now     tickets.Form
+	session *access.SessionIdentity
 }
 
 func (r ticketRequest) valid(name string) bool {
 	picks := name == "watchers/add" || r.To == "terminal" && (name == "assign" || name == newTicket)
-	return (r.Number >= 1) == (name != newTicket) && r.Number >= 0 && (r.Terminal != nil) == picks &&
+	sends := name == "answer" || name == newTicket && r.To == "terminal"
+	return (r.Number >= 1) == (name != newTicket) && (r.Send == nil || sends) && r.Number >= 0 && (r.Terminal != nil) == picks &&
 		(r.Key == "" || ticketKey.MatchString(r.Key)) &&
 		(name != newTicket || slices.Contains([]string{"person", "nobody", "terminal"}, r.To))
 }
@@ -192,6 +198,11 @@ type ticketSummary struct {
 	Answer    *ticketAnswer   `json:"answer,omitempty"`
 	Files     []ticketFile    `json:"files"`
 	Revision  int             `json:"revision"`
+	// Reply is what may be typed into the terminal that asked, while the question
+	// waits for the person.
+	Reply *ticketReply `json:"reply,omitempty"`
+	// Delivery is how sending the answer, or the new task, is going.
+	Delivery *ticketDelivery `json:"delivery,omitempty"`
 	// Changes is how long the trail is, so a page showing an older one knows
 	// to load it again.
 	Changes int `json:"changes"`
@@ -317,6 +328,10 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 		Revision: ticket.Revision, Changes: len(ticket.Trail),
 		Watchers: make([]ticketWatcher, 0, len(ticket.Watchers)), Files: make([]ticketFile, 0, len(ticket.Files)),
 	}
+	if ticket.State == tickets.ForYou {
+		view.Reply = v.server.shownReply(ticket.AskedBy)
+	}
+	view.Delivery = v.delivery(ticket)
 	for _, project := range v.groups.Of(ticket) {
 		view.Projects = append(view.Projects, project.ID)
 	}
@@ -474,13 +489,26 @@ func (s *Server) ticketChange(name string) http.HandlerFunc {
 	return personChange(s, func(body ticketRequest) bool { return body.valid(name) }, func(writer http.ResponseWriter, request *http.Request, body ticketRequest) error {
 		var err error
 		var ticket tickets.Ticket
+		body.session = sessionOf(request)
 		// One created already stays created when its agent has closed since.
 		made := false
 		if name == newTicket {
 			ticket, made = s.tickets.Person().Created(body.Key)
+			if made && body.Send != nil && !ticket.ToldToSend() {
+				err = &tickets.Refusal{Reason: tickets.WrongState, Text: "this was already created as #" + strconv.Itoa(ticket.Number) + " without sending it, and nothing was sent now; find it in Tickets"}
+			}
 		}
 		if !made && body.Terminal != nil {
-			body.terminal, body.in, err = s.pickedTerminal(request.Context(), *body.Terminal)
+			body.terminal, body.in, body.unsent, err = s.pickedTerminal(request.Context(), *body.Terminal)
+			if body.Send == nil {
+				body.unsent = ""
+			} else if body.unsent != "" {
+				// The task is created all the same, for nobody yet.
+				err = nil
+			}
+		}
+		if name == "answer" && body.Send != nil {
+			body.now = s.nowTyped(request.Context(), body.Number)
 		}
 		return withCommitAuthority(request, func() error {
 			if !made && err == nil {
@@ -560,14 +588,31 @@ func personChange[Body any](s *Server, valid func(Body) bool, apply func(http.Re
 	}
 }
 
-// pickedTerminal is the exact terminal the person picked, if an agent is in it
-// now, and the space it is in. Another terminal that took its place isn't it.
-func (s *Server) pickedTerminal(ctx context.Context, picked pickedTerminal) (*shares.Source, *shares.Space, error) {
+// nowTyped is what may be typed into the terminal that asked, by a fresh read.
+func (s *Server) nowTyped(ctx context.Context, number int) tickets.Form {
+	ticket, err := s.tickets.Get(number)
+	if err != nil {
+		return tickets.Nothing
+	}
 	ctx, cancel := context.WithTimeout(ctx, terminalCheckTime)
 	defer cancel()
-	source, space, err := s.agentTerminals(ctx, picked.Herdr, picked.PaneID)
-	if err != nil || source.TerminalID != picked.TerminalID {
-		return nil, nil, &tickets.Refusal{Reason: tickets.NotFound, Text: "that agent isn't there now; pick another one"}
+	reply, _ := s.freshReply(ctx, ticket.AskedBy)
+	return reply.Form
+}
+
+// pickedTerminal is the exact terminal the person picked, if an agent is in it
+// now, and the space it is in. Another terminal that took its place isn't it. gone
+// says why it can't be picked.
+func (s *Server) pickedTerminal(ctx context.Context, picked pickedTerminal) (source *shares.Source, space *shares.Space, gone tickets.Unsent, err error) {
+	ctx, cancel := context.WithTimeout(ctx, terminalCheckTime)
+	defer cancel()
+	live, err := s.agentTerminals(ctx, picked.Herdr, picked.PaneID)
+	if err == nil && live.Source.TerminalID == picked.TerminalID {
+		return &live.Source, live.Space, "", nil
 	}
-	return source, space, nil
+	gone = tickets.UnsentClosed
+	if err != nil {
+		gone = goneReason(err)
+	}
+	return nil, nil, gone, &tickets.Refusal{Reason: tickets.NotFound, Text: "that agent isn't there now; pick another one"}
 }

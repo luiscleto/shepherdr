@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"maps"
@@ -106,11 +105,11 @@ func TestThePersonsChangesToATicket(t *testing.T) {
 	terminal := func(pane string) *shares.Source {
 		return &shares.Source{Herdr: "core", PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Place: "lantern", Tab: "art", Agent: "claude-code"}
 	}
-	application.SetTickets(store, func(_ context.Context, herdrName, pane string) (*shares.Source, *shares.Space, error) {
+	application.SetTickets(store, func(_ context.Context, herdrName, pane string) (shares.LiveAgent, error) {
 		if herdrName != "core" || pane == "t9" {
-			return nil, nil, errors.New("no agent")
+			return shares.LiveAgent{}, shares.ErrNoAgent
 		}
-		return terminal(pane), nil, nil
+		return shares.LiveAgent{Source: *terminal(pane)}, nil
 	})
 	server := signInOffServer(t, application)
 	do := func(method, path, body string) (int, ticketResponse) {
@@ -235,15 +234,15 @@ func TestThePersonCreatesATask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	application.SetTickets(store, func(_ context.Context, herdrName, pane string) (*shares.Source, *shares.Space, error) {
-		source := &shares.Source{Herdr: herdrName, PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Place: "lantern", Agent: "claude-code"}
+	application.SetTickets(store, func(_ context.Context, herdrName, pane string) (shares.LiveAgent, error) {
+		source := shares.Source{Herdr: herdrName, PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Place: "lantern", Agent: "claude-code"}
 		switch pane {
 		case "t1":
-			return source, &lantern, nil
+			return shares.LiveAgent{Source: source, Space: &lantern}, nil
 		case "t2": // under Other terminals
-			return source, nil, nil
+			return shares.LiveAgent{Source: source}, nil
 		}
-		return nil, nil, errors.New("no agent")
+		return shares.LiveAgent{}, shares.ErrNoAgent
 	})
 	server := signInOffServer(t, application)
 	create := func(body string) (int, ticketResponse) {
@@ -333,11 +332,11 @@ func TestANewTicketSentAgainIsThereWhenItsAgentHasClosed(t *testing.T) {
 	store := openTickets(t)
 	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
 	closed := false
-	application.SetTickets(store, func(_ context.Context, herdrName, pane string) (*shares.Source, *shares.Space, error) {
+	application.SetTickets(store, func(_ context.Context, herdrName, pane string) (shares.LiveAgent, error) {
 		if closed {
-			return nil, nil, errors.New("no agent")
+			return shares.LiveAgent{}, shares.ErrNoAgent
 		}
-		return &shares.Source{Herdr: herdrName, PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Place: "lantern", Agent: "claude-code"}, nil, nil
+		return shares.LiveAgent{Source: shares.Source{Herdr: herdrName, PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Place: "lantern", Agent: "claude-code"}}, nil
 	})
 	post := postTicket(t, signInOffServer(t, application))
 	body := func(digit string) string {

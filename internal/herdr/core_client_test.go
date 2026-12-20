@@ -24,6 +24,8 @@ type testCore struct {
 	events   chan string
 	mu       sync.Mutex
 	requests []string
+	// send is the error terminal.send answers with; waits never answers.
+	send string
 }
 
 func newTestCore(t *testing.T) (*testCore, string) {
@@ -106,6 +108,18 @@ func (core *testCore) serve(conn net.Conn) {
 				continue
 			}
 			result = json.RawMessage(`{"address":"t6","argv":["/bin/bash"],"cols":200,"created_ms":1793482795436,"cwd":"/tmp/w3/work/repo/sub","die_with_parent":false,"exit_code":null,"finished_ms":null,"identity":"ghostty","keep":true,"labels":{"herdr.space":"sp034c04caa6b61d2a58e5a07df15f9f97","herdr.tab":"tb17a00994450ff571460d347ac9acf657"},"name":null,"notify":true,"parent":null,"pid":786933,"reason":null,"reported":false,"rm":false,"rows":120,"screen":"exact","signal":null,"state":"live","status":null,"status_ms":null,"template":null,"title":"","turn":0}`)
+		case "terminal.send":
+			core.mu.Lock()
+			kind := core.send
+			core.mu.Unlock()
+			if kind == "waits" {
+				continue
+			}
+			if kind != "" {
+				_ = json.NewEncoder(conn).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32000, "message": kind, "data": map[string]any{"kind": kind}}})
+				continue
+			}
+			result = map[string]any{"started": true, "status": "working", "turn": 1}
 		case "terminal.kill":
 			var params struct {
 				Terminal string `json:"terminal"`

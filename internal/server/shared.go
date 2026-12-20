@@ -439,6 +439,9 @@ func CoreShareLookup(client *herdr.CoreClient, projector *herdr.Projector, homeF
 		for _, candidate := range read.Terminals {
 			if candidate.Address == address && candidate.PID != nil {
 				terminal.PID = int(*candidate.PID)
+				if candidate.Status != nil {
+					terminal.Status = candidate.Status.State
+				}
 				return terminal, true, nil
 			}
 		}

@@ -152,6 +152,7 @@ func (s *Store) load() error {
 		s.unreadable[number] = true
 	}
 	s.loadProjects()
+	s.endSends()
 	return nil
 }
 

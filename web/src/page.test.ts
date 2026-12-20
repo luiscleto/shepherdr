@@ -92,6 +92,8 @@ async function openPage(t: TestContext) {
     signedIn = false;
     sockets.at(-1)!.close();
   };
+  // save presses Save in the open sheet. The ticket behind it has its own.
+  const save = () => document.querySelector<HTMLButtonElement>(".home-action-form .home-action-primary")!.click();
   // escape is one press of the key, where the focus is.
   const escape = () => (document.activeElement ?? document.body).dispatchEvent(new browser.KeyboardEvent("keydown", { bubbles: true, key: "Escape" }) as never);
   // home sends one complete Home with one terminal, called Builder.
@@ -110,7 +112,7 @@ async function openPage(t: TestContext) {
   };
   // inSpace puts that terminal in a space, so its page has a Tickets button.
   const inSpace = () => sockets.at(-1)!.dispatchEvent(list([{ herdr: "core", id: "w1", key: "b".repeat(16), name: "Work" }]));
-  return { button, document, escape, go, home, inSpace, saves, signedIn: () => signedIn, signOut };
+  return { button, document, escape, go, home, inSpace, save, saves, signedIn: () => signedIn, signOut };
 }
 
 test("signing out forgets what was written on a ticket and not sent", async (t) => {
@@ -135,7 +137,7 @@ test("signing out forgets what was written on a ticket and not sent", async (t) 
 
 for (const sheet of ["Edit project", "New ticket"]) {
   test(`${sheet} stays over the next page while it is saved, keeps the focus, and says when it failed`, async (t) => {
-    const { button, document, go, saves } = await openPage(t);
+    const { button, document, go, save, saves } = await openPage(t);
     const main = document.querySelector("#app")!;
     const shown = () => document.querySelector(".home-action-title")?.textContent;
     const focused = () => document.querySelector(".shared-sheet > .home-action-panel")?.contains(document.activeElement) === true;
@@ -146,7 +148,7 @@ for (const sheet of ["Edit project", "New ticket"]) {
     for (const text of opens) button(text)!.click();
     assert.deepEqual([shown(), main.hasAttribute("inert")], [sheet, true]);
     name().value = "Not saved yet";
-    button(sheet === "New ticket" ? "Create ticket" : "Save")!.click();
+    save();
     await until(() => saves.length === 1);
     // Safari doesn't focus a button that is clicked.
     (document.activeElement as HTMLElement).blur();
@@ -162,7 +164,7 @@ for (const sheet of ["Edit project", "New ticket"]) {
 }
 
 test("a project that couldn't be saved says so after a New ticket is created meanwhile", async (t) => {
-  const { button, document, go, saves } = await openPage(t);
+  const { button, document, go, save, saves } = await openPage(t);
   const shown = () => document.querySelector(".home-action-title")?.textContent;
   const name = () => document.querySelector<HTMLInputElement>(".home-action-form input")!;
   await until(() => button("New ticket")?.hidden === false);
@@ -170,7 +172,7 @@ test("a project that couldn't be saved says so after a New ticket is created mea
   button("Edit projects")!.click();
   button("GameNo spaces")!.click();
   name().value = "Not saved yet";
-  button("Save")!.click();
+  save();
   await until(() => saves.length === 1);
   await go("#tickets", () => document.querySelector(".t-comment") === null);
   button("Cancel")!.click();
@@ -300,13 +302,13 @@ test("one Escape closes Settings, and then shows the ticket that couldn't be cre
 });
 
 test("one Escape closes a project sheet that came back, and not the ticket's sheet under it", async (t) => {
-  const { button, document, escape, saves } = await openPage(t);
+  const { button, document, escape, save, saves } = await openPage(t);
   const shown = () => Array.from(document.querySelectorAll(".home-action-title"), ({ textContent }) => textContent);
   await until(() => button("New ticket")?.hidden === false && document.querySelector(".t-comment") !== null);
   document.querySelector<HTMLButtonElement>(".t-filter")!.click();
   button("Edit projects")!.click();
   button("GameNo spaces")!.click();
-  button("Save")!.click();
+  save();
   await until(() => saves.length === 1);
   button("Cancel")!.click();
   button("Close")!.click();

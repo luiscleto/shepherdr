@@ -1,0 +1,306 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/luiscleto/shepherdr/internal/herdr"
+	"github.com/luiscleto/shepherdr/internal/shares"
+	"github.com/luiscleto/shepherdr/internal/tickets"
+)
+
+// testTyper records what it is asked to type.
+type testTyper struct {
+	mu    sync.Mutex
+	typed []string
+	err   error
+}
+
+func (typer *testTyper) Send(_ context.Context, address, text string, onlyIf herdr.Status) error {
+	typer.mu.Lock()
+	defer typer.mu.Unlock()
+	typer.typed = append(typer.typed, address+" if "+string(onlyIf)+": "+text)
+	return typer.err
+}
+
+func (typer *testTyper) take() []string {
+	typer.mu.Lock()
+	defer typer.mu.Unlock()
+	typed := typer.typed
+	typer.typed = nil
+	return typed
+}
+
+func TestSendingFromThePage(t *testing.T) {
+	store := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	asker := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Start: 7, Place: "lantern", Tab: "art", Agent: "claude-code"}
+	var mu sync.Mutex
+	now, gone := shares.LiveAgent{}, error(nil)
+	set := func(change func(*shares.LiveAgent), err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		now, gone = shares.LiveAgent{Source: asker, Status: "idle"}, err
+		if change != nil {
+			change(&now)
+		}
+	}
+	application.SetTickets(store, func(context.Context, string, string) (shares.LiveAgent, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return now, gone
+	})
+	typer := &testTyper{}
+	application.SetTicketTyper(typer)
+	post := postTicket(t, signInOffServer(t, application))
+	// result waits for the trail to say how it went.
+	result := func(number int) (tickets.What, tickets.Unsent) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			ticket, err := store.Get(number)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if delivery := ticket.Delivery(); delivery == nil || delivery.Result != "" {
+				if delivery == nil {
+					return "", ""
+				}
+				return delivery.Result, delivery.Why
+			}
+		}
+		t.Fatalf("#%d is still sending", number)
+		return "", ""
+	}
+	body := func(value map[string]any) string {
+		data, _ := json.Marshal(value)
+		return string(data)
+	}
+	day := tickets.Answer{Kind: tickets.Choice, Option: "A. Day", Note: "Go."}
+	ask := func(from *shares.Source) int {
+		t.Helper()
+		title := "Which?"
+		ticket, err := store.Agent(from).Ask(tickets.Question{Title: &title, Options: []string{"A. Day", "B. Night"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ticket.Number
+	}
+	answer := func(number int, source, text string) string {
+		return body(map[string]any{"number": number, "revision": 1, "answer": "choice", "option": day.Option, "text": day.Note, "send": map[string]any{"source": source, "text": text}})
+	}
+	status := func(word string) func(*shares.LiveAgent) { return func(live *shares.LiveAgent) { live.Status = word } }
+
+	for _, test := range []struct {
+		name   string
+		live   func(*shares.LiveAgent)
+		gone   error
+		err    error
+		notice bool
+		typed  string // the condition, or "none" when nothing may be typed
+		what   tickets.What
+		why    tickets.Unsent
+	}{
+		{name: "idle", typed: "idle", what: tickets.Sent},
+		{name: "working", live: status("working"), typed: "working", what: tickets.Sent},
+		{name: "done", live: status("done"), notice: true, typed: "", what: tickets.Sent},
+		{name: "blocked", live: status("blocked"), typed: "none", what: tickets.NotSent, why: tickets.UnsentBlocked},
+		{name: "error", live: status("error"), typed: "none", what: tickets.NotSent, why: tickets.UnsentError},
+		{name: "unknown", live: status("unknown"), typed: "none", what: tickets.NotSent, why: tickets.UnsentUnknown},
+		{name: "closed", gone: shares.ErrNoTerminal, typed: "none", what: tickets.NotSent, why: tickets.UnsentClosed},
+		{name: "a shell", gone: shares.ErrNoAgent, typed: "none", what: tickets.NotSent, why: tickets.UnsentNoAgent},
+		{name: "unreadable", gone: errors.New("no core"), typed: "none", what: tickets.NotSent, why: tickets.UnsentUnreachable},
+		{name: "another process", live: func(live *shares.LiveAgent) { live.Source.PID++ }, typed: "none", what: tickets.NotSent, why: tickets.UnsentClosed},
+		{name: "the same process ID later", live: func(live *shares.LiveAgent) { live.Source.Start++ }, typed: "none", what: tickets.NotSent, why: tickets.UnsentClosed},
+		{name: "another agent", live: func(live *shares.LiveAgent) { live.Source.Agent = "codex" }, typed: "none", what: tickets.NotSent, why: tickets.UnsentOtherAgent},
+		{name: "core says blocked", err: &herdr.APIError{Code: "blocked"}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentBlocked},
+		{name: "core says it changed", err: &herdr.APIError{Code: "status_mismatch"}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentChanged},
+		{name: "no reply", err: &herdr.MutationError{Err: context.DeadlineExceeded, Submitted: true}, typed: "idle", what: tickets.Unconfirmed},
+		{name: "not reached", err: &herdr.MutationError{Err: errors.New("refused")}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentUnreachable},
+	} {
+		set(nil, nil)
+		number := ask(&asker)
+		text := tickets.AnswerText(number, day)
+		if test.notice {
+			text = tickets.AnsweredLine(number)
+		}
+		set(test.live, test.gone)
+		typer.err = test.err
+		if code, _, _ := post("answer", answer(number, asker.Handle(), text)); code != 200 {
+			t.Fatalf("%s = %d", test.name, code)
+		}
+		what, why := result(number)
+		want := ""
+		if test.typed != "none" {
+			want = "t5 if " + test.typed + ": " + text
+		}
+		if got := strings.Join(typer.take(), "\n---\n"); got != want || what != test.what || why != test.why {
+			t.Errorf("%s: typed %q, %s %s", test.name, got, what, why)
+		}
+	}
+	typer.err = nil
+	set(nil, nil)
+
+	// What differs from the page saves and types nothing.
+	number := ask(&asker)
+	whole := tickets.AnswerText(number, day)
+	for name, request := range map[string]string{
+		"another terminal": answer(number, "x", whole),
+		"another text":     answer(number, asker.Handle(), whole+"!"),
+		"the one line":     answer(number, asker.Handle(), tickets.AnsweredLine(number)),
+		"another revision": strings.Replace(answer(number, asker.Handle(), whole), `"revision":1`, `"revision":2`, 1),
+	} {
+		if code, _, _ := post("answer", request); code != 409 {
+			t.Errorf("%s = %d", name, code)
+		}
+	}
+	if ticket, _ := store.Get(number); ticket.State != tickets.ForYou {
+		t.Fatalf("saved %+v", ticket)
+	}
+
+	// Many taps and devices at once type once.
+	var taps sync.WaitGroup
+	for range 8 {
+		taps.Go(func() { post("answer", answer(number, asker.Handle(), whole)) })
+	}
+	taps.Wait()
+	if what, _ := result(number); what != tickets.Sent || len(typer.take()) != 1 {
+		t.Fatal("several taps didn't type once")
+	}
+
+	// Save only, outside Herdr and the Herdr TUI type nothing.
+	saved := ask(&asker)
+	if code, _, _ := post("answer", body(map[string]any{"number": saved, "revision": 1, "answer": "choice", "option": day.Option})); code != 200 {
+		t.Fatalf("save only = %d", code)
+	}
+	tui := asker
+	tui.Herdr = "tui"
+	for number, why := range map[int]tickets.Unsent{saved: "", ask(&tui): tickets.UnsentTUI} {
+		if number != saved {
+			post("answer", answer(number, tui.Handle(), tickets.AnswerText(number, day)))
+		}
+		if _, got := result(number); got != why || len(typer.take()) != 0 {
+			t.Fatalf("#%d typed, or said %q", number, got)
+		}
+	}
+	outside := ask(nil)
+	if code, _, _ := post("answer", answer(outside, "", tickets.AnswerText(outside, day))); code != 409 || len(typer.take()) != 0 {
+		t.Fatalf("outside Herdr = %d", code)
+	}
+
+	// Create and send types only the one line, into the agent picked.
+	create := func(key string, send bool) string {
+		request := map[string]any{"title": "$(touch X)", "to": "terminal", "key": key, "terminal": map[string]any{"herdr": "core", "pane_id": "t5", "terminal_id": "core:t5"}}
+		if send {
+			request["send"] = map[string]any{"text": tickets.AssignedPreview}
+		}
+		return body(request)
+	}
+	for index, test := range []struct {
+		live  func(*shares.LiveAgent)
+		gone  error
+		typed string
+		what  tickets.What
+		why   tickets.Unsent
+	}{
+		{typed: "t5 if idle: ", what: tickets.Sent},
+		{live: status("done"), typed: "t5 if : ", what: tickets.Sent},
+		{live: status("blocked"), what: tickets.NotSent, why: tickets.UnsentBlocked},
+		{gone: shares.ErrNoAgent, what: tickets.NotSent, why: tickets.UnsentNoAgent},
+		{gone: shares.ErrNoTerminal, what: tickets.NotSent, why: tickets.UnsentClosed},
+	} {
+		set(test.live, test.gone)
+		key := strings.Repeat(string(rune('a'+index)), 32)
+		code, number, _ := post("new", create(key, true))
+		if code != 200 {
+			t.Fatalf("create %d = %d", index, code)
+		}
+		if _, again, _ := post("new", create(key, true)); again != number {
+			t.Fatalf("the same tap created #%d and #%d", number, again)
+		}
+		what, why := result(number)
+		want := ""
+		if test.typed != "" {
+			want = test.typed + tickets.AssignedLine(number)
+		}
+		if got := strings.Join(typer.take(), "\n---\n"); got != want || what != test.what || why != test.why {
+			t.Errorf("create %d: typed %q, %s %s", index, got, what, why)
+		}
+	}
+	set(nil, nil)
+	only := strings.Repeat("f", 32)
+	if code, number, _ := post("new", create(only, false)); code != 200 || len(typer.take()) != 0 {
+		t.Fatalf("create only = %d", code)
+	} else if what, _ := result(number); what != "" {
+		t.Fatalf("create only says %s", what)
+	}
+	// Create only went through without a reply; tapping send now sends nothing.
+	if code, _, _ := post("new", create(only, true)); code != 409 || len(typer.take()) != 0 {
+		t.Fatalf("send after create only = %d", code)
+	}
+	changed := strings.Replace(create(strings.Repeat("e", 31)+"f", true), "Shepherdr: ticket N", "Shepherdr: ticket M", 1)
+	if code, _, _ := post("new", changed); code != 409 || len(typer.take()) != 0 {
+		t.Fatalf("another line = %d", code)
+	}
+}
+
+// waitingTyper is a terminal somebody is typing in: core doesn't answer.
+type waitingTyper struct{ started chan struct{} }
+
+func (typer waitingTyper) Send(ctx context.Context, _, _ string, _ herdr.Status) error {
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 15*time.Second {
+		return errors.New("it may wait for longer than 15 seconds")
+	}
+	close(typer.started)
+	<-ctx.Done()
+	return &herdr.MutationError{Err: ctx.Err(), Submitted: true}
+}
+
+func TestRemovingTheDeviceStopsItsSend(t *testing.T) {
+	protected := newProtectedTestServerWithOptions(t, nil, protectedTestServerOptions{credentialCount: 2})
+	defer protected.manager.Close()
+	defer protected.store.Close()
+	store := openTickets(t)
+	asker := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Start: 7, Place: "lantern", Agent: "claude-code"}
+	protected.application.SetTickets(store, func(context.Context, string, string) (shares.LiveAgent, error) {
+		return shares.LiveAgent{Source: asker, Status: "idle"}, nil
+	})
+	typer := waitingTyper{make(chan struct{})}
+	protected.application.SetTicketTyper(typer)
+	title := "Good?"
+	if _, err := store.Agent(&asker).Ask(tickets.Question{Title: &title, Review: true}); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"number": 1, "revision": 1, "answer": "approved", "send": map[string]any{
+		"source": asker.Handle(), "text": tickets.AnswerText(1, tickets.Answer{Kind: tickets.Approved}),
+	}})
+	request := httptest.NewRequest(http.MethodPost, "https://shepherdr.private"+ticketsPath+"answer", strings.NewReader(string(body)))
+	request.Header.Set("Origin", "https://shepherdr.private")
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: protected.tokens[0]})
+	response := httptest.NewRecorder()
+	protected.application.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("answer = %d %s", response.Code, response.Body)
+	}
+	<-typer.started
+	started := time.Now()
+	if _, err := protected.manager.RevokeLocal(protected.trustIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		ticket, _ := store.Get(1)
+		if delivery := ticket.Delivery(); delivery.Result == tickets.Unconfirmed {
+			break
+		} else if delivery.Result != "" || time.Since(started) > 5*time.Second {
+			t.Fatalf("delivery = %+v", delivery)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}

@@ -14,7 +14,8 @@ import {
   type PlaceWord,
 } from "./projects-model";
 import { followLabel, itemLabel } from "./projects-view";
-import { agentName, bold, nameNode, sharedBy, whoName, you, type Terminals, type WhoName } from "./ticket-names";
+import { deliveryText } from "./ticket-send";
+import { agentName, bold, liveFrom, nameNode, sharedBy, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import { aboutText, Painter, stateTag, TicketView, type TicketDraft, type UnsavedChange } from "./ticket-view";
 import {
   assignedToPerson,
@@ -28,6 +29,7 @@ import {
   ticketStateLabels,
   type LiveTerminal,
   type TicketChange,
+  type TicketDelivery,
   type TicketDetail,
   type TicketFilter,
   type TicketGroups,
@@ -174,7 +176,9 @@ export class TicketsPage {
   // failed is the list there was when loading the ticket failed. A newer list
   // tries again.
   #failed: { tickets: readonly TicketSummary[] | undefined } | undefined;
-  #saved: { number: number; on: number | undefined } | undefined;
+  // saved is the ticket just answered, as it was then, and the one that opened
+  // after it.
+  #saved: { changes: number; delivery: TicketDelivery | undefined; number: number; on: number | undefined } | undefined;
   #shown: number | "list" | undefined;
   // appeared is when the open ticket first showed, if it opened by itself.
   #appeared: number | undefined;
@@ -494,7 +498,7 @@ export class TicketsPage {
     else this.#drafts.delete(number);
     if (!view) return;
     const next = nextForYou(this.#filtered(), { asked_at: this.#detail?.asked_at ?? 0, number });
-    this.#saved = { number, on: next };
+    this.#saved = { changes: this.#detail?.changes ?? 0, delivery: this.#detail?.delivery, number, on: next };
     // The next ticket has nothing chosen, even from an earlier visit, so only a
     // choice made now can be saved.
     const kept = next === undefined ? undefined : this.#drafts.get(next);
@@ -528,7 +532,7 @@ export class TicketsPage {
     const elsewhere = filter && list.length === 0 ? ticketsForYou(tickets ?? []).length : 0;
     this.#renderElsewhere(model, all ? elsewhere : 0);
     this.#renderList(model, all ? ticketsByState(visible) : [{ tickets: list }], elsewhere);
-    this.#renderSaved(number === undefined ? this.#listSaved : this.#ticketSaved);
+    this.#renderSaved(number === undefined ? this.#listSaved : this.#ticketSaved, model);
     if (number === undefined) {
       this.#viewer.remove();
       return;
@@ -563,15 +567,19 @@ export class TicketsPage {
       })]);
   }
 
-  #renderSaved(host: HTMLElement): void {
+  // #renderSaved says that the last answer is saved, and how sending it goes.
+  #renderSaved(host: HTMLElement, { terminals, tickets }: TicketsPageModel): void {
     const saved = this.#saved;
+    const latest = saved && tickets?.find((ticket) => ticket.number === saved.number);
+    const delivery = latest && latest.changes >= saved.changes ? latest.delivery : saved?.delivery;
     for (const other of [this.#listSaved, this.#ticketSaved]) if (other !== host) this.#paint.paint(other, "", () => []);
-    this.#paint.paint(host, saved ? saved.number : "", () => {
+    this.#paint.paint(host, saved ? [saved.number, delivery, delivery?.to && liveFrom(delivery.to, terminals).from] : "", () => {
       if (!saved) return [];
       const box = element(this.#document, "div", "t-saved");
       box.setAttribute("role", "status");
       const text = element(this.#document, "p");
-      text.append(element(this.#document, "strong", undefined, `Your answer to #${saved.number} is saved.`), " The agent sees it when it checks the ticket.");
+      text.append(element(this.#document, "strong", undefined, `Your answer to #${saved.number} is saved.`), " ",
+        ...(delivery ? deliveryText(this.#document, delivery, terminals) : ["The agent sees it when it checks the ticket."]));
       const show = button(this.#document, "Show", () => this.#go({ number: saved.number }));
       show.setAttribute("aria-label", `Show ticket #${saved.number}`);
       box.append(text, show);

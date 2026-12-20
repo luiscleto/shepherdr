@@ -45,6 +45,7 @@ type Server struct {
 	shares           *shares.Store
 	tickets          *tickets.Store
 	agentTerminals   AgentTerminals
+	ticketTyper      TicketTyper
 	origin           access.Origin
 	requestBodyTime  time.Duration
 	uploadMinRate    int64

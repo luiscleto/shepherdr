@@ -1,14 +1,17 @@
-import { button, element, icon } from "./dom";
+import { button, doubleTap, element, icon } from "./dom";
 import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile, type SharedFrom } from "./shared-model";
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
+import { answeredLine, answerText, deliveryText, notSentText, placeNode, sentText, whyOnlySaved } from "./ticket-send";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   clockTime,
   over,
   ticketKindLabels,
   ticketStateLabels,
+  unsentReason,
   type LiveTerminal,
+  type TicketAnswer,
   type TicketChange,
   type TicketDetail,
   type TicketEntry,
@@ -130,8 +133,11 @@ export class TicketView {
   readonly #choices: HTMLElement;
   readonly #noteHeading: HTMLElement;
   readonly #answerFeedback: HTMLElement;
+  readonly #sending: HTMLElement;
   readonly #save: HTMLButtonElement;
+  readonly #send: HTMLButtonElement;
   readonly #decided: HTMLElement;
+  readonly #delivery: HTMLElement;
   readonly #assigned: HTMLElement;
   readonly #project: HTMLElement;
   readonly #watchers: HTMLElement;
@@ -148,6 +154,10 @@ export class TicketView {
   #model: TicketViewModel | undefined;
   // changed says the question changed while the person had it open.
   #changed = false;
+  // offer is what the buttons under the answer do, and offered when that last
+  // changed while the person was looking.
+  #offer: string | undefined;
+  #offered = -Infinity;
 
   constructor(document: Document, number: number, actions: TicketViewActions, draft: TicketDraft | undefined) {
     this.number = number;
@@ -181,12 +191,16 @@ export class TicketView {
     this.#note.value = draft?.note ?? "";
     this.#note.addEventListener("input", () => this.#answerTouched());
     this.#answerFeedback = this.#feedback();
-    this.#save = button(document, "Save answer", () => void this.#saveAnswer(), "home-action-primary");
+    this.#sending = element(document, "div");
+    this.#save = button(document, "Save", () => void this.#saveAnswer(false));
+    this.#send = button(document, "", () => void this.#saveAnswer(true), "home-action-primary");
     const answerFoot = element(document, "div", "t-foot");
-    answerFoot.append(this.#answerFeedback, this.#save);
-    this.#answer.append(this.#choices, this.#noteHeading, this.#note, answerFoot);
+    answerFoot.append(this.#answerFeedback, this.#save, this.#send);
+    this.#answer.append(this.#choices, this.#noteHeading, this.#note, this.#sending, answerFoot);
 
     this.#decided = element(document, "section");
+    this.#delivery = element(document, "p", "t-sent");
+    this.#delivery.setAttribute("role", "status");
     this.#assigned = element(document, "section");
     this.#project = element(document, "section");
     this.#watchers = element(document, "section");
@@ -209,7 +223,7 @@ export class TicketView {
     this.#commentFoot.append(this.#commentFeedback, this.#addComment, this.#finish);
     comment.append(commentHeading, this.#comment, hint, this.#commentFoot);
 
-    this.#main.append(this.#notice, this.#unsaved, this.#head, this.#decided, this.#images, this.#files, this.#answer);
+    this.#main.append(this.#notice, this.#unsaved, this.#head, this.#decided, this.#delivery, this.#images, this.#files, this.#answer);
     this.#side.append(this.#assigned, this.#project, this.#watchers, this.#watcherFeedback, this.#trail);
     this.element.append(this.#main, this.#side, comment);
   }
@@ -239,7 +253,7 @@ export class TicketView {
 
   // lookAgain clears the choice, because it was made before the question was
   // asked again or changed. The note stays. A changed question also says so
-  // beside the choices and above Save answer, since the notice at the top can
+  // beside the choices and above the buttons, since the notice at the top can
   // be off the screen.
   lookAgain(changed: boolean): void {
     this.#option = undefined;
@@ -274,13 +288,15 @@ export class TicketView {
     // What is being saved stays as it was sent.
     this.#choices.toggleAttribute("inert", model.saving === "answer");
     this.#note.readOnly = model.saving === "answer";
-    for (const control of [this.#save, this.#addComment, this.#finish]) control.disabled = model.saving !== undefined;
+    for (const control of [this.#save, this.#send, this.#addComment, this.#finish]) control.disabled = model.saving !== undefined;
     this.#renderUnsaved(model.unsaved);
     this.#renderHead(model);
     this.#renderImages(model);
     this.#renderFiles(model);
     if (forYou) this.#renderChoices(ticket);
+    this.#renderSending();
     this.#renderDecided(ticket);
+    this.#renderDelivery(model);
     this.#renderAssigned(model);
     this.#renderProject(model);
     this.#renderWatchers(model);
@@ -308,6 +324,7 @@ export class TicketView {
   // question changed, which stays until the person chooses again.
   #answerTouched(): void {
     this.#say(this.#answerFeedback, undefined);
+    this.#renderSending();
     if (!this.#changed || this.#option !== undefined || this.#approval) return;
     this.#answerFeedback.append(button(this.#document, "The question changed. Read it again.", () => {
       this.#notice.scrollIntoView({ block: "start" });
@@ -528,6 +545,60 @@ export class TicketView {
     });
   }
 
+  // #picked is the answer as it is now, or undefined before the person chose.
+  #picked(ticket: TicketDetail): Pick<TicketAnswer, "kind" | "note" | "option"> | undefined {
+    const note = this.#note.value;
+    if (ticket.kind === "decision") return this.#option === undefined ? undefined : { kind: "choice", note, option: this.#option };
+    return this.#approval && { kind: this.#approval, note, option: "" };
+  }
+
+  // #renderSending shows exactly what Send types and where, or why the answer is
+  // only saved.
+  #renderSending(): void {
+    const model = this.#model;
+    if (!model || model.ticket.state !== "for_you") return;
+    const document = this.#document;
+    const { summary, terminals, ticket } = model;
+    const latest = this.#latest(summary, ticket);
+    const asked = latest.asked_by.from;
+    const reply = latest.reply ?? { form: "nothing", why: "unreachable" };
+    const picked = this.#picked(ticket);
+    const to = asked && reply.form !== "nothing" ? asked : undefined;
+    const text = to && picked ? reply.form === "whole" ? answerText(ticket.number, picked) : answeredLine(ticket.number) : undefined;
+    const where = asked && liveFrom(asked, terminals);
+    const offer = JSON.stringify([reply.form, to?.source]);
+    if (offer !== this.#offer) {
+      if (this.#offer !== undefined) this.#offered = Date.now();
+      this.#offer = offer;
+    }
+    this.#send.hidden = !to;
+    this.#send.replaceChildren(...(to ? ["Send to ", placeNode(document, to, terminals)] : []));
+    this.#save.textContent = to ? "Save only" : "Save";
+    this.#save.className = to ? "" : "home-action-primary";
+    this.#paint.paint(this.#sending, [reply, where, text], () => {
+      if (!to) return [element(document, "p", "t-hint")].map((hint) => {
+        hint.append(...whyOnlySaved(document, asked, reply.why ?? "unreachable", terminals), " The agent sees it when it checks this ticket.");
+        return hint;
+      });
+      if (text === undefined || !where) return [];
+      const box = element(document, "div", "t-sending");
+      const line = element(document, "div", "t-to");
+      line.append(terminalName(document, where.from, where.live));
+      if (where.live?.hint) line.append(element(document, "small", undefined, where.live.hint));
+      box.append(line, sentText(document, text));
+      return [element(document, "h3", undefined, "What will be sent"), box, ...(reply.form === "notice"
+        ? [element(document, "p", "t-hint", "This agent gets only this line now, and reads your answer with the command in it.")] : [])];
+    });
+  }
+
+  // #renderDelivery says how sending went.
+  #renderDelivery({ summary, terminals, ticket }: TicketViewModel): void {
+    const delivery = this.#latest(summary, ticket).delivery;
+    this.#delivery.hidden = !delivery;
+    this.#paint.paint(this.#delivery, [delivery, delivery?.to && liveFrom(delivery.to, terminals).from], () =>
+      delivery ? deliveryText(this.#document, delivery, terminals) : []);
+  }
+
   // #latest is the ticket in the live list while it is the same one. It also
   // knows what changes without the ticket changing.
   #latest(summary: TicketSummary | undefined, ticket: TicketDetail): TicketSummary {
@@ -712,6 +783,9 @@ export class TicketView {
       case "moved":
         if (entry.text) return [name(entry.who), " moved this to the project ", bold(document, entry.text)];
         return [name(entry.who), ticket.space ? " made this follow its space again" : " took this out of its project"];
+      case "sent": return ["Sent to ", ...(whom ? [name(whom)] : [])];
+      case "not_sent": return notSentText(document, whom?.from, unsentReason(entry.text), terminals);
+      case "unconfirmed": return ["Couldn't confirm that this reached ", ...(whom ? [name(whom)] : [])];
       case "started": return [name(entry.who), " started this"];
       case "finished": return [name(entry.who), " finished this"];
       case "dropped": return [name(entry.who), " dropped this"];
@@ -733,10 +807,11 @@ export class TicketView {
     return result;
   }
 
-  async #saveAnswer(): Promise<void> {
+  async #saveAnswer(send: boolean): Promise<void> {
     const ticket = this.#model?.ticket;
-    if (!ticket) return;
-    const answer = ticket.kind === "decision" ? this.#option !== undefined ? "choice" : undefined : this.#approval;
+    // The buttons just changed, so the tap was meant for what was there before.
+    if (!ticket || Date.now() - this.#offered < doubleTap) return;
+    const answer = this.#picked(ticket)?.kind;
     if (!answer) {
       if (this.#changed) this.#answerTouched();
       else this.#say(this.#answerFeedback, ticket.kind === "decision" ? "Choose one first." : "Choose Approve or Ask for changes first.");
@@ -747,8 +822,12 @@ export class TicketView {
       this.#note.focus();
       return;
     }
+    const shown = this.#sending.querySelector("pre")?.textContent;
+    const source = ticket.asked_by.from?.source;
+    if (send && (!shown || !source)) return;
     const result = await this.#run(this.#answerFeedback, "answer", {
       answer, revision: ticket.revision, text: this.#note.value, ...(ticket.kind === "decision" ? { option: this.#option } : {}),
+      ...(send ? { send: { source, text: shown } } : {}),
     });
     if (result?.ok) {
       this.#note.value = "";

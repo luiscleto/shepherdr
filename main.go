@@ -395,6 +395,9 @@ func run() error {
 			})
 		})
 		application.SetTickets(ticketStore, shareHerdrs.AgentTerminal)
+		if coreClient != nil {
+			application.SetTicketTyper(coreClient)
+		}
 		shareService.Tickets = tickets.Service{Store: ticketStore, Kept: shareStore.Has}
 		go ticketStore.Run(ctx)
 		// A projector tells one observer, so the upload records are told through this.

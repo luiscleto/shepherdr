@@ -1944,7 +1944,7 @@ button.terminal-row:hover {
 }
 
 /* The header stays in place while the page scrolls, so a long menu scrolls by
-   itself, over a ticket's Save answer. */
+   itself, over a ticket's Save and Send. */
 .shared-page-menu .workspace-menu-popover {
   right: 0;
   max-height: calc(100dvh - 4rem);
@@ -2784,7 +2784,7 @@ li:first-child > .t-row {
   font-weight: 600;
 }
 
-/* Tapping the line above Save answer brings the notice below the header. */
+/* Tapping the line above Save and Send brings the notice below the header. */
 .tickets-open .t-notice {
   scroll-margin-top: 5rem;
 }
@@ -3053,6 +3053,68 @@ li:first-child > .t-row {
 
 .t-foot .home-action-primary {
   flex: 1;
+}
+
+/* A long terminal name takes a second line rather than pushing Save only out. */
+.t-foot button {
+  overflow-wrap: anywhere;
+}
+
+.t-sending {
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--paper-raised);
+}
+
+.t-sending .t-to {
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  padding: 0.45rem 0.65rem;
+}
+
+.t-sending .t-to small {
+  color: var(--ink-muted);
+}
+
+.t-sending .who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem 0.55rem;
+  overflow-wrap: anywhere;
+}
+
+.t-sending pre {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  padding: 0.55rem 0.65rem;
+  tab-size: 4;
+  white-space: pre-wrap;
+}
+
+/* Its own box keeps a direction mark from turning the text around it. */
+.t-mark {
+  display: inline-block;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  color: var(--ink-muted);
+  font-size: 0.68rem;
+  line-height: 1.3;
+  padding: 0 0.2rem;
+  unicode-bidi: isolate;
+}
+
+.t-mark::before {
+  content: attr(data-code);
+}
+
+.t-page .t-sent {
+  margin: 0.5rem 0 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
 }
 
 .t-inline {

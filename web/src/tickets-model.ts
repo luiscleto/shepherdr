@@ -60,6 +60,25 @@ export interface TicketAnswer {
   option: string;
 }
 
+// TicketUnsent is why nothing is typed into a terminal.
+export type TicketUnsent = "outside" | "tui" | "closed" | "no_agent" | "other_agent" | "blocked" | "error" | "unknown" | "changed" | "unreachable" | "unsupported" | "signed_out";
+
+// TicketReply is what may be typed now into the terminal that asked: the whole
+// answer, one fixed line, or nothing and why.
+export interface TicketReply {
+  form: "whole" | "notice" | "nothing";
+  why?: TicketUnsent;
+}
+
+// TicketDelivery is how sending the answer, or telling the agent about a new
+// ticket, went. It is missing when the person chose only to save it.
+export interface TicketDelivery {
+  result: "sending" | "sent" | "not_sent" | "unconfirmed";
+  // to is missing when the agent the person picked was gone already.
+  to?: SharedFrom;
+  why?: TicketUnsent;
+}
+
 // TicketSummary is a ticket in the list the Home connection sends.
 export interface TicketSummary {
   answer?: TicketAnswer;
@@ -72,6 +91,7 @@ export interface TicketSummary {
   changed_at: number;
   // changes goes up with every change to the ticket.
   changes: number;
+  delivery?: TicketDelivery;
   files: TicketFile[];
   kind: TicketKind;
   number: number;
@@ -80,6 +100,8 @@ export interface TicketSummary {
   projects: string[];
   // put_by is who put it in its project, unless it follows its space.
   put_by?: TicketWho;
+  // reply is there while the question waits for the person.
+  reply?: TicketReply;
   // revision goes up whenever the question, its options or files change.
   revision: number;
   // space is the key of its space, or empty for none.
@@ -123,7 +145,7 @@ export interface TicketGroups {
 }
 
 export type TicketEntryKind = "created" | "asked" | "question_changed" | "asked_again" | "answered" | "commented" | "file_linked" | "assigned" |
-  "started" | "finished" | "dropped" | "watched" | "unwatched" | "watcher_removed" | "watcher_closed" | "moved";
+  "started" | "finished" | "dropped" | "watched" | "unwatched" | "watcher_removed" | "watcher_closed" | "moved" | "sent" | "not_sent" | "unconfirmed";
 
 export interface TicketEntry {
   answer?: TicketAnswer;
@@ -153,7 +175,7 @@ export const ticketStateLabels: Record<TicketState, string> = {
 export const ticketKindLabels: Record<TicketKind, string> = { decision: "Decision", review: "Review", task: "Task" };
 
 const entryKinds = new Set<TicketEntryKind>(["created", "asked", "question_changed", "asked_again", "answered", "commented", "file_linked", "assigned",
-  "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed", "moved"]);
+  "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed", "moved", "sent", "not_sent", "unconfirmed"]);
 
 // Characters that take up room but draw nothing: the Hangul fillers, the empty
 // braille pattern and the null notehead. Enough of them push the rest of a name
@@ -210,6 +232,29 @@ function parseAnswer(value: unknown): TicketAnswer | undefined {
   return { at: answer.at, kind: answer.kind, note, option };
 }
 
+const unsentKinds = new Set<TicketUnsent>(["outside", "tui", "closed", "no_agent", "other_agent", "blocked", "error", "unknown", "changed", "unreachable", "unsupported", "signed_out"]);
+
+// unsentReason reads why nothing was typed. One this page doesn't know is unknown.
+export function unsentReason(value: unknown): TicketUnsent {
+  return unsentKinds.has(value as TicketUnsent) ? value as TicketUnsent : "unreachable";
+}
+
+function parseReply(value: unknown): TicketReply | undefined {
+  const reply = record(value);
+  if (!reply || !exactKeys(reply, ["form"], ["why"]) || reply.form !== "whole" && reply.form !== "notice" && reply.form !== "nothing") return undefined;
+  return { form: reply.form, ...(reply.form === "nothing" ? { why: unsentReason(reply.why) } : {}) };
+}
+
+function parseDelivery(value: unknown): TicketDelivery | undefined {
+  const delivery = record(value);
+  const result = delivery?.result;
+  if (!delivery || !exactKeys(delivery, ["result"], ["to", "why"]) ||
+    result !== "sending" && result !== "sent" && result !== "not_sent" && result !== "unconfirmed") return undefined;
+  const to = Object.hasOwn(delivery, "to") ? parseFrom(delivery.to) : undefined;
+  if (Object.hasOwn(delivery, "to") && !to) return undefined;
+  return { result, ...(to ? { to: plainFrom(to) } : {}), ...(result === "not_sent" ? { why: unsentReason(delivery.why) } : {}) };
+}
+
 function parseAssignee(value: unknown): TicketAssignee | undefined {
   const assignee = record(value);
   if (!assignee || !exactKeys(assignee, ["at", "by", "who"]) || !whole(assignee.at)) return undefined;
@@ -254,7 +299,7 @@ function parseKey(value: unknown): string | undefined {
 }
 
 const summaryKeys = ["asked_at", "asked_by", "changed_at", "changes", "files", "kind", "number", "projects", "revision", "state", "title", "watchers"] as const;
-const optionalSummaryKeys = ["answer", "assignee", "options", "put_by", "space"] as const;
+const optionalSummaryKeys = ["answer", "assignee", "delivery", "options", "put_by", "reply", "space"] as const;
 
 function parseSummary(value: unknown, required: readonly string[] = [], optional: readonly string[] = []): TicketSummary | undefined {
   const ticket = record(value);
@@ -271,12 +316,16 @@ function parseSummary(value: unknown, required: readonly string[] = [], optional
   const projects = parseAll(ticket.projects, parseKey);
   const putBy = Object.hasOwn(ticket, "put_by") ? parseWho(ticket.put_by) : undefined;
   const space = Object.hasOwn(ticket, "space") ? parseKey(ticket.space) : "";
+  const reply = Object.hasOwn(ticket, "reply") ? parseReply(ticket.reply) : undefined;
+  const delivery = Object.hasOwn(ticket, "delivery") ? parseDelivery(ticket.delivery) : undefined;
+  if (Object.hasOwn(ticket, "reply") && !reply || Object.hasOwn(ticket, "delivery") && !delivery) return undefined;
   if (!askedBy || !files || !watchers || !options || !projects || space === undefined || Object.hasOwn(ticket, "put_by") && !putBy ||
     Object.hasOwn(ticket, "answer") && !answer || Object.hasOwn(ticket, "assignee") && !assignee) return undefined;
   return {
     asked_at: ticket.asked_at, asked_by: askedBy, changed_at: ticket.changed_at, changes: ticket.changes, files, kind: ticket.kind as TicketKind, number: ticket.number,
     options, projects, revision: ticket.revision, space, state: ticket.state as TicketState, title: ticket.title, watchers,
     ...(answer ? { answer } : {}), ...(assignee ? { assignee } : {}), ...(putBy ? { put_by: putBy } : {}),
+    ...(reply ? { reply } : {}), ...(delivery ? { delivery } : {}),
   };
 }
 

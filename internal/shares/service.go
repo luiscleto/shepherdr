@@ -104,6 +104,10 @@ type Terminal struct {
 	Place      string
 	Tab        string
 	Agent      string
+	// Status is the agent's status in Herdr Core's own word, which is what Core
+	// checks before it types. Home can show another one: done until somebody has
+	// looked, and idle after that.
+	Status string
 	// Space is the space it is in, nil for none.
 	Space *Space
 }
@@ -193,30 +197,50 @@ func Closed(source Source) bool {
 	return errors.Is(syscall.Kill(source.PID, 0), syscall.ESRCH)
 }
 
-// AgentTerminal is a terminal the person picked from the live list, read
-// fresh from its Herdr, with an agent in it now; claimed names it as a claim
-// would. It is the same kind of Source as Attribute's, so both match. The space
-// is the one it is in, nil for none.
-func (h Herdrs) AgentTerminal(ctx context.Context, herdr, claimed string) (*Source, *Space, error) {
+// LiveAgent is a terminal with an agent in it, read fresh from its Herdr.
+type LiveAgent struct {
+	Source Source
+	// Space is the one it is in, nil for none.
+	Space *Space
+	// Status is as in Terminal.
+	Status string
+}
+
+var (
+	ErrNoTerminal = errors.New("that terminal isn't there now")
+	ErrNoAgent    = errors.New("that terminal has no agent now")
+)
+
+// AgentTerminal is a terminal the person picked from the live list, or that
+// asked a question, read fresh from its Herdr, with an agent in it now; claimed
+// names it as a claim would. Its Source is the same kind as Attribute's, so both
+// match.
+func (h Herdrs) AgentTerminal(ctx context.Context, herdr, claimed string) (LiveAgent, error) {
 	lookup := map[string]Lookup{"tui": h.TUI, "core": h.Core}[herdr]
 	if lookup == nil {
-		return nil, nil, errors.New("that Herdr isn't followed")
+		return LiveAgent{}, errors.New("that Herdr isn't followed")
 	}
 	terminal, found, err := lookup(ctx, claimed)
 	if err != nil {
-		return nil, nil, err
+		return LiveAgent{}, err
 	}
-	if !found || terminal.PID <= 1 || terminal.Agent == "" {
-		return nil, nil, errors.New("that terminal has no agent now")
+	if !found || terminal.PID <= 1 {
+		return LiveAgent{}, ErrNoTerminal
+	}
+	if terminal.Agent == "" {
+		return LiveAgent{}, ErrNoAgent
 	}
 	_, start, err := processFacts(terminal.PID)
 	if err != nil {
-		return nil, nil, err
+		return LiveAgent{}, err
 	}
-	return &Source{
-		Herdr: herdr, PaneID: terminal.PaneID, TerminalID: terminal.TerminalID,
-		PID: terminal.PID, Start: start, Place: terminal.Place, Tab: terminal.Tab, Agent: terminal.Agent,
-	}, terminal.Space, nil
+	return LiveAgent{
+		Source: Source{
+			Herdr: herdr, PaneID: terminal.PaneID, TerminalID: terminal.TerminalID,
+			PID: terminal.PID, Start: start, Place: terminal.Place, Tab: terminal.Tab, Agent: terminal.Agent,
+		},
+		Space: terminal.Space, Status: terminal.Status,
+	}, nil
 }
 
 // DefaultSocketPath is $XDG_RUNTIME_DIR/shepherdr/share.sock, or beside the
