@@ -88,13 +88,14 @@ export function sentText(document: Document, text: string): HTMLElement {
 }
 
 // scrolledTo brings what will be sent into view, above foot where that covers the
-// page, and says whether it had to: then that tap doesn't send. A text longer than the
-// screen only has to fill it.
+// page, and says whether it had to: then that tap doesn't send. If it is longer than
+// the screen, its heading, which is first in it, comes into view with the text
+// below, and the page scrolls on to its end.
 export function scrolledTo(shown: HTMLElement, foot?: HTMLElement): boolean {
   const covers = foot && shown.ownerDocument.defaultView?.getComputedStyle(foot).position === "fixed";
   shown.style.scrollMarginBottom = covers ? `${foot.offsetHeight + 8}px` : "";
   const { top } = shown.getBoundingClientRect();
-  shown.scrollIntoView({ behavior: "instant", block: "nearest" });
+  for (const part of [shown, shown.firstElementChild]) part?.scrollIntoView({ behavior: "instant", block: "nearest" });
   return Math.abs(shown.getBoundingClientRect().top - top) > 1;
 }
 

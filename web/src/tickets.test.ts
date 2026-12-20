@@ -2237,6 +2237,28 @@ test("the first tap on Send only brings what will be sent into view, and a doubl
   assert.equal(other.sent.length, 1);
 });
 
+test("the first tap on Send shows a text longer than the screen from its start", async (context) => {
+  let now = 1_000_000;
+  context.mock.method(Date, "now", () => now);
+  const { host, sent } = page([ticket(1, whole)], { route: { number: 1 }, ...twoTabs });
+  await settle();
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  const what = host.querySelector<HTMLElement>(".t-what")!;
+  // It covers the whole screen, so scrolling to it does nothing, but to its heading does.
+  let top = -400;
+  what.getBoundingClientRect = () => ({ top }) as DOMRect;
+  what.scrollIntoView = () => undefined;
+  what.querySelector("h3")!.scrollIntoView = () => { top = 80; };
+  press(host, "Send to lantern / art");
+  await settle();
+  assert.deepEqual([sent.length, top], [0, 80]);
+  top = -900;
+  now += 600;
+  press(host, "Send to lantern / art");
+  await settle();
+  assert.deepEqual([sent.length, top], [1, -900]);
+});
+
 test("the first tap on Create and send only brings its line into view", async (context) => {
   let now = 1_000_000;
   context.mock.method(Date, "now", () => now);

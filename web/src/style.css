@@ -3067,7 +3067,8 @@ li:first-child > .t-row {
 }
 
 /* What will be sent is brought into view below the page's header. */
-.t-what {
+.t-what,
+.t-what > h3 {
   scroll-margin-top: 5rem;
 }
 
@@ -3834,7 +3835,8 @@ body:has(> .created-notice:not(.gone)) .notification-invitation {
     padding: 0.65rem 0.75rem 0.85rem;
   }
 
-  .tickets-page.in-list .t-what {
+  .tickets-page.in-list .t-what,
+  .tickets-page.in-list .t-what > h3 {
     scroll-margin-top: 0.5rem;
   }
 
