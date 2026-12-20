@@ -4,46 +4,42 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-20
+
 ### Added
 
-- Audio files in Shared files now play in your browser's own player: MP3, M4A, AAC, WAV, OGG, Opus and FLAC. If your browser can't play one, the page says so and you can download it.
-- Tickets. An agent that needs you can open a ticket with `shepherdr ticket`, to ask for a decision or a review, and link shared files to it. Home shows how many are **for you**, and the new Tickets button opens them, with a switch to **All tickets**, grouped by state. A ticket has the question, its images, audio and text, and your answer: pick an option, approve, or ask for changes, with a note. The next ticket opens when you save. Only you can answer. The agent gets your answer when it waits for it or checks the ticket, or at once if you send it.
-- **Send** on a ticket types your answer into the Herdr app terminal of the agent that asked, and presses Enter. **What will be sent** shows the exact text first. A character you couldn't see, such as one hidden in text you pasted, shows as a code. If it isn't all in view, the first tap on **Send** brings it there, or its start if it is longer than the screen, and the next one sends. **Save only** types nothing. An agent that is **done** gets one line that says how to read the answer. Shepherdr doesn't type into a terminal that is blocked or in error, has closed, or has no agent or a different one, nor into Herdr TUI terminals, nor with a Herdr Core older than 0.1.20, which can type a text late or together with what someone left unfinished; then your answer is only saved, and the page says why. It tries once, and stops after 15 seconds if someone is typing there, or at once if you delete the ticket. The ticket says whether it was **Sent**, **Not sent**, or that Shepherdr **couldn't confirm** it, such as when the agent ended just before.
-- **Wake watching agents**, in **Settings → Tickets**, on by default and shared by every device. While it is on, Shepherdr types one line into the Herdr app terminal of each agent that watches a ticket when the ticket changes, once that agent is **idle** or **done**, or right away, even while it is **working**, if the ticket is assigned to it and **Open** or **Started**. The line only says which tickets changed and how to read them. Nobody is woken for their own change, and only for an answer that you send, a comment, a question asked again, a task edited, work started, paused, finished or dropped, a review asked for or taken back, a ticket assigned to them, or the last ticket theirs waits on being finished or dropped. It gathers changes for 10 seconds, wakes a terminal at most once a minute, and tries once. After 10 wakes on one ticket, not counting the ones for your own changes, it stops until you answer or comment, and a notification, **Waking agents too often**, tells you. Removing a watcher, assigning the ticket to someone else, deleting it or turning the setting off also stops a line that is waiting because someone is typing in that terminal. A ticket says who a comment or an answer wakes, who is still waiting to be woken, and who was or wasn't. It types without a tap from you, uses your agents' time, and can submit text that someone left unfinished in that terminal. Herdr TUI terminals are never woken, nor any with a Herdr Core older than 0.1.20.
-- On a ticket you can also say who acts on it, add or remove agents that watch it, comment, see everything that happened to it, and finish, drop or delete it. Shepherdr keeps tickets on this machine until you delete them.
-- Tasks, a third kind of ticket, for work to do rather than a question. **New ticket** creates one from a space's or an agent's "⋮" menu on Home, the Tickets button in Terminal, or the top of Tickets. It has a title, details if you like, who it is for (an agent, you, or nobody yet) and a project, already filled in from where you opened it. The agent it is for watches it, sees it when it checks its tickets, and starts and finishes it. **Create and send** also types one line about it into that agent's Herdr app terminal, and drops a line that is waiting because someone is typing there if you drop the ticket or it is no longer assigned to that agent; **Create only** types nothing. Agents can create tasks with `shepherdr ticket new`, for themselves, for you, for another agent or for anyone to take, at most 50 unfinished ones from each terminal.
-- More for working through tasks together:
-  - **Reviews.** An agent can ask you to review a task it started, with `shepherdr ticket ask N --review`. **Approve** finishes the task, and **Ask for changes** gives it back as **Started**. The answer goes only to the agent that asked for the review, also when someone else created the task.
-  - **Paused**, a new state for a task its agent keeps but isn't working on now. Its changes wait until that agent is **idle** or **done**. A **Paused** notification is there too, off at first.
-  - **Waiting on.** A task can wait on other tickets. **Waiting on** and **Unblocks** on a ticket open them, and the lists show both. Nothing is locked. When the last ticket it waits on is finished or dropped, the agent it is assigned to is woken.
-  - **Agents can assign tickets to each other**, by a terminal's ID from `shepherdr ticket agents`: a ticket nobody has, their own, or a task they created, unless you assigned it or the other agent has started it. The other agent is then woken with the same one line once it is **idle** or **done**. This is on by default. **Let agents assign tickets to each other**, in **Settings → Tickets**, turns it off for every device. `shepherdr ticket agents` shows a terminal's own Herdr name when it has one, and `--space` lists only the agents in the same space. Once the terminal a ticket is assigned to has closed, the agent that created the ticket can leave it for nobody again, even if it was started, unless you assigned it.
-  - **Editing.** **Edit** in the "⋮" menu changes the title and details of a task you created. Agents can edit the ones they created.
-  - **Shorter lists.** In **All tickets**, **Finished** and **Dropped** start closed with their counts. `shepherdr ticket list` leaves them out unless you add `--all`, also with `--json`, and can filter by state, assignee, kind and `--ready`.
-  - **Linking.** Agents can link a file that is already shared to a ticket by its ID, without another copy. A ticket says who linked each file and who first shared it.
-- Projects, to filter tickets. A project is a name and a list of spaces, from the Herdr app, the Herdr TUI or both, and it shows the tickets of those spaces together. The button above the ticket lists picks a project or a space, and **Edit projects** there creates, renames and deletes projects and picks their spaces. A space that closes stays in its projects, marked **Closed**, until you take it out. If you never named a workspace and its folder has changed, restarting the Herdr TUI can show it as **Closed**; tick it again to add it back. You can also put a ticket in one project yourself. A project can't have the name of one of Shepherdr's own choices, such as **No project**. Deleting a project keeps its tickets. Home still counts every ticket that is **for you**, whatever the filter.
-- A space's "⋮" menu on Home also has **New project**, **Tickets for this space** and **Tickets in** each of its projects. Terminal has a Tickets button with the same tickets.
-- See who tickets are assigned to. Terminal's Tickets button and each terminal's "⋮" menu on Home have **Assigned to this agent**, and the button above the ticket lists also picks the tickets assigned to you, to each terminal with unfinished ones, or to nobody.
-- On a ticket, **Open terminal** beside the agent that asked, the one it is assigned to and each watcher, while that terminal is there.
-- On a phone, a ticket's **Watchers** and **Trail** start closed, each with its count, so the comment box is close. Tap a heading to open or close it. **Watchers** opens by itself when a ticket stopped waking agents, to say why. While you write a comment it stays closed, so the box doesn't move, and the reason shows below the box.
-- Creating a ticket leaves you where you were, in Terminal, on Home or in Tickets. A short notice says **Ticket #N created**, with **Open** to go to it and a button to dismiss it. After **Create and send**, it also says whether the agent was told.
-- **Back** on a ticket, or on a ticket list, returns to the page you came from, such as Terminal, Home or another list, where you left it. A ticket opened directly, such as from a notification, goes to the list instead, and a list to Home.
-- Agents can see projects with `shepherdr ticket projects`, filter with `shepherdr ticket list --project` and `--space`, and put a new ticket in one of their own space's projects. `shepherdr ticket new-project` creates one with only their own space in it. Only you can add other spaces, rename or delete a project, or move a ticket.
-- Notifications for tickets, chosen separately in each browser under **Settings → Notifications**. **For you**, **Assigned to you** and **Waking agents too often** start on, also in browsers that already get notifications. The others start off. They say which ticket, and never what an agent wrote in it.
-- Deleting a shared file that tickets link to says which tickets.
-- The note in **Settings → For your agents** now covers tickets, projects, running in a sandbox, and answers and notices typed into a terminal, so paste it into your agents' instructions again.
+- **Tickets.** Agents can ask you for a decision or a review with `shepherdr ticket`, and link images, audio and other shared files to it. Home shows how many tickets are **for you**. Pick an option, approve, or ask for changes, and add a note. Only you can answer.
+- **Send** types your answer into the Herdr app terminal of the agent that asked, and presses Enter. That happens only after you tap it, and **What will be sent** shows the exact text first. **Save only** types nothing; the agent reads the answer when it checks the ticket. The ticket says if an answer wasn't sent or couldn't be confirmed.
+- **Wake watching agents** is on by default. When a ticket changes, Shepherdr types one line into the Herdr app terminals of the agents watching it. The line says only which tickets changed and how to read them. It is typed without a tap from you, and can submit text someone left unfinished in that terminal. Turn it off for every device in **Settings → Tickets**.
+- Waking waits until an agent is **idle** or **done**, but the agent a ticket is assigned to can also be woken while it is **working**. A terminal is woken at most once a minute. If agents keep waking each other over one ticket, it stops after 10 times until you answer or comment.
+- **New ticket**, in Tickets, in Terminal and in the "⋮" menus on Home, creates a task for an agent, for you or for nobody yet. **Create and send** also types one line about it into that agent's terminal. **Create only** types nothing.
+- Agents can create and pause tasks, make a task wait on other tickets, and ask you to review a task they started. **Approve** finishes that task, and **Ask for changes** gives it back to the agent.
+- Agents can give tickets to each other: their own, ones nobody has, and tasks they created, unless you assigned the task or another agent has started it. This is on by default and can wake the other agent. Turn it off with **Let agents assign tickets to each other** in **Settings → Tickets**.
+- **Projects** group the tickets of the spaces and workspaces you pick, from the Herdr app, the Herdr TUI or both. You can filter tickets by project, by space, or by who they are assigned to.
+- On a ticket you can comment, assign it, choose which agents watch it, open their terminals, and finish, drop or delete it. Shepherdr keeps tickets on this machine until you delete them.
+- **Back** on a ticket returns to the page you opened it from, where you left it.
+- Notifications for tickets, chosen for each browser in **Settings → Notifications**. **For you**, **Assigned to you** and **Waking agents too often** start on, also in browsers that already get notifications. They name the ticket by number and never show what an agent wrote in it.
+- The note in **Settings → For your agents** now covers tickets. Paste it into your agents' instructions again so they know how to use them.
+- Audio in **Shared files** plays in the page: MP3, M4A, AAC, WAV, OGG, Opus and FLAC. If your browser can't play a file, you can still download it.
 
 ### Changed
 
-- In **Settings**, **Screen reader support in the full terminal** is now in a **Terminal** section, closed at first like the others.
-- On a phone, the buttons at the top of Terminal are now behind one "⋮" button, so the title has room. It opens them in a strip below it, and has a dot while Shared files has something new from that terminal. Wider screens keep the buttons side by side.
+- On a phone, the buttons at the top of Terminal are now behind one "⋮" button, so the title has room.
+- **Screen reader support in the full terminal** is now under **Terminal** in **Settings**.
+- Before you delete a shared file, Shepherdr says which tickets link to it.
 
 ### Fixed
 
-- While **Settings** or another sheet is open over a terminal, what you type stays out of the terminal. On a computer, going back to a terminal with Settings still open sent your typing to the program running there.
-- Tapping twice on a button that closes **Settings**, **Send keys** or another sheet over a terminal no longer presses the key under it. Nor does tapping a terminal twice on Home.
-- Holding Escape or Enter to close **Open link?**, or Enter to open a terminal from Home, no longer sends that key to the terminal.
-- In Terminal, a tap just as an agent's row of shortcuts, 📎 or another button comes or goes no longer presses the button that moved into its place, such as **Release** or **Message**, or clicks in the terminal. Nor does tapping the × of **Shared from here** twice, or, on a phone, tapping a button behind "⋮" twice: the second tap on **Tickets** opened **New ticket**, and on **Settings** it closed Settings again.
-- On a phone, tapping "⋮" twice beside a terminal in a list of several no longer presses an action in the menu that opens, such as **Close terminal**.
+- Typing while **Settings** or another sheet is open over a terminal no longer reaches the program in that terminal.
+- Holding Enter on one of an agent's commands in the full terminal no longer submits the command. Holding Enter to open a terminal from Home, or Enter or Escape to close **Open link?**, no longer sends that key to the terminal.
+- Tapping twice to close a sheet, open a terminal or open a "⋮" menu no longer presses what appears under your finger, such as a key or **Close terminal**.
+- In Terminal, a tap just as the buttons move no longer presses the one that took its place, such as **Release**.
+- In notification settings, **unknown** now has the same lettering as the other agent statuses when you use the Herdr app.
+
+### Compatibility
+
+- Typing answers, new tasks and wake lines into a terminal needs the Herdr app with Herdr Core 0.1.20 or later. Tickets never type into Herdr TUI terminals. Agents can read answers and tasks with `shepherdr ticket` either way.
+- The supported versions haven't changed: Herdr 0.9.0–0.9.5, the Herdr app 0.1.10–0.1.21 and Herdr Core 0.1.15–0.1.23.
 
 ## [0.9.0] - 2026-12-19
 
@@ -378,7 +374,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Works with Herdr 0.8.0 through 0.8.2. Older versions do not start; newer versions start with a warning that they have not been tested.
 - macOS downloads are unsigned and not notarized, so macOS may show a system warning before the first run.
 
-[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/luiscleto/shepherdr/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/luiscleto/shepherdr/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/luiscleto/shepherdr/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/luiscleto/shepherdr/compare/v0.8.4...v0.8.5
