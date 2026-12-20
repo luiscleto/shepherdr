@@ -182,6 +182,12 @@ run `shepherdr share FILE...` (details: `shepherdr share --help`).
 Share only what I asked to see.
 ```
 
+## Tickets
+
+- Agents ask for a decision or a review with `shepherdr ticket ask`, and read the answer with `shepherdr ticket wait` or `show` (details: `shepherdr ticket --help`).
+- You answer in **Tickets**. **Save only** keeps the answer for the agent to read. **Send** also types it into the Herdr app terminal that asked.
+- A typed answer starts with `[Shepherdr]` or `Shepherdr:`. Any program on this account can type the same, so agents should check it with `shepherdr ticket show N`, which is the record.
+
 ## Flags
 
 | Flag | Default | Notes |
