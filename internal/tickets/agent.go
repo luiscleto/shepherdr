@@ -411,7 +411,8 @@ func unassigned(t *Ticket) error {
 		return err
 	}
 	if t.Assignee != nil {
-		return refuse(NotAllowed, "#%d is assigned to %s; only the person can change that", t.Number, t.Assignee.Who.Name())
+		who := t.Assignee.Who
+		return &Refusal{Reason: NotAllowed, Text: "#" + itoa(t.Number) + " is assigned to " + who.Name() + "; only the person can change that", names: &who}
 	}
 	return nil
 }

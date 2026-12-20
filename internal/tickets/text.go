@@ -49,6 +49,8 @@ const (
 type Refusal struct {
 	Reason Reason
 	Text   string
+	// names is who Text names, if it names a terminal.
+	names *Who
 }
 
 func (r *Refusal) Error() string { return r.Text }

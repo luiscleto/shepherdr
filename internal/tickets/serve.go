@@ -31,8 +31,10 @@ type Response struct {
 	// Here marks an answer from a Shepherdr that has tickets.
 	Here bool `json:"tickets"`
 	// Outside says the caller is Outside Herdr.
-	Outside bool         `json:"outside,omitempty"`
-	Error   string       `json:"error,omitempty"`
+	Outside bool   `json:"outside,omitempty"`
+	Error   string `json:"error,omitempty"`
+	// Names is the terminal Error names, so that the text can have its short name.
+	Names   *WhoView     `json:"names,omitempty"`
 	Ticket  *TicketView  `json:"ticket,omitempty"`
 	List    []TicketView `json:"list,omitempty"`
 	Changes []EntryView  `json:"changes,omitempty"`
@@ -83,6 +85,10 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 	one := func(ticket Ticket, err error) (Ticket, bool) {
 		if err != nil {
 			response.Error = err.Error()
+			if refusal, ok := errors.AsType[*Refusal](err); ok && refusal.names != nil {
+				named := refusal.names.view(agent.who)
+				response.Names = &named
+			}
 			return Ticket{}, false
 		}
 		view := svc.view(ticket, agent.who, svc.Store.Groups())

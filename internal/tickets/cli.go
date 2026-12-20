@@ -148,12 +148,15 @@ Options:
 	"show": `Usage: shepherdr ticket show N [N …]
 
 Prints each ticket: the question, its options and files, the answer, who
-watches it, and its trail, for at most 20 tickets at once. A terminal is always
-shown as terminal "its name". Projects, spaces and file names are in quotes too;
-the person, Outside Herdr and Shepherdr never are. A quotation mark inside the
-quotes is shown as an apostrophe. The chosen option has its own line, after a |,
-exactly as it was offered. A file marked as deleted was deleted from Shared
-files by the person.
+watches it, and its trail, for at most 20 tickets at once.
+
+In what it prints, "you" is this terminal. Another terminal has its plain name,
+such as harbor / qa, or harbor / qa (codex) when two would read the same. A name
+that could pass for something Shepherdr says is marked: terminal "the person".
+Projects, spaces and file names are in quotes; the person, Outside Herdr and
+Shepherdr never are. A quotation mark inside the quotes is shown as an
+apostrophe. The chosen option has its own line, after a |, exactly as it was
+offered. A file marked as deleted was deleted from Shared files by the person.
 `,
 	"list": `Usage: shepherdr ticket list [--project P] [--space] [--watching]
 
@@ -343,6 +346,9 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 		return 1
 	}
 	if response.Error != "" {
+		if response.Names != nil && !*asJSON {
+			response.Error = strings.ReplaceAll(response.Error, response.Names.Name, names{}.of(*response.Names))
+		}
 		fail(response.Error, *asJSON, stdout, stderr)
 		return 1
 	}
@@ -501,15 +507,21 @@ func print(out io.Writer, request Request, response Response) {
 			fmt.Fprintf(out, "Created the project %s with this terminal's space in it.\n", quoted(response.Projects[0].Name))
 			return
 		}
+		var everyone []WhoView
+		for _, ticket := range response.List {
+			everyone = append(everyone, ticket.everyone()...)
+		}
+		names := namesOf(everyone)
 		for index, ticket := range response.List {
 			if index > 0 {
 				fmt.Fprintln(out)
 			}
-			printTicket(out, ticket)
+			printTicket(out, ticket, names)
 		}
 		return
 	}
 	t := *response.Ticket
+	names := namesOf(t.everyone())
 	name := fmt.Sprintf("#%d", t.Number)
 	outside := func() {
 		if response.Outside {
@@ -520,7 +532,7 @@ func print(out io.Writer, request Request, response Response) {
 	case "new":
 		whom := "nobody"
 		if t.Assignee != nil {
-			whom = t.Assignee.named()
+			whom = names.of(t.Assignee.WhoView)
 		}
 		fmt.Fprintf(out, "Created task %s, assigned to %s.\n", name, whom)
 		outside()
@@ -552,7 +564,7 @@ func print(out io.Writer, request Request, response Response) {
 	case "assign":
 		switch request.To {
 		case "me":
-			fmt.Fprintf(out, "%s is assigned to this terminal.\n", name)
+			fmt.Fprintf(out, "%s is assigned to you.\n", name)
 		case "you":
 			fmt.Fprintf(out, "%s is assigned to the person.\n", name)
 		default:
@@ -563,7 +575,7 @@ func print(out io.Writer, request Request, response Response) {
 	case "wait":
 		if request.Change {
 			fmt.Fprintf(out, "%s changed. It is %s.\n", name, t.State.Label())
-			printTrail(out, response.Changes)
+			printTrail(out, response.Changes, names)
 			return
 		}
 		if t.Answer == nil {
@@ -580,12 +592,17 @@ func printProjects(out io.Writer, projects []ProjectView) {
 		fmt.Fprintln(out, "No projects.")
 		return
 	}
+	var creators []WhoView
+	for _, project := range projects {
+		creators = append(creators, project.By)
+	}
+	names := namesOf(creators)
 	for _, project := range projects {
 		here := ""
 		if project.Here {
 			here = "includes this space; "
 		}
-		fmt.Fprintf(out, "%s  %screated by %s\n", quoted(project.Name), here, project.By.named())
+		fmt.Fprintf(out, "%s  %screated by %s\n", quoted(project.Name), here, names.of(project.By))
 	}
 }
 
@@ -627,14 +644,22 @@ func printList(out io.Writer, request Request, list []TicketView) {
 		}
 		return
 	}
+	var shown []WhoView
+	for _, t := range list {
+		shown = append(shown, t.AskedBy)
+		if t.Assignee != nil {
+			shown = append(shown, t.Assignee.WhoView)
+		}
+	}
+	names := namesOf(shown)
 	for _, t := range list {
 		fmt.Fprintf(out, "#%d  %s  %s\n", t.Number, t.State.Label(), quoted(t.Title))
-		details := []string{"asked by " + t.AskedBy.named()}
+		details := []string{"asked by " + names.of(t.AskedBy)}
 		if t.Kind == Task {
-			details[0] = "task created by " + t.AskedBy.named()
+			details[0] = "task created by " + names.of(t.AskedBy)
 		}
 		if t.Assignee != nil {
-			details = append(details, "assigned to "+t.Assignee.named())
+			details = append(details, "assigned to "+names.of(t.Assignee.WhoView))
 		}
 		if label, names := t.grouped(); label != "" {
 			details = append(details, label+" "+names)
@@ -645,13 +670,6 @@ func printList(out io.Writer, request Request, list []TicketView) {
 }
 
 func clock(at time.Time) string { return at.Local().Format("2006-01-02 15:04:05") }
-
-func (w WhoView) named() string {
-	if w.Me {
-		return w.Name + " (this terminal)"
-	}
-	return w.Name
-}
 
 // quote prints text somebody wrote with a mark before every line, so none of
 // it can pass for what Shepherdr says.
@@ -679,7 +697,7 @@ func printAnswer(out io.Writer, answer Answer, indent string) {
 	}
 }
 
-func printTicket(out io.Writer, t TicketView) {
+func printTicket(out io.Writer, t TicketView, names names) {
 	what, asked, words, first := "Decision", "Asked", "Question", "asked the question"
 	switch t.Kind {
 	case Review:
@@ -687,7 +705,7 @@ func printTicket(out io.Writer, t TicketView) {
 	case Task:
 		what, asked, words, first = "Task", "Created", "Task", "created the task"
 	}
-	fmt.Fprintf(out, "Ticket #%d: %s\n%s. %s by %s, %s.\n", t.Number, t.State.Label(), what, asked, t.AskedBy.named(), clock(t.AskedAt))
+	fmt.Fprintf(out, "Ticket #%d: %s\n%s. %s by %s, %s.\n", t.Number, t.State.Label(), what, asked, names.of(t.AskedBy), clock(t.AskedAt))
 	if len(t.Projects) > 0 {
 		fmt.Fprintf(out, "Project: %s\n", quoteAll(t.Projects))
 	}
@@ -697,9 +715,9 @@ func printTicket(out io.Writer, t TicketView) {
 	if t.Assignee == nil {
 		fmt.Fprintln(out, "Assigned to nobody.")
 	} else {
-		fmt.Fprintf(out, "Assigned to %s by %s, %s.\n", t.Assignee.named(), t.Assignee.By.named(), clock(t.Assignee.At))
+		fmt.Fprintf(out, "Assigned to %s by %s, %s.\n", names.of(t.Assignee.WhoView), names.again(t.Assignee.By, t.Assignee.WhoView), clock(t.Assignee.At))
 	}
-	fmt.Fprintf(out, "\n%s, written by %s:\n", words, t.AskedBy.named())
+	fmt.Fprintf(out, "\n%s, written by %s:\n", words, names.of(t.AskedBy))
 	quote(out, "  ", t.Title)
 	if t.Body != "" {
 		quote(out, "  ", "\n"+t.Body)
@@ -724,25 +742,31 @@ func printTicket(out io.Writer, t TicketView) {
 			if file.Deleted {
 				deleted = " Deleted from Shared files."
 			}
-			fmt.Fprintf(out, "  %s (%s, %s), from %s.%s\n", file.Name, file.Kind, shares.FormatSize(file.Size), file.By.named(), deleted)
+			fmt.Fprintf(out, "  %s (%s, %s), from %s.%s\n", file.Name, file.Kind, shares.FormatSize(file.Size), names.of(file.By), deleted)
 		}
 	}
 	if len(t.Watchers) > 0 {
 		fmt.Fprintln(out, "\nWatchers:")
 		for _, watcher := range t.Watchers {
 			why := map[Why]string{WhyAsked: first, WhyAssigned: "was assigned", WhyItself: "chose to watch", WhyPerson: "added by the person"}[watcher.Why]
-			fmt.Fprintf(out, "  %s, %s\n", watcher.named(), why)
+			if watcher.Me && watcher.Why == WhyAssigned {
+				why = "were assigned"
+			}
+			fmt.Fprintf(out, "  %s, %s\n", names.of(watcher.WhoView), why)
 		}
 	}
 	fmt.Fprintln(out, "\nTrail:")
-	printTrail(out, t.Trail)
+	printTrail(out, t.Trail, names)
 }
 
-func printTrail(out io.Writer, trail []EntryView) {
+func printTrail(out io.Writer, trail []EntryView, names names) {
 	for _, entry := range trail {
-		whom := ""
+		whom, unsent := "", Unsent(entry.Text).words()
 		if entry.Whom != nil {
-			whom = entry.Whom.named()
+			whom = names.of(*entry.Whom)
+			if entry.Whom.Me {
+				unsent = toYou.Replace(unsent)
+			}
 		}
 		did, text := "", ""
 		switch entry.What {
@@ -764,9 +788,9 @@ func printTrail(out io.Writer, trail []EntryView) {
 		case FileLinked:
 			did = "linked " + entry.Text
 		case Assigned:
-			did = "assigned the ticket to " + whom
-			if whom == "" {
-				did = "left the ticket assigned to nobody"
+			did = "left the ticket assigned to nobody"
+			if entry.Whom != nil {
+				did = "assigned the ticket to " + names.again(*entry.Whom, entry.Who)
 			}
 		case StartedIt:
 			did = "started"
@@ -775,14 +799,18 @@ func printTrail(out io.Writer, trail []EntryView) {
 		case DroppedIt:
 			did = "dropped the ticket"
 		case Watched:
-			did = "watches"
-			if entry.Who.ID == "" || entry.Who.ID != entry.Whom.ID {
-				did = "added the watcher " + whom
+			switch {
+			case entry.Who.ID == "" || entry.Who.ID != entry.Whom.ID:
+				did = "added " + whom + " as a watcher"
+			case entry.Who.Me:
+				did = "watch"
+			default:
+				did = "watches"
 			}
 		case Unwatched:
 			did = "stopped watching"
 		case WatcherRemoved:
-			did = "removed the watcher " + whom
+			did = "removed " + whom + " as a watcher"
 		case Moved:
 			did = "moved the ticket to the project " + quoted(entry.Text)
 			if entry.Text == "" {
@@ -794,29 +822,29 @@ func printTrail(out io.Writer, trail []EntryView) {
 			if whom == "" {
 				whom = "the terminal the person picked"
 			}
-			did = "didn't send this to " + whom + ", because " + Unsent(entry.Text).words()
+			did = "didn't send this to " + whom + ", because " + unsent
 		case Unconfirmed:
 			did = "couldn't confirm that this reached " + whom
 			if entry.Text != "" {
-				did += ", because " + Unsent(entry.Text).words()
+				did += ", because " + unsent
 			}
 		case WatcherClosed:
 			did = "ended the watch of " + whom + ", because its terminal closed"
 		case Woke:
 			did = "woke " + whom
 		case NotWoken:
-			did = "didn't wake " + whom + ", because " + Unsent(entry.Text).words()
+			did = "didn't wake " + whom + ", because " + unsent
 		case WakeUnconfirmed:
 			did = "couldn't confirm waking " + whom
 			if entry.Text != "" {
-				did += ", because " + Unsent(entry.Text).words()
+				did += ", because " + unsent
 			}
 		}
 		state := ""
 		if entry.To != "" {
 			state = " [" + entry.To.Label() + "]"
 		}
-		fmt.Fprintf(out, "  %s  %s %s%s\n", clock(entry.At), entry.Who.named(), did, state)
+		fmt.Fprintf(out, "  %s  %s %s%s\n", clock(entry.At), names.of(entry.Who), did, state)
 		if entry.Answer != nil {
 			printAnswer(out, *entry.Answer, "      ")
 		}

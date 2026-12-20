@@ -552,7 +552,7 @@ func TestProjectCommands(t *testing.T) {
 		t.Fatalf("new-project = %q", out)
 	}
 	project(t)(server.store.Person().SaveProject("", 0, "Engine", nil))
-	if out := run("art", 0, "projects"); !strings.HasPrefix(out, "\"Engine\"  created by the person\n\"Lantern game\"  includes this space; created by terminal \"lantern / art · claude-code\" (this terminal)\n") {
+	if out := run("art", 0, "projects"); !strings.HasPrefix(out, "\"Engine\"  created by the person\n\"Lantern game\"  includes this space; created by you\n") {
 		t.Fatalf("projects = %q", out)
 	}
 	run("art", 0, "ask", "--title", "In it", "--review", "--project", "Lantern game")
