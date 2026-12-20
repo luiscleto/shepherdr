@@ -195,7 +195,8 @@ back. The watch ends when the terminal closes.
 
 Unless the person turned off Wake watching agents, Shepherdr types one line into
 the Herdr app terminal of a watcher after somebody else changed the ticket, once
-its agent is idle or done, or right away if it started the ticket:
+its agent is idle or done, or right away while the ticket is Started and
+assigned to it:
 
   Shepherdr: automatic notice, ticket 14 changed. Read it with: shepherdr ticket show 14
 
@@ -542,7 +543,7 @@ func print(out io.Writer, request Request, response Response) {
 		fmt.Fprintf(out, "Commented on %s.\n", name)
 	case "watch":
 		if response.Waking {
-			fmt.Fprintf(out, "This terminal watches %s. When it changes, Shepherdr can type a one-line notice here once you are idle or done, or right away if you started it.\n", name)
+			fmt.Fprintf(out, "This terminal watches %s. When it changes, Shepherdr can type a one-line notice here once you are idle or done, or right away while it is Started and assigned to you.\n", name)
 		} else {
 			fmt.Fprintf(out, "This terminal watches %s. It won't be woken when the ticket changes.\n", name)
 		}
