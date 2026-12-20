@@ -574,6 +574,60 @@ func TestAWatcherThatLeavesStopsTheLineHerdrHoldsBack(t *testing.T) {
 	}
 }
 
+// Nor may its former assignee get it once the ticket is somebody else's, or
+// nobody's. The lines to its other watchers go on.
+func TestReassigningATicketStopsTheLineHerdrHoldsBack(t *testing.T) {
+	music := func(s *Store) Agent { return s.Agent(terminal("music")) }
+	for name, reassign := range map[string]func(*Store) (Ticket, error){
+		"to the person":    func(s *Store) (Ticket, error) { return s.Person().AssignToMe(1) },
+		"to another agent": func(s *Store) (Ticket, error) { return s.Person().Assign(1, *terminal("art")) },
+		"to nobody":        func(s *Store) (Ticket, error) { return s.Person().AssignNobody(1) },
+		"given up by it":   func(s *Store) (Ticket, error) { return music(s).GiveUp(1) },
+		"away and back": func(s *Store) (Ticket, error) {
+			_, _ = s.Person().AssignToMe(1)
+			return s.Person().Assign(1, *terminal("music"))
+		},
+		"given to a person": func(s *Store) (Ticket, error) { return music(s).GiveToPerson(1) },
+	} {
+		for _, typed := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+				for number := 1; number <= 2; number++ {
+					must(t)(store.Person().New(NewTask{Title: "Fix", Terminal: terminal("music")}))
+					must(t)(music(store).Start(number))
+					must(t)(store.Person().AddWatcher(number, *terminal("engine")))
+					must(t)(store.Person().Comment(number, "Hm", ""))
+				}
+				time.Sleep(gatherTime)
+				waker, other := store.StartWake(*terminal("music"), true), store.StartWake(*terminal("engine"), false)
+				if waker.Line != WakeLine([]int{1, 2}) || waker.Context.Err() != nil {
+					t.Fatalf("%s: %q, %v", name, waker.Line, waker.Context.Err())
+				}
+				must(t)(reassign(store))
+				if waker.Context.Err() == nil {
+					t.Fatalf("%s: the line Herdr holds back isn't stopped", name)
+				}
+				if other.Context.Err() != nil {
+					t.Fatalf("%s: another watcher's line is stopped", name)
+				}
+				want := "music not_woken reassigned; ; music"
+				if typed {
+					// It was typed just before.
+					store.EndWake(waker, Sent, "")
+					want = "music woke ; music woke ; "
+				} else {
+					store.EndWake(waker, NotSent, UnsentStopped)
+				}
+				first, _ := store.Get(1)
+				second, _ := store.Get(2)
+				if got := lastReasons(first) + "; " + lastReasons(second) + "; " + waiting(store, 2); got != want {
+					t.Fatalf("%s: %q, want %q", name, got, want)
+				}
+			})
+		}
+	}
+}
+
 // Nor may it be typed once one of its tickets is deleted.
 func TestDeletingATicketStopsTheLineHerdrHoldsBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

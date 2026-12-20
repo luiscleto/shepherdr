@@ -185,7 +185,8 @@ func TestTheRowOfAWatcherThatIsAboutToBeWoken(t *testing.T) {
 }
 
 // Somebody types in the terminal. The wake gives up after 15 seconds, or at once
-// when the person turns waking off, removes the watcher or deletes the ticket.
+// when the person turns waking off, removes the watcher, assigns its ticket to
+// someone else or deletes it.
 func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -199,6 +200,10 @@ func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 			_, _ = store.Person().RemoveWatcher(1, watcher.Handle())
 		}, what: tickets.NotWoken, why: tickets.UnsentUnwatched},
 		{name: "deleted", stop: func(store *tickets.Store, _ shares.Source) { _ = store.Person().Delete(1) }},
+		{name: "assigned to someone else", stop: func(store *tickets.Store, watcher shares.Source) {
+			_, _ = store.Agent(&watcher).Take(1)
+			_, _ = store.Person().AssignToMe(1)
+		}, what: tickets.NotWoken, why: tickets.UnsentReassigned},
 		{name: "stopped watching", stop: func(store *tickets.Store, watcher shares.Source) { _, _ = store.Agent(&watcher).Unwatch(1) }, what: tickets.NotWoken, why: tickets.UnsentUnwatched},
 	} {
 		synctest.Test(t, func(t *testing.T) {

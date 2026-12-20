@@ -377,7 +377,8 @@ func (s *Store) WakesSoon(ticket Ticket, to shares.Source) bool {
 // Waker is one try to wake a terminal, for every ticket that changed.
 type Waker struct {
 	// Context ends when the person turns waking off or deletes one of the tickets,
-	// or when To stops watching one. The line then must not be typed any more.
+	// or when To stops watching one or was its assignee until now. The line then
+	// must not be typed any more.
 	Context context.Context
 	To      shares.Source
 	Line    string
@@ -395,19 +396,25 @@ func (w *Waker) end(number int, why Unsent) {
 }
 
 // stopWakes stops the tries to wake the terminals that stopped watching this
-// ticket, which the new entries say.
-func (s *Store) stopWakes(number int, added []Entry) {
+// ticket, and the one that was its assignee, which the new entries say. before is
+// the ticket without them.
+func (s *Store) stopWakes(before Ticket, added []Entry) {
 	for _, entry := range added {
-		why := UnsentUnwatched
+		whom, why := entry.Whom, UnsentUnwatched
 		switch entry.What {
 		case Unwatched, WatcherRemoved:
 		case WatcherClosed:
 			why = UnsentClosed
+		case Assigned: // to the same terminal again adds no entry
+			if before.Assignee == nil || before.Assignee.Who.Kind != Terminal {
+				continue
+			}
+			whom, why = &before.Assignee.Who, UnsentReassigned
 		default:
 			continue
 		}
-		if waker := s.wakers[entry.Whom.Terminal.Key()]; waker != nil && slices.Contains(waker.numbers, number) {
-			waker.end(number, why)
+		if waker := s.wakers[whom.Terminal.Key()]; waker != nil && slices.Contains(waker.numbers, before.Number) {
+			waker.end(before.Number, why)
 		}
 	}
 }
