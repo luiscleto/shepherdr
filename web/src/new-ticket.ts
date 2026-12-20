@@ -1,4 +1,4 @@
-import { button, doubleTap, element, openSheet } from "./dom";
+import { button, doubleTap, element, focusSheet, openSheet } from "./dom";
 import { findSpace, noGroups, openSpace, type PlaceWord } from "./projects-model";
 import { followLabel } from "./projects-view";
 import { agentName, bold, nameNode, type Terminals } from "./ticket-names";
@@ -131,6 +131,12 @@ export class NewTicketSheet {
     this.#update = undefined;
     this.#escape = undefined;
     close?.();
+  }
+
+  // leavePage keeps the sheet, with the focus in it, when the person goes to
+  // another page. What they wrote is only here.
+  leavePage(): void {
+    if (this.#close) focusSheet(this.#host);
   }
 
   open(from: NewTicketFrom): void {
@@ -266,6 +272,7 @@ export class NewTicketSheet {
       saving = true;
       say(undefined);
       create.disabled = true;
+      focusSheet(this.#host);
       void this.#actions.create({ ...body, key }).then((result) => {
         saving = false;
         create.disabled = false;
@@ -277,6 +284,7 @@ export class NewTicketSheet {
           return;
         }
         say(result.text ?? "That didn't work. Try again.");
+        focusSheet(this.#host, create);
       });
     });
     this.#escape = () => {

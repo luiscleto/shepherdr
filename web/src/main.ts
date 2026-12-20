@@ -45,6 +45,7 @@ import { WorkspaceActionsClient } from "./workspace-actions";
 import { TerminalActionsClient, type TerminalActionTarget } from "./terminal-actions";
 import { NotificationsController } from "./notifications";
 import { settingsAction } from "./settings-action";
+import { coverPage } from "./dom";
 import {
   clearBrowserCopies,
   filterSource,
@@ -834,6 +835,7 @@ function accessSignedOut(): void {
   selectedTerminalHerdr = undefined;
   notifications.setDeviceSettingsAvailable(false);
   notificationsNode!.replaceChildren();
+  coverPage(document);
   accessMode = "signed-out";
   window.location.hash = "";
   render();
@@ -1029,6 +1031,7 @@ window.addEventListener("hashchange", () => {
     return;
   }
   projectSheets.leavePage();
+  newTicket.leavePage();
   render();
 });
 const resumeHome = () => {

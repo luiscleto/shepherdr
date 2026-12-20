@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+
+import { build } from "esbuild";
+import { Window } from "happy-dom";
+
+// The whole page, bundled as the browser loads it, because signing out and going
+// from page to page are its own work. Browsers have no Node Buffer.
+const bundle = await build({
+  bundle: true, define: { Buffer: "undefined" }, entryPoints: ["src/main.ts"], format: "esm", loader: { ".css": "empty" }, write: false,
+});
+
+const until = async (ready: () => boolean) => {
+  for (const deadline = Date.now() + 10_000; !ready() && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 1));
+};
+
+// openPage loads the page at a ticket, with one project. saves are the projects
+// and tickets on their way, for a test to answer.
+let pages = 0;
+async function openPage(t: TestContext) {
+  const browser = new Window({ url: "http://localhost/#ticket=1" });
+  const document = browser.document as unknown as Document;
+  document.body.innerHTML = '<main id="app"></main><div id="access"></div><div id="notifications"></div>';
+  const epoch = "0123456789abcdef0123456789abcdef";
+  const who = { kind: "person" };
+  const summary = {
+    asked_at: 1, asked_by: who, changed_at: 1, changes: 1, files: [], kind: "decision", number: 1, options: ["A", "B"], projects: [], revision: 1,
+    state: "for_you", title: "Which?", watchers: [],
+  };
+  const project = { by: who, id: "a".repeat(16), name: "Game", revision: 1, spaces: [] };
+  const saves: Array<(reply: Response) => void> = [];
+  let signedIn = true;
+  const sockets: Socket[] = [];
+  class Socket extends EventTarget {
+    readyState = 1;
+    constructor() {
+      super();
+      sockets.push(this);
+      setTimeout(() => {
+        this.dispatchEvent(new Event("open"));
+        this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ epoch, latest: [], projects: [project], spaces: [], tickets: [summary], type: "tickets" }) }));
+      });
+    }
+    close(): void {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      this.dispatchEvent(new Event("close"));
+    }
+    send(): void {}
+  }
+  Object.assign(Socket, { CLOSED: 3, CLOSING: 2, CONNECTING: 0, OPEN: 1 });
+  class Assertion {
+    authenticatorData = new ArrayBuffer(1);
+    clientDataJSON = new ArrayBuffer(1);
+    signature = new ArrayBuffer(1);
+  }
+  const passkey = { getClientExtensionResults: () => ({}), id: "key", rawId: new ArrayBuffer(1), response: new Assertion(), type: "public-key" };
+  const globals: Record<string, unknown> = {
+    AuthenticatorAssertionResponse: Assertion,
+    document,
+    fetch: async (path: string) => {
+      if (path === "/api/tickets/1") return Response.json({ ticket: { ...summary, trail: [{ at: 1, what: "asked", who }] } });
+      if (path === "/api/tickets/projects/save" || path === "/api/tickets/new") return new Promise<Response>((resolve) => saves.push(resolve));
+      if (path === "/api/auth/sign-in/finish") signedIn = true;
+      if (path.startsWith("/api/auth/sign-in/")) return Response.json({ publicKey: {} });
+      return Response.json({}, { status: path === "/api/devices" ? signedIn ? 200 : 401 : 404 });
+    },
+    history: browser.history,
+    HTMLElement: browser.HTMLElement,
+    navigator: browser.navigator,
+    WebSocket: Socket,
+    window: browser,
+  };
+  Object.defineProperty(browser.navigator, "credentials", { value: { get: async () => passkey } });
+  Object.assign(browser, { fetch: globals.fetch, WebSocket: Socket });
+  // This also ends the timers the page has running, which need the globals.
+  t.after(() => browser.happyDOM.close());
+  for (const [name, value] of Object.entries(globals)) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value, writable: true });
+    t.after(() => before ? Object.defineProperty(globalThis, name, before) : Reflect.deleteProperty(globalThis, name));
+  }
+  await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0]!.contents).toString("base64")}#${pages++}`);
+
+  const button = (text: string) => Array.from(document.querySelectorAll("button")).find(({ textContent }) => textContent === text);
+  const go = async (hash: string, ready: () => boolean) => {
+    browser.location.hash = hash;
+    await until(ready);
+  };
+  const signOut = () => {
+    signedIn = false;
+    sockets.at(-1)!.close();
+  };
+  return { button, document, go, saves, signedIn: () => signedIn, signOut };
+}
+
+test("signing out forgets what was written on a ticket and not sent", async (t) => {
+  const { button, document, go, signedIn, signOut } = await openPage(t);
+  const comment = () => document.querySelector<HTMLTextAreaElement>(".cols:not([hidden]) .t-comment textarea");
+  const signIn = () => button("Sign in with a passkey");
+  await until(() => comment() !== null);
+  comment()!.value = "Not sent";
+  // Home keeps it, so only signing out can have forgotten it.
+  await go("", () => comment() === null);
+  await go("#ticket=1", () => comment() !== null);
+  assert.equal(comment()?.value, "Not sent");
+
+  signOut();
+  await until(() => signIn() !== undefined);
+  assert.equal(comment(), null);
+  signIn()!.click();
+  await until(() => signedIn() && signIn() === undefined);
+  await go("#ticket=1", () => comment() !== null);
+  assert.equal(comment()?.value, "");
+});
+
+for (const sheet of ["Edit project", "New ticket"]) {
+  test(`${sheet} stays over the next page while it is saved, keeps the focus, and says when it failed`, async (t) => {
+    const { button, document, go, saves } = await openPage(t);
+    const main = document.querySelector("#app")!;
+    const shown = () => document.querySelector(".home-action-title")?.textContent;
+    const focused = () => document.querySelector(".shared-sheet > .home-action-panel")?.contains(document.activeElement) === true;
+    const name = () => document.querySelector<HTMLInputElement>(".home-action-form input")!;
+    const opens = sheet === "New ticket" ? ["New ticket"] : ["Edit projects", "GameNo spaces"];
+    await until(() => button("New ticket")?.hidden === false);
+    if (sheet === "Edit project") document.querySelector<HTMLButtonElement>(".t-filter")!.click();
+    for (const text of opens) button(text)!.click();
+    assert.deepEqual([shown(), main.hasAttribute("inert")], [sheet, true]);
+    name().value = "Not saved yet";
+    button(sheet === "New ticket" ? "Create ticket" : "Save")!.click();
+    await until(() => saves.length === 1);
+    // Safari doesn't focus a button that is clicked.
+    (document.activeElement as HTMLElement).blur();
+    await go("", () => document.querySelector(".t-comment") === null);
+    assert.deepEqual([shown(), name()?.value, main.hasAttribute("inert"), focused()], [sheet, "Not saved yet", true, true]);
+    saves[0]!(Response.json({ reason: "invalid", text: "that name is too long" }, { status: 400 }));
+    const said = () => document.querySelector(".home-action-form > [role=status].home-action-help:not([hidden])")?.textContent;
+    await until(() => said() !== undefined);
+    assert.deepEqual([said(), name().value, focused()], ["That name is too long.", "Not saved yet", true]);
+    button("Cancel")!.click();
+    assert.deepEqual([shown(), main.hasAttribute("inert")], [undefined, false]);
+  });
+}
+
+test("Settings keeps the focus from the page under it, and signing out gives the page back", async (t) => {
+  const { button, document, go, signOut } = await openPage(t);
+  const main = document.querySelector("#app")!;
+  const settings = () => document.querySelector<HTMLButtonElement>('#app button[aria-label="Settings"]');
+  await until(() => document.querySelector(".t-comment") !== null);
+  await go("", () => settings() !== null);
+  settings()!.click();
+  assert.equal(main.hasAttribute("inert"), true);
+  button("Close")!.click();
+  assert.equal(main.hasAttribute("inert"), false);
+  settings()!.click();
+  signOut();
+  await until(() => button("Sign in with a passkey") !== undefined);
+  assert.deepEqual([document.querySelector(".notification-layer") === null, main.hasAttribute("inert")], [true, false]);
+});

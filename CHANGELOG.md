@@ -21,6 +21,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 - On a phone, the buttons at the top of Terminal are now behind one "⋮" button, so the title has room. It opens them in a strip below it, and has a dot while Shared files has something new from that terminal. Wider screens keep the buttons side by side.
 
+### Fixed
+
+- While **Settings** or another sheet is open over a terminal, what you type stays out of the terminal. On a computer, going back to a terminal with Settings still open sent your typing to the program running there.
+
 ## [0.9.0] - 2026-12-19
 
 ### Added

@@ -1541,6 +1541,8 @@ test("spaces with the same name are told apart, and a worktree is in its workspa
 
 function sheets(groups: TicketGroups = grouped) {
   const window = new Window({ url: "http://localhost/" });
+  window.document.body.innerHTML = '<main id="app"><textarea></textarea></main>';
+  const page = window.document.querySelector("#app") as unknown as HTMLElement;
   const host = window.document.createElement("div") as unknown as HTMLElement;
   window.document.body.append(host as never);
   const sent: Array<[string, Record<string, unknown>]> = [];
@@ -1556,7 +1558,7 @@ function sheets(groups: TicketGroups = grouped) {
   const name = () => host.querySelector<HTMLInputElement>("input[type=text]")!;
   const ticks = () => [...host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
   const submit = () => host.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as never);
-  return { host, name, replies, sent, submit, ticks, update, view };
+  return { host, name, page, replies, sent, submit, ticks, update, view };
 }
 
 test("Edit projects creates, renames, links and deletes in one form", async () => {
@@ -1628,6 +1630,71 @@ test("leaving the page while a project is saved keeps its sheet until the save i
     assert.equal(host.childElementCount, left);
   }
   assert.equal(host.querySelector(".home-action-help:not([hidden])")?.textContent, noReply.text);
+});
+
+test("a sheet over another page keeps the focus, and Cancel only closes it", async () => {
+  for (const removing of [false, true]) {
+    const { host, name, page, replies, submit, view } = sheets();
+    const document = host.ownerDocument;
+    const under = page.querySelector("textarea")!;
+    const inSheet = () => host.querySelector(".home-action-panel")?.contains(document.activeElement) === true;
+    const send = (reply: TicketResult) => {
+      view.openList();
+      press(host, "MusicNo spaces");
+      name().value = "Songs";
+      if (removing) press(host, "Delete project");
+      replies.push(after(20, reply));
+      if (removing) press(host, "Delete project");
+      else submit();
+      under.focus();
+      view.leavePage();
+    };
+    under.focus();
+    send(noReply);
+    assert.deepEqual([page.hasAttribute("inert"), inSheet()], [true, true]);
+    press(host, "Cancel");
+    assert.deepEqual([host.childElementCount, page.hasAttribute("inert"), document.activeElement === under], [0, false, true]);
+    // It failed, so the sheet is back with what was written and why, and its
+    // Cancel only closes it too.
+    await wait(40);
+    const said = () => host.querySelector(".home-action-help:not([hidden])")?.textContent;
+    assert.deepEqual([said(), page.hasAttribute("inert"), inSheet()], [noReply.text, true, true]);
+    if (!removing) assert.equal(name().value, "Songs");
+    press(host, "Cancel");
+    assert.deepEqual([host.childElementCount, document.activeElement === under], [0, true]);
+
+    // One that was saved has nothing to say, nor has anything once forgotten.
+    send({ ok: true });
+    press(host, "Cancel");
+    await wait(40);
+    assert.equal(host.childElementCount, 0);
+    send(noReply);
+    press(host, "Cancel");
+    view.close();
+    await wait(40);
+    assert.equal(host.childElementCount, 0);
+  }
+});
+
+test("a closed sheet whose save failed waits until no other sheet is open", async () => {
+  const { host, name, page, replies, submit, view } = sheets();
+  const open = () => host.querySelector("h2")?.textContent;
+  view.openList();
+  press(host, "MusicNo spaces");
+  name().value = "Songs";
+  replies.push(after(20, noReply));
+  submit();
+  view.leavePage();
+  press(host, "Cancel");
+  const other = new NewTicketSheet(host, { create: async () => ({ ok: true }), created: () => undefined });
+  opened.push(() => other.destroy());
+  other.open({});
+  host.querySelector("input")!.value = "Half written";
+  await wait(40);
+  assert.deepEqual([open(), host.querySelector("input")!.value], ["New ticket", "Half written"]);
+  press(host, "Cancel");
+  await settle();
+  assert.deepEqual([open(), name().value, page.hasAttribute("inert")], ["Edit project", "Songs", true]);
 });
 
 test("a project that changed on another device says so, keeps what was typed, and Save replaces only what is shown", async () => {

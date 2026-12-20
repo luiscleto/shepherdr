@@ -1027,6 +1027,10 @@ h3 {
   padding: 1.15rem;
 }
 
+.home-action-panel:focus {
+  outline: 0;
+}
+
 .home-action-title {
   margin: 0 0 0.65rem;
   overflow-wrap: anywhere;

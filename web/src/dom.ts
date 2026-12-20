@@ -39,6 +39,24 @@ export function sheetJustClosed(document: Document): boolean {
   return Date.now() - (sheetClosed.get(document) ?? -Infinity) < doubleTap;
 }
 
+// coverPage makes the page inert while a sheet outside it is open. A sheet can
+// stay over a page opened after it, and that page, such as a terminal, must not
+// take the focus and the keys. Call it whenever such a sheet opens or closes.
+export function coverPage(document: Document): void {
+  const page = document.querySelector("#app");
+  const sheets = Array.from(document.querySelectorAll(".home-action-layer, .notification-layer"));
+  page?.toggleAttribute("inert", sheets.some((sheet) => !page.contains(sheet)));
+}
+
+// focusSheet brings the focus back into the sheet in host, to target or else to
+// the sheet itself. Focus on something in it that can be used stays there.
+export function focusSheet(host: HTMLElement, target?: HTMLElement): void {
+  const panel = host.querySelector<HTMLElement>(".home-action-panel");
+  const focused = host.ownerDocument.activeElement;
+  if (!panel || focused !== panel && panel.contains(focused) && !focused?.matches(":disabled")) return;
+  (target ?? panel).focus({ preventScroll: true });
+}
+
 // openSheet shows a dialog over the page, in host, and returns what closes
 // it. A tap outside it calls dismiss.
 export function openSheet(host: HTMLElement, title: string, content: readonly HTMLElement[], dismiss: () => void, returnFocus: HTMLElement | null): () => void {
@@ -47,6 +65,7 @@ export function openSheet(host: HTMLElement, title: string, content: readonly HT
   const panel = element(document, "section", "home-action-panel");
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-modal", "true");
+  panel.tabIndex = -1;
   const heading = element(document, "h2", "home-action-title", title);
   heading.id = "shared-sheet-title";
   panel.setAttribute("aria-labelledby", heading.id);
@@ -55,9 +74,11 @@ export function openSheet(host: HTMLElement, title: string, content: readonly HT
   layer.addEventListener("click", (event) => { if (event.target === layer) dismiss(); });
   host.querySelector(".shared-sheet")?.remove();
   host.append(layer);
+  coverPage(document);
   return () => {
     sheetClosed.set(document, Date.now());
     layer.remove();
+    coverPage(document);
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
   };
 }

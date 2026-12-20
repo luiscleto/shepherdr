@@ -1,4 +1,5 @@
 import { agentNote } from "./agent-note";
+import { coverPage } from "./dom";
 import { terminalReaderForDevice } from "./terminal/device";
 import { readTerminalScreenReader, saveTerminalScreenReader } from "./terminal/screen-reader";
 
@@ -416,6 +417,7 @@ export class NotificationsController {
     );
     if (!eligible) {
       this.#root.replaceChildren();
+      coverPage(this.#document);
       return;
     }
     const invitation = element(this.#document, "aside", "notification-invitation");
@@ -436,6 +438,7 @@ export class NotificationsController {
     );
     invitation.append(copy, actions);
     this.#root.replaceChildren(invitation);
+    coverPage(this.#document);
   }
 
   #renderSettings(message?: string): void {
@@ -578,6 +581,7 @@ export class NotificationsController {
       if (event.key === "Escape") this.#closeSettings();
     });
     this.#root.replaceChildren(layer);
+    coverPage(this.#document);
     panel.scrollTop = scrollTop;
     if (devicesHost) this.#openDevices?.(devicesHost, () => this.#closeSettings());
     const sectionToFocus = this.#focusSection;

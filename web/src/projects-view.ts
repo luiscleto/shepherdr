@@ -1,4 +1,4 @@
-import { button, element, openSheet } from "./dom";
+import { button, element, focusSheet, openSheet } from "./dom";
 import { bold, nameNode } from "./ticket-names";
 import { fullName } from "./shared-model";
 import { filterTickets, findSpace, noGroups, projectsWith, spaceHint, type PlaceWord, type SpaceTicketsItem } from "./projects-model";
@@ -55,12 +55,22 @@ export class ProjectSheets {
   #returnFocus: HTMLElement | null = null;
   #close: (() => void) | undefined;
   #update: (() => void) | undefined;
-  // saving says the open sheet's change is on its way, and left that the person
-  // has gone to another page meanwhile.
+  // saving says the open sheet's change is on its way.
   #saving = false;
-  #left = false;
+  // page counts the pages the person has gone to, so a sheet knows when it is no
+  // longer over the one it was opened from.
+  #page = 0;
+  // listed says the open sheet is the list.
+  #listed = false;
+  // failed show the sheets that the person closed while their change was on its
+  // way, and that have to say it failed once no other sheet is over the page.
+  #failed: Array<() => void> = [];
+  // forgotten counts how often everything here was forgotten, such as on signing
+  // out. A change from before that says nothing.
+  #forgotten = 0;
+  readonly #covered: MutationObserver;
   #keydown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape" && this.#close) this.close();
+    if (event.key === "Escape" && this.#close) this.#dismiss();
   };
 
   constructor(host: HTMLElement, actions: ProjectSheetsActions) {
@@ -68,10 +78,14 @@ export class ProjectSheets {
     this.#actions = actions;
     this.#document = host.ownerDocument;
     this.#document.addEventListener("keydown", this.#keydown);
+    const page = this.#document.querySelector("#app");
+    this.#covered = new (this.#document.defaultView as unknown as typeof globalThis).MutationObserver(() => this.#sayFailed());
+    if (page) this.#covered.observe(page, { attributeFilter: ["inert"] });
   }
 
   destroy(): void {
     this.close();
+    this.#covered.disconnect();
     this.#document.removeEventListener("keydown", this.#keydown);
   }
 
@@ -80,7 +94,15 @@ export class ProjectSheets {
     this.#update?.();
   }
 
+  // close also forgets a change on its way, and what the person wrote.
   close(): void {
+    this.#forgotten += 1;
+    this.#failed = [];
+    this.#dismiss();
+  }
+
+  // #dismiss closes the sheet. A change on its way still says if it fails.
+  #dismiss(): void {
     const close = this.#close;
     this.#close = undefined;
     this.#update = undefined;
@@ -89,11 +111,27 @@ export class ProjectSheets {
   }
 
   // leavePage closes the sheet when the person goes to another page. With a
-  // change on its way it stays until that is saved, because if it fails the sheet
-  // has what they wrote, and says why.
+  // change on its way it stays, with the focus in it, until that is saved,
+  // because if it fails the sheet has what they wrote, and says why.
   leavePage(): void {
-    if (this.#saving) this.#left = true;
-    else this.close();
+    this.#page += 1;
+    if (this.#saving) focusSheet(this.#host);
+    else this.#dismiss();
+  }
+
+  // #sayLater brings back a sheet that was closed while its change was on its
+  // way, because that failed. Over another sheet it would take away what the
+  // person is writing there, so it waits. The list has nothing to lose.
+  #sayLater(show: () => void): void {
+    this.#failed.push(show);
+    this.#sayFailed();
+  }
+
+  #sayFailed(): void {
+    const free = !this.#document.querySelector("#app")?.hasAttribute("inert");
+    if (this.#failed.length === 0 || !free && !(this.#close && this.#listed)) return;
+    if (free) this.#returnFocus = this.#document.activeElement as HTMLElement | null;
+    this.#failed.shift()!();
   }
 
   // openList shows every project, and New project.
@@ -105,12 +143,12 @@ export class ProjectSheets {
   // openNew is New project with one space ticked.
   openNew(space: string): void {
     this.#returnFocus = this.#document.activeElement as HTMLElement | null;
-    this.#showEditor(undefined, [space], () => this.close());
+    this.#showEditor(undefined, [space], () => this.#dismiss());
   }
 
   #open(title: string, content: readonly HTMLElement[], update: (() => void) | undefined, dismiss: () => void): void {
     this.#saving = false;
-    this.#left = false;
+    this.#listed = false;
     this.#close = openSheet(this.#host, title, content, dismiss, this.#returnFocus);
     this.#update = update;
     update?.();
@@ -120,7 +158,7 @@ export class ProjectSheets {
     const document = this.#document;
     const copy = element(document, "p", "home-action-copy");
     const list = element(document, "div", "t-pick");
-    const done = button(document, "Close", () => this.close());
+    const done = button(document, "Close", () => this.#dismiss());
     const create = button(document, "New project", () => this.#showEditor(undefined, [], () => this.#showList()), "home-action-primary");
     const buttons = element(document, "div", "home-action-buttons");
     buttons.append(done, create);
@@ -149,15 +187,24 @@ export class ProjectSheets {
         return row;
       }));
       if (focused) Array.from(list.querySelectorAll<HTMLElement>("button")).find((row) => row.dataset.project === focused)?.focus({ preventScroll: true });
-    }, () => this.close());
+    }, () => this.#dismiss());
+    this.#listed = true;
     (create.hidden ? done : create).focus({ preventScroll: true });
+  }
+
+  // #backOrClose goes back to an earlier sheet, unless the person has gone to
+  // another page since: then it only closes.
+  #backOrClose(back: () => void): () => void {
+    const page = this.#page;
+    return () => page === this.#page ? back() : this.#dismiss();
   }
 
   // #showEditor edits project, or a new one. What the person typed and ticked
   // stays while the page updates, also when another device changes the project:
   // then it says how the project is now, and Save replaces only that.
-  #showEditor(project: TicketProject | undefined, linked: readonly string[], leave: () => void): void {
+  #showEditor(project: TicketProject | undefined, linked: readonly string[], back: () => void): void {
     const document = this.#document;
+    const leave = this.#backOrClose(back);
     const ticked = new Set(linked);
     let seen = project;
     let saving = false;
@@ -253,25 +300,36 @@ export class ProjectSheets {
       this.#saving = true;
       say(undefined);
       save.disabled = true;
+      focusSheet(this.#host);
+      const forgotten = this.#forgotten;
       void this.#actions.save({ name: input.value, spaces: [...ticked], ...(seen ? { id: seen.id, revision: seen.revision } : {}) }).then((result) => {
         saving = false;
         save.disabled = false;
-        if (!form.isConnected) return;
-        this.#saving = false;
+        const closed = !form.isConnected;
+        if (!closed) this.#saving = false;
         if (result.ok) {
-          if (this.#left) this.close();
-          else leave();
+          if (!closed) leave();
           return;
         }
+        if (forgotten !== this.#forgotten) return;
         // Another device's change is told above the form, with how it is now.
         if (result.reason !== "stale") say(result.text ?? "That didn't work. Try again.");
         else say("Nothing was saved, because this project has changed since you opened it.");
+        if (closed) {
+          this.#sayLater(show);
+          return;
+        }
         this.#update?.();
+        focusSheet(this.#host, save);
       });
     });
     // A tap beside the sheet doesn't throw away what the person changed.
-    const open = () => {
+    const show = () => {
       this.#open(project ? "Edit project" : "New project", [form], render, () => { if (!touched) leave(); });
+      focusSheet(this.#host);
+    };
+    const open = () => {
+      show();
       input.focus({ preventScroll: true });
     };
     open();
@@ -279,6 +337,9 @@ export class ProjectSheets {
 
   #confirmDelete(project: TicketProject, back: () => void): void {
     const document = this.#document;
+    const page = this.#page;
+    const leave = this.#backOrClose(back);
+    const done = this.#backOrClose(() => this.#showList());
     const count = filterTickets(this.#model.tickets, this.#model.groups, { project: project.id }).length;
     const copy = element(document, "p", "home-action-copy");
     copy.append("Delete ", bold(document, project.name), "? ", count === 0 ? "It shows no tickets." : count === 1
@@ -287,27 +348,35 @@ export class ProjectSheets {
     const feedback = element(document, "p", "home-action-help");
     feedback.setAttribute("role", "status");
     feedback.hidden = true;
-    const cancel = button(document, "Cancel", back);
+    const cancel = button(document, "Cancel", leave);
     const remove = button(document, "Delete project", () => {
       remove.disabled = true;
+      focusSheet(this.#host);
       this.#saving = true;
+      const forgotten = this.#forgotten;
       void this.#actions.remove({ id: project.id, revision: project.revision }).then((result) => {
         remove.disabled = false;
-        if (!copy.isConnected) return;
-        this.#saving = false;
+        const closed = !copy.isConnected;
+        if (!closed) this.#saving = false;
         if (result.ok || result.reason === "not_found") {
-          if (this.#left) this.close();
-          else this.#showList();
+          if (!closed) done();
           return;
         }
+        if (forgotten !== this.#forgotten) return;
         feedback.hidden = false;
-        feedback.textContent = result.reason === "stale" ? "This project has changed since you opened it, so it wasn't deleted. Cancel to look at it again."
-          : result.text ?? "That didn't work. Try again.";
+        feedback.textContent = result.reason !== "stale" ? result.text ?? "That didn't work. Try again."
+          : `This project has changed since you opened it, so it wasn't deleted.${page === this.#page ? " Cancel to look at it again." : ""}`;
+        if (closed) this.#sayLater(show);
+        else focusSheet(this.#host, remove);
       });
     }, "home-action-primary");
     const buttons = element(document, "div", "home-action-buttons");
     buttons.append(cancel, remove);
-    this.#open("Delete project", [copy, feedback, buttons], undefined, back);
+    const show = () => {
+      this.#open("Delete project", [copy, feedback, buttons], undefined, leave);
+      focusSheet(this.#host);
+    };
+    show();
     cancel.focus({ preventScroll: true });
   }
 }
