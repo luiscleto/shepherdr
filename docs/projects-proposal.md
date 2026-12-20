@@ -265,7 +265,7 @@ Also left out:
 - Menus get longer. A space in four projects gets seven new items.
 - Many closed worktrees make the editor's list long. Closed spaces go last, newest first.
 - If Shepherdr is off while a TUI workspace closes, its ID is reused and the new workspace has the same name, Shepherdr takes it for the old one: it keeps the link and shows the old tickets. The person can untick it, but those tickets stay under that space.
-- Restarting the Herdr TUI gives every pane a new terminal ID, and can also change the name of a workspace nobody named, because Herdr takes the name from its folder. Nothing is then left to recognize that workspace by, so its link shows **Closed** and the person ticks it again. Its earlier tickets stay in the project. Workspaces with a name of their own aren't affected.
+- Restarting the Herdr TUI gives every pane a new terminal ID. A workspace nobody named takes its name from its folder, and Herdr TUI 0.9.5 sends no event when a shell changes folder, so Shepherdr can hold an old name even when the restart keeps the TUI's current one. Nothing is then left to recognize that workspace by, so its link shows **Closed** and the person ticks it again. Its earlier tickets stay in the project. Workspaces with a name of their own aren't affected.
 - A task can sit unread until item C ships, because agents don't check on their own.
 - The sent line hasn't been tried with a real agent.
 
