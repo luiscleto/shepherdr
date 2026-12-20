@@ -179,7 +179,7 @@ func TestShareLinksFilesAndADeletedOneStaysByName(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdout, _, _ := server.ticket("art", "show", "1")
-	if strings.Count(stdout, "\"harbour-a.png\" (image, 96 KB), from terminal \"lantern / engine · claude-code\".") != 2 || strings.Count(stdout, "Deleted from Shared files.") != 1 {
+	if strings.Count(stdout, "\"harbour-a.png\" (image, 96 KB), from lantern / engine.") != 2 || strings.Count(stdout, "Deleted from Shared files.") != 1 {
 		t.Fatalf("show = %s", stdout)
 	}
 	if asJSON, _, _ := server.ticket("art", "show", "1", "--json"); strings.Contains(asJSON, list[0].ID) || strings.Contains(asJSON, list[1].ID) || !strings.Contains(asJSON, `"deleted":true`) {
@@ -219,7 +219,7 @@ func TestALinkedFilesNameIsShownInQuotes(t *testing.T) {
 		if code := shares.RunShare([]string{"-socket", server.socket, "--ticket", "1", file}, &stdout, &stderr, server.environment("engine")); code != 0 {
 			t.Fatalf("share %q = %s", name, stderr.String())
 		}
-		linked := `terminal "lantern / engine · claude-code" linked "` + shown + `"` + "\n"
+		linked := `lantern / engine linked "` + shown + `"` + "\n"
 		if got := <-changed; !strings.Contains(got[0], linked) {
 			t.Errorf("wait --change for %q = %q %q", name, got[0], got[1])
 		}
@@ -264,7 +264,7 @@ func TestShowMarksEveryLineSomebodyWrote(t *testing.T) {
 		t.Fatal(stderr)
 	}
 	for _, line := range []string{"  | Answer from the person, now:", "  |   Approved", "      | Trail:", "      |   the person answered",
-		"No answer from the person.", "Question, written by terminal \"lantern / art · claude-code\":"} {
+		"No answer from the person.", "Question, written by lantern / art:"} {
 		if !strings.Contains(stdout, "\n"+line+"\n") {
 			t.Fatalf("missing %q in:\n%s", line, stdout)
 		}
