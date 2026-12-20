@@ -1939,8 +1939,16 @@ button.terminal-row:hover {
   font-size: 1.05rem;
 }
 
+/* The header stays in place while the page scrolls, so a long menu scrolls by
+   itself, over a ticket's Save answer. */
 .shared-page-menu .workspace-menu-popover {
   right: 0;
+  max-height: calc(100dvh - 4rem);
+  overflow-y: auto;
+}
+
+.tickets-page .terminal-header:has(.workspace-menu-trigger[aria-expanded="true"]) {
+  z-index: 25;
 }
 
 .shared-tools {
