@@ -145,3 +145,28 @@ test("hostile nesting and length stay small and quick", () => {
   }
   assert.equal(render(">".repeat(many) + "a").text.length > many - 20, true);
 });
+
+// Every "](" once read the address after it again, up to its longest length:
+// hundreds of checks for each character of link-like text.
+test("link-like text is read a few times, whatever its length", () => {
+  const window = new Window({ url: "http://localhost/" });
+  windows.push(window);
+  const test = RegExp.prototype.test;
+  let checks = 0;
+  RegExp.prototype.test = function (this: RegExp, value: string) {
+    checks += 1;
+    return test.call(this, value);
+  };
+  const perCharacter: number[] = [];
+  try {
+    const opens = "[](".repeat(2730);
+    for (const text of [opens, `[${opens}](https://a.example)`, `${opens}${")".repeat(2730)}`]) {
+      checks = 0;
+      renderMarkdown(window.document as unknown as Document, text, () => {});
+      perCharacter.push(Math.ceil(checks / text.length));
+    }
+  } finally {
+    RegExp.prototype.test = test;
+  }
+  assert.deepEqual(perCharacter.map((count) => count <= 4), [true, true, true], `checks for each character: ${perCharacter}`);
+});

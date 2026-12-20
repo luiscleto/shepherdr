@@ -339,6 +339,7 @@ function linksIn(text: string): Map<number, Destination> {
   const found = new Map<number, Destination>();
   const unclosed = new Set<number>();
   const open: number[] = [];
+  let stops: Stops | undefined;
   for (let at = 0; at < text.length; at += 1) {
     const character = text[at];
     if (character === "\\") at += 1;
@@ -348,33 +349,76 @@ function linksIn(text: string): Map<number, Destination> {
     } else if (character === "[") open.push(at);
     else if (character === "]") {
       const start = open.pop();
-      const link = start !== undefined && text[at + 1] === "(" ? destinationAt(text, at) : undefined;
-      if (link) found.set(start!, link);
+      if (start === undefined || text[at + 1] !== "(") continue;
+      stops ??= stopsIn(text);
+      const link = destinationAt(text, at, stops);
+      if (link) found.set(start, link);
     }
   }
   return found;
 }
 
-function destinationAt(text: string, close: number): Destination | undefined {
-  let at = skipSpace(text, close + 2);
-  const from = at;
-  const bracket = text[at] === "<";
-  let depth = 0;
-  for (at += bracket ? 1 : 0; at < text.length; at += 1) {
-    const character = text[at]!;
-    if (at - from > maxAddress + 2 || character === "\n") return undefined;
-    if (character === "\\" && punctuation.test(text[at + 1] ?? "")) at += 1;
-    else if (bracket ? character === ">" : /\s/.test(character)) break;
-    else if (!bracket && character === "(") depth += 1;
-    else if (!bracket && character === ")" && depth-- === 0) break;
+// Stops says, for each place in the text, where an address or title that
+// starts there ends. Text full of "](" then costs no more than any other text.
+interface Stops {
+  // angle is the next ">" or line end.
+  angle: Int32Array;
+  // closing is the next ")" that isn't matched by a "(" after the place.
+  closing: Int32Array;
+  double: Int32Array;
+  single: Int32Array;
+  space: Int32Array;
+}
+
+function stopsIn(text: string): Stops {
+  // A backslash keeps the punctuation after it as written. A destination only
+  // starts after "(", a space or "<", so it reads backslashes as the text does.
+  const escaped = new Uint8Array(text.length + 1);
+  const depth = new Int32Array(text.length + 1);
+  for (let at = 0; at < text.length; at += 1) {
+    const character = text[at];
+    if (character === "\\" && punctuation.test(text[at + 1] ?? "")) {
+      escaped[at + 1] = 1;
+      depth[at + 1] = depth[at]!;
+      at += 1;
+    }
+    depth[at + 1] = depth[at]! + (escaped[at] ? 0 : character === "(" ? 1 : character === ")" ? -1 : 0);
   }
+  const closing = new Int32Array(text.length + 1).fill(text.length);
+  const nearest = new Map<number, number>();
+  for (let at = text.length - 1; at >= 0; at -= 1) {
+    if (text[at] === ")" && !escaped[at]) nearest.set(depth[at]!, at);
+    closing[at] = nearest.get(depth[at]!) ?? text.length;
+  }
+  return {
+    angle: nextWhere(text, (at) => text[at] === "\n" || text[at] === ">" && !escaped[at]),
+    closing,
+    double: nextWhere(text, (at) => text[at] === "\""),
+    single: nextWhere(text, (at) => text[at] === "'"),
+    space: nextWhere(text, (at) => /\s/.test(text[at]!)),
+  };
+}
+
+// nextWhere is, for each place, the first place from there on where test
+// holds, or the text's length.
+function nextWhere(text: string, test: (at: number) => boolean): Int32Array {
+  const next = new Int32Array(text.length + 1).fill(text.length);
+  for (let at = text.length - 1; at >= 0; at -= 1) next[at] = test(at) ? at : next[at + 1]!;
+  return next;
+}
+
+function destinationAt(text: string, close: number, stops: Stops): Destination | undefined {
+  const from = skipSpace(text, close + 2);
+  const bracket = text[from] === "<";
+  let at = bracket ? stops.angle[from + 1]! : Math.min(stops.space[from]!, stops.closing[from]!);
+  if (at === text.length || at - from > maxAddress + 2 || text[at] === "\n") return undefined;
   const address = text.slice(bracket ? from + 1 : from, at).replace(/\\([!-/:-@[-`{-~])/g, "$1");
   at = skipSpace(text, bracket ? at + 1 : at);
   const quote = text[at];
   if (quote === "\"" || quote === "'") {
-    const end = text.slice(at + 1, at + 1 + maxAddress).indexOf(quote);
-    if (end < 0) return undefined;
-    at = skipSpace(text, at + end + 2);
+    const end = (quote === "\"" ? stops.double : stops.single)[at + 1]!;
+    if (end - at > maxAddress) return undefined;
+    at = skipSpace(text, end + 1);
   }
   return text[at] === ")" && address ? { address, close, end: at + 1 } : undefined;
 }
