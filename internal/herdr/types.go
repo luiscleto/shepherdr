@@ -157,9 +157,12 @@ type Terminal struct {
 	// short key, or empty.
 	AgentKey   string  `json:"agent_key,omitempty"`
 	ManualName *string `json:"manual_name,omitempty"`
-	PaneID     string  `json:"pane_id"`
-	TerminalID string  `json:"terminal_id"`
-	Title      string  `json:"title"`
+	// OwnName is the terminal's own name in its Herdr: ManualName, or the name a
+	// Herdr Core terminal was started with. The page doesn't get it.
+	OwnName    string `json:"-"`
+	PaneID     string `json:"pane_id"`
+	TerminalID string `json:"terminal_id"`
+	Title      string `json:"title"`
 }
 
 type TerminalAction string
@@ -377,6 +380,7 @@ func Project(snapshot Snapshot) (Home, error) {
 					terminal.Agent = &copy
 				}
 				terminal.ManualName = paneManualName(pane)
+				terminal.OwnName = valueOrEmpty(terminal.ManualName)
 				terminal.Title = displayTerminalTitle(pane, terminal.Agent, terminal.ManualName)
 				tab.Terminals = append(tab.Terminals, terminal)
 			}

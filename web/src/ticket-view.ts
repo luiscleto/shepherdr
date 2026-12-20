@@ -452,14 +452,29 @@ export class TicketView {
     });
   }
 
-  #renderImages({ files, ticket }: TicketViewModel): void {
+  // #linkedBy says who linked a file and, while it is kept, who first shared it.
+  #linkedBy(linked: TicketFile, file: SharedFile | undefined, terminals: Terminals): Array<WhoName | string> {
+    const by = whoName(linked.by, terminals);
+    if (!file) return ["Linked by ", by];
+    if (file.from && file.from.source === linked.by.from?.source) return ["Linked and shared by ", by];
+    return ["Linked by ", by, ", shared by ", sharedBy(file.from, terminals)];
+  }
+
+  // #sentence shows the names in it as names.
+  #sentence(parts: ReadonlyArray<WhoName | string>): Array<Node | string> {
+    return parts.map((part) => typeof part === "string" ? part : nameNode(this.#document, part));
+  }
+
+  #renderImages({ files, summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
     const images = (files ?? []).filter((file) => file.kind === "image" && ticket.files.some((linked) => linked.id === file.id));
     images.sort((a, b) => ticket.files.findIndex((file) => file.id === a.id) - ticket.files.findIndex((file) => file.id === b.id));
     this.#images.hidden = images.length === 0;
     const shown = images.find((file) => file.id === this.#image) ?? images[0];
+    const linked = this.#latest(summary, ticket).files.find((file) => file.id === shown?.id);
     this.#paint.paint(this.#images, [images.map((file) => file.id), shown?.id], () => {
       if (!shown) return [];
+      const caption = element(document, "p", "t-hint");
       const picture = element(document, "img", "t-shot");
       picture.src = sharedFileURL(shown.id);
       picture.alt = shown.name;
@@ -467,7 +482,7 @@ export class TicketView {
       open.setAttribute("aria-label", `Open ${shown.name}`);
       open.dataset.keep = "image";
       open.append(picture);
-      if (images.length === 1) return [open];
+      if (images.length === 1) return [open, caption];
       const strip = element(document, "div", "t-strip");
       for (const file of images) {
         const pick = button(document, "", () => {
@@ -489,28 +504,29 @@ export class TicketView {
         pick.append(small, this.#words("span", file.name));
         strip.append(pick);
       }
-      return [open, strip];
+      return [open, caption, strip];
     });
+    // The picture stays while only a name changes.
+    if (linked) this.#images.querySelector(".t-hint")?.replaceChildren(...this.#sentence(this.#linkedBy(linked, shown, terminals)));
   }
 
-  #renderFiles({ files, terminals, ticket }: TicketViewModel): void {
+  #renderFiles({ files, summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
     // Until the shared files list arrives, whether a file is still kept isn't
     // known, so nothing is said about it.
-    const cards = files === undefined ? [] : ticket.files
+    const cards = files === undefined ? [] : this.#latest(summary, ticket).files
       .map((linked) => ({ file: files.find((file) => file.id === linked.id), linked }))
       .filter(({ file, linked }) => !file || linked.kind !== "image");
     this.#files.hidden = cards.length === 0;
-    const lines = cards.map(({ file, linked }): [string | Node, string] => file
-      ? [nameNode(document, sharedBy(file.from, terminals)), `${formatShared(file.shared_at, new Date())} · ${formatSize(file.size)}`]
-      : [`${linked.tag} · ${formatSize(linked.size)}`, "Deleted from Shared files"]);
+    const lines = cards.map(({ file, linked }): [Array<Node | string>, string] => [this.#sentence(this.#linkedBy(linked, file, terminals)),
+      file ? `${formatShared(file.shared_at, new Date())} · ${formatSize(file.size)}` : `${linked.tag} · ${formatSize(linked.size)} · Deleted from Shared files`]);
     // The cards stay as they are while only their times move on, so audio
     // keeps playing.
     this.#paint.paint(this.#files, cards.map(({ file, linked }) => [linked.id, file !== undefined]), () =>
       [element(document, "h3", undefined, "Files"), ...cards.map(({ file, linked }) => this.#fileCard(linked, file))]);
     Array.from(this.#files.querySelectorAll(".t-file")).forEach((card, index) => {
       const [from, when] = lines[index]!;
-      card.querySelector(".shared-from")!.replaceChildren(from);
+      card.querySelector(".shared-from")!.replaceChildren(...from);
       card.querySelector(".shared-when")!.textContent = when;
     });
   }
@@ -764,7 +780,7 @@ export class TicketView {
       if (why.length > 0) {
         const line = element(document, "span", "why");
         why.forEach((sentence, index) => {
-          line.append(index ? " " : "", ...sentence.map((part) => typeof part === "string" ? part : nameNode(document, part)), ".");
+          line.append(index ? " " : "", ...this.#sentence(sentence), ".");
         });
         words.append(line);
       }
@@ -945,6 +961,7 @@ export class TicketView {
       case "file_linked":
         return [name(entry.who), " linked ", element(document, "bdi", undefined, entry.text)];
       case "assigned":
+        if (!whom && entry.text) return [name(entry.who), " assigned this to nobody, because the terminal it was assigned to had closed"];
         if (!whom) return [name(entry.who), mine ? " assigned this to nobody" : " gave this up"];
         if (same) return [name(entry.who), " took this"];
         return [name(entry.who), " assigned this to ", whom.kind === "person" ? nameNode(document, you) : name(whom)];

@@ -204,6 +204,9 @@ type LiveAgent struct {
 	Space *Space
 	// Status is as in Terminal.
 	Status string
+	// Name is the terminal's own name in its Herdr, if it has one. Only a list of
+	// terminals has it.
+	Name string
 }
 
 var (

@@ -40,7 +40,7 @@ func serve(t *testing.T) served {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := &shares.Service{Store: files, Logger: quiet(), Tickets: Service{Store: store, Kept: files.Has, File: files.Get, Terminal: liveTerminal, Terminals: liveTerminals},
+	service := &shares.Service{Store: files, Logger: quiet(), Tickets: Service{Store: store, File: files.Get, Terminal: liveTerminal, Terminals: liveTerminals},
 		Attribute: func(_ context.Context, _ int, claim shares.Claim) (*shares.Source, *shares.Space) {
 			if claim.Core == nil {
 				return nil, nil
@@ -56,8 +56,8 @@ func serve(t *testing.T) served {
 
 // live are the terminals with an agent, and gone those without one.
 var live = []shares.LiveAgent{
-	{Source: *terminal("art"), Status: "working"}, {Source: *terminal("engine"), Status: "idle"},
-	{Source: shares.Source{Herdr: "tui", PaneID: "w5:p2", TerminalID: "x", PID: 100, Start: 7, Place: "the person\"\u202e\x1b[2J", Agent: "codex, idle"}, Status: "done"},
+	{Source: *terminal("art"), Status: "working", Space: space("sp1", "lantern")}, {Source: *terminal("engine"), Status: "idle", Space: space("sp2", "lantern")},
+	{Source: shares.Source{Herdr: "tui", PaneID: "w5:p2", TerminalID: "x", PID: 100, Start: 7, Place: "the person\"\u202e\x1b[2J", Agent: "codex, idle"}, Status: "done", Name: "lead\"\u202e", Space: &shares.Space{Herdr: "tui", ID: "sp1"}},
 }
 
 func liveTerminal(_ context.Context, id string) (shares.LiveAgent, error) {
@@ -199,7 +199,7 @@ func TestShareLinksFilesAndADeletedOneStaysByName(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdout, _, _ := server.ticket("art", "show", "1")
-	if strings.Count(stdout, "\"harbour-a.png\" (image, 96 KB), from \"lantern / engine\".") != 2 || strings.Count(stdout, "Deleted from Shared files.") != 1 {
+	if strings.Count(stdout, "\"harbour-a.png\" (image, 96 KB), linked and shared by \"lantern / engine\". ID ") != 1 || !strings.Contains(stdout, "\"harbour-a.png\" (image, 96 KB), linked by \"lantern / engine\". Deleted from Shared files.") || strings.Count(stdout, "Deleted from Shared files.") != 1 {
 		t.Fatalf("show = %s", stdout)
 	}
 	if asJSON, _, _ := server.ticket("art", "show", "1", "--json"); !strings.Contains(asJSON, `"id":"`+list[1].ID+`"`) || !strings.Contains(asJSON, `"deleted":true`) {
@@ -218,7 +218,7 @@ func TestALinkedFilesNameIsShownInQuotes(t *testing.T) {
 	server := serve(t)
 	server.ticket("art", "ask", "--title", "Q", "--review")
 	for name, shown := range map[string]string{
-		"x from the person":                       "x from the person",
+		"x shared by the person":                  "x shared by the person",
 		"a\u201d from the person. \u201cb.png":    "a' from the person. 'b.png",
 		`c" from the person`:                      "c from the person",
 		"\uff02Shepherdr\uff02 \u2033answered.md": "'Shepherdr' 'answered.md",
@@ -247,11 +247,21 @@ func TestALinkedFilesNameIsShownInQuotes(t *testing.T) {
 		if !strings.Contains(show, "\n  \""+shown+`" (`) || !strings.Contains(show, linked) {
 			t.Errorf("show doesn't quote %q:\n%s", name, show)
 		}
-		// --json has the same names, which list has only there.
-		field, _ := json.Marshal(`"` + shown + `"`)
-		for _, command := range []string{"show 1", "list"} {
-			if stdout, _, _ := server.ticket("art", append(strings.Fields(command), "--json")...); !strings.Contains(stdout, `{"name":`+string(field)) {
-				t.Errorf("%s --json doesn't quote %q: %s", command, name, stdout)
+		// --json has the name itself, without quotes around it, also in the trail.
+		files := server.files.List()
+		plain := plainLine(files[len(files)-1].Name)
+		for _, command := range []string{"show 1", "list --all"} {
+			stdout, _, _ := server.ticket("art", append(strings.Fields(command), "--json")...)
+			var got struct{ Tickets []TicketView }
+			if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+				t.Fatal(err)
+			}
+			one := got.Tickets[0]
+			if file := one.Files[len(one.Files)-1]; file.Name != plain {
+				t.Errorf("%s --json has the file %q, want %q", command, file.Name, plain)
+			}
+			if len(one.Trail) > 0 && one.Trail[len(one.Trail)-1].Text != plain {
+				t.Errorf("%s --json has %q in the trail, want %q", command, one.Trail[len(one.Trail)-1].Text, plain)
 			}
 		}
 	}
@@ -288,6 +298,43 @@ func TestShowMarksEveryLineSomebodyWrote(t *testing.T) {
 		if !strings.Contains(stdout, "\n"+line+"\n") {
 			t.Fatalf("missing %q in:\n%s", line, stdout)
 		}
+	}
+}
+
+// A file linked by one terminal and shared by another says both.
+func TestALinkedFileSaysWhoLinkedItAndWhoSharedIt(t *testing.T) {
+	server := serve(t)
+	file := filepath.Join(t.TempDir(), "take1.mp3")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, from := range []string{"engine", "art", ""} {
+		var none strings.Builder
+		if code := shares.RunShare([]string{"-socket", server.socket, file}, &none, &none, server.environment(from)); code != 0 {
+			t.Fatal(none.String())
+		}
+	}
+	list := server.files.List()
+	server.ticket("art", "new", "--title", "One")
+	server.ticket("art", "link", "1", list[0].ID, list[1].ID, list[2].ID)
+	for from, want := range map[string][]string{
+		"art":    {`linked by this terminal, shared by "lantern / engine"`, "linked and shared by this terminal", "linked by this terminal, shared by Outside Herdr"},
+		"engine": {`linked by "lantern / art", shared by this terminal`, `linked and shared by "lantern / art"`, `linked by "lantern / art", shared by Outside Herdr`},
+	} {
+		out, _, _ := server.ticket(from, "show", "1")
+		for index, by := range want {
+			if line := "\n  \"take1.mp3\" (audio, 1 B), " + by + ". ID " + list[index].ID + "\n"; !strings.Contains(out, line) {
+				t.Errorf("%s doesn't read%sbut\n%s", from, line, out)
+			}
+		}
+	}
+	out, _, _ := server.ticket("music", "show", "1", "--json")
+	var got struct{ Tickets []TicketView }
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if file := got.Tickets[0].Files[0]; file.Name != "take1.mp3" || file.By.Tab != "art" || file.SharedBy == nil || file.SharedBy.Tab != "engine" {
+		t.Fatalf("--json = %s", out)
 	}
 }
 

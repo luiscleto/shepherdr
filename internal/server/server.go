@@ -409,7 +409,7 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 	}
 	// A page from before tickets, or from before this form of their list, would
 	// take it for a broken connection, so only a page that asks for it gets it.
-	showTickets := s.tickets != nil && request.URL.Query().Get("tickets") == "2"
+	showTickets := s.tickets != nil && request.URL.Query().Get("tickets") == "3"
 	var ticketChanges <-chan struct{}
 	var lastShared, lastTickets []byte
 	writeList := func(list any, last *[]byte) error {

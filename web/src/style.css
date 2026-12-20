@@ -1311,6 +1311,15 @@ button.terminal-row:hover {
   color: var(--ink);
 }
 
+.attention-bar.crowded {
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.attention-bar.crowded button {
+  padding: 0.65rem 0.7rem;
+}
+
 .terminal-screen {
   position: fixed;
   display: grid;
@@ -1857,8 +1866,8 @@ button.terminal-row:hover {
   }
 }
 
-/* Shared files: the tray button with its new-files count, the page, its
-   sheets and the viewer. */
+/* Shared files: the tray button with its new-files count, which Tickets shares,
+   the page, its sheets and the viewer. */
 .shared-files-action {
   position: relative;
   display: grid;
@@ -2517,40 +2526,9 @@ button.terminal-row:hover {
   }
 }
 
-/* Tickets: Home's button, the lists and the ticket page. A ticket's
-   state is a square tag in the ordinary typeface; only Herdr's own status
-   words have the ring, the colour and the monospace type. */
-.home-tickets {
-  display: grid;
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  min-height: 44px;
-  flex: 0 0 44px;
-  place-items: center;
-  padding: 0;
-}
-
-.home-tickets svg {
-  width: 20px;
-  height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
-  pointer-events: none;
-}
-
-.attention-bar.crowded {
-  flex-wrap: wrap;
-  gap: 0.55rem;
-}
-
-.attention-bar.crowded button {
-  padding: 0.65rem 0.7rem;
-}
-
+/* Tickets: the lists and the ticket page. A ticket's state is a square tag
+   in the ordinary typeface; only Herdr's own status words have the ring, the
+   colour and the monospace type. */
 .tickets-page {
   min-height: 100dvh;
 }
@@ -2640,10 +2618,13 @@ button.terminal-row:hover {
   padding: 0;
 }
 
+/* A thumbnail is beside the title and the line under it only. If it is taller
+   than both, the second row takes the spare height, so they stay together. */
 .t-row {
   display: grid;
   width: 100%;
   grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
   align-items: start;
   gap: 0.1rem 0.75rem;
   border: 0;
@@ -2669,7 +2650,7 @@ li:first-child > .t-row {
 .t-row .shared-thumb {
   width: 52px;
   height: 52px;
-  grid-row: span 3;
+  grid-row: span 2;
 }
 
 .t-name {
@@ -2689,6 +2670,7 @@ li:first-child > .t-row {
 
 .t-line {
   display: flex;
+  grid-column: 1 / -1;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.3rem 0.5rem;
@@ -2953,6 +2935,20 @@ li:first-child > .t-row {
   overflow-wrap: anywhere;
 }
 
+/* It names two terminals, so it wraps rather than being cut off. Only their
+   names are bold, so no name can pass for the words around it. */
+.t-file .shared-from {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.t-open-shot + .t-hint {
+  margin: 0.35rem 0 0;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
 .t-file audio {
   width: 100%;
   height: 44px;
@@ -2964,7 +2960,14 @@ li:first-child > .t-row {
   grid-column: 1 / -1;
 }
 
-.t-file button {
+/* Download takes the place of audio the browser can't play. It is as wide as the
+   card, so it needs no room at its sides, where large text would be cut off. */
+.t-file .home-action-primary {
+  grid-column: 1 / -1;
+  padding-inline: 0;
+}
+
+.t-file button:not(.home-action-primary) {
   border-color: var(--line-strong);
   background: var(--paper-recessed);
   font-size: 0.86rem;

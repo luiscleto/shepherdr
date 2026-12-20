@@ -20,7 +20,7 @@ type Request struct {
 	// Project is the name of a project to list, or of a new one.
 	Project  string `json:"project,omitempty"`
 	Watching bool   `json:"watching,omitempty"`
-	// Space lists only the tickets of the caller's own space.
+	// Space lists only the tickets or the agents of the caller's own space.
 	Space  bool `json:"space,omitempty"`
 	Change bool `json:"change,omitempty"`
 	// Filter is which tickets to list.
@@ -64,8 +64,6 @@ type ProjectView struct {
 // Service answers the ticket half of the share socket.
 type Service struct {
 	Store *Store
-	// Kept reports whether a shared file is still kept.
-	Kept func(shareID string) bool
 	// File is the shared file with this ID, if it is kept.
 	File func(shareID string) (shares.Record, bool)
 	// Terminal reads the terminal with this ID fresh, as
@@ -158,7 +156,7 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 			one(svc.assign(ctx, agent, request.Number, request.To))
 		}
 	case "agents":
-		agents, err := svc.agents(agent.who)
+		agents, err := svc.agents(agent, request.Space)
 		if err != nil {
 			response.Error = err.Error()
 			return response
@@ -271,11 +269,13 @@ type AskingView struct {
 }
 
 type FileView struct {
-	// Name is in quotes, as a terminal's is: an agent chose it.
 	Name string      `json:"name"`
 	Size int64       `json:"size"`
 	Kind shares.Kind `json:"kind"`
-	By   WhoView     `json:"by"`
+	// By is who linked it.
+	By WhoView `json:"by"`
+	// SharedBy is who first shared it. It isn't known once the file is deleted.
+	SharedBy *WhoView `json:"shared_by,omitempty"`
 	// ID is what link takes, to link the file to another ticket.
 	ID string `json:"id"`
 	// Deleted says the person deleted it from Shared files.
@@ -359,7 +359,13 @@ func (svc Service) view(t Ticket, caller Who, groups Groups, links Links) Ticket
 		view.Watchers = append(view.Watchers, WatcherView{WhoView: who(terminalWho(watcher.Terminal)), Why: watcher.Why, Since: watcher.Since})
 	}
 	for _, file := range t.Files {
-		view.Files = append(view.Files, FileView{ID: file.ShareID, Name: quoted(plainLine(file.Name)), Size: file.Size, Kind: file.Kind, By: who(file.By), Deleted: !svc.Kept(file.ShareID)})
+		record, kept := svc.File(file.ShareID)
+		linked := FileView{ID: file.ShareID, Name: plainLine(file.Name), Size: file.Size, Kind: file.Kind, By: who(file.By), Deleted: !kept}
+		if kept {
+			shared := sourceWho(record.Source).view(caller)
+			linked.SharedBy = &shared
+		}
+		view.Files = append(view.Files, linked)
 	}
 	return view
 }
@@ -369,7 +375,7 @@ func trailView(t Ticket, caller Who) []EntryView {
 	for _, entry := range t.Trail {
 		line := EntryView{At: entry.At, Who: entry.Who.view(caller), What: entry.What, From: entry.From, To: entry.To, Text: entry.Text, Answer: entry.Answer, Ticket: entry.Ticket}
 		if entry.What == FileLinked {
-			line.Text = quoted(plainLine(entry.Text))
+			line.Text = plainLine(entry.Text)
 		}
 		if entry.Whom != nil {
 			whom := entry.Whom.view(caller)

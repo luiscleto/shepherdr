@@ -81,6 +81,14 @@ type Who struct {
 
 func terminalWho(source shares.Source) Who { return Who{Kind: Terminal, Terminal: &source} }
 
+// sourceWho is a checked terminal, or with nil Outside Herdr.
+func sourceWho(source *shares.Source) Who {
+	if source == nil {
+		return Who{Kind: Outside}
+	}
+	return terminalWho(*source)
+}
+
 // is reports the same terminal, or the same kind of caller.
 func (w Who) is(other Who) bool {
 	if w.Kind != other.Kind {
@@ -228,7 +236,8 @@ type Entry struct {
 	// Whom is the assignee or watcher the entry is about.
 	Whom *Who `json:"whom,omitempty"`
 	// Text is the comment, the linked file's name, the parts of a question or
-	// task that changed, why a terminal started to watch, or why nothing was typed.
+	// task that changed, why a terminal started to watch, why nothing was typed, or
+	// UnsentClosed when the ticket was left to nobody because its terminal closed.
 	Text   string  `json:"text,omitempty"`
 	Answer *Answer `json:"answer,omitempty"`
 	// Ticket is the other ticket a link is about.
@@ -390,16 +399,19 @@ func (t *Ticket) unwatch(source shares.Source, by Who, what What) {
 
 // assign sets or, with nil, clears the assignee. A started or paused ticket, or a
 // task that waits for a review, goes back to Open: the new assignee hasn't started.
-func (t *Ticket) assign(to *Who, by Who) {
+func (t *Ticket) assign(to *Who, by Who) { t.assignWith(to, Entry{Who: by}) }
+
+func (t *Ticket) assignWith(to *Who, entry Entry) {
 	t.Assignee = nil
 	if to != nil {
-		t.Assignee = &Assignee{Who: *to, By: by, At: now()}
+		t.Assignee = &Assignee{Who: *to, By: entry.Who, At: now()}
 	}
 	state := t.State
 	if state == Started || state == Paused || t.Kind == Task && state == ForYou {
 		state = Open
 	}
-	t.move(state, Entry{Who: by, What: Assigned, Whom: to})
+	entry.What, entry.Whom = Assigned, to
+	t.move(state, entry)
 }
 
 func now() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }

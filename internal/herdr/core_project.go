@@ -419,7 +419,7 @@ func coreStatusValid(status Status) bool {
 // terminals; a space can be closed, but Other terminals can't. An agent can
 // be pinned or unpinned.
 func coreTerminal(coreID string, source CoreTerminal) Terminal {
-	terminal := Terminal{Actions: []TerminalAction{TerminalActionClose}, AgentKey: coreAgentKey(source), PaneID: source.Address, TerminalID: coreID + ":" + source.Address}
+	terminal := Terminal{Actions: []TerminalAction{TerminalActionClose}, AgentKey: coreAgentKey(source), OwnName: valueOrEmpty(source.Name), PaneID: source.Address, TerminalID: coreID + ":" + source.Address}
 	// The agent name is the app core reports, never the live title, so a row
 	// keeps its name while the agent works.
 	if source.Status != nil {

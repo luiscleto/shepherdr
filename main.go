@@ -398,7 +398,7 @@ func run() error {
 		if coreClient != nil {
 			application.SetTicketTyper(coreClient)
 		}
-		shareService.Tickets = tickets.Service{Store: ticketStore, Kept: shareStore.Has, File: shareStore.Get,
+		shareService.Tickets = tickets.Service{Store: ticketStore, File: shareStore.Get,
 			Terminal: shareHerdrs.AgentByID, Terminals: application.AgentTerminals}
 		go ticketStore.Run(ctx)
 		go application.RunWakes(ctx)

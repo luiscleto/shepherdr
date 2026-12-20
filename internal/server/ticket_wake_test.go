@@ -290,7 +290,7 @@ func TestOnlyThePageChangesWaking(t *testing.T) {
 		}
 	}
 	// Nothing an agent can ask for changes it.
-	service := tickets.Service{Store: store, Kept: func(string) bool { return true }}
+	service := tickets.Service{Store: store}
 	source := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Agent: "claude-code"}
 	for _, on := range []bool{true, false} {
 		if err := store.Person().SetWaking(on); err != nil {

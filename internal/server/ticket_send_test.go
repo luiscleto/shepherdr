@@ -606,7 +606,7 @@ func oneAgentCore(t *testing.T, version, status string) string {
 	results := map[string]any{
 		"hello": map[string]any{"core": map[string]any{"id": "core"}, "generation": 1, "version": version, "features": []string{"events", "framed", "attach"},
 			"methods": []string{"hello", "events.subscribe", "terminal.list", "doc.get", "terminal.attach", "terminal.keys", "terminal.kill", "terminal.run", "terminal.send"}},
-		"terminal.list":    map[string]any{"terminals": []any{map[string]any{"address": "t5", "argv": []string{"agent"}, "cwd": "/", "status": map[string]any{"app": "claude-code", "state": status}}}},
+		"terminal.list":    map[string]any{"terminals": []any{map[string]any{"address": "t5", "name": "lead", "argv": []string{"agent"}, "cwd": "/", "status": map[string]any{"app": "claude-code", "state": status}}}},
 		"doc.get":          map[string]any{"value": nil},
 		"events.subscribe": map[string]any{"seq": 1},
 	}

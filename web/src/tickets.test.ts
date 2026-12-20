@@ -166,7 +166,7 @@ function press(root: ParentNode, text: string): void {
 }
 
 test("the ticket list and a ticket parse strictly, with names cleaned for display", () => {
-  const value = ticket(14, { files: [{ id: "b".repeat(32), kind: "audio", name: "a\u202eb\u0007.wav", size: 3, tag: "WAV" }] });
+  const value = ticket(14, { files: [{ by: { from: art, kind: "terminal" as const }, id: "b".repeat(32), kind: "audio", name: "a\u202eb\u0007.wav", size: 3, tag: "WAV" }] });
   const list = parseTicketsMessage(message([wire(value)]));
   assert.equal(list?.tickets[0]?.files[0]?.name, "ab .wav");
   assert.deepEqual(list?.groups, grouped);
@@ -195,7 +195,7 @@ test("For you holds waiting questions and the person's own tickets, the longest 
   // The live list can be faster than the reply, and have lost the answered one.
   assert.equal(nextForYou([ticket(1), ticket(2), ticket(4), ticket(5)], ticket(3)), 4);
   assert.equal(nextForYou([ticket(1), ticket(2, { asked_at: 3000 }), ticket(4, { asked_at: 3000 })], ticket(3)), 4);
-  const file = { id: "c".repeat(32), kind: "image" as const, name: "a.png", size: 1, tag: "PNG" };
+  const file = { by: { kind: "outside" as const }, id: "c".repeat(32), kind: "image" as const, name: "a.png", size: 1, tag: "PNG" };
   assert.deepEqual(ticketsLinking([ticket(1, { files: [file] }), ticket(2)], [file.id]), [1]);
   assert.equal(numberList([1]), "#1");
   assert.equal(numberList([1, 2, 3, 4, 5, 6, 7]), "#1, #2, #3, #4, #5 and 2 more");
@@ -489,7 +489,7 @@ for (const word of ["You", "you", "Shepherdr", "Outside Herdr"]) {
       const from: SharedFrom = { herdr: "core", place: word, source: "b".repeat(24), ...(agent ? { agent } : {}) };
       const it = { from, kind: "terminal" as const };
       const person = { kind: "person" as const };
-      const file = { id: "f".repeat(32), kind: "pdf" as const, name: "a.pdf", size: 1, tag: "PDF" };
+      const file = { by: it, id: "f".repeat(32), kind: "pdf" as const, name: "a.pdf", size: 1, tag: "PDF" };
       const trail = [
         { at: 1, text: "", what: "asked" as const, who: it }, { at: 2, text: "Fine.", what: "commented" as const, who: it },
         { at: 3, text: "", what: "watched" as const, who: person, whom: it }, { at: 4, text: "", what: "assigned" as const, who: person, whom: it },
@@ -499,7 +499,8 @@ for (const word of ["You", "you", "Shepherdr", "Outside Herdr"]) {
         asked_by: it, assignee: { at: 4, by: { from: { ...from, source: "c".repeat(24) }, kind: "terminal" }, who: it }, files: [file], trail,
         watchers: [{ from, since: 1, why: "itself" }],
       });
-      const shared: SharedFile = { ...file, from, seen: true, shared_at: 1 };
+      const { by: _by, ...kept } = file;
+      const shared: SharedFile = { ...kept, from, seen: true, shared_at: 1 };
       const { host, update } = page([value], { files: [shared], route: { file: file.id, number: 1 } });
       await settle();
       assert.deepEqual(texts(host, ".t-trail strong"), [full, full, full, full, full]);
@@ -562,16 +563,57 @@ test("an answer from another device shows in place of the question", async () =>
 });
 
 test("Ask for changes needs a note, and a linked file that was deleted keeps its name", async () => {
-  const gone = { id: "e".repeat(32), kind: "image" as const, name: "harbour.png", size: 2048, tag: "PNG" };
+  const gone = { by: { from: art, kind: "terminal" as const }, id: "e".repeat(32), kind: "image" as const, name: "harbour.png", size: 2048, tag: "PNG" };
   const { host, sent } = page([ticket(1, { files: [gone], kind: "review", options: [] })], { files: [] as SharedFile[], route: { number: 1 } });
   await settle();
   assert.equal(host.querySelector(".t-file .shared-name")?.textContent, "harbour.png");
-  assert.equal(host.querySelector(".t-file .shared-when")?.textContent, "Deleted from Shared files");
+  assert.equal(host.querySelector(".t-file .shared-when")?.textContent, "PNG · 2 KB · Deleted from Shared files");
+  assert.equal(host.querySelector(".t-file .shared-from")?.textContent, "Linked by lantern · claude-code");
   assert.equal(host.querySelectorAll(".t-file button").length, 0);
   press(host, "Ask for changes");
   press(host, "Save");
   assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Say what should change.");
   assert.equal(sent.length, 0);
+});
+
+test("a linked file says who linked it and who shared it, also when a picture is shown", async () => {
+  const music: SharedFrom = { agent: "codex", herdr: "core", place: "harbour", source: "c".repeat(24) };
+  const by = { from: art, kind: "terminal" as const };
+  const song = { id: "1".repeat(32), kind: "audio" as const, name: "take1.mp3", size: 5, tag: "MP3" };
+  const own = { id: "2".repeat(32), kind: "pdf" as const, name: "plan.pdf", size: 5, tag: "PDF" };
+  const picture = { id: "3".repeat(32), kind: "image" as const, name: "bay.png", size: 5, tag: "PNG" };
+  const second = { ...picture, id: "4".repeat(32) };
+  const kept = { seen: true, shared_at: 1 };
+  const value = ticket(1, { files: [song, own, picture, second].map((file) => ({ ...file, by })) });
+  const { host, update } = page([value], {
+    files: [{ ...song, ...kept, from: music }, { ...own, ...kept, from: art }, { ...picture, ...kept }, { ...second, ...kept, from: music }], route: { number: 1 },
+  });
+  await settle();
+  assert.deepEqual(texts(host, ".t-file .shared-from"), [
+    "Linked by lantern · claude-code, shared by harbour · codex", "Linked and shared by lantern · claude-code",
+  ]);
+  const caption = () => host.querySelector(".t-open-shot + .t-hint")?.textContent;
+  assert.equal(caption(), "Linked by lantern · claude-code, shared by Outside Herdr");
+  host.querySelectorAll<HTMLButtonElement>(".t-strip button")[1]!.click();
+  assert.equal(caption(), "Linked by lantern · claude-code, shared by harbour · codex");
+  // A name that changes leaves the picture alone.
+  const image = host.querySelector(".t-shot");
+  update({ terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }], "moon")) });
+  assert.match(caption() ?? "", /^Linked by moon/);
+  assert.equal(host.querySelector(".t-shot") === image, true);
+});
+
+test("the trail says why a ticket was left for nobody", async () => {
+  const who = { from: art, kind: "terminal" as const };
+  const { host } = page([ticket(1, {
+    trail: [{ at: 1, text: "", what: "created", who }, { at: 2, text: "", what: "assigned", who }, { at: 3, text: "closed", what: "assigned", who }],
+  })], { route: { number: 1 } });
+  await settle();
+  const lines = texts(host, ".t-trail li").map((line) => line.replace(/^.*?(?=lantern)/, ""));
+  assert.deepEqual(lines, [
+    "lantern · claude-code assigned this to nobody, because the terminal it was assigned to had closed",
+    "lantern · claude-code gave this up", "lantern · claude-code created this",
+  ]);
 });
 
 test("assigning and adding a watcher send the exact terminal picked", async () => {
@@ -1530,8 +1572,9 @@ for (const [name, blank] of [
 ] as const) {
   test(`${name} can't hide the end of a name on a ticket`, async () => {
     const from: SharedFrom = { herdr: "core", place: `You${blank.repeat(60)}`, source: "b".repeat(24) };
-    const file = { id: "f".repeat(32), kind: "pdf" as const, name: `a${blank.repeat(60)}.pdf`, size: 1, tag: "PDF" };
     const asked = { from, kind: "terminal" as const };
+    const kept = { id: "f".repeat(32), kind: "pdf" as const, name: `a${blank.repeat(60)}.pdf`, size: 1, tag: "PDF" };
+    const file = { by: asked, ...kept };
     const value = ticket(1, {
       asked_by: asked, assignee: { at: 2, by: { kind: "person" }, who: asked }, files: [file], projects: [id("a")],
       trail: [{ at: 1, text: "", what: "asked", who: asked }, { at: 2, text: file.name, what: "file_linked", who: asked }],
@@ -1539,10 +1582,10 @@ for (const [name, blank] of [
     });
     const parsed = parseTicketDetail({ ...wire(value), trail: value.trail })!;
     const { groups } = parseTicketsMessage(message([], { ...grouped, projects: [project("a", `You${blank.repeat(60)}`, [])] }))!;
-    const { host } = page([parsed], { groups, files: [{ ...file, from, seen: true, shared_at: 1 }], route: { file: file.id, number: 1 } });
+    const { host } = page([parsed], { groups, files: [{ ...kept, from, seen: true, shared_at: 1 }], route: { file: file.id, number: 1 } });
     await settle();
     const name = blank === "\u034f" || blank === "\u200b" || blank === "\u{e0100}" ? "a.pdf" : "a .pdf";
-    for (const where of [".t-file .shared-from", ".t-trail strong", ".t-people .who", ".t-line strong", ".t-page .t-by strong", ".viewer-info strong"]) {
+    for (const where of [".t-file .shared-from strong", ".t-trail strong", ".t-people .who", ".t-line strong", ".t-page .t-by strong", ".viewer-info strong"]) {
       assert.equal(host.querySelector(where)?.textContent, "You · terminal", where);
     }
     assert.equal(host.querySelector(".t-sub")?.textContent, "#1 · Decision · You");

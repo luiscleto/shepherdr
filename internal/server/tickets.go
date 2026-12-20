@@ -178,6 +178,8 @@ type ticketFile struct {
 	Size int64       `json:"size"`
 	Kind shares.Kind `json:"kind"`
 	Tag  string      `json:"tag"`
+	// By is who linked it. Who shared it is in the list of shared files.
+	By ticketWho `json:"by"`
 }
 
 type ticketAnswer struct {
@@ -400,7 +402,7 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 			Wakes: v.waking && v.server.canWake(watcher.Terminal), Waiting: v.server.waitsToWake(ticket, watcher.Terminal)})
 	}
 	for _, file := range ticket.Files {
-		view.Files = append(view.Files, ticketFile{ID: file.ShareID, Name: file.Name, Size: file.Size, Kind: file.Kind, Tag: shares.Tag(file.Name)})
+		view.Files = append(view.Files, ticketFile{ID: file.ShareID, Name: file.Name, Size: file.Size, Kind: file.Kind, Tag: shares.Tag(file.Name), By: v.who(file.By)})
 	}
 	return view
 }

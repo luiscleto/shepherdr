@@ -1,3 +1,4 @@
+import { CountAction } from "./count-action";
 import { button, element, escapeCloses, icon, openSheet } from "./dom";
 import type { Herdr } from "./home-model";
 import {
@@ -29,26 +30,10 @@ const trayPaths = ["M12 3v9m-3.5-3.5L12 12l3.5-3.5", "M4 13.5h4.2l1.6 2.5h4.4l1.
 const downloadPaths = ["M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"];
 
 // SharedFilesAction is the tray button that opens Shared files, with the
-// number of files nobody has listed yet. Zero shows no number.
-export class SharedFilesAction {
-  readonly element: HTMLButtonElement;
-  readonly #badge: HTMLSpanElement;
-  readonly #label: string;
-
+// number of files nobody has listed yet.
+export class SharedFilesAction extends CountAction {
   constructor(document: Document, run: () => void, className: string, label = "Shared files") {
-    this.#label = label;
-    this.element = button(document, "", run, `shared-files-action ${className}`);
-    this.element.title = "Shared files";
-    this.#badge = element(document, "span", "shared-count-badge");
-    this.#badge.setAttribute("aria-hidden", "true");
-    this.element.append(icon(document, trayPaths), this.#badge);
-    this.setCount(0);
-  }
-
-  setCount(count: number): void {
-    this.#badge.hidden = count === 0;
-    this.#badge.textContent = count > 99 ? "99+" : String(count);
-    this.element.setAttribute("aria-label", count === 0 ? this.#label : `${this.#label}, ${count} new`);
+    super(document, run, { className, counted: "new", icon: icon(document, trayPaths), label, title: "Shared files" });
   }
 }
 

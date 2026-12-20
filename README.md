@@ -3,7 +3,7 @@
 <table>
   <tr>
     <td width="33%" align="center" valign="top">
-      <a href="docs/images/home.png"><strong>Home</strong><br><img src="docs/images/home.png" width="270" alt="Home in the Herdr Core view with spaces, their tabs, agent statuses, pins, and the working, blocked, for you, and pinned counts"></a>
+      <a href="docs/images/home.png"><strong>Home</strong><br><img src="docs/images/home.png" width="270" alt="Home in the Herdr Core view with spaces, their tabs, agent statuses, pins, the number of tickets for you on the Tickets button, new files on the Shared files button, and the working, blocked, and pinned counts"></a>
     </td>
     <td width="33%" align="center" valign="top">
       <a href="docs/images/send-files.png"><strong>Reader and files</strong><br><img src="docs/images/send-files.png" width="270" alt="Reader with terminal output, a message, two selected photos, terminal controls, and Claude Code's own shortcuts"></a>
@@ -52,20 +52,20 @@ Shepherdr lets you check and control your local Herdr workspaces, terminals, and
 
 Shepherdr requires [Herdr](https://github.com/herdrdev/herdr) 0.9.0 or later, or the Herdr app, running locally under the same OS account with `herdr` (or `herdr-app`) on `PATH`. Use matching Herdr CLI and server versions for terminal reads and control. Tested with Herdr 0.9.0–0.9.5 and the Herdr app 0.1.10–0.1.21 with Herdr Core 0.1.15–0.1.23; newer versions run best effort with a warning.
 
-Download the archive and checksum file from the [latest release](https://github.com/luiscleto/shepherdr/releases/latest) (examples use v0.9.0):
+Download the archive and checksum file from the [latest release](https://github.com/luiscleto/shepherdr/releases/latest) (examples use v0.10.0):
 
 | System | Archive |
 | --- | --- |
-| Linux x86-64 | `shepherdr_0.9.0_linux_amd64.tar.gz` |
-| Linux ARM64 | `shepherdr_0.9.0_linux_arm64.tar.gz` |
-| macOS Intel | `shepherdr_0.9.0_darwin_amd64.tar.gz` |
-| macOS Apple silicon | `shepherdr_0.9.0_darwin_arm64.tar.gz` |
+| Linux x86-64 | `shepherdr_0.10.0_linux_amd64.tar.gz` |
+| Linux ARM64 | `shepherdr_0.10.0_linux_arm64.tar.gz` |
+| macOS Intel | `shepherdr_0.10.0_darwin_amd64.tar.gz` |
+| macOS Apple silicon | `shepherdr_0.10.0_darwin_arm64.tar.gz` |
 
 macOS builds are unsigned; expect a system warning on first run.
 
 ```sh
-archive=shepherdr_0.9.0_linux_amd64.tar.gz
-grep "  ${archive}$" shepherdr_0.9.0_checksums.txt | sha256sum -c -
+archive=shepherdr_0.10.0_linux_amd64.tar.gz
+grep "  ${archive}$" shepherdr_0.10.0_checksums.txt | sha256sum -c -
 tar -xzf "$archive"
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "${archive%.tar.gz}/shepherdr" "$HOME/.local/bin/shepherdr"
@@ -80,7 +80,7 @@ Verify the release build (optional): `gh attestation verify "$archive" --repo lu
 
 ```sh
 go install github.com/luiscleto/shepherdr@latest
-# or pin a version: go install github.com/luiscleto/shepherdr@v0.9.0
+# or pin a version: go install github.com/luiscleto/shepherdr@v0.10.0
 ```
 
 **From source** (Go 1.27+, Node.js 26+, npm):

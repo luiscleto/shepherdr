@@ -50,10 +50,11 @@ can decide or look up yourself, and put one question in each ticket.
   comment N TEXT             add a comment for everyone who reads the ticket
   watch N, unwatch N         follow the ticket: it is in list --watching, and
                              its changes may wake you; or stop
-  agents                     the terminals with an agent now, and their IDs
+  agents [--space]           the terminals with an agent now, and their IDs
   assign N me|you|none|TERMINAL
                              take a ticket nobody has, give it to the person
-                             or another agent's terminal, or give up your own
+                             or another agent's terminal, give up your own, or
+                             free one you created whose terminal has closed
   waits-on N M [M …]         say that task N waits on other tickets
   link N FILE [FILE …]       link files that are already shared, by their ID
   start N, finish N          say you started or finished a ticket assigned to
@@ -197,8 +198,10 @@ never are: the person, this terminal, Outside Herdr and Shepherdr. So "the
 person" in quotes is a terminal with that name. In a terminal's name, a
 quotation mark is shown as \" and an invisible character as a code, such as
 \u200d; in the other names a quotation mark is shown as an apostrophe. The
-chosen option has its own line, after a |, exactly as it was offered. A file
-marked as deleted was deleted from Shared files by the person.
+chosen option has its own line, after a |, exactly as it was offered.
+
+A file says who linked it to the ticket and who first shared it. One marked as
+deleted was deleted from Shared files by the person.
 `,
 	"list": `Usage: shepherdr ticket list [--ready] [--state S] [--assignee A] [--kind K]
        [--all] [--project P] [--space] [--watching]
@@ -221,12 +224,15 @@ Options, which can be combined:
   --watching     only tickets this terminal watches, also those that were
                  finished or dropped in the last 24 hours
 `,
-	"agents": `Usage: shepherdr ticket agents
+	"agents": `Usage: shepherdr ticket agents [--space]
 
 Lists the terminals that have an agent now: the ID that assign, new --for and
-list --assignee take, the terminal's name in quotes, its agent and its status.
-An agent can choose its terminal's name, and two can have the same one, so only
-the ID says which is which.
+list --assignee take, where the terminal is, its own name in Herdr if it has one,
+its agent and its status. Names are in quotes. An agent can choose them, and two
+terminals can have the same ones, so only the ID says which is which.
+
+Options:
+  --space   only the terminals in this terminal's space
 `,
 	"waits-on": `Usage: shepherdr ticket waits-on N M [M …]
        shepherdr ticket waits-on N --remove M [M …]
@@ -298,7 +304,8 @@ Says who acts on the ticket.
 
   me         this terminal
   you        the person
-  none       nobody, when the ticket is yours
+  none       nobody, when the ticket is yours, or when you created it and the
+             terminal it is assigned to has closed, even if it was started
   TERMINAL   another agent's terminal, by its ID from shepherdr ticket agents;
              a name isn't accepted
 
@@ -400,6 +407,8 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 		flags.BoolVar(&request.Remove, "remove", false, "")
 	case "wait":
 		flags.BoolVar(&request.Change, "change", false, "")
+	case "agents":
+		flags.BoolVar(&request.Space, "space", false, "")
 	case "list":
 		flags.Var(&filter, "project", "")
 		flags.BoolVar(&request.Space, "space", false, "")
@@ -667,7 +676,7 @@ func print(out io.Writer, request Request, response Response) {
 			printList(out, request, response.List, response.Hidden)
 			return
 		case "agents":
-			printAgents(out, response.Agents)
+			printAgents(out, request, response.Agents)
 			return
 		case "projects":
 			printProjects(out, response.Projects)
@@ -752,7 +761,7 @@ func print(out io.Writer, request Request, response Response) {
 	case "link":
 		for _, file := range t.Files {
 			if slices.ContainsFunc(request.Files, func(typed string) bool { return fileID(typed) == file.ID }) {
-				fmt.Fprintf(out, "%s is linked to %s.\n", file.Name, name)
+				fmt.Fprintf(out, "%s is linked to %s.\n", quoted(file.Name), name)
 			}
 		}
 	case "edit":
@@ -818,9 +827,13 @@ func quoteAll(names []string) string {
 	return strings.Join(list, ", ")
 }
 
-func printAgents(out io.Writer, agents []AgentView) {
+func printAgents(out io.Writer, request Request, agents []AgentView) {
 	if len(agents) == 0 {
-		fmt.Fprintln(out, "No terminal has an agent now.")
+		if request.Space {
+			fmt.Fprintln(out, "No terminal in this space has an agent now.")
+		} else {
+			fmt.Fprintln(out, "No terminal has an agent now.")
+		}
 		return
 	}
 	width := 0
@@ -835,7 +848,11 @@ func printAgents(out io.Writer, agents []AgentView) {
 		if agent.TUI {
 			more += "; a Herdr TUI terminal, so it is never woken"
 		}
-		fmt.Fprintf(out, "%-*s  %s (%s)  %s%s\n", width, agent.ID, agent.Name, agentName(agent.Agent), agent.Status, more)
+		name := escaped(agent.Name)
+		if agent.OwnName != "" {
+			name += ", named " + escaped(agent.OwnName)
+		}
+		fmt.Fprintf(out, "%-*s  %s (%s)  %s%s\n", width, agent.ID, name, agentName(agent.Agent), agent.Status, more)
 	}
 }
 
@@ -972,11 +989,16 @@ func printTicket(out io.Writer, t TicketView, names names) {
 	if len(t.Files) > 0 {
 		fmt.Fprintln(out, "\nFiles:")
 		for _, file := range t.Files {
-			more := " ID " + file.ID
-			if file.Deleted {
-				more = " Deleted from Shared files."
+			by, more := "linked by "+names.of(file.By), "ID "+file.ID
+			switch {
+			case file.SharedBy == nil:
+				more = "Deleted from Shared files."
+			case file.By.ID != "" && file.By.ID == file.SharedBy.ID:
+				by = "linked and shared by " + names.of(file.By)
+			default:
+				by += ", shared by " + names.of(*file.SharedBy)
 			}
-			fmt.Fprintf(out, "  %s (%s, %s), from %s.%s\n", file.Name, file.Kind, shares.FormatSize(file.Size), names.of(file.By), more)
+			fmt.Fprintf(out, "  %s (%s, %s), %s. %s\n", quoted(file.Name), file.Kind, shares.FormatSize(file.Size), by, more)
 		}
 	}
 	printLinks(out, "Waiting on", t.WaitsOn)
@@ -1034,9 +1056,12 @@ func printTrail(out io.Writer, trail []EntryView, names names) {
 		case Commented:
 			did, text = "commented", entry.Text
 		case FileLinked:
-			did = "linked " + entry.Text
+			did = "linked " + quoted(entry.Text)
 		case Assigned:
 			did = "left the ticket assigned to nobody"
+			if entry.Text != "" {
+				did += ", because the terminal it was assigned to had closed"
+			}
 			if entry.Whom != nil {
 				did = "assigned the ticket to " + names.again(*entry.Whom, entry.Who)
 			}

@@ -58,11 +58,14 @@ func (n names) again(who, other WhoView) string {
 // short is the terminal's name, always in quotes: an agent can choose its space,
 // folder and tab names, and Shepherdr's own words, such as the person, are never
 // in quotes.
-func (w WhoView) short() string {
+func (w WhoView) short() string { return escaped(w.place()) }
+
+// place is the terminal's place and tab, without quotes.
+func (w WhoView) place() string {
 	if w.Tab == "" {
-		return escaped(w.Place)
+		return w.Place
 	}
-	return escaped(w.Place + " / " + w.Tab)
+	return w.Place + " / " + w.Tab
 }
 
 // everyone is who the ticket's text names.
@@ -76,6 +79,9 @@ func (t TicketView) everyone() []WhoView {
 	}
 	for _, file := range t.Files {
 		list = append(list, file.By)
+		if file.SharedBy != nil {
+			list = append(list, *file.SharedBy)
+		}
 	}
 	for _, entry := range t.Trail {
 		list = append(list, entry.Who)
