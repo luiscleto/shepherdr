@@ -51,6 +51,14 @@ export function listName(document: Document, from: SharedFrom): HTMLElement {
   return name;
 }
 
+// agentName is a live agent in a list to pick from: its name, what tells it from
+// others with the same one, and its Herdr status.
+export function agentName(document: Document, { from, hint, status }: LiveTerminal): HTMLElement[] {
+  const name = listName(document, from);
+  if (hint) name.append(element(document, "small", undefined, hint));
+  return [name, ...(status ? [element(document, "span", `status status-${status}`, status)] : [])];
+}
+
 // terminalName is a terminal's line in a list: its name and its agent's Herdr
 // status.
 export function terminalName(document: Document, from: SharedFrom, live: LiveTerminal | undefined): HTMLElement {

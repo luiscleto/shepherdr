@@ -132,6 +132,22 @@ func TestTicketNoticesGoOnceToWhoChoseThemWithoutAgentText(t *testing.T) {
 	must(art.Take(2))
 	must(art.Finish(2))
 	sent("finished", two("finished"))
+
+	// Tasks use Created and Assigned to you. Starting Open isn't a notice.
+	task := tickets.Question{Title: &title, Body: &text}
+	numbered := func(number, kind string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(from(kind), "#ticket=1", "#ticket="+number), `"ticket":1`, `"ticket":`+number)
+	}
+	must(art.New(task, tickets.ForNobody))
+	sent("a task", map[string]string{all: numbered("3", "created")})
+	must(art.New(task, tickets.ForThePerson))
+	sent("a task for the person", map[string]string{defaults: numbered("4", "assigned"), all: numbered("4", "created")})
+	must(person.New(tickets.NewTask{Title: title, Mine: true}))
+	sent("the person's own task", map[string]string{})
+	created, _ := ticketStore.Get(3)
+	if kinds := ticketKinds(created.Trail); !reflect.DeepEqual(kinds, []TicketKind{TicketCreated}) {
+		t.Fatalf("a new task matches %v", kinds)
+	}
 }
 
 type ticketSender struct{ captureSender }

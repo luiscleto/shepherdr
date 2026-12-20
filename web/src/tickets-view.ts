@@ -6,14 +6,13 @@ import {
   filterTickets,
   findSpace,
   knownFilter,
-  projectsWith,
   sameFilter,
   spaceHint,
   spaceTicketsItems,
   type PlaceWord,
 } from "./projects-model";
-import { itemLabel } from "./projects-view";
-import { bold, listName, nameNode, sharedBy, whoName, type Terminals, type WhoName } from "./ticket-names";
+import { followLabel, itemLabel } from "./projects-view";
+import { agentName, bold, nameNode, sharedBy, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import { aboutText, Painter, stateTag, TicketView, type TicketDraft } from "./ticket-view";
 import {
   assignedToPerson,
@@ -89,7 +88,7 @@ function question({ body, files, kind, options, title }: TicketDetail): string {
 
 // TicketRow is what a ticket's row on a list shows.
 interface TicketRow {
-  // from is who asked, unless the ticket is in the person's own hands.
+  // from is who asked or created it, unless the ticket is in the person's own hands.
   from: WhoName | undefined;
   here: boolean;
   number: number;
@@ -110,6 +109,7 @@ export interface TicketsPageActions {
   // navigate opens a place in Tickets; replace leaves the current one out of
   // the browser's history.
   navigate(route: TicketRoute, replace?: boolean): void;
+  newTicket(): void;
   showList(list: TicketList): void;
 }
 
@@ -136,6 +136,7 @@ export class TicketsPage {
   readonly #paint = new Painter();
   readonly #homeButton: HTMLButtonElement;
   readonly #listSubtitle: HTMLElement;
+  readonly #newButton: HTMLButtonElement;
   readonly #filterButton: HTMLButtonElement;
   readonly #elsewhere: HTMLElement;
   readonly #forYouButton: HTMLButtonElement;
@@ -197,7 +198,10 @@ export class TicketsPage {
     this.#listSubtitle = element(document, "span", "terminal-connection");
     listTitle.append(element(document, "h1", "shared-title", "Tickets"), this.#listSubtitle);
     const listHeader = element(document, "header", "terminal-header shared-header");
-    listHeader.append(this.#homeButton, listTitle);
+    this.#newButton = button(document, "New ticket", () => this.#actions.newTicket(), "t-new");
+    this.#newButton.setAttribute("aria-haspopup", "dialog");
+    this.#newButton.hidden = true;
+    listHeader.append(this.#homeButton, listTitle, this.#newButton);
     this.#filterButton = button(document, "", () => this.#pickFilter(), "t-filter");
     this.#filterButton.setAttribute("aria-haspopup", "dialog");
     this.#filterButton.hidden = true;
@@ -457,6 +461,7 @@ export class TicketsPage {
     this.#forYouButton.textContent = tickets ? `For you · ${list.length}` : "For you";
     this.#forYouButton.setAttribute("aria-pressed", String(!all));
     this.#allButton.setAttribute("aria-pressed", String(all));
+    this.#newButton.hidden = tickets === undefined;
     this.#renderFilter(model);
     const elsewhere = filter && list.length === 0 ? ticketsForYou(tickets ?? []).length : 0;
     this.#renderElsewhere(model, all ? elsewhere : 0);
@@ -553,7 +558,7 @@ export class TicketsPage {
       // their state.
       const mine = assignedToPerson(ticket) && ticket.state !== "for_you" && !over(ticket);
       return {
-        from: mine ? undefined : whoName(ticket.asked_by, model.terminals),
+        from: mine ? undefined : ticket.asked_by.kind === "person" ? you : whoName(ticket.asked_by, model.terminals),
         here: ticket.number === model.route.number,
         number: ticket.number,
         picture: picture?.id,
@@ -758,13 +763,11 @@ export class TicketsPage {
         row.append(nameNode(document, { own: true, text: label }));
         list.append(row);
       }
-      for (const { from, herdr, hint, paneID, status, terminalID } of agents) {
+      for (const agent of agents) {
         const row = button(document, "", () => run(change, {
-          terminal: { herdr, pane_id: paneID, terminal_id: terminalID }, ...(change === "assign" ? { to: "terminal" } : {}),
+          terminal: { herdr: agent.herdr, pane_id: agent.paneID, terminal_id: agent.terminalID }, ...(change === "assign" ? { to: "terminal" } : {}),
         }));
-        const name = listName(document, from);
-        if (hint) name.append(element(document, "small", undefined, hint));
-        row.append(name, ...(status ? [element(document, "span", `status status-${status}`, status)] : []));
+        row.append(...agentName(document, agent));
         list.append(row);
       }
       const buttons = element(document, "div", "home-action-buttons");
@@ -836,16 +839,7 @@ export class TicketsPage {
       const list = element(document, "div", "t-pick");
       if (ticket.put_by) {
         const row = button(document, "", () => run("move", { project: "" }));
-        const name = element(document, "span");
-        name.append(nameNode(document, { own: true, text: space ? `Follow its ${word}` : "No project" }));
-        if (space) {
-          const projects = projectsWith(groups, space);
-          const small = element(document, "small");
-          small.append(bold(document, space.name), projects.length > 0 ? " is in " : " has no project");
-          projects.forEach((project, index) => small.append(index > 0 ? ", " : "", bold(document, project.name)));
-          name.append(small);
-        }
-        row.append(name);
+        row.append(followLabel(document, groups, space, word));
         list.append(row);
       }
       for (const project of groups.projects) {
@@ -883,7 +877,7 @@ export class TicketsPage {
     const ticket = this.#current();
     if (!ticket) return;
     const who = ticket.assignee?.who;
-    this.#pick("Assign to", "Whoever acts on the answer. An agent you pick also watches the ticket.",
+    this.#pick("Assign to", `Whoever ${ticket.kind === "task" ? "does this task" : "acts on the answer"}. An agent you pick also watches the ticket.`,
       this.#agents(who?.from ? [who.from] : []), "assign",
       [...(who?.kind === "person" ? [] : [["You", "person"] as [string, string]]), ...(who ? [["Nobody", "nobody"] as [string, string]] : [])]);
   }

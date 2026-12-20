@@ -106,6 +106,8 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 		} else {
 			one(agent.AskAgain(request.Number, request.Question))
 		}
+	case "new":
+		one(agent.New(request.Question, For(request.To)))
 	case "drop":
 		one(agent.Drop(request.Number))
 	case "comment":
@@ -177,6 +179,10 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 		}
 		response.Projects = []ProjectView{{Name: project.Name, Here: true, By: project.By.view(agent.who)}}
 	case "wait":
+		if ticket, err := svc.Store.Get(request.Number); err == nil && ticket.Kind == Task && !request.Change {
+			response.Error = "#" + itoa(request.Number) + " is a task, so it has no answer to wait for; use shepherdr ticket wait " + itoa(request.Number) + " --change"
+			return response
+		}
 		ticket, seen, err := svc.Store.Wait(ctx, request.Number, request.Change)
 		if errors.Is(err, context.Canceled) {
 			return nil

@@ -918,7 +918,9 @@ for (const mobile of [true, false]) {
 
 test("Tickets opens the tickets of the terminal's space, and shows only when it has one", async t => {
   const opened: unknown[] = [];
-  const { host, page } = pageBrowser(t, true, undefined, "tui", { onFilteredTickets: (filter: unknown) => opened.push(filter), onShared() {} });
+  const { host, page } = pageBrowser(t, true, undefined, "tui", {
+    onFilteredTickets: (filter: unknown) => opened.push(filter), onNewTicket: () => opened.push("new ticket"), onShared() {},
+  });
   await tick();
   const menu = host.querySelector<HTMLElement>(".terminal-tickets")!;
   assert.equal(menu.hidden, true);
@@ -930,11 +932,14 @@ test("Tickets opens the tickets of the terminal's space, and shows only when it 
   assert.equal(popover.hidden, true);
   trigger.click();
   assert.equal(popover.hidden, false);
-  assert.deepEqual([...popover.querySelectorAll("button")].map((item) => item.textContent), ["Tickets for this workspace", "Tickets in <b>Game</b>"]);
-  popover.querySelectorAll("button")[1]!.click();
+  assert.deepEqual([...popover.querySelectorAll("button")].map((item) => item.textContent), ["New ticket", "Tickets for this workspace", "Tickets in <b>Game</b>"]);
+  popover.querySelectorAll("button")[2]!.click();
   assert.equal(popover.hidden, true);
-  assert.deepEqual(opened, [{ project: "a" }]);
-  page.setTickets([]);
+  trigger.click();
+  popover.querySelectorAll("button")[0]!.click();
+  assert.equal(popover.hidden, true);
+  assert.deepEqual(opened, [{ project: "a" }, "new ticket"]);
+  page.setTickets(undefined);
   assert.equal(menu.hidden, true);
 });
 
@@ -983,7 +988,7 @@ test("More opens the header's other buttons in a strip, and an outside tap, Esca
   assert.equal(`${popover.hidden} ${focused()}`, "true terminal-more");
   more.click(); named("Tickets").click(); press(host);
   assert.equal(popover.hidden, true);
-  more.click(); named("Tickets").click(); popover.querySelector("button")!.click();
+  more.click(); named("Tickets").click(); popover.querySelectorAll("button")[1]!.click();
   assert.equal(`${popover.hidden} ${did.at(-1)}`, "true tickets");
 });
 

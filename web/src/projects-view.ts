@@ -1,13 +1,28 @@
 import { button, element, openSheet } from "./dom";
 import { bold, nameNode } from "./ticket-names";
 import { fullName } from "./shared-model";
-import { filterTickets, findSpace, noGroups, spaceHint, type PlaceWord, type SpaceTicketsItem } from "./projects-model";
+import { filterTickets, findSpace, noGroups, projectsWith, spaceHint, type PlaceWord, type SpaceTicketsItem } from "./projects-model";
 import type { TicketGroups, TicketProject, TicketResult, TicketSpace, TicketSummary } from "./tickets-model";
 
 // itemLabel fills a menu item. A project's name comes after Shepherdr's words and
 // in its own direction, so it can't pass for another item.
 export function itemLabel(document: Document, { own, project }: SpaceTicketsItem): Array<Node | string> {
   return project === undefined ? [own] : [`${own} `, element(document, "bdi", "menu-project", project)];
+}
+
+// followLabel is the choice to put a ticket in no project of its own, with the
+// projects that gives it.
+export function followLabel(document: Document, groups: TicketGroups, space: TicketSpace | undefined, word: PlaceWord): HTMLElement {
+  const name = element(document, "span");
+  name.append(nameNode(document, { own: true, text: space ? `Follow its ${word}` : "No project" }));
+  if (space) {
+    const projects = projectsWith(groups, space);
+    const small = element(document, "small");
+    small.append(bold(document, space.name), projects.length > 0 ? " is in " : " has no project");
+    projects.forEach((project, index) => small.append(index > 0 ? ", " : "", bold(document, project.name)));
+    name.append(small);
+  }
+  return name;
 }
 
 export interface ProjectSheetsActions {

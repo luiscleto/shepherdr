@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -137,6 +138,48 @@ func (g Groups) Of(t Ticket) []Project {
 		return []Project{put}
 	}
 	return g.With(t.Space)
+}
+
+// TerminalProject is a terminal's latest active project, by its ID.
+type TerminalProject struct {
+	Terminal shares.Source
+	Project  string
+}
+
+// LatestProjects are the latest active projects of the terminals that have one:
+// the project of the ticket that exact terminal most recently created, changed,
+// commented on, started, finished or was assigned. A ticket in several projects
+// or none gives none.
+func (g Groups) LatestProjects(tickets []Ticket) []TerminalProject {
+	type last struct {
+		terminal shares.Source
+		ticket   Ticket
+		at       time.Time
+	}
+	latest := map[string]last{}
+	for _, ticket := range tickets {
+		for _, entry := range ticket.Trail {
+			var terminal *shares.Source
+			switch entry.What {
+			case Created, Asked, QuestionChanged, AskedAgain, FileLinked, Commented, StartedIt, FinishedIt:
+				terminal = entry.Who.Terminal
+			case Assigned:
+				if entry.Whom != nil {
+					terminal = entry.Whom.Terminal
+				}
+			}
+			if terminal != nil && !entry.At.Before(latest[terminal.Key()].at) {
+				latest[terminal.Key()] = last{*terminal, ticket, entry.At}
+			}
+		}
+	}
+	projects := make([]TerminalProject, 0, len(latest))
+	for _, key := range slices.Sorted(maps.Keys(latest)) {
+		if of := g.Of(latest[key].ticket); len(of) == 1 {
+			projects = append(projects, TerminalProject{latest[key].terminal, of[0].ID})
+		}
+	}
+	return projects
 }
 
 // SpaceName is the name of a ticket's space, or empty for none. When the
@@ -689,7 +732,7 @@ func (p Person) Move(number int, id string) (Ticket, error) {
 }
 
 // PutBy is who put the ticket in its project: the person who last moved it, or
-// the agent that chose one when it asked.
+// whoever chose one for a new ticket.
 func (t Ticket) PutBy() Who {
 	for _, entry := range slices.Backward(t.Trail) {
 		if entry.What == Moved {

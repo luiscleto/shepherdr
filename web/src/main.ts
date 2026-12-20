@@ -72,6 +72,8 @@ import {
   ticketRequest,
   ticketsForYou,
   ticketsLinking,
+  terminalKey,
+  type LatestProjects,
   type TicketFilter,
   type TicketGroups,
   type TicketSummary,
@@ -79,6 +81,7 @@ import {
 import { noGroups, openSpace, spaceTicketsItems, type PlaceWord } from "./projects-model";
 import { ProjectSheets } from "./projects-view";
 import { TicketsPage } from "./tickets-view";
+import { NewTicketSheet } from "./new-ticket";
 import { askForFileMessage } from "./agent-note";
 
 interface HomeHeartbeat {
@@ -117,6 +120,7 @@ let sharedPage: SharedPage | undefined;
 // first list arrives, and for good while tickets are off in Shepherdr.
 let tickets: TicketSummary[] | undefined;
 let ticketGroups: TicketGroups = noGroups;
+let latestProjects: LatestProjects = new Map();
 let ticketList = readTicketList(() => window.localStorage);
 let ticketsPage: TicketsPage | undefined;
 // The list in view that this browser last told the server about, so it can
@@ -192,6 +196,10 @@ const homeView = new HomeView(app, {
   onNotifications: () => notifications.openSettings(),
   onShared: () => openSharedFiles(),
   onTickets: () => { window.location.hash = ticketHash({}); },
+  onNewTicket: (space, paneID) => {
+    const entry = paneID === undefined ? undefined : findTerminal(shownState().home, paneID);
+    newTicket.open({ space, ...(entry && shownHerdr ? { agent: terminalKey(shownHerdr, entry.terminal) } : {}) });
+  },
   onNewProject: (space) => projectSheets.openNew(space),
   onFilteredTickets: openFilteredTickets,
   onShowAll: showAllTerminals,
@@ -210,6 +218,16 @@ document.body.append(projectLayer);
 const projectSheets = new ProjectSheets(projectLayer, {
   remove: (body) => ticketRequest("projects/delete", body),
   save: (body) => ticketRequest("projects/save", body),
+});
+
+const newTicket = new NewTicketSheet(projectLayer, {
+  create: (body) => ticketRequest("new", body),
+  created: (ticket) => {
+    // The live list can come after the reply.
+    if (tickets && !tickets.some(({ number }) => number === ticket.number)) tickets = [...tickets, ticket];
+    const filter = parseTicketRoute(window.location.hash)?.filter;
+    window.location.hash = ticketHash({ number: ticket.number, ...(filter ? { filter } : {}) });
+  },
 });
 
 function openFilteredTickets(filter: TicketFilter): void {
@@ -280,7 +298,7 @@ function activateHomeSocket(socket: WebSocket): void {
       if (listed) {
         homeConnections.recordValidFrame(socket);
         lastValidHomeFrameAt = now;
-        ({ groups: ticketGroups, tickets } = listed);
+        ({ groups: ticketGroups, latest: latestProjects, tickets } = listed);
         renderTickets();
         renderShared();
         scheduleHomeCheck();
@@ -520,7 +538,18 @@ function renderTerminalTickets(): void {
   if (!terminalPage) return;
   const { herdr, paneID } = terminalPage;
   const entry = findTerminal(sides[herdr].home, paneID);
-  terminalPage.setTickets(spaceTicketsItems(ticketGroups, entry && openSpace(ticketGroups, herdr, entry.workspace.id), spaceWord(herdr)));
+  const space = entry && openSpace(ticketGroups, herdr, entry.workspace.id);
+  terminalPage.setTickets(space && spaceTicketsItems(ticketGroups, space, spaceWord(herdr)));
+}
+
+// newTicketFromTerminal is New ticket on the open Terminal page: for its agent,
+// or without one for its space.
+function newTicketFromTerminal(): void {
+  if (!terminalPage) return;
+  const { herdr, paneID } = terminalPage;
+  const entry = findTerminal(sides[herdr].home, paneID);
+  const space = entry && openSpace(ticketGroups, herdr, entry.workspace.id);
+  if (space) newTicket.open({ agent: terminalKey(herdr, entry.terminal), space: space.key });
 }
 
 // renderTickets shows the tickets wherever they appear: Home's count and menus,
@@ -529,10 +558,12 @@ function renderTickets(): void {
   homeView.setTicketsForYou(tickets && ticketsForYou(tickets).length);
   homeView.setTicketGroups(ticketGroups);
   renderTerminalTickets();
+  const terminals = liveTerminals(sides);
   projectSheets.update({ groups: ticketGroups, tickets: tickets ?? [], word: placeWord() });
+  newTicket.update({ groups: ticketGroups, latest: latestProjects, terminals, word: placeWord() });
   const route = parseTicketRoute(window.location.hash);
   if (ticketsPage && route) {
-    ticketsPage.update({ files: sharedFiles, groups: ticketGroups, list: ticketList, route, terminals: liveTerminals(sides), tickets, word: placeWord() });
+    ticketsPage.update({ files: sharedFiles, groups: ticketGroups, list: ticketList, route, terminals, tickets, word: placeWord() });
   }
 }
 
@@ -546,6 +577,10 @@ function renderTicketsPage(): void {
     navigate: (route, replace) => {
       if (replace) window.location.replace(ticketHash(route));
       else window.location.hash = ticketHash(route);
+    },
+    newTicket: () => {
+      const filter = parseTicketRoute(window.location.hash)?.filter;
+      newTicket.open(filter && "project" in filter ? { project: filter.project } : {});
     },
     showList: (list) => {
       ticketList = list;
@@ -787,7 +822,9 @@ function accessSignedOut(): void {
   sides = { core: emptyHomeState(), tui: emptyHomeState() };
   tickets = undefined;
   ticketGroups = noGroups;
+  latestProjects = new Map();
   projectSheets.close();
+  newTicket.close();
   showHerdr(undefined);
   publishedStateSignature = "";
   selectedTerminal = undefined;
@@ -938,6 +975,7 @@ function renderTerminal(route: TerminalRoute): void {
     onNotifications: () => notifications.openSettings(),
     onShared: () => openSharedFiles(exact),
     onFilteredTickets: openFilteredTickets,
+    onNewTicket: newTicketFromTerminal,
     ...(sharedFiles ? { shared: sharedFiles } : {}),
     ...(draft ? { draft } : {}),
     ...(asking ? { message: askForFileMessage } : {}),

@@ -1,5 +1,6 @@
 // Package tickets keeps the questions agents ask the person with `shepherdr
-// ticket`: one owner-only file per ticket, holding the ticket and its trail.
+// ticket`, and the tasks both create: one owner-only file per ticket, holding
+// the ticket and its trail.
 // Agent holds what a caller on the share socket may do and Person what the
 // person may do in the browser, so an agent has no way to answer.
 package tickets
@@ -48,6 +49,8 @@ type Kind string
 const (
 	Decision Kind = "decision"
 	Review   Kind = "review"
+	// Task is something to do: no options and no answer, so it is never For you.
+	Task Kind = "task"
 )
 
 type WhoKind string
@@ -156,6 +159,8 @@ type File struct {
 type What string
 
 const (
+	// Created starts a task's trail, as Asked starts a question's.
+	Created         What = "created"
 	Asked           What = "asked"
 	QuestionChanged What = "question_changed"
 	AskedAgain      What = "asked_again"
@@ -200,11 +205,12 @@ type Ticket struct {
 	Space string `json:"space,omitempty"`
 	// Project is the ID of the one project it was put in. Without one, or once
 	// that project is deleted, it follows its space.
-	Project  string          `json:"project,omitempty"`
-	Kind     Kind            `json:"kind"`
-	Title    string          `json:"title"`
-	Body     string          `json:"body,omitempty"`
-	State    State           `json:"state"`
+	Project string `json:"project,omitempty"`
+	Kind    Kind   `json:"kind"`
+	Title   string `json:"title"`
+	Body    string `json:"body,omitempty"`
+	State   State  `json:"state"`
+	// AskedBy is who asked the question or created the task.
 	AskedBy  Who             `json:"asked_by"`
 	Assignee *Assignee       `json:"assignee,omitempty"`
 	Watchers []Watcher       `json:"watchers,omitempty"`

@@ -307,7 +307,7 @@ export class TicketView {
     const document = this.#document;
     const kind = aboutText(this.#latest(summary, ticket), groups);
     const asked = summary?.asked_by ?? ticket.asked_by;
-    const from = whoName(asked, terminals);
+    const from = asked.kind === "person" ? you : whoName(asked, terminals);
     const when = formatShared(ticket.asked_at, new Date());
     const full = ticket.full && !over(ticket);
     this.#paint.paint(this.#head, [ticket.state, kind, ticket.title, ticket.body, from, when, full], () => {
@@ -582,7 +582,7 @@ export class TicketView {
     const document = this.#document;
     const watchers = this.#latest(summary, ticket).watchers.map((watcher) => ({ watcher, ...liveFrom(watcher.from, terminals) }));
     const now = new Date();
-    const reason = { asked: () => "Asked this", assigned: () => "Assigned", itself: (since: number) => `Watching since ${clockTime(since, now)}`, person: () => "Added by you" };
+    const reason = { asked: () => ticket.kind === "task" ? "Created this" : "Asked this", assigned: () => "Assigned", itself: (since: number) => `Watching since ${clockTime(since, now)}`, person: () => "Added by you" };
     const rows = watchers.map(({ from, live, watcher }) => ({
       from, live, source: watcher.from.source,
       why: [reason[watcher.why](watcher.since), ...(live?.hint ? [live.hint] : []), ...(live && !live.status ? ["no agent there now"] : [])].join(" · "),
@@ -632,6 +632,8 @@ export class TicketView {
     const changed = entry.text.replace("body", "text").replace(/, ([^,]*)$/, " and $1");
     const whom = entry.whom;
     switch (entry.what) {
+      case "created":
+        return [name(entry.who), " created this"];
       case "asked":
         return [name(entry.who), ticket.kind === "decision" ? " asked you to decide" : " asked you to review"];
       case "question_changed":

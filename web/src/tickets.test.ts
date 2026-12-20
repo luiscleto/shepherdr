@@ -19,6 +19,7 @@ import {
   ticketsByState,
   ticketsForYou,
   ticketsLinking,
+  type LiveTerminal,
   type TicketDetail,
   type TicketGroups,
   type TicketProject,
@@ -27,6 +28,7 @@ import {
   type TicketSummary,
 } from "./tickets-model.ts";
 import { filterTickets, noGroups, spaceHint, spaceTicketsItems } from "./projects-model.ts";
+import { NewTicketSheet, type NewTicketFrom, type NewTicketModel } from "./new-ticket.ts";
 import { ProjectSheets } from "./projects-view.ts";
 import { TicketsPage, type TicketsPageModel } from "./tickets-view.ts";
 
@@ -69,7 +71,7 @@ const grouped: TicketGroups = {
 };
 
 function message(tickets: unknown[], groups: TicketGroups = grouped): Record<string, unknown> {
-  return { epoch, projects: groups.projects, spaces: groups.spaces, tickets, type: "tickets" };
+  return { epoch, latest: [], projects: groups.projects, spaces: groups.spaces, tickets, type: "tickets" };
 }
 
 // home has one space whose tabs each hold the named terminals.
@@ -124,6 +126,7 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
       const found = server.get(number);
       return found ? { ok: true, ticket: found } : { ok: false, reason: "not_found" };
     },
+    newTicket: () => moves.push("new ticket"),
     navigate: (route, replace) => {
       moves.push(`${replace ? "replace " : ""}${ticketHash(route)}`);
       // As in a browser, opening the address that is open already does nothing.
@@ -866,6 +869,169 @@ test("after an answer the next ticket down the list opens, also when the live li
     await wait(20);
     assert.deepEqual(moves, ["replace #ticket=3"]);
   }
+});
+
+test("a task has no answer, names who created it, and the person's own is marked finished", async () => {
+  const person = { kind: "person" as const };
+  const value = ticket(1, {
+    asked_by: person, assignee: { at: 1000, by: person, who: person }, body: "It flickers.", kind: "task", options: [], state: "open",
+    title: "Fix the lamp", trail: [{ at: 1000, text: "", what: "created", who: person }], watchers: [{ from: art, since: 1000, why: "asked" }],
+  });
+  assert.equal(parseTicketDetail({ ...wire(value), trail: value.trail })?.trail[0]?.what, "created");
+  const { assignee: _assignee, ...open } = { ...value, number: 2 };
+  const { host, sent } = page([value, open], { list: "all", route: { number: 1 } });
+  await settle();
+  assert.equal(host.querySelectorAll(".t-opts, .t-two").length, 0);
+  assert.equal(host.querySelector<HTMLElement>(".t-answer")?.hidden, true);
+  assert.match(host.querySelector(".t-page")?.textContent ?? "", /Task/);
+  assert.match(host.querySelector(".t-trail")?.textContent ?? "", /You created this/);
+  assert.match(host.textContent ?? "", /Created this/);
+  assert.equal(texts(host, ".t-row").filter((text) => /From you/.test(text)).length, 1);
+  press(host, "Mark finished");
+  await settle();
+  assert.deepEqual(sent, [["finish", { number: 1 }]]);
+});
+
+// sheet is the New ticket sheet over two agents in lantern (in Game), one in
+// engine (in no project), and one outside every space.
+function sheet(from: NewTicketFrom, more: Partial<NewTicketModel> = {}) {
+  const window = new Window({ url: "http://localhost/" });
+  const host = window.document.createElement("div") as unknown as HTMLElement;
+  window.document.body.append(host as never);
+  const sent: Array<Record<string, unknown>> = [];
+  const created: number[] = [];
+  const replies: TicketResult[] = [];
+  const live = (pane: string, spaceName: string, tab: string, status?: "idle" | "working"): [string, LiveTerminal] => [`core\ncore:${pane}\n${pane}`, {
+    from: { agent: "claude-code", herdr: "core", place: spaceName, source: "", tab }, herdr: "core", paneID: pane, terminalID: `core:${pane}`,
+    workspaceID: `sp-${spaceName}`, ...(status ? { status } : {}),
+  }];
+  const agents = [live("t1", "lantern", "art", "idle"), live("t2", "lantern", "sound", "working"), live("t3", "engine", "build", "idle"), live("t4", "lantern", "shell")];
+  let model: NewTicketModel = { groups: grouped, latest: new Map(), terminals: new Map(agents), word: "space", ...more };
+  const view = new NewTicketSheet(host, {
+    create: async (body) => {
+      sent.push(body);
+      return replies.shift() ?? { ok: true, ticket: ticket(7, { kind: "task" }) };
+    },
+    created: ({ number }) => { created.push(number); },
+  });
+  view.update(model);
+  view.open(from);
+  opened.push(() => { view.destroy(); window.close(); });
+  const choices = () => texts(host, ".t-choice");
+  const pick = (dropdown: number, text: string) => {
+    host.querySelectorAll<HTMLButtonElement>(".t-choice")[dropdown]!.click();
+    [...host.querySelectorAll<HTMLButtonElement>(".t-pick:not([hidden]) button")].find((row) => row.textContent?.startsWith(text))!.click();
+  };
+  const type = (text: string) => { host.querySelector<HTMLInputElement>("input")!.value = text; };
+  const submit = async () => {
+    press(host, "Create ticket");
+    await settle();
+  };
+  return { agents, choices, created, host, pick, replies, sent, submit, type, update: (next: Partial<NewTicketModel>) => view.update(model = { ...model, ...next }), window };
+}
+
+test("New ticket starts with who and what it was opened from", () => {
+  const t1 = "core\ncore:t1\nt1";
+  const follow = "Follow its spacelantern is in Game";
+  for (const [from, more, shown] of [
+    // From an agent: that agent, and its latest active project or what its space is in.
+    [{ agent: t1, space: id("1") }, {}, ["lantern / art · claude-codeidle", follow]],
+    [{ agent: t1, space: id("1") }, { latest: new Map([[t1, id("b")]]) }, ["lantern / art · claude-codeidle", "Music"]],
+    // From a space: nobody, and its projects.
+    [{ space: id("1") }, {}, ["Nobody yet", follow]],
+    [{ space: id("2") }, {}, ["Nobody yet", "Follow its spaceengine has no project"]],
+    // From Tickets: nobody, and the filter's project.
+    [{}, {}, ["Nobody yet", "No project"]],
+    [{ project: id("b") }, {}, ["Nobody yet", "Music"]],
+    // A terminal without an agent, and an agent that has gone.
+    [{ agent: "core\ncore:t4\nt4", space: id("1") }, {}, ["Nobody yet", follow]],
+    [{ agent: "gone", space: id("1") }, {}, ["Nobody yet", follow]],
+  ] as Array<[NewTicketFrom, Partial<NewTicketModel>, string[]]>) {
+    assert.deepEqual(sheet(from, more).choices(), shown);
+  }
+  const { host } = sheet({});
+  host.querySelectorAll<HTMLButtonElement>(".t-choice")[0]!.click();
+  assert.deepEqual(texts(host, ".t-pick:not([hidden]) button"),
+    ["Nobody yet", "You", "lantern / art · claude-codeidle", "lantern / sound · claude-codeworking", "engine / build · claude-codeidle"]);
+  host.querySelectorAll<HTMLButtonElement>(".t-choice")[1]!.click();
+  assert.deepEqual(texts(host, ".t-pick:not([hidden]) button"), ["No project", "Game", "Music"]);
+});
+
+test("another agent brings its own project, unless the person chose one", async (context) => {
+  let now = 1_000_000;
+  context.mock.method(Date, "now", () => now);
+  const latest = new Map([["core\ncore:t2\nt2", id("b")]]);
+  const one = sheet({ space: id("1") }, { latest });
+  one.pick(0, "lantern / sound");
+  assert.equal(one.choices()[1], "Music");
+  one.pick(0, "engine / build");
+  assert.equal(one.choices()[1], "Follow its spaceengine has no project");
+  one.pick(1, "Game");
+  one.pick(0, "lantern / sound");
+  assert.equal(one.choices()[1], "Game");
+  one.type("Fix the lamp");
+  // The rest of the double tap that picked it doesn't create it.
+  await one.submit();
+  assert.equal(one.sent.length, 0);
+  now += 1000;
+  await one.submit();
+  assert.deepEqual({ ...one.sent[0], key: "" }, {
+    key: "", project: id("a"), space: id("1"), terminal: { herdr: "core", pane_id: "t2", terminal_id: "core:t2" }, text: "", title: "Fix the lamp", to: "terminal",
+  });
+  // Following its space is a choice too.
+  const two = sheet({ space: id("1") }, { latest });
+  two.pick(1, "Follow its space");
+  two.pick(0, "lantern / sound");
+  assert.equal(two.choices()[1], "Follow its spacelantern is in Game");
+});
+
+test("New ticket needs a title, keeps what was written when it fails, and creates one ticket however often it is sent", async (context) => {
+  let now = 1_000_000;
+  context.mock.method(Date, "now", () => now);
+  const { created, host, replies, sent, submit, type } = sheet({ space: id("1") });
+  const details = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  const said = () => host.querySelector("[role=status]")?.textContent;
+  await submit();
+  assert.deepEqual([said(), sent.length], ["Give it a title.", 0]);
+  type(hostile);
+  details.value = "Line one\nLine two";
+  replies.push(noReply, noReply, { ok: false, reason: "invalid", text: "Titles are too long." });
+  await submit();
+  assert.equal(said(), noReply.text);
+  // Beside the sheet, nothing written is thrown away.
+  host.querySelector<HTMLElement>(".home-action-layer")!.click();
+  assert.equal(details.isConnected && details.value === "Line one\nLine two", true);
+  await submit();
+  type("Other");
+  await submit();
+  assert.equal(said(), "Titles are too long.");
+  await submit();
+  const keys = sent.map(({ key }) => key);
+  assert.deepEqual([keys[1] === keys[0], keys[2] === keys[0], keys[3] === keys[2]], [true, false, false]);
+  assert.deepEqual([sent[0]?.title, sent[0]?.to, created], [hostile, "nobody", [7]]);
+  assert.equal(host.querySelectorAll("form").length, 0);
+
+  // Escape closes an open list first.
+  const other = sheet({});
+  const escape = () => other.window.document.dispatchEvent(new other.window.KeyboardEvent("keydown", { key: "Escape" }));
+  other.host.querySelectorAll<HTMLButtonElement>(".t-choice")[0]!.click();
+  escape();
+  assert.deepEqual([other.host.querySelectorAll("form").length, other.host.querySelectorAll(".t-pick:not([hidden])").length], [1, 0]);
+  escape();
+  assert.equal(other.host.querySelectorAll("form").length, 0);
+});
+
+test("New ticket stays as it is when the lists change, and offers what is there now", () => {
+  const { agents, choices, host, update } = sheet({ agent: "core\ncore:t1\nt1", space: id("1") }, { latest: new Map([["core\ncore:t1\nt1", id("b")]]) });
+  const title = host.querySelector<HTMLInputElement>("input")!;
+  title.value = "Fix";
+  // The agent closes, and its project is deleted.
+  update({ groups: { ...grouped, projects: [grouped.projects[0]!] }, terminals: new Map(agents.slice(1)) });
+  assert.deepEqual(choices(), ["lantern / art · claude-codeidle", "Follow its spacelantern is in Game"]);
+  assert.equal(title.isConnected && title.value === "Fix", true);
+  // Projects that can't be read aren't offered.
+  update({ groups: { projects: [], spaces: [], unreadable: true } });
+  assert.equal(host.querySelectorAll<HTMLElement>(".home-action-field")[3]?.hidden, true);
 });
 
 test("a refused answer can be sent again", async () => {

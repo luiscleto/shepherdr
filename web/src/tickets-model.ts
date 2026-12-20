@@ -19,9 +19,10 @@ import {
   type SharedTarget,
 } from "./shared-model";
 
-// A ticket is a question an agent asked the person with `shepherdr ticket`.
-// Every title, body, option, comment and name in it is untrusted text.
-export type TicketKind = "decision" | "review";
+// A ticket is a question an agent asked the person with `shepherdr ticket`, or a
+// task either of them created. Every title, body, option, comment and name in it
+// is untrusted text.
+export type TicketKind = "decision" | "review" | "task";
 export type TicketState = "open" | "started" | "for_you" | "finished" | "dropped";
 
 // TicketWho is who did something: a terminal, a caller Outside Herdr, the
@@ -61,6 +62,8 @@ export interface TicketAnswer {
 // TicketSummary is a ticket in the list the Home connection sends.
 export interface TicketSummary {
   answer?: TicketAnswer;
+  // asked_at is when it last became For you, or a task was created, and asked_by
+  // who asked or created it.
   asked_at: number;
   asked_by: TicketWho;
   assignee?: TicketAssignee;
@@ -118,7 +121,7 @@ export interface TicketGroups {
   unreadable: boolean;
 }
 
-export type TicketEntryKind = "asked" | "question_changed" | "asked_again" | "answered" | "commented" | "file_linked" | "assigned" |
+export type TicketEntryKind = "created" | "asked" | "question_changed" | "asked_again" | "answered" | "commented" | "file_linked" | "assigned" |
   "started" | "finished" | "dropped" | "watched" | "unwatched" | "watcher_removed" | "watcher_closed" | "moved";
 
 export interface TicketEntry {
@@ -146,9 +149,9 @@ export const ticketStateLabels: Record<TicketState, string> = {
   started: "Started",
 };
 
-export const ticketKindLabels: Record<TicketKind, string> = { decision: "Decision", review: "Review" };
+export const ticketKindLabels: Record<TicketKind, string> = { decision: "Decision", review: "Review", task: "Task" };
 
-const entryKinds = new Set<TicketEntryKind>(["asked", "question_changed", "asked_again", "answered", "commented", "file_linked", "assigned",
+const entryKinds = new Set<TicketEntryKind>(["created", "asked", "question_changed", "asked_again", "answered", "commented", "file_linked", "assigned",
   "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed", "moved"]);
 
 // Characters that take up room but draw nothing: the Hangul fillers, the empty
@@ -256,7 +259,7 @@ function parseSummary(value: unknown, required: readonly string[] = [], optional
   const ticket = record(value);
   if (!ticket || !exactKeys(ticket, [...summaryKeys, ...required], [...optionalSummaryKeys, ...optional]) ||
     !whole(ticket.number) || ticket.number === 0 || !whole(ticket.asked_at) || !whole(ticket.changed_at) || !whole(ticket.changes) || !whole(ticket.revision) ||
-    ticket.kind !== "decision" && ticket.kind !== "review" || typeof ticket.state !== "string" || !Object.hasOwn(ticketStateLabels, ticket.state) ||
+    typeof ticket.kind !== "string" || !Object.hasOwn(ticketKindLabels, ticket.kind) || typeof ticket.state !== "string" || !Object.hasOwn(ticketStateLabels, ticket.state) ||
     !boundedString(ticket.title)) return undefined;
   const askedBy = parseWho(ticket.asked_by);
   const files = parseAll(ticket.files, parseFile);
@@ -270,7 +273,7 @@ function parseSummary(value: unknown, required: readonly string[] = [], optional
   if (!askedBy || !files || !watchers || !options || !projects || space === undefined || Object.hasOwn(ticket, "put_by") && !putBy ||
     Object.hasOwn(ticket, "answer") && !answer || Object.hasOwn(ticket, "assignee") && !assignee) return undefined;
   return {
-    asked_at: ticket.asked_at, asked_by: askedBy, changed_at: ticket.changed_at, changes: ticket.changes, files, kind: ticket.kind, number: ticket.number,
+    asked_at: ticket.asked_at, asked_by: askedBy, changed_at: ticket.changed_at, changes: ticket.changes, files, kind: ticket.kind as TicketKind, number: ticket.number,
     options, projects, revision: ticket.revision, space, state: ticket.state as TicketState, title: ticket.title, watchers,
     ...(answer ? { answer } : {}), ...(assignee ? { assignee } : {}), ...(putBy ? { put_by: putBy } : {}),
   };
@@ -299,8 +302,21 @@ function parseSpace(value: unknown): TicketSpace | undefined {
   };
 }
 
+// LatestProjects are the latest active projects of the terminals that have one,
+// each project's ID by terminalKey.
+export type LatestProjects = ReadonlyMap<string, string>;
+
+function parseLatest(value: unknown): [string, string] | undefined {
+  const latest = record(value);
+  if (!latest || !exactKeys(latest, ["herdr", "pane_id", "project", "terminal_id"]) || latest.herdr !== "core" && latest.herdr !== "tui" ||
+    !boundedString(latest.pane_id) || !boundedString(latest.terminal_id)) return undefined;
+  const project = parseKey(latest.project);
+  return project === undefined ? undefined : [terminalKey(latest.herdr, { pane_id: latest.pane_id, terminal_id: latest.terminal_id }), project];
+}
+
 export interface TicketsMessage {
   groups: TicketGroups;
+  latest: LatestProjects;
   tickets: TicketSummary[];
 }
 
@@ -308,12 +324,15 @@ export interface TicketsMessage {
 // sends, or undefined for any other or malformed message.
 export function parseTicketsMessage(value: unknown): TicketsMessage | undefined {
   const message = record(value);
-  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "projects", "spaces", "tickets", "type"], ["projects_unreadable"]) ||
+  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "latest", "projects", "spaces", "tickets", "type"], ["projects_unreadable"]) ||
     typeof message.epoch !== "string" || !serverEpochPattern.test(message.epoch)) return undefined;
   const tickets = parseAll(message.tickets, (ticket) => parseSummary(ticket));
   const projects = parseAll(message.projects, parseProject);
   const spaces = parseAll(message.spaces, parseSpace);
-  return tickets && projects && spaces && { groups: { projects, spaces, unreadable: message.projects_unreadable === true }, tickets };
+  const latest = parseAll(message.latest, parseLatest);
+  return tickets && projects && spaces && latest && {
+    groups: { projects, spaces, unreadable: message.projects_unreadable === true }, latest: new Map(latest), tickets,
+  };
 }
 
 function parseEntry(value: unknown): TicketEntry | undefined {
@@ -426,6 +445,8 @@ export interface LiveTerminal {
   paneID: string;
   status?: AgentStatus;
   terminalID: string;
+  // workspaceID is the space it is in, as Home lists it.
+  workspaceID: string;
 }
 
 export function terminalKey(herdr: Herdr, target: Pick<SharedTarget, "pane_id" | "terminal_id">): string {
@@ -444,7 +465,7 @@ export function liveTerminals(sides: HomeSides): Map<string, LiveTerminal> {
     for (const entry of allTerminals(state.home)) {
       const { pane_id, terminal_id, agent } = entry.terminal;
       const live: LiveTerminal = {
-        from: plainFrom(terminalFrom(herdr, entry)), herdr, paneID: pane_id, terminalID: terminal_id,
+        from: plainFrom(terminalFrom(herdr, entry)), herdr, paneID: pane_id, terminalID: terminal_id, workspaceID: entry.workspace.id,
         ...(agent ? { status: agent.status } : {}),
       };
       result.set(terminalKey(herdr, { pane_id, terminal_id }), live);

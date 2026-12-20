@@ -3303,6 +3303,40 @@ li:first-child > .t-row {
   border-color: var(--ink);
 }
 
+/* Assign to and Project in New ticket: the filter's button, over its list. */
+.t-filter.t-choice {
+  width: 100%;
+  margin: 0;
+}
+
+.t-choice > span:first-child {
+  flex: 1;
+}
+
+.t-choice > span > bdi {
+  color: var(--ink-muted);
+  font-size: 0.88rem;
+}
+
+.t-choice small {
+  display: block;
+  font-size: 0.82rem;
+}
+
+.home-action-field .t-pick,
+.home-action-field .home-action-help {
+  margin: 0;
+}
+
+/* New ticket over the list of tickets. */
+.t-new {
+  min-height: 44px;
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 /* Edit projects: a project's name and its spaces. */
 .t-ticks {
   min-width: 0;

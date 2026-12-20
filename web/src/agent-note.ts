@@ -28,7 +28,19 @@ export const agentNoteLines: readonly string[] = [
   "person. Don't comment only to acknowledge.",
   "",
   "A ticket shows in every project its space is in. Use those projects; don't",
-  "create one for each piece of work. `shepherdr ticket --help` has the details."
+  "create one for each piece of work.",
+  "",
+  "A task is a ticket without a question: work for you, the person or anyone.",
+  "The person can create one for you too, and nothing tells you when they do, so",
+  "look at the tickets you watch when you start and between pieces of work:",
+  "",
+  "    shepherdr ticket list --watching",
+  "    shepherdr ticket show 17",
+  "    shepherdr ticket start 17",
+  "    shepherdr ticket finish 17",
+  "    shepherdr ticket new --title \"Fix the flickering lamp\" --for me",
+  "",
+  "`shepherdr ticket --help` has the details."
 ];
 
 export const agentNote = agentNoteLines.join("\n");

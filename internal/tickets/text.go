@@ -20,6 +20,7 @@ const (
 	maxFiles      = 20
 	maxWatchers   = 20
 	maxUnanswered = 20
+	maxUnfinished = 20 // tasks one terminal created
 	maxShow       = 20 // tickets in one show
 	// maxSize is how large agents can make a ticket with its trail, as it is
 	// kept on disk. What the person and Shepherdr add is never refused for it.
@@ -207,7 +208,8 @@ func distinct(numbers []int) ([]int, error) {
 }
 
 // Question is what a ticket asks. Nil fields keep what an existing ticket
-// has; a new ticket needs a title, and options or Review.
+// has; a new question needs a title, and options or Review. A task is a title
+// and a body.
 type Question struct {
 	Title *string `json:"title,omitempty"`
 	Body  *string `json:"body,omitempty"`

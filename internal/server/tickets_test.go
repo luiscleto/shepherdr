@@ -105,11 +105,11 @@ func TestThePersonsChangesToATicket(t *testing.T) {
 	terminal := func(pane string) *shares.Source {
 		return &shares.Source{Herdr: "core", PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Place: "lantern", Tab: "art", Agent: "claude-code"}
 	}
-	application.SetTickets(store, func(_ context.Context, herdrName, pane string) (*shares.Source, error) {
+	application.SetTickets(store, func(_ context.Context, herdrName, pane string) (*shares.Source, *shares.Space, error) {
 		if herdrName != "core" || pane == "t9" {
-			return nil, errors.New("no agent")
+			return nil, nil, errors.New("no agent")
 		}
-		return terminal(pane), nil
+		return terminal(pane), nil, nil
 	})
 	server := signInOffServer(t, application)
 	do := func(method, path, body string) (int, ticketResponse) {
@@ -221,6 +221,92 @@ func TestThePersonsChangesToATicket(t *testing.T) {
 	want("delete", `{"number":1}`, http.StatusNotFound, tickets.NotFound)
 }
 
+func TestThePersonCreatesATask(t *testing.T) {
+	store := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	lantern, engine := shares.Space{Herdr: "core", ID: "sp1", Name: "lantern"}, shares.Space{Herdr: "core", ID: "sp2", Name: "engine"}
+	store.SeeSpaces("core", 1, []shares.Space{lantern, engine})
+	keys := map[string]string{}
+	for _, space := range store.Groups().Spaces {
+		keys[space.Name] = space.Key
+	}
+	game, err := store.Person().SaveProject("", 0, "Game", []string{keys["lantern"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	application.SetTickets(store, func(_ context.Context, herdrName, pane string) (*shares.Source, *shares.Space, error) {
+		source := &shares.Source{Herdr: herdrName, PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Place: "lantern", Agent: "claude-code"}
+		switch pane {
+		case "t1":
+			return source, &lantern, nil
+		case "t2": // under Other terminals
+			return source, nil, nil
+		}
+		return nil, nil, errors.New("no agent")
+	})
+	server := signInOffServer(t, application)
+	create := func(body string) (int, ticketResponse) {
+		t.Helper()
+		request, _ := http.NewRequest(http.MethodPost, server.URL+ticketsPath+"new", strings.NewReader(body))
+		request.Header.Set("Origin", server.URL)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var answer ticketResponse
+		_ = json.NewDecoder(response.Body).Decode(&answer)
+		return response.StatusCode, answer
+	}
+	picked := func(pane string) string {
+		return `"to":"terminal","terminal":{"herdr":"core","pane_id":"` + pane + `","terminal_id":"core:` + pane + `"}`
+	}
+	for _, test := range []struct{ name, body, space, project, assignee string }{
+		{"the agent's space comes first", picked("t1") + `,"space":"` + keys["engine"] + `"`, "lantern", "Game", "terminal"},
+		{"an agent without a space", picked("t2") + `,"space":"` + keys["engine"] + `"`, "engine", "", "terminal"},
+		{"a space's menu", `"to":"nobody","space":"` + keys["lantern"] + `"`, "lantern", "Game", ""},
+		{"for the person, put in a project", `"to":"person","project":"` + game.ID + `"`, "", "Game", "person"},
+		{"nothing chosen", `"to":"nobody"`, "", "", ""},
+	} {
+		status, answer := create(`{"title":"Fix it","text":"one\ntwo",` + test.body + `}`)
+		if status != http.StatusOK || answer.Ticket == nil {
+			t.Fatalf("%s: %d %+v", test.name, status, answer)
+		}
+		ticket, _ := store.Get(answer.Ticket.Number)
+		groups := store.Groups()
+		space, projects, assignee := groups.SpaceName(ticket), "", ""
+		for _, project := range groups.Of(ticket) {
+			projects += project.Name
+		}
+		if ticket.Assignee != nil {
+			assignee = string(ticket.Assignee.Who.Kind)
+		}
+		if space != test.space || projects != test.project || assignee != test.assignee || ticket.Kind != tickets.Task || ticket.State != tickets.Open ||
+			ticket.Body != "one\ntwo" || ticket.AskedBy.Kind != tickets.ThePerson || answer.Ticket.AskedAt == 0 {
+			t.Errorf("%s: space %q, projects %q, assignee %q, %+v", test.name, space, projects, assignee, ticket)
+		}
+	}
+	for body, want := range map[string]int{
+		`{"title":"x","to":"nobody","number":1}`:                   http.StatusBadRequest,
+		`{"title":"x"}`:                                            http.StatusBadRequest,
+		`{"title":"x","to":"terminal"}`:                            http.StatusBadRequest,
+		`{"title":"x","to":"nobody","key":"short"}`:                http.StatusBadRequest,
+		`{"title":" ","to":"nobody"}`:                              http.StatusConflict,
+		`{"title":"a\u202eb","to":"nobody"}`:                       http.StatusConflict,
+		`{"title":"x","to":"nobody","project":"0000000000000000"}`: http.StatusConflict,
+		`{"title":"x","to":"nobody","space":"0000000000000000"}`:   http.StatusConflict,
+		`{"title":"x",` + picked("t9") + `}`:                       http.StatusConflict,
+	} {
+		if status, answer := create(body); status != want || answer.Ticket != nil {
+			t.Errorf("%s = %d %+v, want %d", body, status, answer, want)
+		}
+	}
+	if got := len(store.List()); got != 5 {
+		t.Fatalf("%d tickets, want 5", got)
+	}
+}
+
 func TestAChangeSentAgainWithItsKeyIsMadeOnce(t *testing.T) {
 	store := openTickets(t)
 	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
@@ -244,31 +330,22 @@ func TestAChangeSentAgainWithItsKeyIsMadeOnce(t *testing.T) {
 		return response.StatusCode, number, changes
 	}
 	key := func(digit string) string { return `"key":"` + strings.Repeat(digit, 32) + `"` }
-	title := "Which?"
-	for range 3 {
-		if _, err := store.Agent(nil).Ask(tickets.Question{Title: &title, Options: []string{"A", "B"}}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// Also when both arrive at once.
 	var both sync.WaitGroup
 	for range 8 {
 		both.Go(func() {
-			if status, _, _ := post("comment", `{"number":2,"text":"once",`+key("a")+`}`); status != http.StatusOK {
-				t.Errorf("comment = %d", status)
+			if status, number, _ := post("new", `{"title":"Once","to":"nobody",`+key("a")+`}`); status != http.StatusOK || number != 1 {
+				t.Errorf("new = %d, #%d", status, number)
 			}
 		})
 	}
 	both.Wait()
-	if ticket, _ := store.Get(2); len(ticket.Trail) != 2 {
-		t.Errorf("%d changes, want 2", len(ticket.Trail))
-	}
 	// A refused one can be sent again and made.
-	if status, _, _ := post("comment", `{"number":1,"text":"",`+key("b")+`}`); status != http.StatusConflict {
-		t.Errorf("empty comment = %d", status)
+	if status, _, _ := post("new", `{"title":"","to":"nobody",`+key("b")+`}`); status != http.StatusConflict {
+		t.Errorf("no title = %d", status)
 	}
-	if status, _, _ := post("comment", `{"number":2,"text":"again",`+key("b")+`}`); status != http.StatusOK {
-		t.Errorf("sent again = %d", status)
+	if _, number, _ := post("new", `{"title":"Twice","to":"nobody",`+key("b")+`}`); number != 2 {
+		t.Errorf("second = #%d", number)
 	}
 	for _, test := range []struct {
 		digit   string
@@ -277,6 +354,10 @@ func TestAChangeSentAgainWithItsKeyIsMadeOnce(t *testing.T) {
 		if status, _, changes := post("comment", `{"number":1,"text":"ok",`+key(test.digit)+`}`); status != http.StatusOK || changes != test.changes {
 			t.Errorf("comment %s = %d with %d changes, want %d", test.digit, status, changes, test.changes)
 		}
+	}
+	title := "Which?"
+	if _, err := store.Agent(nil).Ask(tickets.Question{Title: &title, Options: []string{"A", "B"}}); err != nil {
+		t.Fatal(err)
 	}
 	for _, test := range []struct {
 		digit, option string

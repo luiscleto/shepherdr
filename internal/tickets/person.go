@@ -57,6 +57,64 @@ func (p Person) Answer(number, revision int, answer Answer) (Ticket, error) {
 	})
 }
 
+// NewTask is a task the person creates.
+type NewTask struct {
+	Title, Body string
+	// Terminal is who it is for, picked from the live list and checked with
+	// shares.Herdrs.AgentTerminal, and In the space it is in. Without one the
+	// task is for the person, with Mine, or for nobody.
+	Terminal *shares.Source
+	In       *shares.Space
+	Mine     bool
+	// Space is the key of the space whose menu was used, or empty. The space of
+	// its terminal comes first.
+	Space string
+	// Project is the ID of the one to put it in, or empty to follow its space.
+	Project string
+}
+
+// New creates a task.
+func (p Person) New(task NewTask) (Ticket, error) {
+	title, err := checkLine("the title", task.Title, maxTitle)
+	if err != nil {
+		return Ticket{}, err
+	}
+	body, err := personText("the details", task.Body)
+	if err != nil {
+		return Ticket{}, err
+	}
+	s := p.store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ticket := Ticket{AskedBy: person, Kind: Task, Title: title, Body: body, State: Open, Revision: 1}
+	if task.Project != "" {
+		if err := s.changeable(); err != nil {
+			return Ticket{}, err
+		}
+		if _, found := s.groups().Put(Ticket{Project: task.Project}); !found {
+			return Ticket{}, refuse(NotFound, "that project was deleted; pick another one")
+		}
+		ticket.Project = task.Project
+	}
+	space := s.adopt(task.In)
+	if space == nil && task.Space != "" {
+		if space = s.space(func(space *Space) bool { return space.Key == task.Space }); space == nil {
+			return Ticket{}, refuse(NotFound, "where you opened this has closed; try again")
+		}
+	}
+	ticket.add(Entry{Who: person, What: Created, To: Open})
+	if task.Terminal != nil {
+		who := terminalWho(*task.Terminal)
+		ticket.assign(&who, person)
+		if err := ticket.watch(*task.Terminal, WhyAssigned, Who{Kind: Shepherdr}); err != nil {
+			return Ticket{}, err
+		}
+	} else if task.Mine {
+		ticket.assign(&person, person)
+	}
+	return s.create(ticket, space)
+}
+
 // AssignToMe assigns the ticket to the person.
 func (p Person) AssignToMe(number int) (Ticket, error) { return p.assign(number, &person) }
 

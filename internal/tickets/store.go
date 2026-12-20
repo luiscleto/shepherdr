@@ -237,9 +237,10 @@ func (s *Store) keep(ticket Ticket, before int) {
 // before the ticket is written, so a stop in between skips it and no number
 // is ever used twice, even after its ticket is deleted. The record of its
 // space, nil for none, is kept first too, so no ticket refers to one that isn't.
+// Without the projects' file a key would lead nowhere, so it has none.
 func (s *Store) create(ticket Ticket, space *Space) (Ticket, error) {
 	number := s.last + 1
-	if space != nil {
+	if space != nil && !s.projectsUnreadable {
 		if err := s.saveProjects(space); err != nil {
 			return Ticket{}, s.couldntSave(number, err)
 		}

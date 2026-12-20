@@ -132,6 +132,7 @@ interface ViewOverrides {
   isHomeActive?: () => boolean;
   onFilteredTickets?: (filter: TicketFilter) => void;
   onNewProject?: (space: string) => void;
+  onNewTicket?: (space: string, paneID?: string) => void;
   onOpenCreated?: (target: TerminalActionTarget) => void;
   prepare?: (request: PrepareWorkspaceActionRequest) => Promise<PreparedWorkspaceActionResponse>;
   prepareTerminal?: (request: PrepareTerminalCloseRequest) => Promise<PreparedTerminalActionResponse>;
@@ -148,6 +149,7 @@ function makeView(window: Window, overrides: ViewOverrides = {}, home = actionHo
     onFocusPane: () => undefined,
     onFilteredTickets: overrides.onFilteredTickets,
     onNewProject: overrides.onNewProject,
+    onNewTicket: overrides.onNewTicket,
     onOpen: () => undefined,
     onOpenCreated: overrides.onOpenCreated ?? (() => undefined),
     onShowAll: () => undefined,
@@ -1906,6 +1908,7 @@ test("a space's menu offers New project and its tickets before Close space", () 
   const chosen: unknown[] = [];
   const { app, view } = makeView(window, {
     herdr: "core", onFilteredTickets: (filter) => { chosen.push(filter); }, onNewProject: (space) => { chosen.push(space); },
+    onNewTicket: (space, paneID) => { chosen.push(["new ticket", space, paneID]); },
   }, coreHome());
   const label = "Core <img src=x>";
   const key = "1".repeat(16);
@@ -1914,7 +1917,7 @@ test("a space's menu offers New project and its tickets before Close space", () 
   const trigger = () => menuTrigger(app, `Actions for ${label}`);
   assert.deepEqual(menuItemTexts(trigger()), ["Close space"]);
   view.setTicketGroups(groups);
-  assert.deepEqual(menuItemTexts(trigger()), ["New project", "Tickets for this space", "Tickets in <b>Game</b>", "Close space"]);
+  assert.deepEqual(menuItemTexts(trigger()), ["New ticket", "New project", "Tickets for this space", "Tickets in <b>Game</b>", "Close space"]);
   const choose = (index: number) => {
     trigger().click();
     trigger().parentElement!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[index]!.click();
@@ -1922,11 +1925,40 @@ test("a space's menu offers New project and its tickets before Close space", () 
   choose(0);
   choose(1);
   choose(2);
-  assert.deepEqual(chosen, [key, { space: key }, { project: project.id }]);
+  choose(3);
+  assert.deepEqual(chosen.slice(1), [key, { space: key }, { project: project.id }]);
+  // The space has several agents, so its menu is for none of them.
+  assert.deepEqual(chosen[0], ["new ticket", key, undefined]);
   view.setTicketGroups({ ...groups, projects: [{ ...project, name: "Boats" }] });
-  assert.deepEqual(menuItemTexts(trigger())[2], "Tickets in Boats");
-  view.setTicketGroups({ ...groups, unreadable: true });
+  assert.deepEqual(menuItemTexts(trigger())[3], "Tickets in Boats");
+  view.setTicketGroups({ projects: [], spaces: [], unreadable: true });
   assert.deepEqual(menuItemTexts(trigger()), ["Close space"]);
+  window.close();
+});
+
+test("an agent's menu offers New ticket for that agent, and other terminals' don't", () => {
+  const window = new Window({ url: "http://localhost/" });
+  const chosen: unknown[] = [];
+  const home = coreHome();
+  const space = home.workspaces[0]!;
+  const single = structuredClone(space.tabs[1]);
+  // A terminal without an agent has no New ticket on its row.
+  delete space.tabs[1]!.terminals[0]!.agent;
+  space.tabs[0]!.terminals.pop();
+  home.workspaces.push({ ...space, id: "sp-one", label: "One", number: 2, tabs: [{ ...single!, terminals: [{ ...single!.terminals[0]!, pane_id: "t20", terminal_id: "core:t20" }] }] });
+  home.workspaces.push({ ...space, actions: [], id: "other", label: "Other terminals", number: 3, tabs: [{ ...single!, terminals: [{ ...single!.terminals[0]!, pane_id: "t21", terminal_id: "core:t21" }] }] });
+  const { app, view } = makeView(window, { herdr: "core", onNewTicket: (space, paneID) => { chosen.push([space, paneID]); } }, home);
+  const keyed = (id: string, key: string, name: string) => ({ closed: false, herdr: "core" as const, id, key: key.repeat(16), name });
+  view.setTicketGroups({ projects: [], spaces: [keyed("sp-core", "1", space.label), keyed("sp-one", "2", "One")], unreadable: false });
+  const triggers = Array.from(app.querySelectorAll<HTMLButtonElement>(".workspace-menu-trigger"));
+  const offering = triggers.filter((trigger) => menuItemTexts(trigger).includes("New ticket"));
+  for (const trigger of offering) {
+    trigger.click();
+    Array.from(trigger.parentElement!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((item) => item.textContent === "New ticket")!.click();
+  }
+  // The first space, the agent on its tab's row, and the one whose row stands for One.
+  assert.deepEqual(chosen, [["1".repeat(16), undefined], ["1".repeat(16), "t3"], ["2".repeat(16), "t20"]]);
+  assert.equal(triggers.length > offering.length, true);
   window.close();
 });
 

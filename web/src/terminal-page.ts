@@ -37,6 +37,7 @@ interface TerminalPageOptions {
   onNotifications?(): void;
   onShared?(): void;
   onFilteredTickets?(filter: TicketFilter): void;
+  onNewTicket?(): void;
   // shared is the shared files list when the page opens, if one has
   // arrived: files already here bring no notice. Without it, the first list
   // the page is given counts as already here.
@@ -191,7 +192,7 @@ export class TerminalPage {
     const settings = settingsAction(document, () => options.onNotifications?.(), "terminal-notifications");
     this.#more = this.#mountStrip();
     header.append(action("Home", options.onHome, "terminal-home"), title, this.#more, this.#strip);
-    if (options.onFilteredTickets) this.#strip.append(this.#mountTickets(options.onFilteredTickets));
+    if (options.onFilteredTickets) this.#strip.append(this.#mountTickets(options.onFilteredTickets, options.onNewTicket));
     if (options.onShared) {
       const openShared = options.onShared;
       this.#sharedAction = new SharedFilesAction(document, openShared, "terminal-shared", "Shared files from this terminal");
@@ -281,9 +282,9 @@ export class TerminalPage {
     this.#more.setAttribute("aria-label", newFiles === 0 ? "More" : `More, ${newFiles} new shared ${newFiles === 1 ? "file" : "files"}`);
   }
 
-  // #mountTickets is the button whose menu opens the tickets of this terminal's
-  // space. It shows once setTickets has given it some items.
-  #mountTickets(open: (filter: TicketFilter) => void): HTMLElement {
+  // #mountTickets is the button whose menu has New ticket and opens the tickets of
+  // this terminal's space. It shows once setTickets says the terminal has one.
+  #mountTickets(open: (filter: TicketFilter) => void, create: (() => void) | undefined): HTMLElement {
     const menu = element("div", "workspace-menu terminal-tickets");
     menu.hidden = true;
     const trigger = action("", () => {
@@ -307,10 +308,12 @@ export class TerminalPage {
     this.#ticketsButton = trigger;
     this.#ticketsPopover = popover;
     this.#openTickets = open;
+    this.#newTicket = create;
     return menu;
   }
 
   #openTickets: ((filter: TicketFilter) => void) | undefined;
+  #newTicket: (() => void) | undefined;
   #ticketsReturn: HTMLButtonElement | undefined;
 
   #closeTickets(restoreFocus: boolean): void {
@@ -320,24 +323,27 @@ export class TerminalPage {
     if (restoreFocus) this.#ticketsReturn?.focus({ preventScroll: true });
   }
 
-  // setTickets gives the Tickets button its items. A terminal outside every
-  // space has none, and no button.
-  setTickets(items: readonly SpaceTicketsItem[]): void {
-    const key = JSON.stringify(items);
+  // setTickets gives the Tickets button its space's items, after New ticket. A
+  // terminal outside every space has undefined, and no button.
+  setTickets(items: readonly SpaceTicketsItem[] | undefined): void {
+    const key = JSON.stringify(items) ?? "";
     if (!this.#ticketsMenu || key === this.#ticketsItems) return;
     this.#ticketsItems = key;
-    this.#ticketsMenu.hidden = items.length === 0;
+    this.#ticketsMenu.hidden = items === undefined;
     const focused = this.#ticketsPopover!.contains(document.activeElement);
-    this.#ticketsPopover!.replaceChildren(...items.map((item) => {
+    const item = (label: Array<Node | string>, restoreFocus: boolean, run: () => void) => {
       const node = action("", () => {
-        this.#closeTickets(false);
-        this.#openTickets?.(item.filter);
+        this.#closeTickets(restoreFocus);
+        run();
       });
       node.setAttribute("role", "menuitem");
-      node.append(...itemLabel(document, item));
+      node.append(...label);
       return node;
-    }));
-    if (items.length === 0) this.#closeTickets(false);
+    };
+    this.#ticketsPopover!.replaceChildren(
+      ...(items ? [item(["New ticket"], true, () => this.#newTicket?.())] : []),
+      ...(items ?? []).map((one) => item(itemLabel(document, one), false, () => this.#openTickets?.(one.filter))));
+    if (items === undefined) this.#closeTickets(false);
     else if (focused) this.#ticketsPopover!.querySelector("button")?.focus({ preventScroll: true });
   }
 

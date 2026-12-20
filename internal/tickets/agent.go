@@ -42,11 +42,7 @@ func (a Agent) unanswered() error {
 	if count < maxUnanswered {
 		return nil
 	}
-	from := "this terminal"
-	if a.who.Kind == Outside {
-		from = "outside Herdr"
-	}
-	return refuse(Full, "%d questions from %s are waiting for the person, the most there can be; wait for answers or drop one", count, from)
+	return refuse(Full, "%d questions from %s are waiting for the person, the most there can be; wait for answers or drop one", count, a.place())
 }
 
 // Ask opens a ticket with a question for the person.
@@ -87,12 +83,87 @@ func (a Agent) Ask(question Question) (Ticket, error) {
 			return Ticket{}, err
 		}
 	}
-	// Without the projects' file a key would lead nowhere.
-	space := a.store.adopt(a.space)
-	if a.store.projectsUnreadable {
-		space = nil
+	return a.store.create(ticket, a.store.adopt(a.space))
+}
+
+// For is who an agent assigns its new task to.
+type For string
+
+const (
+	ForNobody    For = ""
+	ForItself    For = "me"
+	ForThePerson For = "you"
+)
+
+// New creates a task, for the caller's own terminal, the person or nobody.
+func (a Agent) New(task Question, to For) (Ticket, error) {
+	task, err := task.Check()
+	if err != nil {
+		return Ticket{}, err
 	}
-	return a.store.create(ticket, space)
+	switch {
+	case task.Title == nil:
+		return Ticket{}, refuse(Invalid, "a task needs a title")
+	case task.Review || task.Options != nil:
+		return Ticket{}, refuse(Invalid, "a task has no options and no review; use shepherdr ticket ask")
+	case to != ForNobody && to != ForItself && to != ForThePerson:
+		return Ticket{}, refuse(NotAllowed, "a new task can be for me or you; only the person can assign another terminal")
+	}
+	if to == ForItself {
+		if _, err := a.itself("the task can't be for it; leave out --for, or use --for you"); err != nil {
+			return Ticket{}, err
+		}
+	}
+	ticket := Ticket{AskedBy: a.who, Kind: Task, Title: *task.Title, State: Open, Revision: 1}
+	if task.Body != nil {
+		ticket.Body = *task.Body
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	if err := a.unfinishedTasks(); err != nil {
+		return Ticket{}, err
+	}
+	if task.Project != nil {
+		project, err := a.choose(*task.Project)
+		if err != nil {
+			return Ticket{}, err
+		}
+		ticket.Project = project.ID
+	}
+	ticket.add(Entry{Who: a.who, What: Created, To: Open})
+	if a.who.Terminal != nil {
+		if err := ticket.watch(*a.who.Terminal, WhyAsked, Who{Kind: Shepherdr}); err != nil {
+			return Ticket{}, err
+		}
+	}
+	switch to {
+	case ForItself:
+		ticket.assign(&a.who, a.who)
+	case ForThePerson:
+		ticket.assign(&person, a.who)
+	}
+	return a.store.create(ticket, a.store.adopt(a.space))
+}
+
+// unfinishedTasks refuses another task from a caller with too many of them.
+func (a Agent) unfinishedTasks() error {
+	count := 0
+	for _, ticket := range a.store.tickets {
+		if ticket.Kind == Task && !ticket.State.Over() && ticket.AskedBy.is(a.who) {
+			count++
+		}
+	}
+	if count < maxUnfinished {
+		return nil
+	}
+	return refuse(Full, "%d tasks created from %s aren't finished, the most there can be; finish or drop one first", count, a.place())
+}
+
+func (a Agent) place() string {
+	if a.who.Kind == Outside {
+		return "outside Herdr"
+	}
+	return "this terminal"
 }
 
 // mine refuses a change to a question somebody else asked, or one that is
@@ -131,6 +202,9 @@ func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
 		return Ticket{}, refuse(NotAllowed, "only the person can move a ticket to another project; leave out --project")
 	}
 	return a.addTo(number, func(t *Ticket) error {
+		if t.Kind == Task {
+			return refuse(WrongState, "#%d is a task, not a question; add a comment instead", number)
+		}
 		if err := a.mine(t, "change"); err != nil {
 			return err
 		}
@@ -170,15 +244,30 @@ func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
 	})
 }
 
-// Drop withdraws the caller's own question.
+// Drop withdraws the caller's own question, or its own task until somebody else
+// has started it.
 func (a Agent) Drop(number int) (Ticket, error) {
 	return a.store.change(number, func(t *Ticket) error {
-		if err := a.mine(t, "withdraw"); err != nil {
+		if t.Kind == Task {
+			if err := a.canDropTask(t); err != nil {
+				return err
+			}
+		} else if err := a.mine(t, "withdraw"); err != nil {
 			return err
 		}
 		t.move(Dropped, Entry{Who: a.who, What: DroppedIt})
 		return nil
 	})
+}
+
+func (a Agent) canDropTask(t *Ticket) error {
+	if !t.AskedBy.is(a.who) {
+		return refuse(NotAllowed, "only the terminal that created #%d, or the person, can drop it", t.Number)
+	}
+	if slices.ContainsFunc(t.Trail, func(entry Entry) bool { return entry.What == StartedIt && !entry.Who.is(a.who) }) {
+		return refuse(NotAllowed, "somebody else has started #%d, so only the person can drop it", t.Number)
+	}
+	return unfinished(t)
 }
 
 // Comment adds the caller's words to the trail.

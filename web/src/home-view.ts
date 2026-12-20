@@ -68,6 +68,8 @@ interface HomeViewActions {
   onNotifications?: () => void;
   onShared?: () => void;
   onTickets?: () => void;
+  // onNewTicket opens New ticket from a space's menu, or an agent's by its pane.
+  onNewTicket?: (space: string, paneID?: string) => void;
   // onNewProject opens New project with a space ticked, by its key.
   onNewProject?: (space: string) => void;
   onFilteredTickets?: (filter: TicketFilter) => void;
@@ -1574,20 +1576,41 @@ export class HomeView {
     return spaceTicketsItems(this.#ticketGroups, openSpace(this.#ticketGroups, herdr, workspace.id), spaceWord(herdr));
   }
 
-  #hasMenu(workspace: Workspace): boolean {
-    return workspace.actions.length > 0 || this.#ticketItems(workspace).length > 0;
+  // #ticketSpace is the key of a space that tickets can belong to.
+  #ticketSpace(workspace: Workspace): string | undefined {
+    return openSpace(this.#ticketGroups, this.#shownHerdr(), workspace.id)?.key;
   }
 
-  // #spaceMenuItems are a space's actions, with New project and its tickets
-  // before what closes it.
-  #spaceMenuItems(nodes: WorkspaceMenuNodes, workspace: Workspace): Node[] {
+  #hasMenu(workspace: Workspace): boolean {
+    return workspace.actions.length > 0 || this.#ticketSpace(workspace) !== undefined;
+  }
+
+  // #hasTerminalMenu says whether a terminal's own row has something to offer:
+  // its actions, or New ticket for its agent.
+  #hasTerminalMenu({ terminal, workspace }: TerminalEntry): boolean {
+    return terminal.actions.length > 0 || terminal.agent !== undefined && this.#ticketSpace(workspace) !== undefined;
+  }
+
+  // #newTicketItem is New ticket for a space, or for the agent in paneID.
+  #newTicketItem(nodes: WorkspaceMenuNodes, space: string, paneID?: string): Node {
+    return this.#menuItem(nodes, `new-ticket:${space}:${paneID ?? ""}`, () => {
+      this.#closeMenu(true);
+      this.#actions.onNewTicket?.(space, paneID);
+    }, ["New ticket"]);
+  }
+
+  // #spaceMenuItems are a space's actions, with New ticket, New project and its
+  // tickets before what closes it. agent is the pane of the one agent whose row
+  // stands for the space.
+  #spaceMenuItems(nodes: WorkspaceMenuNodes, workspace: Workspace, agent?: string): Node[] {
     const labels = workspaceActionLabels(this.#shownHerdr());
     const actions = (order: SpaceMenuAction[]) => order.filter((action) => workspace.actions.includes(action)).map((action) =>
       this.#menuItem(nodes, `workspace:${action}`, () => this.#chooseWorkspaceAction(workspace.id, action, nodes.trigger), [labels[action]]));
     const tickets = this.#ticketItems(workspace);
-    const space = openSpace(this.#ticketGroups, this.#shownHerdr(), workspace.id)?.key;
+    const space = this.#ticketSpace(workspace);
     return [
       ...actions(["new_tab", "rename_space", "create_worktree"]),
+      ...(space ? [this.#newTicketItem(nodes, space, agent)] : []),
       ...(tickets.length > 0 && space ? [this.#menuItem(nodes, `new-project:${space}`, () => {
         this.#closeMenu(true);
         this.#actions.onNewProject?.(space);
@@ -1639,7 +1662,7 @@ export class HomeView {
   ): HTMLElement {
     const renamesTab = tabRow && entry.workspace.actions.includes("rename_tab");
     if (!managementAvailable ||
-      (entry.terminal.actions.length === 0 && !renamesTab && (!includeWorkspace || !this.#hasMenu(entry.workspace)))) return primary;
+      (!this.#hasTerminalMenu(entry) && !renamesTab && (!includeWorkspace || !this.#hasMenu(entry.workspace)))) return primary;
     const nodes = this.#terminalMenu(entry.terminal.pane_id);
     this.#updateTerminalMenu(nodes, entry, includeWorkspace, menuName, renamesTab);
     setClass(nodes.menuRoot, "workspace-menu terminal-menu");
@@ -1732,7 +1755,10 @@ export class HomeView {
       }
       items.push(item);
     }
-    if (includeWorkspace) items.push(...this.#spaceMenuItems(nodes, entry.workspace));
+    const agent = entry.terminal.agent ? entry.terminal.pane_id : undefined;
+    const space = this.#ticketSpace(entry.workspace);
+    if (includeWorkspace) items.push(...this.#spaceMenuItems(nodes, entry.workspace, agent));
+    else if (agent && space) items.push(this.#newTicketItem(nodes, space, agent));
     reconcileChildren(nodes.menu, items);
     const open = this.#openMenuKey === `terminal:${entry.terminal.pane_id}`;
     setHidden(nodes.menu, !open);
@@ -1812,7 +1838,7 @@ export class HomeView {
       !managementAvailable ||
       !paneIDs.has(paneID) ||
       !entry ||
-      entry.terminal.actions.length === 0) {
+      !this.#hasTerminalMenu(entry)) {
       this.#closeMenu(true);
       return;
     }

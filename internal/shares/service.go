@@ -195,27 +195,28 @@ func Closed(source Source) bool {
 
 // AgentTerminal is a terminal the person picked from the live list, read
 // fresh from its Herdr, with an agent in it now; claimed names it as a claim
-// would. It is the same kind of Source as Attribute's, so both match.
-func (h Herdrs) AgentTerminal(ctx context.Context, herdr, claimed string) (*Source, error) {
+// would. It is the same kind of Source as Attribute's, so both match. The space
+// is the one it is in, nil for none.
+func (h Herdrs) AgentTerminal(ctx context.Context, herdr, claimed string) (*Source, *Space, error) {
 	lookup := map[string]Lookup{"tui": h.TUI, "core": h.Core}[herdr]
 	if lookup == nil {
-		return nil, errors.New("that Herdr isn't followed")
+		return nil, nil, errors.New("that Herdr isn't followed")
 	}
 	terminal, found, err := lookup(ctx, claimed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !found || terminal.PID <= 1 || terminal.Agent == "" {
-		return nil, errors.New("that terminal has no agent now")
+		return nil, nil, errors.New("that terminal has no agent now")
 	}
 	_, start, err := processFacts(terminal.PID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return &Source{
 		Herdr: herdr, PaneID: terminal.PaneID, TerminalID: terminal.TerminalID,
 		PID: terminal.PID, Start: start, Place: terminal.Place, Tab: terminal.Tab, Agent: terminal.Agent,
-	}, nil
+	}, terminal.Space, nil
 }
 
 // DefaultSocketPath is $XDG_RUNTIME_DIR/shepherdr/share.sock, or beside the

@@ -26,7 +26,7 @@ const (
 
 // AgentTerminals checks a terminal the person picked from the live list, as
 // shares.Herdrs.AgentTerminal does.
-type AgentTerminals func(ctx context.Context, herdr, paneID string) (*shares.Source, error)
+type AgentTerminals func(ctx context.Context, herdr, paneID string) (*shares.Source, *shares.Space, error)
 
 // madeOnce remembers the person's last changes by the key the page gave each. A
 // page that got no reply in time sends a change again with the same key, and it
@@ -78,6 +78,9 @@ var ticketRoutes = map[string]func(*Server, ticketRequest) (tickets.Ticket, erro
 	"answer": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
 		return s.tickets.Person().Answer(r.Number, r.Revision, tickets.Answer{Kind: r.Answer, Option: r.Option, Note: r.Text})
 	},
+	newTicket: func(s *Server, r ticketRequest) (tickets.Ticket, error) {
+		return s.tickets.Person().New(tickets.NewTask{Title: r.Title, Body: r.Text, Terminal: r.terminal, In: r.in, Mine: r.To == "person", Space: r.Space, Project: r.Project})
+	},
 	"assign": (*Server).ticketAssign,
 	"watchers/add": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
 		return s.tickets.Person().AddWatcher(r.Number, *r.terminal)
@@ -104,6 +107,9 @@ var ticketRoutes = map[string]func(*Server, ticketRequest) (tickets.Ticket, erro
 
 const ticketsPath = "/api/tickets/"
 
+// newTicket is the one of ticketRoutes that creates a ticket.
+const newTicket = "new"
+
 // ticketNumber reads a ticket's address, written exactly one way.
 func ticketNumber(path string) (int, bool) {
 	text, found := strings.CutPrefix(path, ticketsPath)
@@ -120,18 +126,29 @@ type ticketRequest struct {
 	Revision int                `json:"revision"`
 	Answer   tickets.AnswerKind `json:"answer"`
 	Option   string             `json:"option"`
-	// Text is the note with an answer, or a comment.
-	Text string `json:"text"`
+	// Text is the note with an answer, a comment, or a new ticket's details.
+	Text  string `json:"text"`
+	Title string `json:"title"`
+	// Space is the key of the space whose menu a new ticket was opened from.
+	Space string `json:"space"`
 	// To is who to assign: person, nobody or terminal.
 	To string `json:"to"`
 	// Terminal is the picked terminal, as Home lists it.
 	Terminal *pickedTerminal `json:"terminal"`
 	// Watcher is the handle of the watcher to remove.
 	Watcher string `json:"watcher"`
-	// Project is the ID of the one to move it to, or empty to follow its space.
+	// Project is the ID of the one to put it in, or empty to follow its space.
 	Project string `json:"project"`
 
 	terminal *shares.Source
+	in       *shares.Space
+}
+
+func (r ticketRequest) valid(name string) bool {
+	picks := name == "watchers/add" || r.To == "terminal" && (name == "assign" || name == newTicket)
+	return (r.Number >= 1) == (name != newTicket) && r.Number >= 0 && (r.Terminal != nil) == picks &&
+		(r.Key == "" || ticketKey.MatchString(r.Key)) &&
+		(name != newTicket || slices.Contains([]string{"person", "nobody", "terminal"}, r.To))
 }
 
 var ticketKey = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -201,7 +218,7 @@ type ticketSummary struct {
 	// PutBy is who put it in its project, or nil when it follows its space.
 	PutBy   *ticketWho `json:"put_by,omitempty"`
 	AskedBy ticketWho  `json:"asked_by"`
-	// AskedAt is when it last became For you.
+	// AskedAt is when it last became For you, or a task was created.
 	AskedAt int64 `json:"asked_at"`
 	// ChangedAt is when someone last did anything to it. Shepherdr ending the
 	// watch of a terminal that closed doesn't count.
@@ -265,8 +282,18 @@ type ticketsMessage struct {
 	Tickets  []ticketSummary `json:"tickets"`
 	Projects []ticketProject `json:"projects"`
 	Spaces   []ticketSpace   `json:"spaces"`
+	// Latest are the latest active projects of the current terminals.
+	Latest []ticketLatest `json:"latest"`
 	// ProjectsUnreadable says projects can't be shown or changed.
 	ProjectsUnreadable bool `json:"projects_unreadable,omitempty"`
+}
+
+// ticketLatest is the default project of a new ticket for this exact terminal.
+type ticketLatest struct {
+	Herdr      string `json:"herdr"`
+	PaneID     string `json:"pane_id"`
+	TerminalID string `json:"terminal_id"`
+	Project    string `json:"project"`
 }
 
 // ticketViews builds what the browser sees, checking each terminal once.
@@ -335,7 +362,7 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 		view.PutBy = &by
 	}
 	for _, entry := range slices.Backward(ticket.Trail) {
-		if entry.To == tickets.ForYou {
+		if entry.To == tickets.ForYou || entry.What == tickets.Created {
 			view.AskedAt = entry.At.UnixMilli()
 			break
 		}
@@ -364,7 +391,7 @@ func (s *Server) ticketViews() ticketViews {
 
 func (s *Server) ticketList() ticketsMessage {
 	views := s.ticketViews()
-	message := ticketsMessage{Type: "tickets", Epoch: s.epoch, Tickets: []ticketSummary{}, Projects: []ticketProject{}, Spaces: []ticketSpace{},
+	message := ticketsMessage{Type: "tickets", Epoch: s.epoch, Tickets: []ticketSummary{}, Projects: []ticketProject{}, Spaces: []ticketSpace{}, Latest: []ticketLatest{},
 		ProjectsUnreadable: views.groups.Unreadable}
 	for _, project := range views.groups.Projects {
 		message.Projects = append(message.Projects, ticketProject{ID: project.ID, Name: project.Name, Spaces: append([]string{}, project.Spaces...),
@@ -377,8 +404,14 @@ func (s *Server) ticketList() ticketsMessage {
 		}
 		message.Spaces = append(message.Spaces, view)
 	}
-	for _, ticket := range s.tickets.List() {
+	list := s.tickets.List()
+	for _, ticket := range list {
 		message.Tickets = append(message.Tickets, views.summary(ticket))
+	}
+	for _, latest := range views.groups.LatestProjects(list) {
+		if from := views.from(latest.Terminal); from.Current != nil {
+			message.Latest = append(message.Latest, ticketLatest{Herdr: from.Herdr, PaneID: from.Current.PaneID, TerminalID: from.Current.TerminalID, Project: latest.Project})
+		}
 	}
 	return message
 }
@@ -442,14 +475,31 @@ func (s *Server) writeTicket(writer http.ResponseWriter, number int, refused err
 		refused = err
 	}
 	if refused != nil {
-		status, response.Text = http.StatusInternalServerError, refused.Error()
-		var refusal *tickets.Refusal
-		if errors.As(refused, &refusal) {
-			status, response.Reason = http.StatusConflict, refusal.Reason
-			if response.Ticket == nil {
-				status = http.StatusNotFound
-			}
+		if status = response.refuse(refused); status == http.StatusConflict && response.Ticket == nil {
+			status = http.StatusNotFound
 		}
+	}
+	writer.Header().Set("Cache-Control", "no-store")
+	writeActionJSON(writer, status, response)
+}
+
+// refuse puts why nothing changed in the response and returns its status.
+func (r *ticketResponse) refuse(err error) int {
+	r.Text = err.Error()
+	var refusal *tickets.Refusal
+	if errors.As(err, &refusal) {
+		r.Reason = refusal.Reason
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
+}
+
+// writeOutcome answers a change that has no ticket to show: that it was made,
+// or why it wasn't.
+func writeOutcome(writer http.ResponseWriter, err error) {
+	status, response := http.StatusOK, ticketResponse{}
+	if err != nil {
+		status = response.refuse(err)
 	}
 	writer.Header().Set("Cache-Control", "no-store")
 	writeActionJSON(writer, status, response)
@@ -458,26 +508,27 @@ func (s *Server) writeTicket(writer http.ResponseWriter, number int, refused err
 // ticketChange is the handler for one of ticketRoutes.
 func (s *Server) ticketChange(name string) http.HandlerFunc {
 	change := ticketRoutes[name]
-	return personChange(s, func(body ticketRequest) bool {
-		return body.Number >= 1 && (body.Key == "" || ticketKey.MatchString(body.Key)) && (body.Terminal != nil) == (name == "watchers/add" || name == "assign" && body.To == "terminal")
-	}, func(writer http.ResponseWriter, request *http.Request, body ticketRequest) error {
+	return personChange(s, func(body ticketRequest) bool { return body.valid(name) }, func(writer http.ResponseWriter, request *http.Request, body ticketRequest) error {
 		var err error
 		if body.Terminal != nil {
-			body.terminal, err = s.pickedTerminal(request.Context(), *body.Terminal)
+			body.terminal, body.in, err = s.pickedTerminal(request.Context(), *body.Terminal)
 		}
 		return withCommitAuthority(request, func() error {
+			number := body.Number
 			if err == nil {
-				_, err = s.ticketsMade.run(body.Key, func() (int, error) {
+				number, err = s.ticketsMade.run(body.Key, func() (int, error) {
 					ticket, err := change(s, body)
 					return ticket.Number, err
 				})
 			}
-			if err == nil && name == "delete" {
-				writer.Header().Set("Cache-Control", "no-store")
-				writeActionJSON(writer, http.StatusOK, ticketResponse{})
+			if err == nil && name == "delete" || err != nil && name == newTicket {
+				writeOutcome(writer, err)
 				return nil
 			}
-			s.writeTicket(writer, body.Number, err)
+			if err != nil {
+				number = body.Number
+			}
+			s.writeTicket(writer, number, err)
 			return nil
 		})
 	})
@@ -511,16 +562,7 @@ func (s *Server) projectChange(name string) http.HandlerFunc {
 	change := projectRoutes[name]
 	return personChange(s, func(body projectRequest) bool { return body.ID != "" || body.Name != "" }, func(writer http.ResponseWriter, request *http.Request, body projectRequest) error {
 		return withCommitAuthority(request, func() error {
-			status, response := http.StatusOK, ticketResponse{}
-			if err := change(s.tickets.Person(), body); err != nil {
-				status, response.Text = http.StatusInternalServerError, err.Error()
-				var refusal *tickets.Refusal
-				if errors.As(err, &refusal) {
-					status, response.Reason = http.StatusConflict, refusal.Reason
-				}
-			}
-			writer.Header().Set("Cache-Control", "no-store")
-			writeActionJSON(writer, status, response)
+			writeOutcome(writer, change(s.tickets.Person(), body))
 			return nil
 		})
 	})
@@ -553,13 +595,13 @@ func personChange[Body any](s *Server, valid func(Body) bool, apply func(http.Re
 }
 
 // pickedTerminal is the exact terminal the person picked, if an agent is in it
-// now. Another terminal that took its place isn't it.
-func (s *Server) pickedTerminal(ctx context.Context, picked pickedTerminal) (*shares.Source, error) {
+// now, and the space it is in. Another terminal that took its place isn't it.
+func (s *Server) pickedTerminal(ctx context.Context, picked pickedTerminal) (*shares.Source, *shares.Space, error) {
 	ctx, cancel := context.WithTimeout(ctx, terminalCheckTime)
 	defer cancel()
-	source, err := s.agentTerminals(ctx, picked.Herdr, picked.PaneID)
+	source, space, err := s.agentTerminals(ctx, picked.Herdr, picked.PaneID)
 	if err != nil || source.TerminalID != picked.TerminalID {
-		return nil, &tickets.Refusal{Reason: tickets.NotFound, Text: "that agent isn't there now; pick another one"}
+		return nil, nil, &tickets.Refusal{Reason: tickets.NotFound, Text: "that agent isn't there now; pick another one"}
 	}
-	return source, nil
+	return source, space, nil
 }

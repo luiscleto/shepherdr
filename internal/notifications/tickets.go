@@ -82,8 +82,9 @@ func ticketKinds(added []tickets.Entry) []TicketKind {
 			return e.What == tickets.Assigned && e.Whom != nil && e.Whom.Kind == tickets.ThePerson
 		}},
 		{TicketCommented, did(tickets.Commented)},
-		{TicketCreated, did(tickets.Asked)},
-		{TicketOpen, became(tickets.Open)},
+		{TicketCreated, func(e tickets.Entry) bool { return e.What == tickets.Asked || e.What == tickets.Created }},
+		// A new task starts Open, which Created is for.
+		{TicketOpen, func(e tickets.Entry) bool { return e.To == tickets.Open && e.What != tickets.Created }},
 		{TicketStarted, became(tickets.Started)},
 		{TicketFinished, became(tickets.Finished)},
 		{TicketDropped, became(tickets.Dropped)},
