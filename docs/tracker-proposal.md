@@ -240,10 +240,10 @@ The agent that made a change is never woken for it.
 1. The terminal must be the same process, in live Home, with the same kind of agent, at `idle` or `done`.
 2. If the agent is `working`, `blocked`, in `error` or `unknown`, the wake waits until it is `idle` or `done`. Nothing has been typed yet, so this isn't a retry. A terminal has at most one waiting wake, which gathers every ticket that changed.
 3. Changes are gathered for 10 seconds. A terminal is woken at most once a minute.
-4. After 10 wakes on one ticket since the person last acted on it, waking stops for that ticket. Two agents answering each other's comments would otherwise run forever. The person gets a notice, and any answer or comment from them starts it again.
+4. After 10 wakes on one ticket since the person last acted on it, waking stops for that ticket. Two agents answering each other's comments would otherwise run forever. The person gets a notice, and any answer or comment from them starts it again. Wakes caused by the person's own changes don't count toward the 10, and only the person's answer or comment starts waking again; assigning, finishing or dropping doesn't (amended 2026-12-20, approved by the human).
 5. Each wake is tried once. Nothing uses `force`.
 
-**The trail** says what happened: "Woke lantern / art", or "Didn't wake lantern / qa" with one reason: its agent had ended, the terminal closed, waking was turned off, waking stopped after too many wakes, or Shepherdr restarted. If Herdr didn't confirm, it says "Couldn't confirm waking lantern / qa" (mock 09b). A wake that is still waiting shows on the watcher's row.
+**The trail** says what happened: "Woke lantern / art", or "Didn't wake lantern / qa" with one reason: its agent had ended, the terminal closed, waking was turned off, waking stopped after too many wakes, or Shepherdr restarted. If Herdr didn't confirm, it says "Couldn't confirm waking lantern / qa" (mock 09b). A wake that is still waiting shows on the watcher's row. The reasons also include: the watcher was removed, the ticket was deleted, and this Herdr Core is too old to type safely. Deleting, dropping or reassigning a ticket ends an answer or line that Herdr is still holding back for it (amended 2026-12-20, approved by the human).
 
 ### Risks and answers
 
@@ -361,7 +361,7 @@ The request's wake-up when a ticket's last blocker closes can follow the same ru
 - One JSON file per ticket. SQLite would add a large dependency for a few hundred small records.
 - Extend the share socket instead of adding a second one.
 - Send the complete ticket list on the Home connection, as Shared files does. Load a ticket's trail when it opens.
-- Use `terminal.send` when Core offers it. Without it, answers are saved only.
+- Use `terminal.send` only with Herdr Core 0.1.20 or newer. Older cores can type after Shepherdr gave up and submit unfinished text with it, so there answers, new-ticket lines and wakes are saved only, and the page says why (amended 2026-12-20, approved by the human; was "when Core offers it").
 - Limits to start with: 120 characters for a title, 8 KiB for a body or note, 20 files, 20 watchers, and 20 unanswered questions per terminal.
 - Keep waiting wakes in memory, at most one per terminal. The trail records one when it starts waiting, so a restart can close it as "Didn't wake".
 - The ticket choices are new fields in each browser's saved notification events. A missing field must read as its default, as `error` does today, because a page still open from before the upgrade won't send them.
