@@ -184,6 +184,14 @@ function requiredMatchingElement<T extends HTMLElement>(
   return node;
 }
 
+// passing makes the clock run ahead by what the test says has passed.
+const passing = (t: test.TestContext) => {
+  const now = Date.now.bind(Date);
+  let passed = 0;
+  t.mock.method(Date, "now", () => now() + passed);
+  return (ms: number) => { passed += ms; };
+};
+
 async function settle(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
@@ -669,7 +677,8 @@ test("multi-terminal Home keeps one row and opens the complete terminal picker",
   window.close();
 });
 
-test("phone picker terminal actions use a contained sheet and preserve picker place", () => {
+test("phone picker terminal actions use a contained sheet and preserve picker place", (t) => {
+  const pass = passing(t);
   const window = new Window({ url: "http://localhost/", innerWidth: 360, innerHeight: 740 });
   Object.defineProperty(window, "matchMedia", { value: () => ({ matches: true }) });
   const { app } = makeView(window, {}, terminalHome());
@@ -700,12 +709,14 @@ test("phone picker terminal actions use a contained sheet and preserve picker pl
   layer.dispatchEvent(new window.KeyboardEvent("keydown", { bubbles: true, key: "Tab" }));
   assert.equal((window.document.activeElement as HTMLElement | null)?.getAttribute("aria-label"), "Close terminal actions");
 
+  pass(600);
   requiredElement<HTMLButtonElement>(app, ".terminal-action-sheet-close").click();
   assert.equal(layer.hidden, true);
   assert.equal((window.document.activeElement as HTMLElement | null)?.getAttribute("aria-label"), "Actions for Logs");
   assert.equal(pickerBody.scrollTop, 73);
 
   trigger.click();
+  pass(600);
   layer.click();
   assert.equal(layer.hidden, true);
   trigger.click();
@@ -713,7 +724,9 @@ test("phone picker terminal actions use a contained sheet and preserve picker pl
   assert.equal(layer.hidden, true);
   assert.equal(requiredElement(app, ".terminal-picker-layer").hidden, false);
   assert.equal(pickerBody.scrollTop, 73);
+  pass(600);
   trigger.click();
+  pass(600);
   requiredMatchingElement<HTMLButtonElement>(
     app,
     ".terminal-action-sheet-body [role='menuitem']",
@@ -722,6 +735,39 @@ test("phone picker terminal actions use a contained sheet and preserve picker pl
   assert.equal(layer.hidden, true);
   assert.equal(requiredElement(app, ".home-action-title").textContent, "Rename Logs");
   assert.equal(pickerBody.scrollTop, 73);
+  window.close();
+});
+
+test("the rest of a double tap on a terminal's menu button in the phone's picker presses nothing in the sheet it opens", (t) => {
+  const pass = passing(t);
+  const window = new Window({ url: "http://localhost/", innerWidth: 390, innerHeight: 844 });
+  Object.defineProperty(window, "matchMedia", { value: () => ({ matches: true }) });
+  const did: string[] = [];
+  const { app, view } = makeView(window, { onFilteredTickets: () => { did.push("tickets"); }, onNewTicket: () => { did.push("new ticket"); } }, terminalHome());
+  view.setTicketGroups({ projects: [], spaces: [{ closed: false, herdr: "tui", id: "terminal-workspace", key: "1".repeat(16), name: "Terminal workspace" }], unreadable: false });
+  requiredElement<HTMLButtonElement>(app, ".workspace-terminal-trigger").click();
+  const layer = requiredElement(app, ".terminal-action-sheet-layer");
+  const names = ["New terminal", "Rename terminal", "Close terminal", "New ticket", "Assigned to this agent"];
+  const open = () => `${!layer.hidden} ${app.querySelector(".home-action-title")?.textContent ?? ""} ${did.join()}`;
+  const item = (name: string) => requiredMatchingElement<HTMLButtonElement>(layer, "button", (node) => node.textContent === name);
+  for (const name of [...names, "×"]) {
+    menuTrigger(app, "Actions for Logs").click();
+    assert.deepEqual(Array.from(layer.querySelectorAll("[role='menuitem']"), (node) => node.textContent), names);
+    for (const ms of [0, 80, 220]) {
+      pass(ms);
+      item(name).click();
+      layer.click();
+      assert.equal(open(), "true  ", `${name}, ${ms} ms more`);
+    }
+    pass(300);
+    layer.click();
+    assert.equal(layer.hidden, true);
+    pass(600);
+  }
+  menuTrigger(app, "Actions for Logs").click();
+  pass(600);
+  item("Assigned to this agent").click();
+  assert.equal(open(), "false  tickets");
   window.close();
 });
 
@@ -1903,7 +1949,8 @@ test("Herdr Core doesn't reopen a split tab's menu by itself when Rename tab com
   window.close();
 });
 
-test("a space's menu offers New project and its tickets before Close space", () => {
+test("a space's menu offers New project and its tickets before Close space", (t) => {
+  const pass = passing(t);
   const window = new Window({ url: "http://localhost/" });
   const chosen: unknown[] = [];
   const { app, view } = makeView(window, {
@@ -1919,6 +1966,7 @@ test("a space's menu offers New project and its tickets before Close space", () 
   view.setTicketGroups(groups);
   assert.deepEqual(menuItemTexts(trigger()), ["New ticket", "New project", "Tickets for this space", "Tickets in <b>Game</b>", "Close space"]);
   const choose = (index: number) => {
+    pass(600);
     trigger().click();
     trigger().parentElement!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[index]!.click();
   };
@@ -1962,6 +2010,62 @@ test("an agent's menu offers New ticket for that agent, and other terminals' don
   window.close();
 });
 
+test("each terminal's menu offers the tickets assigned to that exact terminal, as Terminal does", (t) => {
+  const pass = passing(t);
+  const window = new Window({ url: "http://localhost/" });
+  const chosen: unknown[] = [];
+  const home = coreHome();
+  const space = home.workspaces[0]!;
+  const [split, single] = space.tabs;
+  delete split!.terminals[1]!.agent;
+  home.workspaces.push({ ...space, id: "sp-one", label: "One", number: 2, tabs: [{ ...single!, terminals: [{ ...single!.terminals[0]!, pane_id: "t20", terminal_id: "core:t20" }] }] });
+  const { app, view } = makeView(window, { herdr: "core", onFilteredTickets: (filter) => { chosen.push(filter); } }, home);
+  const render = () => view.render({ actionsAvailable: true, herdr: "core", mode: "all", reachability: "current", state: state(structuredClone(home)), suggestedFolders: [] });
+  assert.equal(menuItemTexts(menuTrigger(app, "Actions for One")).join(), "Close terminal,Close space");
+  view.setTicketGroups({ projects: [], spaces: ["sp-core", "sp-one"].map((id, n) => ({ closed: false, herdr: "core" as const, id, key: `${n + 1}`.repeat(16), name: id })), unreadable: false });
+  const exact = (paneID: string, terminalID = `core:${paneID}`) => ({ assigned: { herdr: "core", terminal: { herdr: "core", paneID, terminalID } } });
+  const choose = (label: string, name: string) => {
+    pass(600);
+    menuTrigger(app, label).click();
+    requiredMatchingElement<HTMLButtonElement>(menuTrigger(app, label).parentElement!, "[role='menuitem']", (node) => node.textContent === name).click();
+    return chosen.at(-1);
+  };
+  // A row that stands for its space, a tab's row, and a split tab's terminals.
+  assert.deepEqual(menuItemTexts(menuTrigger(app, "Actions for One")),
+    ["Close terminal", "New ticket", "New project", "Assigned to this agent", "Tickets for this space", "Close space"]);
+  assert.deepEqual(choose("Actions for One", "Assigned to this agent"), exact("t20"));
+  assert.deepEqual(menuItemTexts(menuTrigger(app, "Actions for 2")), ["Close terminal", "New ticket", "Assigned to this agent"]);
+  assert.deepEqual(choose("Actions for 2", "Assigned to this agent"), exact("t5"));
+  // The rest of a double tap on the item presses nothing that came under it.
+  const under = window.document.createElement("button");
+  let pressed = 0;
+  under.addEventListener("click", () => { pressed += 1; });
+  window.document.body.append(under);
+  for (const ms of [0, 80, 220]) {
+    pass(ms);
+    under.click();
+    assert.equal(pressed, 0, `${ms} ms more`);
+  }
+  pass(300);
+  under.click();
+  assert.equal(pressed, 1);
+  requiredMatchingElement<HTMLButtonElement>(app, "button", (node) => node.querySelector(".terminal-count-badge") !== null).click();
+  assert.deepEqual(menuItemTexts(menuTrigger(app, "Actions for Claude")), ["Close terminal", "New ticket", "Assigned to this agent"]);
+  assert.deepEqual(choose("Actions for Claude", "Assigned to this agent"), exact("t3"));
+  assert.deepEqual(menuItemTexts(menuTrigger(app, "Actions for Worker <b>")), ["Close terminal", "Assigned to this terminal"]);
+  assert.deepEqual(choose("Actions for Worker <b>", "Assigned to this terminal"), exact("t9"));
+  // The space's own menu is for no terminal.
+  assert.equal(menuItemTexts(menuTrigger(app, "Actions for Core <img src=x>")).some((text) => text.startsWith("Assigned")), false);
+  // Its agent ended, and then a later terminal took its place.
+  delete single!.terminals[0]!.agent;
+  render();
+  assert.deepEqual(choose("Actions for 2", "Assigned to this terminal"), exact("t5"));
+  single!.terminals[0]!.terminal_id = "core:later";
+  render();
+  assert.deepEqual(choose("Actions for 2", "Assigned to this terminal"), exact("t5", "core:later"));
+  window.close();
+});
+
 test("a Herdr TUI workspace's items say workspace, also on a row that stands for it", () => {
   const window = new Window({ url: "http://localhost/" });
   const home = actionHome();
@@ -1971,7 +2075,7 @@ test("a Herdr TUI workspace's items say workspace, also on a row that stands for
   const menus = Array.from(app.querySelectorAll<HTMLButtonElement>(".workspace-menu-trigger"), menuItemTexts).filter((items) => items.includes("New project"));
   assert.equal(menus.length, 1);
   const at = menus[0]!.indexOf("New project");
-  assert.equal(menus[0]![at + 1], "Tickets for this workspace");
+  assert.deepEqual(menus[0]!.slice(at + 1, at + 3), ["Assigned to this agent", "Tickets for this workspace"]);
   assert.equal(menus[0]!.slice(at).some((item) => item.startsWith("Close")), true);
   window.close();
 });
