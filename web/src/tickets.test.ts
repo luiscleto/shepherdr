@@ -1780,6 +1780,13 @@ test("one Escape closes only the sheet on top, and a failed one behind it shows 
     pass(600);
     escape(window, true);
     assert.equal(open(), back[0]);
+    // Nor does one for a browser dialog over it.
+    dialog.showModal();
+    escape(window);
+    dialog.close();
+    await settle();
+    assert.equal(open(), back[0]);
+    pass(600);
     escape(window);
     assert.equal(open(), undefined);
   }

@@ -209,6 +209,30 @@ test("one Escape closes Settings, and then shows the ticket that couldn't be cre
   assert.equal(document.querySelector(".home-action-form > [role=status].home-action-help:not([hidden])")?.textContent, "That title is too long.");
 });
 
+test("one Escape closes a project sheet that came back, and not the ticket's sheet under it", async (t) => {
+  const { button, document, escape, saves } = await openPage(t);
+  const shown = () => Array.from(document.querySelectorAll(".home-action-title"), ({ textContent }) => textContent);
+  await until(() => button("New ticket")?.hidden === false && document.querySelector(".t-comment") !== null);
+  document.querySelector<HTMLButtonElement>(".t-filter")!.click();
+  button("Edit projects")!.click();
+  button("GameNo spaces")!.click();
+  button("Save")!.click();
+  await until(() => saves.length === 1);
+  button("Cancel")!.click();
+  button("Close")!.click();
+  document.querySelector<HTMLButtonElement>('[aria-label="More for this ticket"]')!.click();
+  button("Delete")!.click();
+  assert.deepEqual(shown(), ["Delete #1?"]);
+  saves[0]!(Response.json({ reason: "invalid", text: "that name is too long" }, { status: 400 }));
+  await until(() => shown().length === 2);
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 600);
+  escape();
+  assert.deepEqual(shown(), ["Delete #1?"]);
+  escape();
+  assert.deepEqual(shown(), []);
+});
+
 test("Settings keeps the focus from the page under it, and signing out gives the page back", async (t) => {
   const { button, document, go, signOut } = await openPage(t);
   const main = document.querySelector("#app")!;

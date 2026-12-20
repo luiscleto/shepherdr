@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 
 import { Window } from "happy-dom";
 
+import { sheetJustClosed } from "./dom.ts";
 import { HomeView } from "./home-view.ts";
 import {
   defaultNotificationEvents,
@@ -261,7 +262,12 @@ test("Devices is reached inside Settings only when sign-in is protected", async 
   controller.openSettings();
   await settle();
   assert.equal(root.querySelector(".settings-devices") === null, true);
+  const dom = window.document as unknown as Document;
+  assert.equal(sheetJustClosed(dom), false);
   buttonWithText(root, "Close").click();
+  // So the terminal under it ignores the rest of a double tap, and one that
+  // connects now doesn't take the focus.
+  assert.equal(sheetJustClosed(dom), true);
 
   settingsAction.focus();
   controller.setDeviceSettingsAvailable(true);
