@@ -107,6 +107,7 @@ const app: HTMLElement = appNode;
 const notificationsNode = document.querySelector<HTMLElement>("#notifications");
 if (!notificationsNode) throw new Error("Notifications root is missing");
 const notifications = new NotificationsController(notificationsNode);
+notifications.setWakingHandler((on) => ticketRequest("waking", { on }));
 const accessNode = document.querySelector<HTMLElement>("#access");
 if (!accessNode) throw new Error("Access root is missing");
 const workspaceActions = new WorkspaceActionsClient();
@@ -125,6 +126,8 @@ let sharedPage: SharedPage | undefined;
 let tickets: TicketSummary[] | undefined;
 let ticketGroups: TicketGroups = noGroups;
 let latestProjects: LatestProjects = new Map();
+// waking is Wake watching agents as Shepherdr last said.
+let waking = false;
 // The list this browser last chose.
 let ticketList = readTicketList(() => window.localStorage);
 let ticketsPage: TicketsPage | undefined;
@@ -316,7 +319,7 @@ function activateHomeSocket(socket: WebSocket): void {
       if (listed) {
         homeConnections.recordValidFrame(socket);
         lastValidHomeFrameAt = now;
-        ({ groups: ticketGroups, latest: latestProjects, tickets } = listed);
+        ({ groups: ticketGroups, latest: latestProjects, tickets, waking } = listed);
         renderTickets();
         renderShared();
         scheduleHomeCheck();
@@ -576,6 +579,7 @@ function newTicketFromTerminal(): void {
 function renderTickets(): void {
   homeView.setTicketsForYou(tickets && ticketsForYou(tickets).length);
   homeView.setTicketGroups(ticketGroups);
+  notifications.setWaking(tickets && waking);
   renderTerminalTickets();
   const terminals = liveTerminals(sides);
   projectSheets.update({ groups: ticketGroups, tickets: tickets ?? [], word: placeWord() });
@@ -588,7 +592,7 @@ function renderTickets(): void {
       route.filter = filter;
       history.replaceState(history.state, "", ticketHash(route));
     }
-    ticketsPage.update({ files: sharedFiles, groups: ticketGroups, herdrs: liveHerdrs(sides), list: route.list ?? ticketList, route, terminals, tickets, word: placeWord() });
+    ticketsPage.update({ files: sharedFiles, groups: ticketGroups, herdrs: liveHerdrs(sides), list: route.list ?? ticketList, route, terminals, tickets, waking, word: placeWord() });
   }
 }
 
@@ -858,6 +862,7 @@ function accessSignedOut(): void {
   tickets = undefined;
   ticketGroups = noGroups;
   latestProjects = new Map();
+  notifications.setWaking(undefined);
   projectSheets.close();
   newTicket.close();
   createdNotice.hide();

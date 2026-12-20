@@ -93,7 +93,7 @@ func TestSnapshotEvaluatorDoesNotTreatNewAgentAsTransition(t *testing.T) {
 func TestDefaultSelectionsIncludeAccessChanges(t *testing.T) {
 	want := EventSettings{
 		Blocked: true, Error: true, Done: true, TrustedSignInAdded: true, TrustedSignInRemoved: true,
-		TicketForYou: true, TicketAssigned: true,
+		TicketForYou: true, TicketAssigned: true, TicketStopped: true,
 	}
 	if got := DefaultEventSettings(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("defaults = %+v, want %+v", got, want)

@@ -1572,6 +1572,10 @@ button.terminal-row:hover {
   padding: 0 0 0.9rem 2rem;
 }
 
+.settings-choice-hint p {
+  margin: 0 0 0.4rem;
+}
+
 .notification-scope,
 .notification-feedback {
   color: var(--ink-muted);
@@ -3099,6 +3103,15 @@ li:first-child > .t-row {
   padding: 0.55rem 0.65rem;
   tab-size: 4;
   white-space: pre-wrap;
+}
+
+.t-sending .t-wakes {
+  margin: 0;
+  border-top: 1px solid var(--line);
+  font-size: 0.82rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  padding: 0.45rem 0.65rem;
 }
 
 /* Its own box keeps a direction mark from turning the text around it. Only the

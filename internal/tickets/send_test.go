@@ -35,8 +35,8 @@ func TestAnAnswerIsTypedAsThePageShowsIt(t *testing.T) {
 // A done agent can exit first, so its shell may get these lines. Nothing in them
 // does more there than name a command that doesn't exist.
 func TestTheFixedLinesAreSafeInAShell(t *testing.T) {
-	for _, line := range []string{AnsweredLine(14), AssignedLine(14)} {
-		if !regexp.MustCompile(`^Shepherdr: [A-Za-z0-9 .:]+ shepherdr ticket show 14$`).MatchString(line) {
+	for _, line := range []string{AnsweredLine(14), AssignedLine(14), WakeLine([]int{14}), WakeLine([]int{3, 14}), WakeLine([]int{2, 3, 14})} {
+		if !regexp.MustCompile(`^Shepherdr: [A-Za-z0-9 .:,]+ shepherdr ticket show [0-9 ]*14$`).MatchString(line) {
 			t.Errorf("%q", line)
 		}
 	}

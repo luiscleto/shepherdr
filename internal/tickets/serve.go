@@ -36,6 +36,8 @@ type Response struct {
 	Ticket  *TicketView  `json:"ticket,omitempty"`
 	List    []TicketView `json:"list,omitempty"`
 	Changes []EntryView  `json:"changes,omitempty"`
+	// Waking says the notice may be typed into the caller's terminal.
+	Waking bool `json:"waking,omitempty"`
 	// Projects are all of them, or the one just created.
 	Projects []ProjectView `json:"projects,omitempty"`
 }
@@ -113,7 +115,9 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 	case "comment":
 		one(agent.Comment(request.Number, request.Text))
 	case "watch":
-		one(agent.Watch(request.Number))
+		if _, ok := one(agent.Watch(request.Number)); ok {
+			response.Waking = source.Herdr == "core" && source.Agent != "" && svc.Store.Waking()
+		}
 	case "unwatch":
 		one(agent.Unwatch(request.Number))
 	case "assign":
@@ -281,7 +285,7 @@ func (svc Service) view(t Ticket, caller Who, groups Groups) TicketView {
 	view := TicketView{
 		Number: t.Number, Projects: []string{}, Space: groups.SpaceName(t), Kind: t.Kind, Title: t.Title, State: t.State,
 		AskedBy: who(t.AskedBy), AskedAt: t.Trail[0].At, Options: t.Options, Answer: t.Answer,
-		Revision: t.Revision, Changed: t.Trail[len(t.Trail)-1].At,
+		Revision: t.Revision, Changed: t.changed(),
 		Watchers: []WatcherView{}, Files: []FileView{},
 	}
 	for _, project := range groups.Of(t) {

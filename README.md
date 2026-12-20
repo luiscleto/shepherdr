@@ -29,7 +29,7 @@
 - **shortcuts for your agent** — with claude code, codex, gemini, antigravity, grok, oh-my-pi, or opencode running, a second row has its own keys and slash commands. pin your own. a command waits for you to send it.
 - **herdr tui or the herdr app** — works with both. when both run, a switch on home picks one. with the app, spaces are the rows and their tabs nest underneath.
 - **files from your agents** — an agent runs `shepherdr share` and the file shows up on your phone to preview, download, or delete. a number marks what's new.
-- **questions from your agents** — an agent asks with `shepherdr ticket`, you answer here, and **send** can type the answer into its terminal. `shepherdr ticket show` is the record.
+- **questions from your agents** — an agent asks with `shepherdr ticket`, you answer here, and **send** can type the answer into its terminal. `shepherdr ticket show` is the record. a setting, off by default, also wakes agents that watch a ticket when it changes.
 - **workspaces from the phone** — create a workspace, add a worktree, close what's done, delete a clean checkout. herdr still does the work.
 - **notifications that mean something** — blocked, done, or a trusted sign-in change. tap through to that terminal, or home if it's gone.
 - **passkeys, not accounts** — trust this phone once. later visits are sign in with a passkey. no email, no password. a new browser cannot trust itself.
@@ -157,7 +157,7 @@ An HTTPS website is also accepted.
 
 | On by default | Off by default |
 | --- | --- |
-| `blocked`, `error` (Herdr app), `done`, trusted sign-in added/removed, ticket for you or assigned to you | `working`, `idle`, `unknown`, workspace opened/closed, file shared, other ticket changes |
+| `blocked`, `error` (Herdr app), `done`, trusted sign-in added/removed, ticket for you or assigned to you, waking agents too often | `working`, `idle`, `unknown`, workspace opened/closed, file shared, other ticket changes |
 
 iPhone or iPad: add Shepherdr to the Home Screen and open it there before enabling. Android Chrome does not need that.
 

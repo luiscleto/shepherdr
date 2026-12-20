@@ -117,7 +117,7 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
   const keys: unknown[] = [];
   const moves: string[] = [];
   const replies: Array<TicketResult | Promise<TicketResult>> = [];
-  let current: TicketsPageModel = { files: [], groups: noGroups, herdrs: new Set(["core"]), list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, word: "space", ...model };
+  let current: TicketsPageModel = { files: [], groups: noGroups, herdrs: new Set(["core"]), list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, waking: false, word: "space", ...model };
   const view = new TicketsPage(host, {
     change: async (change, { key, ...body }) => {
       sent.push([change, body]);
@@ -2482,4 +2482,77 @@ test("Create and send shows its one line and sends it, and Create only and Enter
     const other = sheet({ agent: key }, { terminals: new Map([[key, { ...live, ...change }]]) });
     assert.deepEqual(buttons(other.host), ["Cancel", "Create ticket"], JSON.stringify(change));
   }
+});
+
+const musicHere: SharedFrom = { ...art, current: { pane_id: "t2", terminal_id: "core:t2", workspace_id: "lantern" }, source: "b".repeat(24), tab: "music" };
+const tuiThere: SharedFrom = { agent: "codex", current: { pane_id: "w1:p1", terminal_id: "tui-1", workspace_id: "w1" }, herdr: "tui", place: "lantern", source: "c".repeat(24), tab: "old" };
+
+function wakingPage(more: Partial<TicketDetail> = {}, model: Partial<TicketsPageModel> = {}) {
+  const terminals = liveTerminals(home([{ label: "art", terminals: ["t1"] }, { label: "music", terminals: ["t2"] }]));
+  return page([ticket(1, {
+    reply: { form: "whole" }, watchers: [{ from: art, since: 1, wakes: true, why: "asked" }, { from: musicHere, since: 1, wakes: true, why: "itself" }, { from: tuiThere, since: 1, why: "person" }], ...more,
+  })], { route: { number: 1 }, terminals, waking: true, ...model });
+}
+
+const watchersOf = (host: HTMLElement) => [...host.querySelectorAll("section")].find((section) => section.querySelector("h3")?.textContent === "Watchers")!;
+
+test("with waking on, the page says who an answer and a comment wake", async () => {
+  const { host } = wakingPage();
+  await settle();
+  host.querySelectorAll<HTMLInputElement>(".t-opts input")[0]!.click();
+  assert.equal(host.querySelector(".t-wakes")?.textContent, "Also wakes lantern / music.");
+  // What is typed into the asker's terminal stays a box of its own.
+  assert.equal(host.querySelector(".t-sending pre")!.textContent!.includes("wakes"), false);
+  assert.equal(host.querySelector(".t-comment .t-hint")?.textContent, "A comment wakes lantern / art and lantern / music once they are idle or done. Others see it when they check.");
+  assert.equal(watchersOf(host).querySelector(".t-hint")?.textContent, "Shepherdr wakes these agents when this ticket changes, once they are idle or done.");
+});
+
+test("with waking off, the page says that agents see changes when they check", async () => {
+  const off = [{ from: art, since: 1, why: "asked" as const }, { from: musicHere, since: 1, why: "itself" as const }];
+  const { host } = wakingPage({ watchers: off }, { waking: false });
+  await settle();
+  host.querySelectorAll<HTMLInputElement>(".t-opts input")[0]!.click();
+  assert.equal(host.querySelector(".t-wakes"), null);
+  assert.equal(host.querySelector(".t-comment .t-hint")?.textContent, "Agents see it when they check this ticket.");
+  assert.equal(watchersOf(host).querySelector(".t-hint")?.textContent, "Waking is off. These agents see changes when they check.");
+});
+
+test("a waiting wake is on its watcher's row, and a ticket that woke too often says how it starts again", async () => {
+  const { host, server, update } = wakingPage({ watchers: [{ from: art, since: 1, waiting: true, wakes: true, why: "asked" }, { from: tuiThere, since: 1, why: "person" }] });
+  await settle();
+  assert.equal(watchersOf(host).textContent!.includes("Asked this · Waiting to wake it"), true);
+  const stopped = { ...server.get(1)!, changes: 2, waking_stopped: true as const, watchers: [{ from: art, since: 1, wakes: true as const, why: "asked" as const }] };
+  server.set(1, stopped);
+  update({ tickets: [stopped] });
+  await settle();
+  assert.equal(watchersOf(host).textContent!.includes("Waiting to wake it"), false);
+  assert.equal(watchersOf(host).querySelector(".t-hint")?.textContent, "Waking stopped after 10 wakes. An answer or a comment from you starts it again.");
+});
+
+test("the trail says who was woken, who wasn't and why", async () => {
+  const who = { kind: "shepherdr" as const };
+  const whom = { from: musicHere, kind: "terminal" as const };
+  const { host } = wakingPage({ trail: [
+    { at: 1, text: "", what: "woke", who, whom },
+    { at: 2, text: "closed", what: "not_woken", who, whom },
+    { at: 3, text: "too_many", what: "not_woken", who, whom },
+    { at: 4, text: "", what: "wake_unconfirmed", who, whom },
+    { at: 5, text: "no_agent", what: "wake_unconfirmed", who, whom },
+  ] });
+  await settle();
+  const trail = host.querySelector(".t-trail")!.textContent!;
+  for (const line of [
+    "Woke lantern / music · claude-code", "Didn't wake lantern / music · claude-code — its terminal had closed",
+    "Didn't wake lantern / music · claude-code — waking stopped after too many wakes",
+    "Couldn't confirm waking lantern / music · claude-code", "Couldn't confirm waking lantern / music · claude-code — its agent had ended",
+  ]) assert.equal(trail.includes(line), true, line);
+});
+
+test("the setting and who waits parse strictly", () => {
+  const value = ticket(1, { watchers: [{ from: art, since: 1, waiting: true, wakes: true, why: "asked" }], waking_stopped: true });
+  const parsed = parseTicketsMessage({ ...message([wire(value)]), waking: true });
+  assert.equal(parsed?.waking, true);
+  assert.deepEqual(parsed?.tickets[0]?.watchers[0], value.watchers[0]);
+  assert.equal(parsed?.tickets[0]?.waking_stopped, true);
+  assert.equal(parseTicketsMessage(message([]))?.waking, false);
 });

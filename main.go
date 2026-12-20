@@ -400,6 +400,7 @@ func run() error {
 		}
 		shareService.Tickets = tickets.Service{Store: ticketStore, Kept: shareStore.Has}
 		go ticketStore.Run(ctx)
+		go application.RunWakes(ctx)
 		// A projector tells one observer, so the upload records are told through this.
 		tuiProjector.SetPublishedSnapshotObserver(server.WatchSpaces(tuiProjector, herdr.BackendTUI, ticketStore, uploadManager))
 		if coreUploadManager != nil {

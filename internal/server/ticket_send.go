@@ -194,11 +194,16 @@ func (s *Server) typeOnce(ctx context.Context, d delivery) (tickets.What, ticket
 	if reply.Form == tickets.Notice {
 		onlyIf = "" // Core has no condition for done
 	}
-	typedAt, err := s.ticketTyper.Send(ctx, d.to.PaneID, d.text, onlyIf)
+	return s.typeNow(ctx, d.to, d.text, onlyIf)
+}
+
+// typeNow types one text into a terminal that was just read.
+func (s *Server) typeNow(ctx context.Context, to shares.Source, text string, onlyIf herdr.Status) (tickets.What, tickets.Unsent) {
+	typedAt, err := s.ticketTyper.Send(ctx, to.PaneID, text, onlyIf)
 	var refused *herdr.APIError
 	switch {
 	case err == nil:
-		return s.typedInto(ctx, d, typedAt)
+		return s.typedInto(ctx, to, typedAt)
 	case herdr.MutationMayHaveRun(err):
 		return tickets.Unconfirmed, ""
 	case errors.Is(err, herdr.ErrSendUnsupported):
@@ -221,14 +226,14 @@ func (s *Server) typeOnce(ctx context.Context, d delivery) (tickets.What, ticket
 // status. A done agent can end or go into error while Core waits, and Core then
 // types all the same. Core also needs a moment to notice that an agent ended, so
 // this looks once more.
-func (s *Server) typedInto(ctx context.Context, d delivery, typedAt herdr.Status) (tickets.What, tickets.Unsent) {
+func (s *Server) typedInto(ctx context.Context, to shares.Source, typedAt herdr.Status) (tickets.What, tickets.Unsent) {
 	if typedAt == "" {
 		return tickets.Unconfirmed, tickets.UnsentNoAgent
 	}
 	if form, why := tickets.FormFor(string(typedAt)); form == tickets.Nothing {
 		return tickets.Unconfirmed, why
 	}
-	reply, _ := s.freshReply(ctx, tickets.Who{Kind: tickets.Terminal, Terminal: &d.to})
+	reply, _ := s.freshReply(ctx, tickets.Who{Kind: tickets.Terminal, Terminal: &to})
 	switch reply.Why {
 	case tickets.UnsentClosed, tickets.UnsentNoAgent, tickets.UnsentOtherAgent:
 		return tickets.Unconfirmed, reply.Why

@@ -3,7 +3,7 @@ import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, 
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
 import { TicketFold } from "./ticket-fold";
-import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, scrolledTo, sentText, unconfirmedWhy, whyOnlySaved } from "./ticket-send";
+import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, scrolledTo, sentText, unconfirmedWhy, wakeWhy, whyOnlySaved, wokenBy, wokenText } from "./ticket-send";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   clockTime,
@@ -21,6 +21,7 @@ import {
   type TicketResult,
   type TicketState,
   type TicketSummary,
+  type TicketWatcher,
   type TicketWho,
 } from "./tickets-model";
 
@@ -65,6 +66,8 @@ export interface TicketViewModel {
   // unsaved is the person's last change if it failed while they were away from
   // the ticket.
   unsaved: UnsavedChange | undefined;
+  // waking is Wake watching agents.
+  waking: boolean;
 }
 
 // UnsavedChange is a change that may not have been saved, or wasn't, with why.
@@ -152,6 +155,7 @@ export class TicketView {
   readonly #watcherFeedback: HTMLElement;
   readonly #trail: HTMLElement;
   readonly #trailFold: TicketFold;
+  readonly #commentHint: HTMLElement;
   readonly #commentFeedback: HTMLElement;
   readonly #commentFoot: HTMLElement;
   readonly #addComment: HTMLButtonElement;
@@ -229,13 +233,13 @@ export class TicketView {
     this.#comment.placeholder = "Write to everyone on this ticket";
     this.#comment.value = draft?.comment ?? "";
     this.#comment.addEventListener("input", () => this.#say(this.#commentFeedback, undefined));
-    const hint = element(document, "p", "t-hint", "Agents see it when they check this ticket.");
+    this.#commentHint = element(document, "p", "t-hint");
     this.#commentFeedback = this.#feedback();
     this.#addComment = button(document, "Add comment", () => void this.#saveComment());
     this.#finish = button(document, "Mark finished", () => void this.#markFinished());
     this.#commentFoot = element(document, "div");
     this.#commentFoot.append(this.#commentFeedback, this.#addComment, this.#finish);
-    comment.append(commentHeading, this.#comment, hint, this.#commentFoot);
+    comment.append(commentHeading, this.#comment, this.#commentHint, this.#commentFoot);
 
     this.#main.append(this.#notice, this.#unsaved, this.#head, this.#decided, this.#delivery, this.#images, this.#files, this.#answer);
     this.#side.append(this.#assigned, this.#project, this.#watchersFold.element, this.#watcherFeedback, this.#trailFold.element);
@@ -317,6 +321,7 @@ export class TicketView {
     this.#renderTrail(model);
     this.#watchersFold.say(`Watchers (${this.#latest(model.summary, ticket).watchers.length})`);
     this.#trailFold.say(`Trail (${ticket.trail.length})`);
+    this.#renderCommentHint(model);
     // The ticket's main action stays at the bottom of the screen: the answer
     // while there is one to give, else the comment.
     this.#commentFoot.className = forYou ? "t-inline" : "t-foot";
@@ -587,6 +592,7 @@ export class TicketView {
     const to = asked && reply.form !== "nothing" ? asked : undefined;
     const text = to && picked ? reply.form === "whole" ? answerText(ticket.number, picked) : answeredLine(ticket.number) : undefined;
     const where = asked && liveFrom(asked, terminals);
+    const woken = wokenBy(latest.watchers, asked);
     const offer = JSON.stringify([reply.form, to?.source]);
     if (offer !== this.#offer) {
       if (this.#offer !== undefined) this.#offered = Date.now();
@@ -596,9 +602,10 @@ export class TicketView {
     this.#send.replaceChildren(...(to ? ["Send to ", placeNode(document, to, terminals)] : []));
     this.#save.textContent = to ? "Save only" : "Save";
     this.#save.className = to ? "" : "home-action-primary";
-    this.#paint.paint(this.#sending, [reply, where, text], () => {
+    this.#paint.paint(this.#sending, [reply, where, text, woken.map((from) => liveFrom(from, terminals))], () => {
       if (!to) return [element(document, "p", "t-hint")].map((hint) => {
-        hint.append(...whyOnlySaved(document, asked, reply.why ?? "unreachable", terminals), " The agent sees it when it checks this ticket.");
+        hint.append(...whyOnlySaved(document, asked, reply.why ?? "unreachable", terminals),
+          ...(woken.length > 0 ? [" It wakes nobody."] : []), " The agent sees it when it checks this ticket.");
         return hint;
       });
       if (text === undefined || !where) return [];
@@ -607,6 +614,11 @@ export class TicketView {
       line.append(terminalName(document, where.from, where.live));
       if (where.live?.hint) line.append(element(document, "small", undefined, where.live.hint));
       box.append(line, sentText(document, text));
+      if (woken.length > 0) {
+        const also = element(document, "p", "t-wakes");
+        also.append("Also wakes ", ...wokenText(document, woken, terminals), ".");
+        box.append(also);
+      }
       return [element(document, "h3", undefined, "What will be sent"), box, ...(reply.form === "notice"
         ? [element(document, "p", "t-hint", "This agent gets only this line now, and reads your answer with the command in it.")] : [])];
     });
@@ -721,16 +733,36 @@ export class TicketView {
     });
   }
 
-  #renderWatchers({ summary, terminals, ticket }: TicketViewModel): void {
+  // #renderCommentHint says who a comment wakes.
+  #renderCommentHint({ summary, terminals, ticket, waking }: TicketViewModel): void {
+    const { watchers } = this.#latest(summary, ticket);
+    const woken = waking ? wokenBy(watchers) : [];
+    this.#paint.paint(this.#commentHint, [waking, watchers.length, woken.map((from) => liveFrom(from, terminals))], () => {
+      if (woken.length === 0) return [`${waking ? "A comment wakes nobody now. " : ""}Agents see it when they check this ticket.`];
+      return ["A comment wakes ", ...wokenText(this.#document, woken, terminals), ` once ${woken.length > 1 ? "they are" : "it is"} idle or done.`,
+        ...(woken.length < watchers.length ? [" Others see it when they check."] : [])];
+    });
+  }
+
+  #renderWatchers({ summary, terminals, ticket, waking }: TicketViewModel): void {
     const document = this.#document;
-    const watchers = this.#latest(summary, ticket).watchers.map((watcher) => ({ watcher, ...liveFrom(watcher.from, terminals) }));
+    const latest = this.#latest(summary, ticket);
+    const hint = !waking ? "Waking is off. These agents see changes when they check."
+      : latest.waking_stopped ? "Waking stopped after 10 wakes. An answer or a comment from you starts it again."
+        : "Shepherdr wakes these agents when this ticket changes, once they are idle or done.";
+    const unwoken = ({ from, waiting, wakes }: TicketWatcher, live: LiveTerminal | undefined): string[] => {
+      if (waiting) return ["Waiting to wake it"];
+      if (!waking || wakes || !live?.status) return [];
+      return [from.herdr === "tui" ? "Shepherdr doesn't wake Herdr TUI terminals" : "a different agent is there now"];
+    };
+    const watchers = latest.watchers.map((watcher) => ({ watcher, ...liveFrom(watcher.from, terminals) }));
     const now = new Date();
     const reason = { asked: () => ticket.kind === "task" ? "Created this" : "Asked this", assigned: () => "Assigned", itself: (since: number) => `Watching since ${clockTime(since, now)}`, person: () => "Added by you" };
     const rows = watchers.map(({ from, live, watcher }) => ({
       from, live, source: watcher.from.source,
-      why: [reason[watcher.why](watcher.since), ...(live?.hint ? [live.hint] : []), ...(live && !live.status ? ["no agent there now"] : [])].join(" · "),
+      why: [reason[watcher.why](watcher.since), ...(live?.hint ? [live.hint] : []), ...(live && !live.status ? ["no agent there now"] : []), ...unwoken(watcher, live)].join(" · "),
     }));
-    this.#paint.paint(this.#watchers, rows, () => {
+    this.#paint.paint(this.#watchers, [rows, hint], () => {
       const add = button(document, "Add a watcher", () => this.#actions.addWatcher(), "t-add");
       add.dataset.keep = "add";
       const heading = element(document, "h3", undefined, "Watchers");
@@ -751,7 +783,7 @@ export class TicketView {
         row.append(words, acts);
         list.append(row);
       }
-      return [heading, list, element(document, "p", "t-hint", "These agents see changes when they check."), add];
+      return [heading, list, element(document, "p", "t-hint", hint), add];
     });
   }
 
@@ -807,6 +839,9 @@ export class TicketView {
       case "sent": return ["Sent to ", ...(whom ? [name(whom)] : [])];
       case "not_sent": return notSentText(document, whom?.from, unsentReason(entry.text), terminals);
       case "unconfirmed": return ["Couldn't confirm that this reached ", ...(whom ? [name(whom)] : []), unconfirmedWhy(entry.text ? unsentReason(entry.text) : undefined)];
+      case "woke": return ["Woke ", ...(whom ? [name(whom)] : [])];
+      case "not_woken": return ["Didn't wake ", ...(whom ? [name(whom)] : []), wakeWhy(unsentReason(entry.text))];
+      case "wake_unconfirmed": return ["Couldn't confirm waking ", ...(whom ? [name(whom)] : []), wakeWhy(entry.text ? unsentReason(entry.text) : undefined)];
       case "started": return [name(entry.who), " started this"];
       case "finished": return [name(entry.who), " finished this"];
       case "dropped": return [name(entry.who), " dropped this"];

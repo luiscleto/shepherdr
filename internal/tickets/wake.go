@@ -1,0 +1,356 @@
+package tickets
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/luiscleto/shepherdr/internal/shares"
+)
+
+// Waking types one fixed line into a watcher's terminal after its ticket
+// changed, while the person has Wake watching agents on. What waits is kept on
+// the ticket, so the change and the wait are saved together and a restart can
+// say what was lost.
+
+const (
+	wakingName = "waking.json"
+	// gatherTime is how long changes are gathered before a terminal is woken, and
+	// wakeEvery how often it is woken at most.
+	gatherTime = 10 * time.Second
+	wakeEvery  = time.Minute
+	// maxWakes is how many wakes one ticket gets since the person last acted on
+	// it. Two agents answering each other would go on forever.
+	maxWakes = 10
+)
+
+// Wake is a watcher to wake because the ticket changed.
+type Wake struct {
+	Terminal shares.Source `json:"terminal"`
+	// Since is the first change it is for.
+	Since time.Time `json:"since"`
+	// Tried is set right before the line is typed. It is never typed again.
+	Tried bool `json:"tried,omitempty"`
+}
+
+func (w Wake) waitsFor(source shares.Source) bool {
+	return !w.Tried && w.Terminal.Key() == source.Key()
+}
+
+// WakeLine is the notice. Only the numbers in it change, and a shell does
+// nothing with it but fail.
+func WakeLine(numbers []int) string {
+	list := ""
+	for _, number := range numbers {
+		list += " " + itoa(number)
+	}
+	what, read := "ticket"+list, "it"
+	switch len(numbers) {
+	case 1:
+	case 2:
+		what, read = "tickets "+itoa(numbers[0])+" and "+itoa(numbers[1]), "them"
+	default:
+		what, read = itoa(len(numbers))+" tickets", "them"
+	}
+	return "Shepherdr: automatic notice, " + what + " changed. Read " + read + " with: shepherdr ticket show" + list
+}
+
+// wakes reports whether the change wakes source, a watcher. The terminal that
+// made it is never woken, and a change from Outside Herdr wakes nobody, as it
+// may be a watcher's own.
+func (e Entry) wakes(t *Ticket, source shares.Source) bool {
+	watcher := terminalWho(source)
+	if e.Who.Kind != Terminal && e.Who.Kind != ThePerson || e.Who.is(watcher) {
+		return false
+	}
+	switch e.What {
+	case Answered:
+		// The terminal that asked gets the answer itself. An answer that is only
+		// saved types nothing anywhere.
+		return e.Send && !t.AskedBy.is(watcher)
+	case Assigned:
+		return e.Whom != nil && e.Whom.is(watcher)
+	case Commented, QuestionChanged, AskedAgain, StartedIt, FinishedIt, DroppedIt:
+		return true
+	}
+	return false
+}
+
+// aboutWaking reports an entry that says how a wake went. It isn't a change to
+// the ticket.
+func (e Entry) aboutWaking() bool {
+	return e.What == Woke || e.What == NotWoken || e.What == WakeUnconfirmed
+}
+
+// queueWakes makes the watchers that the new entries wake wait for it. Herdr TUI
+// terminals are never woken.
+func (t *Ticket) queueWakes(added []Entry) {
+	for _, watcher := range t.Watchers {
+		source := watcher.Terminal
+		if source.Herdr != "core" || t.waiting(source) || t.saidTooMany(source) ||
+			!slices.ContainsFunc(added, func(entry Entry) bool { return entry.wakes(t, source) }) {
+			continue
+		}
+		t.Wakes = append(t.Wakes, Wake{Terminal: source, Since: now()})
+	}
+}
+
+func (t *Ticket) waiting(source shares.Source) bool {
+	return slices.ContainsFunc(t.Wakes, func(w Wake) bool { return w.waitsFor(source) })
+}
+
+// Waking reports a watcher that is about to be woken.
+func (t Ticket) Waking(source shares.Source) bool {
+	return slices.ContainsFunc(t.Wakes, func(w Wake) bool { return w.Terminal.Key() == source.Key() })
+}
+
+// sinceThePerson is the trail since the person last did something that wakes
+// agents, such as a comment, or answered.
+func (t *Ticket) sinceThePerson() []Entry {
+	for index, entry := range slices.Backward(t.Trail) {
+		if entry.Who.Kind == ThePerson && slices.Contains([]What{Answered, Commented, Assigned, FinishedIt, DroppedIt}, entry.What) {
+			return t.Trail[index+1:]
+		}
+	}
+	return t.Trail
+}
+
+// tooMany reports a ticket that woke agents as often as it may, until the person
+// acts on it again. A wake that couldn't be confirmed counts.
+func (t *Ticket) tooMany() bool {
+	count := 0
+	for _, entry := range t.sinceThePerson() {
+		if entry.What == Woke || entry.What == WakeUnconfirmed {
+			count++
+		}
+	}
+	for _, wake := range t.Wakes {
+		if wake.Tried {
+			count++
+		}
+	}
+	return count >= maxWakes
+}
+
+func isTooMany(entry Entry) bool {
+	return entry.What == NotWoken && entry.Text == string(UnsentTooMany)
+}
+
+// saidTooMany keeps the trail to one such line for each watcher.
+func (t *Ticket) saidTooMany(source shares.Source) bool {
+	return slices.ContainsFunc(t.sinceThePerson(), func(entry Entry) bool {
+		return isTooMany(entry) && entry.Whom.is(terminalWho(source))
+	})
+}
+
+// WakingStopped reports a ticket that wakes nobody until the person acts on it.
+func (t Ticket) WakingStopped() bool { return slices.ContainsFunc(t.sinceThePerson(), isTooMany) }
+
+// StoppedWaking reports the change with which a ticket stopped waking agents.
+func (c Change) StoppedWaking() bool {
+	before := c.Ticket
+	before.Trail = before.Trail[:len(before.Trail)-len(c.Added)]
+	return c.Ticket.WakingStopped() && !before.WakingStopped()
+}
+
+// wakeResult ends the wakes of one terminal, waiting or tried, with how it went.
+func (t *Ticket) wakeResult(source shares.Source, tried bool, what What, why Unsent) {
+	kept := slices.DeleteFunc(t.Wakes, func(w Wake) bool { return w.Tried == tried && w.Terminal.Key() == source.Key() })
+	if len(kept) == len(t.Wakes) {
+		return
+	}
+	t.Wakes = kept
+	whom := terminalWho(source)
+	t.add(Entry{Who: Who{Kind: Shepherdr}, What: what, Whom: &whom, Text: string(why)})
+}
+
+// wakingSetting is Wake watching agents, for every device.
+type wakingSetting struct {
+	Version int  `json:"version"`
+	On      bool `json:"on"`
+}
+
+// loadWaking reads the setting. One that can't be read is off.
+func (s *Store) loadWaking() {
+	var setting wakingSetting
+	switch err := s.read(wakingName, &setting); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil || setting.Version != version:
+		s.logger.Error("Wake watching agents can't be read, so it is off", "error", err)
+	case setting.On:
+		s.startWaking()
+	}
+}
+
+func (s *Store) startWaking() { s.waking, s.stopWaking = context.WithCancel(context.Background()) }
+
+// endWakes closes the wakes that a Shepherdr that stopped left behind.
+func (s *Store) endWakes() {
+	s.eachWaking(func(t *Ticket) {
+		for _, wake := range slices.Clone(t.Wakes) {
+			if wake.Tried {
+				t.wakeResult(wake.Terminal, true, WakeUnconfirmed, "")
+			} else {
+				t.wakeResult(wake.Terminal, false, NotWoken, UnsentRestarted)
+			}
+		}
+	})
+}
+
+// eachWaking changes every ticket with a wake, lowest number first.
+func (s *Store) eachWaking(apply func(*Ticket)) {
+	for _, number := range slices.Sorted(maps.Keys(s.tickets)) {
+		if len(s.tickets[number].Wakes) == 0 {
+			continue
+		}
+		// A failed save is logged, and what waits stays.
+		_, _ = s.changeLocked(number, 0, func(t *Ticket) error {
+			apply(t)
+			return nil
+		})
+	}
+}
+
+// Waking reports whether Wake watching agents is on.
+func (s *Store) Waking() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.waking != nil
+}
+
+// SetWaking turns Wake watching agents on or off for every device. Off drops
+// every wake that waits, and stops one that Herdr is holding back.
+func (p Person) SetWaking(on bool) error {
+	s := p.store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if on == (s.waking != nil) {
+		return nil
+	}
+	if err := s.write(wakingName, wakingSetting{Version: version, On: on}); err != nil {
+		s.logger.Error("Wake watching agents couldn't be saved", "error", err)
+		return errors.New("Shepherdr couldn't save this, so nothing changed")
+	}
+	if on {
+		s.startWaking()
+	} else {
+		s.stopWaking()
+		s.waking = nil
+		s.eachWaking(func(t *Ticket) {
+			for _, wake := range slices.Clone(t.Wakes) {
+				if !wake.Tried {
+					t.wakeResult(wake.Terminal, false, NotWoken, UnsentOff)
+				}
+			}
+		})
+	}
+	s.announce()
+	return nil
+}
+
+// DueWakes are the terminals whose changes were gathered long enough and that
+// weren't woken in the last minute. It drops the wakes of tickets that had too
+// many.
+func (s *Store) DueWakes() []shares.Source {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waking == nil {
+		return nil
+	}
+	gathered := func(w Wake) bool { return !w.Tried && now().Sub(w.Since) >= gatherTime }
+	s.eachWaking(func(t *Ticket) {
+		if !t.tooMany() {
+			return
+		}
+		for _, wake := range slices.Clone(t.Wakes) {
+			if gathered(wake) {
+				t.wakeResult(wake.Terminal, false, NotWoken, UnsentTooMany)
+			}
+		}
+	})
+	maps.DeleteFunc(s.woken, func(_ string, at time.Time) bool { return now().Sub(at) >= wakeEvery })
+	var due []shares.Source
+	for _, number := range slices.Sorted(maps.Keys(s.tickets)) {
+		for _, wake := range s.tickets[number].Wakes {
+			_, recent := s.woken[wake.Terminal.Key()]
+			if gathered(wake) && !recent && !slices.ContainsFunc(due, wake.waitsFor) {
+				due = append(due, wake.Terminal)
+			}
+		}
+	}
+	return due
+}
+
+// Waker is one try to wake a terminal, for every ticket that changed.
+type Waker struct {
+	// Context ends when the person turns waking off.
+	Context context.Context
+	To      shares.Source
+	Line    string
+	numbers []int
+}
+
+// StartWake is called right before the line is typed, or nil when nothing waits
+// for to any more. What it returns is never typed again.
+func (s *Store) StartWake(to shares.Source) *Waker {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waking == nil {
+		return nil
+	}
+	waker := Waker{Context: s.waking, To: to}
+	for _, number := range slices.Sorted(maps.Keys(s.tickets)) {
+		ticket := s.tickets[number]
+		// More than one show can print wait for the next wake.
+		if !ticket.waiting(to) || ticket.tooMany() || len(waker.numbers) == maxShow {
+			continue
+		}
+		next := ticket.clone()
+		for index := range next.Wakes {
+			if next.Wakes[index].waitsFor(to) {
+				next.Wakes[index].Tried = true
+			}
+		}
+		// Unless it is on disk, a Shepherdr that stops now would say it wasn't
+		// typed.
+		if err := s.write(fileName(number), next); err != nil {
+			_ = s.couldntSave(number, err)
+			continue
+		}
+		s.tickets[number] = next
+		waker.numbers = append(waker.numbers, number)
+	}
+	if len(waker.numbers) == 0 {
+		return nil
+	}
+	waker.Line = WakeLine(waker.numbers)
+	return &waker
+}
+
+// EndWake adds how typing the line went to the trail of each of its tickets.
+// what is Sent, NotSent or Unconfirmed.
+func (s *Store) EndWake(waker *Waker, what What, why Unsent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if what != NotSent {
+		s.woken[waker.To.Key()] = now()
+	}
+	what = map[What]What{Sent: Woke, NotSent: NotWoken, Unconfirmed: WakeUnconfirmed}[what]
+	for _, number := range waker.numbers {
+		// The store logs a failed save. A ticket deleted meanwhile needs none.
+		_, _ = s.changeLocked(number, 0, func(t *Ticket) error {
+			t.wakeResult(waker.To, true, what, why)
+			return nil
+		})
+	}
+}
+
+// DropWake ends what waits for a terminal that can't be woken any more.
+func (s *Store) DropWake(to shares.Source, why Unsent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.eachWaking(func(t *Ticket) { t.wakeResult(to, false, NotWoken, why) })
+}

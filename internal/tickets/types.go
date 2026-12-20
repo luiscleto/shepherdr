@@ -183,6 +183,11 @@ const (
 	Sent        What = "sent"
 	NotSent     What = "not_sent"
 	Unconfirmed What = "unconfirmed"
+	// Woke, NotWoken and WakeUnconfirmed say how waking Whom, a watcher, went.
+	// Text is why not.
+	Woke            What = "woke"
+	NotWoken        What = "not_woken"
+	WakeUnconfirmed What = "wake_unconfirmed"
 )
 
 // Entry is one line of the trail. Entries are only ever added.
@@ -196,7 +201,7 @@ type Entry struct {
 	// Whom is the assignee or watcher the entry is about.
 	Whom *Who `json:"whom,omitempty"`
 	// Text is the comment, the linked file's name, the parts of a question
-	// that changed, why a terminal started to watch, or why nothing was sent.
+	// that changed, why a terminal started to watch, or why nothing was typed.
 	Text   string  `json:"text,omitempty"`
 	Answer *Answer `json:"answer,omitempty"`
 	// Key is the page's own for what the person created, answered or commented.
@@ -228,7 +233,9 @@ type Ticket struct {
 	Assignee *Assignee       `json:"assignee,omitempty"`
 	Watchers []Watcher       `json:"watchers,omitempty"`
 	Removed  []shares.Source `json:"removed,omitempty"`
-	Options  []string        `json:"options,omitempty"`
+	// Wakes are the watchers to wake, once their agents are idle or done.
+	Wakes   []Wake   `json:"wakes,omitempty"`
+	Options []string `json:"options,omitempty"`
 	// Answer is the answer to the question as it stands now. Asking again
 	// clears it; the trail keeps every answer.
 	Answer *Answer `json:"answer,omitempty"`
@@ -248,10 +255,21 @@ func (t Ticket) Full() bool {
 func (t Ticket) clone() Ticket {
 	t.Watchers = slices.Clone(t.Watchers)
 	t.Removed = slices.Clone(t.Removed)
+	t.Wakes = slices.Clone(t.Wakes)
 	t.Options = slices.Clone(t.Options)
 	t.Files = slices.Clone(t.Files)
 	t.Trail = slices.Clone(t.Trail)
 	return t
+}
+
+// changed is when the ticket last changed. Waking a watcher doesn't count.
+func (t Ticket) changed() time.Time {
+	for _, entry := range slices.Backward(t.Trail) {
+		if !entry.aboutWaking() {
+			return entry.At
+		}
+	}
+	return t.Trail[0].At
 }
 
 // made reports a change with this key that the trail already has.
@@ -315,7 +333,12 @@ func (t *Ticket) watch(source shares.Source, why Why, by Who) error {
 	return nil
 }
 
+// unwatch ends a watch, and with it a wake that waits.
 func (t *Ticket) unwatch(source shares.Source, by Who, what What) {
+	if what == WatcherClosed {
+		t.wakeResult(source, false, NotWoken, UnsentClosed)
+	}
+	t.Wakes = slices.DeleteFunc(t.Wakes, func(w Wake) bool { return w.waitsFor(source) })
 	t.Watchers = slices.DeleteFunc(t.Watchers, func(w Watcher) bool { return w.Terminal.Key() == source.Key() })
 	whom := terminalWho(source)
 	t.add(Entry{Who: by, What: what, Whom: &whom})

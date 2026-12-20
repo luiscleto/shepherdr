@@ -1,0 +1,178 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/luiscleto/shepherdr/internal/herdr"
+	"github.com/luiscleto/shepherdr/internal/shares"
+	"github.com/luiscleto/shepherdr/internal/tickets"
+)
+
+func TestWakingAWatcher(t *testing.T) {
+	watcher := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Start: 7, Place: "lantern", Tab: "art", Agent: "claude-code"}
+	home := func(status herdr.Status) herdr.State {
+		state := herdr.State{Connection: herdr.ConnectionLive}
+		if status != "" {
+			state.Snapshot.Agents = []herdr.AgentInfo{{PaneID: "t5", TerminalID: "core:t5", AgentStatus: status}}
+		}
+		return state
+	}
+	notLive := home("idle")
+	notLive.LastKnown = true
+	ended, changed := herdr.Status(""), herdr.StatusWorking
+	waits := tickets.What("")
+	for _, test := range []struct {
+		name  string
+		home  herdr.State
+		live  func(*shares.LiveAgent) // by the fresh read, which says idle
+		gone  error
+		err   error
+		at    *herdr.Status
+		typed string // the condition, or "none" when nothing may be typed
+		what  tickets.What
+		why   tickets.Unsent
+	}{
+		{name: "idle", home: home("idle"), typed: "idle", what: tickets.Woke},
+		{name: "done", home: home("done"), live: func(l *shares.LiveAgent) { l.Status = "done" }, typed: "", what: tickets.Woke},
+		{name: "done, then ended", home: home("done"), live: func(l *shares.LiveAgent) { l.Status = "done" }, at: &ended, typed: "", what: tickets.WakeUnconfirmed, why: tickets.UnsentNoAgent},
+		{name: "idle, then working", home: home("idle"), at: &changed, typed: "idle", what: tickets.Woke},
+		{name: "working", home: home("working"), typed: "none", what: waits},
+		{name: "blocked", home: home("blocked"), typed: "none", what: waits},
+		{name: "error", home: home("error"), typed: "none", what: waits},
+		{name: "unknown", home: home("unknown"), typed: "none", what: waits},
+		{name: "working by the fresh read", home: home("idle"), live: func(l *shares.LiveAgent) { l.Status = "working" }, typed: "none", what: waits},
+		{name: "blocked by the fresh read", home: home("idle"), live: func(l *shares.LiveAgent) { l.Status = "blocked" }, typed: "none", what: waits},
+		{name: "without a status", home: home("idle"), live: func(l *shares.LiveAgent) { l.Status = "" }, typed: "none", what: waits},
+		{name: "Home isn't live", home: notLive, typed: "none", what: waits},
+		{name: "unreadable", home: home("idle"), gone: errors.New("no core"), typed: "none", what: waits},
+		{name: "closed", home: home(""), gone: shares.ErrNoTerminal, typed: "none", what: tickets.NotWoken, why: tickets.UnsentClosed},
+		{name: "a shell", home: home(""), gone: shares.ErrNoAgent, typed: "none", what: tickets.NotWoken, why: tickets.UnsentNoAgent},
+		{name: "another process", home: home("idle"), live: func(l *shares.LiveAgent) { l.Source.Start++ }, typed: "none", what: tickets.NotWoken, why: tickets.UnsentClosed},
+		{name: "another agent", home: home("idle"), live: func(l *shares.LiveAgent) { l.Source.Agent = "codex" }, typed: "none", what: tickets.NotWoken, why: tickets.UnsentOtherAgent},
+		{name: "core says it changed", home: home("idle"), err: &herdr.APIError{Code: "status_mismatch"}, typed: "idle", what: tickets.NotWoken, why: tickets.UnsentChanged},
+		{name: "core says blocked", home: home("idle"), err: &herdr.APIError{Code: "blocked"}, typed: "idle", what: tickets.NotWoken, why: tickets.UnsentBlocked},
+		{name: "no reply", home: home("idle"), err: &herdr.MutationError{Err: context.DeadlineExceeded, Submitted: true}, typed: "idle", what: tickets.WakeUnconfirmed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := openTickets(t)
+				application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+				application.SetTickets(store, func(context.Context, string, string) (shares.LiveAgent, error) {
+					live := shares.LiveAgent{Source: watcher, Status: "idle"}
+					if test.live != nil {
+						test.live(&live)
+					}
+					return live, test.gone
+				})
+				typer := &testTyper{err: test.err, at: test.at}
+				application.SetTicketTyper(typer)
+				title := "$(touch X)"
+				if _, err := store.Agent(&watcher).Ask(tickets.Question{Title: &title, Review: true}); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Person().SetWaking(true); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.Person().Comment(1, "`touch Y`", ""); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(10 * time.Second)
+				// Looking often doesn't try again.
+				for range 3 {
+					for _, to := range store.DueWakes() {
+						application.wake(t.Context(), test.home, to)
+					}
+				}
+				want := ""
+				if test.typed != "none" {
+					want = "t5 if " + test.typed + ": " + tickets.WakeLine([]int{1})
+				}
+				if got := strings.Join(typer.take(), "\n---\n"); got != want {
+					t.Errorf("typed %q, want %q", got, want)
+				}
+				ticket, _ := store.Get(1)
+				last := ticket.Trail[len(ticket.Trail)-1]
+				if test.what == waits {
+					if last.What != tickets.Commented || !ticket.Waking(watcher) {
+						t.Errorf("it doesn't wait: %s %s", last.What, last.Text)
+					}
+				} else if last.What != test.what || last.Text != string(test.why) || ticket.Waking(watcher) {
+					t.Errorf("trail = %s %s", last.What, last.Text)
+				}
+			})
+		})
+	}
+}
+
+// Somebody types in the terminal. The wake gives up after 15 seconds, or at once
+// when the person turns waking off.
+func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			store := openTickets(t)
+			watcher := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Start: 7, Place: "lantern", Agent: "claude-code"}
+			application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+			application.SetTickets(store, func(context.Context, string, string) (shares.LiveAgent, error) {
+				return shares.LiveAgent{Source: watcher, Status: "idle"}, nil
+			})
+			typer := waitingTyper{make(chan struct{})}
+			application.SetTicketTyper(typer)
+			title := "Good?"
+			_, _ = store.Agent(&watcher).Ask(tickets.Question{Title: &title, Review: true})
+			_ = store.Person().SetWaking(true)
+			_, _ = store.Person().Comment(1, "Hm", "")
+			started := time.Now()
+			go application.wake(t.Context(), herdr.State{Connection: herdr.ConnectionLive}, watcher)
+			<-typer.started
+			want := ticketSendTime
+			if off {
+				want = 2 * time.Second
+				time.Sleep(want)
+				_ = store.Person().SetWaking(false)
+			}
+			for {
+				synctest.Wait()
+				if ticket, _ := store.Get(1); ticket.Trail[len(ticket.Trail)-1].What == tickets.WakeUnconfirmed {
+					break
+				}
+				time.Sleep(time.Second)
+			}
+			if took := time.Since(started); took != want {
+				t.Fatalf("off %v: gave up after %s", off, took)
+			}
+		})
+	}
+}
+
+func TestOnlyThePageTurnsWakingOn(t *testing.T) {
+	store := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	application.SetTickets(store, nil)
+	post := postTicket(t, signInOffServer(t, application))
+	for _, bad := range []string{`{}`, `{"on":null}`, `{"on":"yes"}`, `{"on":true,"number":1}`, `{"on":true}{}`, `[]`} {
+		if code, _, _ := post("waking", bad); code != 400 || store.Waking() {
+			t.Errorf("%s = %d, on %v", bad, code, store.Waking())
+		}
+	}
+	for _, on := range []bool{true, true, false} {
+		body, _ := json.Marshal(map[string]bool{"on": on})
+		if code, _, _ := post("waking", string(body)); code != 200 || store.Waking() != on || application.ticketList().Waking != on {
+			t.Fatalf("%s = %d, on %v", body, code, store.Waking())
+		}
+	}
+	// Nothing an agent can ask for changes it.
+	service := tickets.Service{Store: store, Kept: func(string) bool { return true }}
+	source := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Agent: "claude-code"}
+	for _, request := range []string{`{"op":"waking","on":true}`, `{"op":"wake","number":1}`, `{"op":"settings"}`, `{"op":"watch","number":1,"on":true}`} {
+		service.Answer(t.Context(), &source, nil, json.RawMessage(request))
+		if store.Waking() {
+			t.Fatalf("%s turned it on", request)
+		}
+	}
+}

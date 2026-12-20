@@ -129,6 +129,8 @@ export interface TicketsPageModel {
   terminals: Terminals;
   // tickets is undefined until the first list arrives.
   tickets: readonly TicketSummary[] | undefined;
+  // waking is Wake watching agents.
+  waking: boolean;
   word: PlaceWord;
 }
 
@@ -567,7 +569,7 @@ export class TicketsPage {
     this.#renderMissing(number, gone);
     if (this.#view) {
       this.#view.element.hidden = !ticket;
-      if (ticket) this.#view.update({ files: model.files, groups: model.groups, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, unsaved: this.#unsaved.get(number) });
+      if (ticket) this.#view.update({ files: model.files, groups: model.groups, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, unsaved: this.#unsaved.get(number), waking: model.waking });
     }
     this.#renderViewer(model, ticket);
   }
@@ -761,15 +763,16 @@ export class TicketsPage {
       node.setAttribute("role", "menuitem");
       return node;
     };
-    const { groups, word } = this.#model!;
+    const { groups, waking, word } = this.#model!;
+    const dropped = `Agents ${waking ? "that watch it are woken to see" : "see"} that it's dropped${waking ? "" : " when they check"}. It can't be opened again.`;
     const space = findSpace(groups, this.#current()?.space);
     this.#menuPopover.replaceChildren(
       ...spaceTicketsItems(groups, space, word).map((entry) =>
         item(itemLabel(this.#document, entry), () => this.#actions.navigate({ filter: entry.filter }))),
       ...(over(ticket) ? [] : [item("Drop", () => this.#confirm(`Drop #${ticket.number}?`,
         ticket.state === "for_you"
-          ? "Use this when you won't answer. Agents see that it's dropped when they check. It can't be opened again."
-          : "Use this when it won't be done. Agents see that it's dropped when they check. It can't be opened again.",
+          ? `Use this when you won't answer. ${dropped}`
+          : `Use this when it won't be done. ${dropped}`,
         "Drop ticket", "drop"))]),
       item("Delete", () => this.#confirm(`Delete #${ticket.number}?`,
         "This removes the ticket with its answer, comments and trail, for you and for agents, on every device. Its files stay in Shared files.",
@@ -961,7 +964,8 @@ export class TicketsPage {
   #pickWatcher(): void {
     const ticket = this.#current();
     if (!ticket) return;
-    this.#pick("Add a watcher", "This agent finds the ticket on its list of watched tickets, and sees changes when it checks.",
+    this.#pick("Add a watcher", "This agent finds the ticket on its list of watched tickets, and " +
+      (this.#model?.waking ? "Shepherdr wakes it when the ticket changes, unless it is in the Herdr TUI." : "sees changes when it checks."),
       this.#agents(ticket.watchers.map((watcher) => watcher.from)), "watchers/add");
   }
 
@@ -969,7 +973,7 @@ export class TicketsPage {
     const ticket = this.#current();
     if (!ticket) return;
     const who = ticket.assignee?.who;
-    this.#pick("Assign to", `Whoever ${ticket.kind === "task" ? "does this task" : "acts on the answer"}. An agent you pick also watches the ticket.`,
+    this.#pick("Assign to", `Whoever ${ticket.kind === "task" ? "does this task" : "acts on the answer"}. An agent you pick also watches the ticket${this.#model?.waking ? ", and Shepherdr wakes it to say so, unless it is in the Herdr TUI" : ""}.`,
       this.#agents(who?.from ? [who.from] : []), "assign",
       [...(who?.kind === "person" ? [] : [["You", "person"] as [string, string]]), ...(who ? [["Nobody", "nobody"] as [string, string]] : [])]);
   }

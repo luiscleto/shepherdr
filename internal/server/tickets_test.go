@@ -21,7 +21,7 @@ import (
 )
 
 func changeRoutes() []string {
-	return slices.AppendSeq(slices.Collect(maps.Keys(ticketRoutes)), maps.Keys(projectRoutes))
+	return append(slices.AppendSeq(slices.Collect(maps.Keys(ticketRoutes)), maps.Keys(projectRoutes)), "waking")
 }
 
 func TestTicketRoutesAreInTheProtectedInventory(t *testing.T) {

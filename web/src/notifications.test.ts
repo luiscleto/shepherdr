@@ -787,6 +787,7 @@ test("a ticket notice says what happened by number and opens that ticket", async
   const titles: Array<[string, string]> = [
     ["for_you", "Ticket #14 for you from art"], ["assigned", "Ticket #14 assigned to you by art"],
     ["commented", "New comment on ticket #14 from art"], ["created", "Ticket #14 created by art"], ["started", "Ticket #14 is Started"],
+    ["stopped", "Ticket #14 stopped waking agents"],
   ];
   for (const [ticket_kind, title] of titles) {
     await worker.push({ ...from, ticket_kind });
@@ -822,6 +823,44 @@ test("ticket choices have their own group, and their defaults apply when missing
   const choices = [...root.querySelectorAll<HTMLInputElement>(".ticket-events input")].map((input) => [input.name, input.checked]);
   assert.deepEqual(choices, [
     ["ticket_for_you", true], ["ticket_assigned", true], ["ticket_commented", false], ["ticket_created", false],
-    ["ticket_open", false], ["ticket_started", false], ["ticket_finished", false], ["ticket_dropped", false],
+    ["ticket_open", false], ["ticket_started", false], ["ticket_finished", false], ["ticket_dropped", false], ["ticket_stopped", true],
   ]);
+});
+
+test("Wake watching agents shows with tickets only, and changes once Shepherdr confirms it", async () => {
+  const { controller, root } = notificationView();
+  await controller.init();
+  controller.openSettings();
+  await settle();
+  const box = () => root.querySelector<HTMLInputElement>(".settings-waking input");
+  assert.equal(box(), null);
+  controller.setWaking(false);
+  assert.equal(box()?.checked, false);
+  const words = root.querySelector(".settings-waking")!.textContent!;
+  for (const said of ["every device", "without a tap", "agents' time", "unfinished text", "drops any wakes"]) assert.equal(words.includes(said), true, said);
+
+  const asked: boolean[] = [];
+  let reply: (result: { ok: boolean; text?: string }) => void = () => {};
+  controller.setWakingHandler((on) => {
+    asked.push(on);
+    return new Promise((resolve) => { reply = resolve; });
+  });
+  const input = box()!;
+  input.click();
+  assert.deepEqual(asked, [true]);
+  assert.equal(input.disabled, true);
+  reply({ ok: false, text: "Shepherdr couldn't save it." });
+  await settle();
+  assert.equal(input.checked, false);
+  assert.equal(root.querySelector(".settings-waking [role=status]")?.textContent, "Shepherdr couldn't save it.");
+  input.click();
+  reply({ ok: true });
+  await settle();
+  assert.equal(input.checked, true);
+  // Another device turns it off: only the box changes.
+  controller.setWaking(false);
+  assert.equal(box() === input, true);
+  assert.equal(input.checked, false);
+  controller.setWaking(undefined);
+  assert.equal(box(), null);
 });

@@ -125,6 +125,7 @@ function ticketNotice(value, destination, workspaceName, core) {
     started: `Ticket #${number} is Started`,
     finished: `Ticket #${number} is Finished`,
     dropped: `Ticket #${number} is Dropped`,
+    stopped: `Ticket #${number} stopped waking agents`,
   };
   if (!Object.prototype.hasOwnProperty.call(titles, value.ticket_kind)) return fallbackNotice();
   const outside = value.herdr !== "core" && value.herdr !== "tui";

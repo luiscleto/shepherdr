@@ -42,6 +42,10 @@ export interface TicketAssignee {
 export interface TicketWatcher {
   from: SharedFrom;
   since: number;
+  // waiting says a wake is on its way to it, and wakes that a change that wakes
+  // watchers would wake it now.
+  waiting?: true;
+  wakes?: true;
   why: "asked" | "assigned" | "itself" | "person";
 }
 
@@ -60,8 +64,10 @@ export interface TicketAnswer {
   option: string;
 }
 
-// TicketUnsent is why nothing is typed into a terminal.
-export type TicketUnsent = "outside" | "tui" | "closed" | "no_agent" | "other_agent" | "blocked" | "error" | "unknown" | "changed" | "unreachable" | "unsupported" | "signed_out";
+// TicketUnsent is why nothing is typed into a terminal. The last three are only for
+// wakes.
+export type TicketUnsent = "outside" | "tui" | "closed" | "no_agent" | "other_agent" | "blocked" | "error" | "unknown" | "changed" | "unreachable" | "unsupported" | "signed_out" |
+  "off" | "too_many" | "restarted";
 
 // TicketReply is what may be typed now into the terminal that asked: the whole
 // answer, one fixed line, or nothing and why.
@@ -108,6 +114,9 @@ export interface TicketSummary {
   space: string;
   state: TicketState;
   title: string;
+  // waking_stopped says it woke agents too often, so it wakes nobody until the
+  // person answers it or comments.
+  waking_stopped?: true;
   watchers: TicketWatcher[];
 }
 
@@ -145,7 +154,8 @@ export interface TicketGroups {
 }
 
 export type TicketEntryKind = "created" | "asked" | "question_changed" | "asked_again" | "answered" | "commented" | "file_linked" | "assigned" |
-  "started" | "finished" | "dropped" | "watched" | "unwatched" | "watcher_removed" | "watcher_closed" | "moved" | "sent" | "not_sent" | "unconfirmed";
+  "started" | "finished" | "dropped" | "watched" | "unwatched" | "watcher_removed" | "watcher_closed" | "moved" | "sent" | "not_sent" | "unconfirmed" |
+  "woke" | "not_woken" | "wake_unconfirmed";
 
 export interface TicketEntry {
   answer?: TicketAnswer;
@@ -175,7 +185,8 @@ export const ticketStateLabels: Record<TicketState, string> = {
 export const ticketKindLabels: Record<TicketKind, string> = { decision: "Decision", review: "Review", task: "Task" };
 
 const entryKinds = new Set<TicketEntryKind>(["created", "asked", "question_changed", "asked_again", "answered", "commented", "file_linked", "assigned",
-  "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed", "moved", "sent", "not_sent", "unconfirmed"]);
+  "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed", "moved", "sent", "not_sent", "unconfirmed",
+  "woke", "not_woken", "wake_unconfirmed"]);
 
 // Characters that take up room but draw nothing: the Hangul fillers, the empty
 // braille pattern and the null notehead. Enough of them push the rest of a name
@@ -232,7 +243,8 @@ function parseAnswer(value: unknown): TicketAnswer | undefined {
   return { at: answer.at, kind: answer.kind, note, option };
 }
 
-const unsentKinds = new Set<TicketUnsent>(["outside", "tui", "closed", "no_agent", "other_agent", "blocked", "error", "unknown", "changed", "unreachable", "unsupported", "signed_out"]);
+const unsentKinds = new Set<TicketUnsent>(["outside", "tui", "closed", "no_agent", "other_agent", "blocked", "error", "unknown", "changed", "unreachable", "unsupported", "signed_out",
+  "off", "too_many", "restarted"]);
 
 // unsentReason reads why nothing was typed. One this page doesn't know is unknown.
 export function unsentReason(value: unknown): TicketUnsent {
@@ -265,11 +277,11 @@ function parseAssignee(value: unknown): TicketAssignee | undefined {
 
 function parseWatcher(value: unknown): TicketWatcher | undefined {
   const watcher = record(value);
-  if (!watcher || !exactKeys(watcher, ["from", "since", "why"]) || !whole(watcher.since)) return undefined;
+  if (!watcher || !exactKeys(watcher, ["from", "since", "why"], ["waiting", "wakes"]) || !whole(watcher.since)) return undefined;
   const from = parseFrom(watcher.from);
   const why = watcher.why;
   if (!from || why !== "asked" && why !== "assigned" && why !== "itself" && why !== "person") return undefined;
-  return { from: plainFrom(from), since: watcher.since, why };
+  return { from: plainFrom(from), since: watcher.since, why, ...(watcher.waiting === true ? { waiting: true } : {}), ...(watcher.wakes === true ? { wakes: true } : {}) };
 }
 
 function parseFile(value: unknown): TicketFile | undefined {
@@ -299,7 +311,7 @@ function parseKey(value: unknown): string | undefined {
 }
 
 const summaryKeys = ["asked_at", "asked_by", "changed_at", "changes", "files", "kind", "number", "projects", "revision", "state", "title", "watchers"] as const;
-const optionalSummaryKeys = ["answer", "assignee", "delivery", "options", "put_by", "reply", "space"] as const;
+const optionalSummaryKeys = ["answer", "assignee", "delivery", "options", "put_by", "reply", "space", "waking_stopped"] as const;
 
 function parseSummary(value: unknown, required: readonly string[] = [], optional: readonly string[] = []): TicketSummary | undefined {
   const ticket = record(value);
@@ -325,7 +337,7 @@ function parseSummary(value: unknown, required: readonly string[] = [], optional
     asked_at: ticket.asked_at, asked_by: askedBy, changed_at: ticket.changed_at, changes: ticket.changes, files, kind: ticket.kind as TicketKind, number: ticket.number,
     options, projects, revision: ticket.revision, space, state: ticket.state as TicketState, title: ticket.title, watchers,
     ...(answer ? { answer } : {}), ...(assignee ? { assignee } : {}), ...(putBy ? { put_by: putBy } : {}),
-    ...(reply ? { reply } : {}), ...(delivery ? { delivery } : {}),
+    ...(reply ? { reply } : {}), ...(delivery ? { delivery } : {}), ...(ticket.waking_stopped === true ? { waking_stopped: true } : {}),
   };
 }
 
@@ -368,20 +380,22 @@ export interface TicketsMessage {
   groups: TicketGroups;
   latest: LatestProjects;
   tickets: TicketSummary[];
+  // waking is Wake watching agents, for every device.
+  waking: boolean;
 }
 
 // parseTicketsMessage reads the complete ticket list the Home connection
 // sends, or undefined for any other or malformed message.
 export function parseTicketsMessage(value: unknown): TicketsMessage | undefined {
   const message = record(value);
-  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "latest", "projects", "spaces", "tickets", "type"], ["projects_unreadable"]) ||
+  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "latest", "projects", "spaces", "tickets", "type"], ["projects_unreadable", "waking"]) ||
     typeof message.epoch !== "string" || !serverEpochPattern.test(message.epoch)) return undefined;
   const tickets = parseAll(message.tickets, (ticket) => parseSummary(ticket));
   const projects = parseAll(message.projects, parseProject);
   const spaces = parseAll(message.spaces, parseSpace);
   const latest = parseAll(message.latest, parseLatest);
   return tickets && projects && spaces && latest && {
-    groups: { projects, spaces, unreadable: message.projects_unreadable === true }, latest: new Map(latest), tickets,
+    groups: { projects, spaces, unreadable: message.projects_unreadable === true }, latest: new Map(latest), tickets, waking: message.waking === true,
   };
 }
 

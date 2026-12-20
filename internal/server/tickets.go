@@ -157,6 +157,10 @@ type ticketWatcher struct {
 	From  sharedFrom  `json:"from"`
 	Why   tickets.Why `json:"why"`
 	Since int64       `json:"since"`
+	// Wakes says a change that wakes watchers would wake this one now, and Waiting
+	// that a wake is on its way to it.
+	Wakes   bool `json:"wakes,omitempty"`
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 type ticketFile struct {
@@ -194,10 +198,13 @@ type ticketSummary struct {
 	ChangedAt int64           `json:"changed_at"`
 	Assignee  *ticketAssignee `json:"assignee,omitempty"`
 	Watchers  []ticketWatcher `json:"watchers"`
-	Options   []string        `json:"options,omitempty"`
-	Answer    *ticketAnswer   `json:"answer,omitempty"`
-	Files     []ticketFile    `json:"files"`
-	Revision  int             `json:"revision"`
+	// WakingStopped says it woke agents too often, so it wakes nobody until the
+	// person acts on it.
+	WakingStopped bool          `json:"waking_stopped,omitempty"`
+	Options       []string      `json:"options,omitempty"`
+	Answer        *ticketAnswer `json:"answer,omitempty"`
+	Files         []ticketFile  `json:"files"`
+	Revision      int           `json:"revision"`
 	// Reply is what may be typed into the terminal that asked, while the question
 	// waits for the person.
 	Reply *ticketReply `json:"reply,omitempty"`
@@ -260,6 +267,8 @@ type ticketsMessage struct {
 	Latest []ticketLatest `json:"latest"`
 	// ProjectsUnreadable says projects can't be shown or changed.
 	ProjectsUnreadable bool `json:"projects_unreadable,omitempty"`
+	// Waking is Wake watching agents.
+	Waking bool `json:"waking"`
 }
 
 // ticketLatest is the default project of a new ticket for this exact terminal.
@@ -274,6 +283,7 @@ type ticketLatest struct {
 type ticketViews struct {
 	server  *Server
 	groups  tickets.Groups
+	waking  bool
 	current map[string]*sharedTarget
 }
 
@@ -325,7 +335,7 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 	view := ticketSummary{
 		Number: ticket.Number, Kind: ticket.Kind, State: ticket.State, Title: ticket.Title, Space: ticket.Space, Projects: []string{},
 		AskedBy: v.who(ticket.AskedBy), Options: ticket.Options, Answer: answerView(ticket.Answer),
-		Revision: ticket.Revision, Changes: len(ticket.Trail),
+		Revision: ticket.Revision, Changes: len(ticket.Trail), WakingStopped: ticket.WakingStopped(),
 		Watchers: make([]ticketWatcher, 0, len(ticket.Watchers)), Files: make([]ticketFile, 0, len(ticket.Files)),
 	}
 	if ticket.State == tickets.ForYou {
@@ -355,7 +365,8 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 		view.Assignee = &ticketAssignee{Who: v.who(assignee.Who), By: recordedWho(assignee.By), At: assignee.At.UnixMilli()}
 	}
 	for _, watcher := range ticket.Watchers {
-		view.Watchers = append(view.Watchers, ticketWatcher{From: v.from(watcher.Terminal), Why: watcher.Why, Since: watcher.Since.UnixMilli()})
+		view.Watchers = append(view.Watchers, ticketWatcher{From: v.from(watcher.Terminal), Why: watcher.Why, Since: watcher.Since.UnixMilli(),
+			Wakes: v.waking && v.server.canWake(watcher.Terminal), Waiting: ticket.Waking(watcher.Terminal)})
 	}
 	for _, file := range ticket.Files {
 		view.Files = append(view.Files, ticketFile{ID: file.ShareID, Name: file.Name, Size: file.Size, Kind: file.Kind, Tag: shares.Tag(file.Name)})
@@ -364,13 +375,13 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 }
 
 func (s *Server) ticketViews() ticketViews {
-	return ticketViews{server: s, groups: s.tickets.Groups(), current: map[string]*sharedTarget{}}
+	return ticketViews{server: s, groups: s.tickets.Groups(), waking: s.tickets.Waking(), current: map[string]*sharedTarget{}}
 }
 
 func (s *Server) ticketList() ticketsMessage {
 	views := s.ticketViews()
 	message := ticketsMessage{Type: "tickets", Epoch: s.epoch, Tickets: []ticketSummary{}, Projects: []ticketProject{}, Spaces: []ticketSpace{}, Latest: []ticketLatest{},
-		ProjectsUnreadable: views.groups.Unreadable}
+		ProjectsUnreadable: views.groups.Unreadable, Waking: views.waking}
 	for _, project := range views.groups.Projects {
 		message.Projects = append(message.Projects, ticketProject{ID: project.ID, Name: project.Name, Spaces: append([]string{}, project.Spaces...),
 			By: recordedWho(project.By), Revision: project.Revision})

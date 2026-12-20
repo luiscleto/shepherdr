@@ -53,6 +53,11 @@ type Store struct {
 	// changed is closed and replaced after each change.
 	changed chan struct{}
 	observe func(Change)
+	// waking ends when the person turns Wake watching agents off, and is nil
+	// while it is off. woken is when each terminal was last woken, by its key.
+	waking     context.Context
+	stopWaking context.CancelFunc
+	woken      map[string]time.Time
 }
 
 // Change is one change to one ticket, just saved, with the entries it added
@@ -83,7 +88,7 @@ func OpenStore(dir string, logger *slog.Logger) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{dir: dir, root: root, lock: lock, logger: logger,
-		tickets: map[int]Ticket{}, unreadable: map[int]bool{}, connections: map[string]uint64{}, changed: make(chan struct{})}
+		tickets: map[int]Ticket{}, unreadable: map[int]bool{}, connections: map[string]uint64{}, changed: make(chan struct{}), woken: map[string]time.Time{}}
 	if err := store.load(); err != nil {
 		store.Close()
 		return nil, err
@@ -96,6 +101,9 @@ func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
+	if s.waking != nil {
+		s.stopWaking()
+	}
 	return errors.Join(s.root.Close(), s.lock.Close())
 }
 
@@ -153,6 +161,8 @@ func (s *Store) load() error {
 	}
 	s.loadProjects()
 	s.endSends()
+	s.endWakes()
+	s.loadWaking()
 	return nil
 }
 
@@ -292,6 +302,9 @@ func (s *Store) changeLocked(number, limit int, apply func(*Ticket) error) (Tick
 	if len(next.Trail) == len(current.Trail) {
 		return current, nil
 	}
+	if s.waking != nil {
+		next.queueWakes(next.Trail[len(current.Trail):])
+	}
 	data, err := encode(next)
 	if err != nil {
 		return Ticket{}, s.couldntSave(number, err)
@@ -333,8 +346,8 @@ func (s *Store) Changed() <-chan struct{} {
 }
 
 // Wait returns the ticket once its question is no longer waiting for the
-// person or, with anyChange, at the next change of any kind; seen is how much
-// of the trail there was when the wait began.
+// person or, with anyChange, at the next change of any kind, which waking a
+// watcher isn't; seen is how much of the trail there was when the wait began.
 func (s *Store) Wait(ctx context.Context, number int, anyChange bool) (ticket Ticket, seen int, err error) {
 	for first := true; ; first = false {
 		changed := s.Changed()
@@ -349,7 +362,7 @@ func (s *Store) Wait(ctx context.Context, number int, anyChange bool) (ticket Ti
 		if first {
 			seen = len(ticket.Trail)
 		}
-		if anyChange && len(ticket.Trail) > seen || !anyChange && ticket.State != ForYou {
+		if anyChange && slices.ContainsFunc(ticket.Trail[seen:], func(entry Entry) bool { return !entry.aboutWaking() }) || !anyChange && ticket.State != ForYou {
 			return ticket, seen, nil
 		}
 		select {

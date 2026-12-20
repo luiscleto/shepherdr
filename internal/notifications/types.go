@@ -46,12 +46,13 @@ type EventSettings struct {
 	TicketStarted   bool `json:"ticket_started"`
 	TicketFinished  bool `json:"ticket_finished"`
 	TicketDropped   bool `json:"ticket_dropped"`
+	TicketStopped   bool `json:"ticket_stopped"`
 }
 
 func DefaultEventSettings() EventSettings {
 	return EventSettings{
 		Blocked: true, Error: true, Done: true, TrustedSignInAdded: true, TrustedSignInRemoved: true,
-		TicketForYou: true, TicketAssigned: true,
+		TicketForYou: true, TicketAssigned: true, TicketStopped: true,
 	}
 }
 
@@ -76,6 +77,7 @@ func (s *EventSettings) UnmarshalJSON(data []byte) error {
 		TicketStarted        bool  `json:"ticket_started"`
 		TicketFinished       bool  `json:"ticket_finished"`
 		TicketDropped        bool  `json:"ticket_dropped"`
+		TicketStopped        *bool `json:"ticket_stopped"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -91,7 +93,7 @@ func (s *EventSettings) UnmarshalJSON(data []byte) error {
 		Unknown: value.Unknown, WorkspaceOpened: value.WorkspaceOpened, WorkspaceClosed: value.WorkspaceClosed,
 		Error: true, TrustedSignInAdded: true, TrustedSignInRemoved: true, FileShared: value.FileShared,
 		TicketForYou: true, TicketAssigned: true, TicketCommented: value.TicketCommented, TicketCreated: value.TicketCreated,
-		TicketOpen: value.TicketOpen, TicketStarted: value.TicketStarted, TicketFinished: value.TicketFinished, TicketDropped: value.TicketDropped,
+		TicketOpen: value.TicketOpen, TicketStarted: value.TicketStarted, TicketFinished: value.TicketFinished, TicketDropped: value.TicketDropped, TicketStopped: true,
 	}
 	// Settings saved before the Herdr app's error status or tickets existed, or
 	// sent by a page from then, have these on.
@@ -100,6 +102,9 @@ func (s *EventSettings) UnmarshalJSON(data []byte) error {
 	}
 	if value.TicketAssigned != nil {
 		s.TicketAssigned = *value.TicketAssigned
+	}
+	if value.TicketStopped != nil {
+		s.TicketStopped = *value.TicketStopped
 	}
 	if value.Error != nil {
 		s.Error = *value.Error

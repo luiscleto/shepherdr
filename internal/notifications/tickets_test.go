@@ -21,14 +21,14 @@ func TestTicketSettingsFromBeforeTicketsReadAsTheDefaults(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"working":false,"blocked":false,"done":false,"file_shared":true}`), &saved); err != nil {
 		t.Fatal(err)
 	}
-	if !saved.TicketForYou || !saved.TicketAssigned || saved.TicketCommented || saved.TicketCreated ||
+	if !saved.TicketForYou || !saved.TicketAssigned || !saved.TicketStopped || saved.TicketCommented || saved.TicketCreated ||
 		saved.TicketOpen || saved.TicketStarted || saved.TicketFinished || saved.TicketDropped {
 		t.Fatalf("older settings = %+v", saved)
 	}
-	if err := json.Unmarshal([]byte(`{"ticket_for_you":false,"ticket_assigned":false,"ticket_dropped":true}`), &saved); err != nil {
+	if err := json.Unmarshal([]byte(`{"ticket_for_you":false,"ticket_assigned":false,"ticket_dropped":true,"ticket_stopped":false}`), &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved.TicketForYou || saved.TicketAssigned || !saved.TicketDropped {
+	if saved.TicketForYou || saved.TicketAssigned || saved.TicketStopped || !saved.TicketDropped {
 		t.Fatalf("new settings = %+v", saved)
 	}
 }
@@ -176,4 +176,43 @@ func (s *ticketSender) take() map[string]string {
 func (s *ticketSender) forget(manager *Manager) {
 	manager.WaitPending()
 	s.take()
+}
+
+// The notice names the space of the agent that changed the ticket last, also when
+// Commented on is chosen and the minute for it isn't over.
+func TestATicketThatStopsWakingAgentsIsOneNotice(t *testing.T) {
+	who := func(tab string) tickets.Who {
+		return tickets.Who{Kind: tickets.Terminal, Terminal: &shares.Source{Herdr: "core", PaneID: tab, TerminalID: "core:" + tab, Place: "lantern", Tab: tab}}
+	}
+	music := who("music")
+	entry := func(by tickets.Who, what tickets.What, text string) tickets.Entry {
+		return tickets.Entry{Who: by, What: what, Whom: &music, Text: text}
+	}
+	trail := []tickets.Entry{
+		entry(who("art"), tickets.Asked, ""), entry(who("art"), tickets.Commented, "SECRET"), entry(tickets.Who{Kind: tickets.ThePerson}, tickets.Watched, ""),
+		entry(tickets.Who{Kind: tickets.Shepherdr}, tickets.NotWoken, string(tickets.UnsentTooMany)),
+	}
+	change := func(length int) tickets.Change {
+		return tickets.Change{Ticket: tickets.Ticket{Number: 14, Trail: trail[:length]}, Added: trail[length-1 : length]}
+	}
+	none := func(herdr.Backend) herdr.Snapshot { return herdr.Snapshot{} }
+	event, notify := ticketEvent(change(4), none)
+	payload, err := eventPayload(event)
+	if want := `{"destination":"/#ticket=14","herdr":"core","kind":"ticket","workspace_name":"lantern","ticket":14,"ticket_kind":"stopped"}`; !notify || err != nil || string(payload) != want {
+		t.Fatalf("notice = %v %s, want %s", notify, payload, want)
+	}
+	if !event.selected(DefaultEventSettings()) || event.selected(EventSettings{TicketCommented: true, TicketDropped: true}) {
+		t.Fatal("the wrong browsers get it")
+	}
+	held := ticketHold{}
+	for range 2 {
+		if _, allowed := held.take(event, "x", time.Now()); !allowed {
+			t.Fatal("it is held back")
+		}
+	}
+	// Another watcher that isn't woken either is no news.
+	trail = append(trail, trail[3])
+	if _, notify := ticketEvent(change(5), none); notify {
+		t.Fatal("it is said twice")
+	}
 }

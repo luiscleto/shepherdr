@@ -1,7 +1,7 @@
 import { element } from "./dom";
 import { bold, liveFrom, nameNode, type Terminals } from "./ticket-names";
 import { placeText, type SharedFrom } from "./shared-model";
-import type { LiveTerminal, TicketAnswer, TicketDelivery, TicketUnsent } from "./tickets-model";
+import type { LiveTerminal, TicketAnswer, TicketDelivery, TicketUnsent, TicketWatcher } from "./tickets-model";
 
 // What Shepherdr types into a terminal when the person sends an answer or tells
 // an agent about a new ticket. The server builds the same text and types nothing
@@ -118,9 +118,12 @@ const reasons: Record<TicketUnsent, string> = {
   closed: "its terminal had closed",
   error: "its agent was in error",
   no_agent: "its agent had ended",
+  off: "waking was turned off",
   other_agent: "a different agent was there",
   outside: "it was asked from outside Herdr",
+  restarted: "Shepherdr restarted",
   signed_out: "this device was signed out just then",
+  too_many: "waking stopped after too many wakes",
   tui: "Shepherdr doesn't type into Herdr TUI terminals",
   unknown: "its agent's status was unknown",
   unreachable: "Shepherdr couldn't reach its Herdr",
@@ -129,6 +132,22 @@ const reasons: Record<TicketUnsent, string> = {
 
 // unconfirmedWhy is the end of a sentence about a text that may not have arrived.
 export const unconfirmedWhy = (why: TicketUnsent | undefined): string => why ? `: ${reasons[why]}` : "";
+
+// wakeWhy is the end of a sentence about a wake that went wrong.
+export const wakeWhy = (why: TicketUnsent | undefined): string => why ? ` — ${reasons[why]}` : "";
+
+// wokenBy are the watchers that a change of the person's wakes, without except.
+export function wokenBy(watchers: readonly TicketWatcher[], except?: SharedFrom): SharedFrom[] {
+  return watchers.filter(({ from, wakes }) => wakes && from.source !== except?.source).map(({ from }) => from);
+}
+
+// wokenText names terminals in a sentence.
+export function wokenText(document: Document, woken: readonly SharedFrom[], terminals: Terminals): Array<Node | string> {
+  return woken.flatMap((from, index) => {
+    const hint = liveFrom(from, terminals).live?.hint;
+    return [index === 0 ? "" : index === woken.length - 1 ? " and " : ", ", placeNode(document, from, terminals), hint ? ` (${hint})` : ""];
+  });
+}
 
 // notSentText says what wasn't sent to whom, and why.
 export function notSentText(document: Document, to: SharedFrom | undefined, why: TicketUnsent, terminals: Terminals): Array<Node | string> {

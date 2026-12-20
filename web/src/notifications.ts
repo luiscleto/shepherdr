@@ -17,6 +17,7 @@ export interface NotificationEvents {
   ticket_for_you: boolean;
   ticket_open: boolean;
   ticket_started: boolean;
+  ticket_stopped: boolean;
   trusted_sign_in_added: boolean;
   trusted_sign_in_removed: boolean;
   unknown: boolean;
@@ -83,6 +84,7 @@ export const defaultNotificationEvents: NotificationEvents = {
   ticket_for_you: true,
   ticket_open: false,
   ticket_started: false,
+  ticket_stopped: true,
   trusted_sign_in_added: true,
   trusted_sign_in_removed: true,
   unknown: false,
@@ -207,6 +209,7 @@ export class NotificationsController {
   #notificationsExpanded = false;
   #agentsExpanded = false;
   #agentNoteCopied: string | undefined;
+  readonly #waking: WakingSetting;
   #openDevices: ((host: HTMLElement, closeSettings: () => void) => void) | undefined;
   #closeDevices: (() => void) | undefined;
   #focusSection: "agents" | "devices" | "notifications" | undefined;
@@ -224,6 +227,20 @@ export class NotificationsController {
     this.#document = root.ownerDocument;
     this.#api = api;
     this.#platform = platform;
+    this.#waking = new WakingSetting(this.#document);
+  }
+
+  // setWakingHandler saves Wake watching agents for every device.
+  setWakingHandler(save: (on: boolean) => Promise<{ ok: boolean; text?: string }>): void {
+    this.#waking.save = save;
+  }
+
+  // setWaking shows the setting as Shepherdr has it, or with undefined, while
+  // there are no tickets, leaves it out.
+  setWaking(on: boolean | undefined): void {
+    const { shown } = this.#waking;
+    this.#waking.set(on);
+    if (this.#dialogOpen && shown !== this.#waking.shown) this.#renderSettings();
   }
 
   // setPresent words the settings for the Herdrs this browser can see. One set
@@ -548,6 +565,7 @@ export class NotificationsController {
     }
 
     panel.append(notificationSection);
+    if (this.#waking.shown) panel.append(this.#waking.element);
     let devicesHost: HTMLElement | undefined;
     if (this.#devicesAvailable && this.#openDevices) {
       const devicesSection = element(this.#document, "section", "settings-section settings-devices");
@@ -677,6 +695,62 @@ export class NotificationsController {
   }
 }
 
+// WakingSetting is Wake watching agents. It is one node for as long as the page
+// is open, so what arrives while Settings is open changes only its box.
+class WakingSetting {
+  readonly element: HTMLElement;
+  save: ((on: boolean) => Promise<{ ok: boolean; text?: string }>) | undefined;
+  readonly #input: HTMLInputElement;
+  readonly #feedback: HTMLElement;
+  #on: boolean | undefined;
+  #saving = false;
+
+  constructor(document: Document) {
+    this.element = element(document, "section", "settings-section settings-waking");
+    const field = element(document, "label", "settings-choice");
+    this.#input = element(document, "input");
+    this.#input.type = "checkbox";
+    this.#input.setAttribute("aria-describedby", "settings-waking-hint");
+    this.#input.addEventListener("change", () => void this.#change());
+    field.append(this.#input, element(document, "span", undefined, "Wake watching agents"));
+    const hint = element(document, "div", "notification-scope settings-choice-hint");
+    hint.id = "settings-waking-hint";
+    hint.append(
+      element(document, "p", undefined, "When a ticket changes, Shepherdr types one line into the Herdr app terminal of each agent watching it, once that agent is idle or done. The line only says which ticket changed."),
+      element(document, "p", undefined, "It does this without a tap from you, and it uses those agents' time. If someone left unfinished text in that terminal, it can submit that too."),
+      element(document, "p", undefined, "Applies to every device. Turning it off drops any wakes still waiting."),
+    );
+    this.#feedback = element(document, "p", "notification-feedback");
+    this.#feedback.setAttribute("role", "status");
+    this.#feedback.hidden = true;
+    this.element.append(field, hint, this.#feedback);
+  }
+
+  get shown(): boolean {
+    return this.#on !== undefined;
+  }
+
+  set(on: boolean | undefined): void {
+    this.#on = on;
+    if (!this.#saving) this.#input.checked = on === true;
+  }
+
+  // #change shows the choice once Shepherdr confirms it.
+  async #change(): Promise<void> {
+    const on = this.#input.checked;
+    this.#saving = true;
+    this.#input.disabled = true;
+    this.#feedback.hidden = true;
+    const result = await this.save?.(on);
+    this.#saving = false;
+    this.#input.disabled = false;
+    if (result?.ok) this.#on = on;
+    this.#input.checked = this.#on === true;
+    this.#feedback.hidden = result?.ok === true;
+    this.#feedback.textContent = result?.ok ? "" : result?.text ?? "That didn't work. Try again.";
+  }
+}
+
 const eventChoices: ReadonlyArray<[keyof NotificationEvents, string]> = [
   ["working", "working"],
   ["blocked", "blocked"],
@@ -700,6 +774,7 @@ const ticketChoices: ReadonlyArray<[keyof NotificationEvents, string]> = [
   ["ticket_started", "Started"],
   ["ticket_finished", "Finished"],
   ["ticket_dropped", "Dropped"],
+  ["ticket_stopped", "Waking agents too often"],
 ];
 
 export interface PresentHerdrs {
@@ -756,6 +831,7 @@ function eventsFromForm(form: HTMLFormElement, previous: NotificationEvents, pre
     ticket_for_you: data.has("ticket_for_you"),
     ticket_open: data.has("ticket_open"),
     ticket_started: data.has("ticket_started"),
+    ticket_stopped: data.has("ticket_stopped"),
     trusted_sign_in_added: data.has("trusted_sign_in_added"),
     trusted_sign_in_removed: data.has("trusted_sign_in_removed"),
     unknown: data.has("unknown"),

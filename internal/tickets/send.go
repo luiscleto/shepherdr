@@ -34,6 +34,11 @@ const (
 	UnsentUnsupported Unsent = "unsupported"
 	// UnsentSignedOut is a device that was signed out or removed right after.
 	UnsentSignedOut Unsent = "signed_out"
+	// These are only for wakes: the person turned waking off, the ticket had too
+	// many, or Shepherdr restarted first.
+	UnsentOff       Unsent = "off"
+	UnsentTooMany   Unsent = "too_many"
+	UnsentRestarted Unsent = "restarted"
 )
 
 // words are the reason, after "because".
@@ -61,6 +66,12 @@ func (u Unsent) words() string {
 		return "this Herdr can't do that"
 	case UnsentSignedOut:
 		return "the person's device was signed out just then"
+	case UnsentOff:
+		return "waking was turned off"
+	case UnsentTooMany:
+		return "waking stopped after too many wakes"
+	case UnsentRestarted:
+		return "Shepherdr restarted"
 	}
 	return "Shepherdr couldn't reach its Herdr"
 }

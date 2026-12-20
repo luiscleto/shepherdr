@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/luiscleto/shepherdr/internal/herdr"
+	"github.com/luiscleto/shepherdr/internal/shares"
 	"github.com/luiscleto/shepherdr/internal/tickets"
 )
 
@@ -22,6 +23,8 @@ const (
 	TicketStarted   TicketKind = "started"
 	TicketFinished  TicketKind = "finished"
 	TicketDropped   TicketKind = "dropped"
+	// TicketStopped is a ticket that stopped waking agents, after too many wakes.
+	TicketStopped TicketKind = "stopped"
 )
 
 // ticketChange is a changed ticket's number and the choices the change
@@ -49,6 +52,8 @@ func (s EventSettings) ticket(kind TicketKind) bool {
 		return s.TicketFinished
 	case TicketDropped:
 		return s.TicketDropped
+	case TicketStopped:
+		return s.TicketStopped
 	}
 	return false
 }
@@ -97,16 +102,29 @@ func ticketKinds(added []tickets.Entry) []TicketKind {
 }
 
 // ticketEvent is the notice for one change an agent made, if it matches any
-// choice. It names the ticket's number and the terminal that made the change,
-// never anything written in the ticket.
+// choice, or for a ticket that stopped waking agents. It names the ticket's number
+// and the terminal that made the change, never anything written in the ticket.
 func ticketEvent(change tickets.Change, snapshot func(herdr.Backend) herdr.Snapshot) (Event, bool) {
-	by := slices.IndexFunc(change.Added, func(e tickets.Entry) bool { return e.Who.Kind != tickets.Shepherdr })
-	if by < 0 || change.Added[by].Who.Kind == tickets.ThePerson {
-		return Event{}, false
+	var kinds []TicketKind
+	var source *shares.Source
+	if change.StoppedWaking() {
+		// Shepherdr did that because of what an agent did last.
+		kinds = []TicketKind{TicketStopped}
+		for _, entry := range change.Ticket.Trail {
+			if entry.Who.Terminal != nil {
+				source = entry.Who.Terminal
+			}
+		}
+	} else {
+		by := slices.IndexFunc(change.Added, func(e tickets.Entry) bool { return e.Who.Kind != tickets.Shepherdr })
+		if by < 0 || change.Added[by].Who.Kind == tickets.ThePerson {
+			return Event{}, false
+		}
+		kinds, source = ticketKinds(change.Added), change.Added[by].Who.Terminal
 	}
-	event := Event{Kind: EventTicket, ticket: &ticketChange{change.Ticket.Number, ticketKinds(change.Added)},
+	event := Event{Kind: EventTicket, ticket: &ticketChange{change.Ticket.Number, kinds},
 		Destination: "/#ticket=" + strconv.Itoa(change.Ticket.Number)}
-	if source := change.Added[by].Who.Terminal; source != nil {
+	if source != nil {
 		event.Herdr, event.PaneID, event.TerminalID = herdr.Backend(source.Herdr), source.PaneID, source.TerminalID
 		event.nameTerminal(snapshot(event.Herdr))
 		if event.WorkspaceName == "" {
@@ -124,7 +142,7 @@ type heldTicket struct {
 }
 
 // ticketHold limits each browser to one notice a minute for a ticket's
-// comments and state changes. For you, Assigned to you and Created pass.
+// comments and state changes. The others pass.
 type ticketHold struct {
 	mu   sync.Mutex
 	sent map[heldTicket]time.Time
@@ -133,7 +151,7 @@ type ticketHold struct {
 // take reports whether event, narrowed to the one choice it is for, may go to
 // endpoint now. release undoes that when it wasn't delivered.
 func (h *ticketHold) take(event Event, endpoint string, at time.Time) (release func(), allowed bool) {
-	if event.Kind != EventTicket || slices.Contains([]TicketKind{TicketForYou, TicketAssigned, TicketCreated}, event.ticket.kinds[0]) {
+	if event.Kind != EventTicket || slices.Contains([]TicketKind{TicketForYou, TicketAssigned, TicketCreated, TicketStopped}, event.ticket.kinds[0]) {
 		return func() {}, true
 	}
 	h.mu.Lock()
