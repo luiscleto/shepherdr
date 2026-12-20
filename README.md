@@ -3,13 +3,13 @@
 <table>
   <tr>
     <td rowspan="2" width="33%" align="center" valign="top">
-      <a href="docs/images/home.png"><strong>Home</strong><br><img src="docs/images/home.png" width="270" alt="Home in the Herdr Core view with spaces, their tabs, agent statuses, pins, and the working and pinned counts"></a>
+      <a href="docs/images/home.png"><strong>Home</strong><br><img src="docs/images/home.png" width="270" alt="Home in the Herdr Core view with spaces, their tabs, agent statuses, pins, and the working, for you, and pinned counts"></a>
     </td>
     <td width="33%" height="1" align="center" valign="top">
-      <a href="docs/images/send-files.png"><strong>Reader and files</strong><br><img src="docs/images/send-files.png" width="270" alt="Reader with terminal output, a message, selected screenshots, and terminal controls"></a>
+      <a href="docs/images/send-files.png"><strong>Reader and files</strong><br><img src="docs/images/send-files.png" width="270" alt="Reader with terminal output, a message, two selected photos, terminal controls, and Claude Code's own shortcuts"></a>
     </td>
     <td width="33%" height="1" align="center" valign="top">
-      <a href="docs/images/send-keys.png"><strong>Send keys</strong><br><img src="docs/images/send-keys.png" width="270" alt="Send keys with modifiers, common keys, and a shortcut preview, over the terminal"></a>
+      <a href="docs/images/send-keys.png"><strong>Send keys</strong><br><img src="docs/images/send-keys.png" width="270" alt="Send keys with modifiers, common keys, a shortcut preview, and the row to pin it to, over the terminal"></a>
     </td>
   </tr>
   <tr>
@@ -18,6 +18,17 @@
     </td>
     <td align="center" valign="top">
       <a href="docs/images/shared-files.png"><strong>Shared files</strong><br><img src="docs/images/shared-files.png" width="270" alt="Shared files from an agent, grouped by agent"></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <a href="docs/images/tickets.png"><strong>Tickets</strong><br><img src="docs/images/tickets.png" width="270" alt="All tickets of one project, grouped into for you, open, and started, with the agent each came from"></a>
+    </td>
+    <td align="center" valign="top">
+      <a href="docs/images/ticket-decision.png"><strong>A decision</strong><br><img src="docs/images/ticket-decision.png" width="270" alt="A ticket with three cover images, one of three options chosen, a note, and what will be sent to the agent that asked"></a>
+    </td>
+    <td align="center" valign="top">
+      <a href="docs/images/new-ticket.png"><strong>New ticket</strong><br><img src="docs/images/new-ticket.png" width="270" alt="New ticket with a title, details, the agent it is for, its project, and the line that will be sent"></a>
     </td>
   </tr>
 </table>
@@ -29,9 +40,9 @@
 - **shortcuts for your agent** — with claude code, codex, gemini, antigravity, grok, oh-my-pi, or opencode running, a second row has its own keys and slash commands. pin your own. a command waits for you to send it.
 - **herdr tui or the herdr app** — works with both. when both run, a switch on home picks one. with the app, spaces are the rows and their tabs nest underneath.
 - **files from your agents** — an agent runs `shepherdr share` and the file shows up on your phone to preview, download, or delete. a number marks what's new.
-- **questions from your agents** — an agent asks with `shepherdr ticket`, you answer here, and **send** can type the answer into its terminal. `shepherdr ticket show` is the record. a setting, off by default, also wakes agents that watch a ticket when it changes.
+- **tickets, both ways** — an agent asks, you pick an answer, and **send** can type it into its herdr app terminal. give agents tasks too, and group tickets into projects. a setting, off by default, wakes agents when a ticket they watch changes. agents: `shepherdr ticket --help`.
 - **workspaces from the phone** — create a workspace, add a worktree, close what's done, delete a clean checkout. herdr still does the work.
-- **notifications that mean something** — blocked, done, or a trusted sign-in change. tap through to that terminal, or home if it's gone.
+- **notifications that mean something** — blocked, done, a ticket for you, or a trusted sign-in change. tap through to the terminal or ticket.
 - **passkeys, not accounts** — trust this phone once. later visits are sign in with a passkey. no email, no password. a new browser cannot trust itself.
 - **private by default** — loopback, then your tailnet. reaching shepherdr is never enough to trust a new device.
 
@@ -200,6 +211,6 @@ Share only what I asked to see.
 | `-share-dir` | `$XDG_DATA_HOME/shepherdr/shared` | Shared files, kept until deleted. Else `~/.local/share/shepherdr/shared`; on macOS without `XDG_DATA_HOME`, the user config folder. Agents' tickets are kept in its `tickets` folder. |
 | `-share-limit` | `1GiB` | Largest shared file. Bytes, `KiB`/`MiB`/`GiB`, or `none`. |
 | `-share-total` | `10GiB` | Most kept in all; new shares are refused past it. Bytes, `KiB`/`MiB`/`GiB`, or `none`. |
-| `-share-socket` | `$XDG_RUNTIME_DIR/shepherdr/share.sock` | Owner-only socket `shepherdr share` uses (`share -socket` to match). Without `XDG_RUNTIME_DIR`, beside Shepherdr's state. |
+| `-share-socket` | `$XDG_RUNTIME_DIR/shepherdr/share.sock` | Owner-only socket `shepherdr share` and `shepherdr ticket` use (`-socket` to match). Without `XDG_RUNTIME_DIR`, beside Shepherdr's state. |
 
 Apache License 2.0.
