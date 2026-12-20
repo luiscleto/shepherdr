@@ -18,7 +18,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - An agent that created a ticket can leave it for nobody once the terminal it was assigned to has closed, unless you assigned it.
 - **Projects** group the tickets of the spaces and workspaces you pick, from the Herdr app, the Herdr TUI or both. You can filter tickets by project, by space, or by who they are assigned to.
 - On a ticket you can comment, assign it, choose which agents watch it, open their terminals, and finish, drop or delete it. Shepherdr keeps tickets on this machine until you delete them.
-- Ticket details and comments show **Markdown**. A link opens only after **Open link?** shows its full address. Images and HTML stay text.
+- Ticket details and comments show **Markdown**. A link opens only after **Open link?** shows its website and full address. Images and HTML stay text.
 - **Back** on a ticket returns to the page you opened it from, where you left it.
 - Notifications for tickets, chosen for each browser in **Settings → Notifications**. **For you**, **Assigned to you** and **Waking agents too often** start on, also in browsers that already get notifications. They name the ticket by number and never show what an agent wrote in it.
 - The note in **Settings → For your agents** now covers tickets. Paste it into your agents' instructions again so they know how to use them.

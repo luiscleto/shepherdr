@@ -561,7 +561,7 @@ test("a link in a ticket opens only after the person has seen its address", asyn
   link.click();
   const sheet = host.querySelector<HTMLDialogElement>("dialog.link-sheet")!;
   assert.deepEqual([sheet.open, sheet.querySelector(".link-sheet-address")?.textContent], [true, "https://evil.example/"]);
-  assert.match(sheet.textContent ?? "", /^Open link\?This address comes from the ticket\./);
+  assert.match(sheet.textContent ?? "", /^Open link\?Websiteevil\.exampleThis address comes from the ticket\./);
   // The rest of a double tap on the link doesn't open it.
   press(sheet, "Open");
   assert.deepEqual([sheet.open, opened.length], [true, 0]);
