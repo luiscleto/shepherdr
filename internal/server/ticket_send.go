@@ -165,7 +165,7 @@ func (s *Server) createTicket(r ticketRequest) (tickets.Ticket, error) {
 
 // startSend sends in the background, as it can take up to ticketSendTime. The
 // trail says how it went. It doesn't end with the request, but with the sign-in
-// that asked for it, and then types nothing more.
+// that asked for it or when the ticket is deleted, and then types nothing more.
 func (s *Server) startSend(r ticketRequest, d delivery) {
 	go func() {
 		ctx := context.Background()
@@ -179,6 +179,11 @@ func (s *Server) startSend(r ticketRequest, d delivery) {
 			defer lease.Close()
 			ctx = lease.Context()
 		}
+		ctx, done, ok := s.tickets.StartSend(ctx, d.number)
+		if !ok {
+			return
+		}
+		defer done()
 		ctx, cancel := context.WithTimeout(ctx, ticketSendTime)
 		defer cancel()
 		what, why := s.typeOnce(ctx, d)

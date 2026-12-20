@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/luiscleto/shepherdr/internal/herdr"
@@ -343,4 +345,90 @@ func TestRemovingTheDeviceStopsItsSend(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// Deleting the ticket ends an answer, or the line about a new task, that Herdr
+// holds back. One whose ticket is deleted before that is never typed at all.
+func TestDeletingTheTicketStopsItsSend(t *testing.T) {
+	picked := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Start: 7, Place: "lantern", Agent: "claude-code"}
+	for _, test := range []struct {
+		name string
+		send func(*tickets.Store) (tickets.Ticket, int, error)
+	}{
+		{"an answer", func(store *tickets.Store) (tickets.Ticket, int, error) {
+			title := "Good?"
+			if _, err := store.Agent(&picked).Ask(tickets.Question{Title: &title, Review: true}); err != nil {
+				return tickets.Ticket{}, 0, err
+			}
+			answer := tickets.Answer{Kind: tickets.Approved}
+			return store.Person().AnswerAndSend(1, 1, answer, "", tickets.Reply{Source: picked.Handle(), Text: tickets.AnswerText(1, answer), Now: tickets.Whole})
+		}},
+		{"a new task", func(store *tickets.Store) (tickets.Ticket, int, error) {
+			return store.Person().NewAndSend(tickets.NewTask{Title: "Do it", Terminal: &picked}, "")
+		}},
+	} {
+		for _, before := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				store := openTickets(t)
+				application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+				application.SetTickets(store, func(context.Context, string, string) (shares.LiveAgent, error) {
+					return shares.LiveAgent{Source: picked, Status: "idle"}, nil
+				})
+				typer := heldTyper{make(chan time.Duration, 2)}
+				application.SetTicketTyper(typer)
+				ticket, of, err := test.send(store)
+				if err != nil || of == 0 {
+					t.Fatalf("%s: %d, %v", test.name, of, err)
+				}
+				other, err := store.Person().New(tickets.NewTask{Title: "Another"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				remove := func(number int) {
+					if err := store.Person().Delete(number); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+				}
+				if before {
+					remove(ticket.Number)
+				}
+				application.startSend(ticketRequest{}, delivery{number: ticket.Number, of: of, to: picked, text: "x", form: tickets.Notice})
+				synctest.Wait()
+				if !before {
+					time.Sleep(2 * time.Second)
+					remove(other.Number)
+					if len(typer.held) != 0 {
+						t.Errorf("%s: deleting another ticket stopped it", test.name)
+					}
+					time.Sleep(time.Second)
+					remove(ticket.Number)
+				}
+				var held []time.Duration
+				for time.Sleep(ticketSendTime); len(typer.held) > 0; {
+					held = append(held, <-typer.held)
+				}
+				want := []time.Duration{3 * time.Second}
+				if before {
+					want = nil
+				}
+				if !slices.Equal(held, want) {
+					t.Errorf("%s, deleted before %v: held for %v, want %v", test.name, before, held, want)
+				}
+				if _, err := store.Get(ticket.Number); err == nil {
+					t.Errorf("%s: the deleted ticket is back", test.name)
+				}
+			})
+		}
+	}
+}
+
+// heldTyper is waitingTyper that says how long each text was held back.
+type heldTyper struct{ held chan time.Duration }
+
+func (typer heldTyper) Send(ctx context.Context, _, _ string, _ herdr.Status) (herdr.Status, error) {
+	started := time.Now()
+	<-ctx.Done()
+	typer.held <- time.Since(started)
+	return "", &herdr.APIError{Code: herdr.SendCancelled}
 }

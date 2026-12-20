@@ -298,6 +298,11 @@ func (p Person) Delete(number int) error {
 			waker.end(number, "") // no trail is left to say why
 		}
 	}
+	for send := range s.sends {
+		if send.number == number {
+			send.stop()
+		}
+	}
 	s.tidySpaces()
 	s.announce()
 	return shares.SyncDirectory(s.root, ".")

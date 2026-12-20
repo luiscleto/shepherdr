@@ -1,6 +1,7 @@
 package tickets
 
 import (
+	"context"
 	"slices"
 	"strings"
 
@@ -179,6 +180,33 @@ func (r Reply) check(t *Ticket, answer Answer) error {
 		return refuse(Differs, "what will be sent has changed; look at it again")
 	}
 	return nil
+}
+
+// sending is one text of a ticket that is on its way to a terminal.
+type sending struct {
+	number int
+	stop   context.CancelFunc
+}
+
+// StartSend is called before a ticket's text is typed. The context it returns
+// also ends when the ticket is deleted, and the text then must not be typed any
+// more. It is false for a ticket that is deleted already. The caller must call
+// done.
+func (s *Store) StartSend(ctx context.Context, number int) (sendCtx context.Context, done func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.get(number); err != nil {
+		return nil, nil, false
+	}
+	ctx, stop := context.WithCancel(ctx)
+	send := &sending{number, stop}
+	s.sends[send] = true
+	return ctx, func() {
+		stop()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.sends, send)
+	}, true
 }
 
 // SendResult adds how sending the entry at of went to the trail, once.
