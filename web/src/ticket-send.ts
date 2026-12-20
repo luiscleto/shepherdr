@@ -27,22 +27,51 @@ export function answerText(number: number, { kind, note, option }: Pick<TicketAn
     `Details: shepherdr ticket show ${number}`;
 }
 
-// sentText shows a text to send in the order it is typed. A character that shows
-// nothing or turns the text around it is shown by its code, in a box it can't act
-// outside of. The content of the result is still exactly the text.
+// unseen is a character that may show nothing, look like a plain space, or turn
+// the text around it: by its Unicode properties, so new ones count too, and also
+// the ones Unicode doesn't know yet. Last are blanks that it counts as visible.
+const unseen = /(?![ \n\t])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u2800\ufffc\u{13441}\u{13442}\u{16fe4}\u{1d159}]/u;
+
+// joins says the combining mark next belongs on letter, which already has marks.
+// Any other may show nothing there, or cover what is around it. An accent
+// must make one letter with it, as in é. Scripts with marks of their own can put
+// a few on a letter, but not on a Latin one.
+function joins(letter: string, marks: string, next: string): boolean {
+  if (!letter) return false;
+  if (Array.from((letter + marks + next).normalize("NFC")).length === 1) return true;
+  return /[\p{L}\p{N}]/u.test(letter) && !/[\p{Script=Latin}\p{Script=Common}]/u.test(letter) &&
+    !/\p{Script_Extensions=Inherited}/u.test(next) && Array.from(marks).length < 4;
+}
+
+// markedText shows untrusted text with nothing hidden in it: a character that a
+// person couldn't see is shown by its code, in a box it can't act outside of. The
+// content of the result is still exactly the text.
+export function markedText(document: Document, text: string): Array<HTMLElement | string> {
+  const shown: Array<HTMLElement | string> = [];
+  let plain = "";
+  let letter = "";
+  let marks = "";
+  for (const character of text) {
+    const combines = /\p{M}/u.test(character);
+    if (unseen.test(character) || combines && !joins(letter, marks, character)) {
+      const mark = element(document, "span", "t-mark", character);
+      mark.dataset.code = `U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`;
+      shown.push(...(plain ? [plain] : []), mark);
+      plain = letter = marks = "";
+      continue;
+    }
+    plain += character;
+    if (combines) marks += character;
+    else [letter, marks] = [character, ""];
+  }
+  return plain ? [...shown, plain] : shown;
+}
+
+// sentText shows a text to send in the order it is typed.
 export function sentText(document: Document, text: string): HTMLElement {
   const shown = element(document, "pre");
   shown.dir = "ltr";
-  // Split this way, every second part is one of those characters.
-  text.split(/([\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff])/u).forEach((part, index) => {
-    if (index % 2 === 0) {
-      shown.append(part);
-      return;
-    }
-    const mark = element(document, "span", "t-mark", part);
-    mark.dataset.code = `U+${part.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
-    shown.append(mark);
-  });
+  shown.append(...markedText(document, text));
   return shown;
 }
 

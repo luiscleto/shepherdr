@@ -2,7 +2,7 @@ import { button, doubleTap, element, icon } from "./dom";
 import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile, type SharedFrom } from "./shared-model";
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
-import { answeredLine, answerText, deliveryText, notSentText, placeNode, sentText, whyOnlySaved } from "./ticket-send";
+import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, whyOnlySaved } from "./ticket-send";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   clockTime,
@@ -503,7 +503,10 @@ export class TicketView {
             this.#answerTouched();
             this.#renderChoices(ticket);
           });
-          row.append(input, this.#words("span", option));
+          // It is what gets typed, so nothing may hide in it here either.
+          const words = this.#words("span", "");
+          words.append(...markedText(document, option));
+          row.append(input, words);
           list.append(row);
         }
         return [heading, ...this.#changedNote(), list];

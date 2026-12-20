@@ -3095,20 +3095,22 @@ li:first-child > .t-row {
   white-space: pre-wrap;
 }
 
-/* Its own box keeps a direction mark from turning the text around it. */
+/* Its own box keeps a direction mark from turning the text around it. Only the
+   code shows, as a combining mark would cover part of it. */
 .t-mark {
   display: inline-block;
   border: 1px solid var(--line-strong);
   border-radius: 3px;
   color: var(--ink-muted);
-  font-size: 0.68rem;
-  line-height: 1.3;
+  font-size: 0;
   padding: 0 0.2rem;
   unicode-bidi: isolate;
 }
 
 .t-mark::before {
   content: attr(data-code);
+  font-size: 0.68rem;
+  line-height: 1.3;
 }
 
 .t-page .t-sent {
