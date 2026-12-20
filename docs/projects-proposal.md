@@ -130,10 +130,13 @@ The new items come after today's and before **Close space**. **New project** ope
 
 A Tickets button beside Shared files opens a short menu for the terminal's current space: **New ticket**, **Tickets for this space**, and **Tickets in _name_**. If the phone header has no room for a fifth control, **New ticket** and the filters stay on Home's menus, and the button opens **Tickets for this space** directly. The build checks this at 360 pixels wide.
 
+It also has **Assigned to this agent**, or **Assigned to this terminal** when it has no agent. That opens All tickets, filtered to this exact terminal. A terminal started later in the same place is another one. (Asked by the human 2026-12-20.)
+
 ### Tickets
 
 - One button above **For you** | **All tickets** names the filter: **All projects and spaces**, or for example **Lantern game**.
 - It opens a list: **All projects and spaces**; each project; **No project**; each open space; **Closed spaces**. Each shows its **for you** count when it isn't zero. **Edit projects** is at the end.
+- Then **Assigned to you**, **Assigned to _terminal name_** for each terminal with unfinished tickets (marked **Closed** when it has closed), and **Assigned to nobody**. One filter applies at a time (asked by the human 2026-12-20).
 - The filter applies to both lists and to which ticket opens after an answer. When it has nothing for the person but others do, the page says so and offers **Show all**.
 - The filter is part of the address, so Back works. It isn't remembered: opening Tickets from Home or a notice shows everything.
 - Rows show the project names where the loose text is today, or the space's name when there is no project.
@@ -144,6 +147,8 @@ A Tickets button beside Shared files opens a short menu for the terminal's curre
 - A **Project** row, like **Assigned to**, shows the names and why: "From its space, lantern", "Put here by you" or "Put here by lantern / art". **Change** opens a list with **Follow its space** (or **No project** when it has no space) and every project.
 - Moving a ticket adds one line to its trail. It wakes and notifies nobody.
 - The ticket's "⋮" menu gains **Tickets for this space** and **Tickets in _name_**.
+- **Open terminal** is beside who asked, who it is assigned to and each watcher, while that exact terminal is there (asked by the human 2026-12-20).
+- On a phone (up to 520 px wide), **Watchers** and **Trail** start collapsed with their counts; wider screens show them open (asked by the human 2026-12-20).
 
 ### Edit projects
 
@@ -168,6 +173,8 @@ A sheet with **Title**, **Details (optional)**, and two dropdowns:
 **Assign to** lists the live agents with their status, **You** and **Nobody yet**. Changing the agent updates the project default, unless the person already chose a project.
 
 **Latest active project** means the project of the ticket that this exact terminal most recently created, changed, commented on, started, finished or was assigned. If that ticket is in several projects or none, or there is no such ticket, the default is **Follow its space**, and the form names the projects that means. A new terminal starts without history.
+
+Creating a ticket closes the sheet and leaves the person where they were. **Ticket #N created**, with **Open**, shows for a few seconds and never takes the focus; after **Create and send** it also says whether the line was sent (asked by the human 2026-12-20).
 
 ### How a new ticket reaches the agent
 
