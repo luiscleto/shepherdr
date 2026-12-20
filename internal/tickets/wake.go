@@ -306,8 +306,8 @@ func (s *Store) DueWakes() []shares.Source {
 
 // Waker is one try to wake a terminal, for every ticket that changed.
 type Waker struct {
-	// Context ends when the person turns waking off, or To stops watching one of
-	// the tickets. The line then must not be typed any more.
+	// Context ends when the person turns waking off or deletes one of the tickets,
+	// or when To stops watching one. The line then must not be typed any more.
 	Context context.Context
 	To      shares.Source
 	Line    string

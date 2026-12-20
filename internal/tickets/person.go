@@ -293,6 +293,11 @@ func (p Person) Delete(number int) error {
 		return fmt.Errorf("delete ticket #%d: %w", number, err)
 	}
 	delete(s.tickets, number)
+	for _, waker := range s.wakers {
+		if slices.Contains(waker.numbers, number) {
+			waker.end(number, "") // no trail is left to say why
+		}
+	}
 	s.tidySpaces()
 	s.announce()
 	return shares.SyncDirectory(s.root, ".")

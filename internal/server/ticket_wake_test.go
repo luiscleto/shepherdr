@@ -111,7 +111,7 @@ func TestWakingAWatcher(t *testing.T) {
 }
 
 // Somebody types in the terminal. The wake gives up after 15 seconds, or at once
-// when the person turns waking off or removes the watcher.
+// when the person turns waking off, removes the watcher or deletes the ticket.
 func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -124,6 +124,7 @@ func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 		{name: "removed", stop: func(store *tickets.Store, watcher shares.Source) {
 			_, _ = store.Person().RemoveWatcher(1, watcher.Handle())
 		}, what: tickets.NotWoken, why: tickets.UnsentUnwatched},
+		{name: "deleted", stop: func(store *tickets.Store, _ shares.Source) { _ = store.Person().Delete(1) }},
 		{name: "stopped watching", stop: func(store *tickets.Store, watcher shares.Source) { _, _ = store.Agent(&watcher).Unwatch(1) }, what: tickets.NotWoken, why: tickets.UnsentUnwatched},
 	} {
 		synctest.Test(t, func(t *testing.T) {
@@ -153,7 +154,13 @@ func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 			}
 			time.Sleep(ticketSendTime)
 			synctest.Wait()
-			ticket, _ := store.Get(1)
+			ticket, err := store.Get(1)
+			if test.what == "" {
+				if took := ended.Sub(started); took != want || err == nil {
+					t.Errorf("%s: after %s, %v", test.name, took, err)
+				}
+				return
+			}
 			last := ticket.Trail[len(ticket.Trail)-1]
 			if took := ended.Sub(started); took != want || last.What != test.what || last.Text != string(test.why) || ticket.Waking(watcher) {
 				t.Errorf("%s: after %s, %s %s", test.name, took, last.What, last.Text)

@@ -473,6 +473,43 @@ func TestAWatcherThatLeavesStopsTheLineHerdrHoldsBack(t *testing.T) {
 	}
 }
 
+// Nor may it be typed once one of its tickets is deleted.
+func TestDeletingATicketStopsTheLineHerdrHoldsBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := wakingStore(t)
+		must(t)(store.Agent(terminal("music")).Ask(decision("Second")))
+		must(t)(store.Agent(terminal("art")).Ask(decision("Third")))
+		must(t)(store.Person().Comment(1, "Hm", ""))
+		must(t)(store.Person().Comment(2, "Hm", ""))
+		time.Sleep(gatherTime)
+		music, engine := store.StartWake(*terminal("music")), store.StartWake(*terminal("engine"))
+		if err := store.Person().Delete(3); err != nil {
+			t.Fatal(err)
+		}
+		if music.Line != WakeLine([]int{1, 2}) || music.Context.Err() != nil || engine.Context.Err() != nil {
+			t.Fatalf("deleting another ticket stopped %q", music.Line)
+		}
+		if err := store.Person().Delete(1); err != nil {
+			t.Fatal(err)
+		}
+		if music.Context.Err() == nil || engine.Context.Err() == nil {
+			t.Fatal("the lines Herdr holds back aren't stopped")
+		}
+		store.EndWake(music, NotSent, UnsentStopped)
+		store.EndWake(engine, NotSent, UnsentStopped)
+		if _, err := store.Get(1); err == nil {
+			t.Fatal("the deleted ticket is back")
+		}
+		second, _ := store.Get(2)
+		if got := lastReasons(second); got != "" || waiting(store, 2) != "music" {
+			t.Fatalf("trail = %s, waiting %s", got, waiting(store, 2))
+		}
+		if got := wakeAll(store, Sent); !slices.Equal(got, []string{"music " + WakeLine([]int{2})}) {
+			t.Fatalf("then woke %q", got)
+		}
+	})
+}
+
 func TestARestartDropsWhatWaitsAndSaysSo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := wakingStore(t)
