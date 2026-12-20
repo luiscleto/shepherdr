@@ -2755,6 +2755,10 @@ li:first-child > .t-row {
   padding: 0 4px;
   line-height: 1.45;
   overflow-wrap: anywhere;
+  /* A full ticket can hold hundreds of thousands of lines and marks: the browser
+     lays out only the details and comments near the screen. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 4rem;
 }
 
 .t-md > :first-child {

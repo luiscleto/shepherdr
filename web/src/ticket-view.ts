@@ -146,6 +146,9 @@ export class TicketView {
   readonly #actions: TicketViewActions;
   readonly #document: Document;
   readonly #paint = new Painter();
+  // #comments keeps each comment as shown, by its place in the trail, so a
+  // change to a long ticket doesn't build all of its comments again.
+  readonly #comments = new Map<number, { node: HTMLElement; text: string }>();
   readonly #abort = new AbortController();
   readonly #note: HTMLTextAreaElement;
   readonly #comment: HTMLTextAreaElement;
@@ -412,6 +415,14 @@ export class TicketView {
 
   #markdown(text: string): HTMLElement {
     return renderMarkdown(this.#document, text, this.#actions.openLink);
+  }
+
+  #commentText(at: number, text: string): HTMLElement {
+    const kept = this.#comments.get(at);
+    if (kept?.text === text) return kept.node;
+    const node = this.#markdown(text);
+    this.#comments.set(at, { node, text });
+    return node;
   }
 
   #renderHead({ groups, summary, terminals, ticket }: TicketViewModel): void {
@@ -966,7 +977,7 @@ export class TicketView {
         return [name(entry.who), answer?.kind === "approved" ? " approved this" : " asked for changes", ...quote(answer?.note ?? "")];
       }
       case "commented":
-        return [name(entry.who), " commented", this.#markdown(entry.text)];
+        return [name(entry.who), " commented", this.#commentText(ticket.trail.indexOf(entry), entry.text)];
       case "file_linked":
         return [name(entry.who), " linked ", element(document, "bdi", undefined, entry.text)];
       case "assigned":

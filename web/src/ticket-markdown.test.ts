@@ -101,10 +101,17 @@ test("a link opens its own address, whatever its text says", () => {
     ["`https://a.example` ``[a](https://a.example)``", []],
   ] as const) assert.deepEqual(taps(text), expected);
   assert.equal(render("[ ](https://evil.example)").text, "https://evil.example/");
+  assert.equal(shape("[**https://good.example**](https://evil.example)"), "<p><span><strong>https://good.example</></></>");
   const { links, opened } = render("https://a.example");
   const window = links[0]!.ownerDocument.defaultView as unknown as typeof globalThis;
   for (const key of ["Enter", "a"]) links[0]!.dispatchEvent(new window.KeyboardEvent("keydown", { key }));
   assert.deepEqual(opened, ["https://a.example/"]);
+});
+
+test("each block and link takes the direction of its own text", () => {
+  const { host } = render("שלום\n\n- hello [עולם](https://a.example)\n\n> | a |\n> |---|\n> | b |");
+  const directed = [...host.querySelectorAll("[dir]")].map((node) => `${node.tagName}:${node.getAttribute("dir")}`);
+  assert.deepEqual(directed, ["P:auto", "UL:auto", "P:auto", "SPAN:auto", "BLOCKQUOTE:auto", "TH:auto", "TD:auto"]);
 });
 
 test("hostile nesting and length stay small and quick", () => {

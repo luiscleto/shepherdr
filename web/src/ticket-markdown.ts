@@ -15,7 +15,9 @@ type OpenLink = (address: string) => void;
 // its own for the browser to follow; tapping it only calls openLink.
 export function renderMarkdown(document: Document, text: string, openLink: OpenLink): HTMLElement {
   const host = element(document, "div", "t-md");
-  new Renderer(document, openLink).blocks(host, text.split(/\r\n?|\n/), 0);
+  const renderer = new Renderer(document, openLink);
+  renderer.blocks(host, text.split(/\r\n?|\n/), 0);
+  renderer.direct();
   return host;
 }
 
@@ -41,10 +43,20 @@ interface Frame {
 class Renderer {
   readonly #document: Document;
   readonly #openLink: OpenLink;
+  // #directed is every block and link, each after the ones it is inside.
+  readonly #directed: HTMLElement[] = [];
 
   constructor(document: Document, openLink: OpenLink) {
     this.#document = document;
     this.#openLink = openLink;
+  }
+
+  // direct lets each block and link take the direction of its own text. It runs
+  // once the page is built, innermost first: a browser checks again the text
+  // of everything around a node that takes its own direction whenever something
+  // is added inside it, which would make a long ticket slow to show.
+  direct(): void {
+    for (let at = this.#directed.length - 1; at >= 0; at -= 1) this.#directed[at]!.dir = "auto";
   }
 
   blocks(host: HTMLElement, source: readonly string[], depth: number): void {
@@ -180,7 +192,7 @@ class Renderer {
 
   #block<K extends keyof HTMLElementTagNameMap>(host: HTMLElement, tag: K): HTMLElementTagNameMap[K] {
     const node = element(this.#document, tag);
-    node.dir = "auto";
+    this.#directed.push(node);
     host.append(node);
     return node;
   }
@@ -235,8 +247,11 @@ class Renderer {
         if (found) {
           const written = found[1] ?? withoutEnd(found[0]);
           const address = inLink ? undefined : webAddress(written);
-          add(address ? this.#link(undefined, address, written) : found[0]);
-          at += address && !found[1] ? written.length : found[0].length;
+          // What ends the sentence around a bare address, such as the marks
+          // that close bold, is read as usual.
+          const shown = found[1] ? found[0] : written;
+          add(address ? this.#link(undefined, address, written) : shown);
+          at += shown.length;
           continue;
         }
       }
@@ -279,7 +294,7 @@ class Renderer {
   // or a middle click can't open it past the confirmation.
   #link(label: string | undefined, address: string, written = address): HTMLElement {
     const node = element(this.#document, "span", "t-md-link");
-    node.dir = "auto";
+    this.#directed.push(node);
     node.tabIndex = 0;
     node.setAttribute("role", "link");
     if (label === undefined) node.textContent = written;
