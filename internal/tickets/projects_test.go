@@ -275,6 +275,59 @@ func TestAHerdrTUIWorkspaceThatClosedStaysClosed(t *testing.T) {
 	}
 }
 
+func TestAfterABreakAHerdrTUIWorkspaceIsKnownByItsNameOrATerminal(t *testing.T) {
+	seen := func(name string, terminals ...string) shares.Space {
+		return shares.Space{Herdr: "tui", ID: "w4", Name: name, Terminals: terminals}
+	}
+	before := seen("sub", "term_a", "term_b")
+	for name, test := range map[string]struct {
+		after shares.Space
+		same  bool
+	}{
+		"its folder's name changed":            {seen("repo", "term_b", "term_c"), true},
+		"Herdr restarted and it kept its name": {seen("sub", "term_x"), true},
+		"its name and terminals changed":       {seen("repo", "term_x"), false},
+		"it has no terminals":                  {seen("repo"), false},
+		"another ID has its terminal":          {shares.Space{Herdr: "tui", ID: "w5", Name: "repo", Terminals: []string{"term_a"}}, false},
+	} {
+		for _, agentFirst := range []bool{false, true} {
+			for _, restart := range []bool{false, true} {
+				dir := filepath.Join(t.TempDir(), "tickets")
+				store := openStore(t, dir)
+				store.SeeSpaces("tui", 0, []shares.Space{seen("repo", "term_a")})
+				old := keyed(t, store, "repo", false).Key
+				project(t)(store.Person().SaveProject("", 0, "Game", []string{old}))
+				// Within one connection the ID is enough, and the rest is kept up to date.
+				store.SeeSpaces("tui", 0, []shares.Space{seen("sub", "term_a")})
+				store.SeeSpaces("tui", 0, []shares.Space{before})
+				if keyed(t, store, "sub", false).Key != old {
+					t.Fatalf("%s: a rename made it another space", name)
+				}
+				if restart {
+					store.Close()
+					store = openStore(t, dir)
+				}
+				source := terminal("w4:p1")
+				source.Herdr = "tui"
+				if agentFirst {
+					must(t)(store.Agent(source).In(&test.after).Ask(ask("Q")))
+				}
+				store.SeeSpaces("tui", 1, []shares.Space{test.after})
+				ticket := must(t)(store.Agent(source).In(&test.after).Ask(ask("Q")))
+				for number := 1; number <= ticket.Number; number++ {
+					if got := in(t, store, number) == "Game"; got != test.same {
+						t.Fatalf("%s (agent first %v, restart %v): #%d in the project = %v", name, agentFirst, restart, number, got)
+					}
+				}
+				if record, _ := store.Groups().Space(old); record.Closed() == test.same || test.same && record.Name != test.after.Name || !test.same && record.Terminals != nil {
+					t.Fatalf("%s (agent first %v, restart %v): the old record is %+v", name, agentFirst, restart, record)
+				}
+				store.Close()
+			}
+		}
+	}
+}
+
 func TestAWorktreeIsInItsWorkspacesProjects(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tickets")
 	store := openStore(t, dir)

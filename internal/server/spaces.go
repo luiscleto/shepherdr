@@ -1,6 +1,8 @@
 package server
 
 import (
+	"slices"
+
 	"github.com/luiscleto/shepherdr/internal/herdr"
 	"github.com/luiscleto/shepherdr/internal/shares"
 	"github.com/luiscleto/shepherdr/internal/tickets"
@@ -18,10 +20,19 @@ func openSpaces(backend herdr.Backend, snapshot herdr.Snapshot, home herdr.Home,
 			parent[worktree.ID] = workspace.ID
 		}
 	}
+	terminals := map[string][]string{}
+	if backend == herdr.BackendTUI {
+		for _, pane := range snapshot.Panes {
+			if pane.TerminalID != "" {
+				terminals[pane.WorkspaceID] = append(terminals[pane.WorkspaceID], pane.TerminalID)
+			}
+		}
+	}
 	byID := make(map[string]shares.Space, len(snapshot.Workspaces))
 	for _, workspace := range snapshot.Workspaces {
 		byID[workspace.WorkspaceID] = shares.Space{
 			Herdr: string(backend), ID: workspace.WorkspaceID, Name: workspace.Label, Connection: connection,
+			Terminals: slices.Sorted(slices.Values(terminals[workspace.WorkspaceID])),
 		}
 	}
 	spaces := make([]shares.Space, 0, len(byID))

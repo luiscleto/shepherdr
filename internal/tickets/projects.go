@@ -52,8 +52,10 @@ type Space struct {
 	Name string `json:"name"`
 	// Parent is the key of the workspace Home groups this worktree under, or
 	// last did.
-	Parent   string    `json:"parent,omitempty"`
-	ClosedAt time.Time `json:"closed_at,omitzero"`
+	Parent string `json:"parent,omitempty"`
+	// Terminals are the Herdr terminal IDs an open Herdr TUI workspace last had.
+	Terminals []string  `json:"terminals,omitempty"`
+	ClosedAt  time.Time `json:"closed_at,omitzero"`
 
 	// order is its place in Home.
 	order int
@@ -65,6 +67,19 @@ type Space struct {
 }
 
 func (s Space) Closed() bool { return !s.ClosedAt.IsZero() }
+
+func (s *Space) close() { s.ClosedAt, s.Terminals = now(), nil }
+
+// still reports whether seen, which has this open space's ID, is this space.
+// Herdr Core never gives an ID to another space. A Herdr TUI can, but only
+// after it restarts, so there the ID is enough while the connection to it is
+// unbroken. After a break its name must match too, or one of its terminals
+// must still be there: a workspace nobody named takes its folder's name, which
+// changes by itself.
+func (s *Space) still(seen shares.Space, unbroken bool) bool {
+	return s.Herdr != tui || unbroken || s.Name == seen.Name ||
+		slices.ContainsFunc(s.Terminals, func(id string) bool { return slices.Contains(seen.Terminals, id) })
+}
 
 type projectsFile struct {
 	Version  int       `json:"version"`
@@ -333,31 +348,29 @@ func (s *Store) newSpace(seen shares.Space) *Space {
 }
 
 // SeeSpaces takes every space a Herdr has open, in Home's order, from the Home
-// Shepherdr just published over this connection to it. While the connection
-// holds, the ID says which space is which. After a break, a Herdr TUI's
-// workspace must also have the name it had, because its ID may have gone to
-// another one.
+// Shepherdr just published over this connection to it.
 func (s *Store) SeeSpaces(herdr string, connection uint64, open []shares.Space) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	last, watched := s.connections[herdr]
 	unbroken := watched && last == connection
 	s.connections[herdr] = connection
-	names := make(map[string]string, len(open))
+	byID := make(map[string]shares.Space, len(open))
 	for _, space := range open {
-		names[space.ID] = space.Name
+		byID[space.ID] = space
 	}
-	changed := false
+	// moved says only terminals changed, which nobody is shown.
+	changed, moved := false, false
 	for _, space := range s.spaces {
 		if space.Herdr != herdr || space.Closed() {
 			continue
 		}
-		name, present := names[space.ID]
-		if present && (herdr != tui || unbroken || name == space.Name) ||
+		seen, present := byID[space.ID]
+		if present && space.still(seen, unbroken) ||
 			!present && !space.seen && time.Since(space.adopted) < adoptedTime {
 			continue
 		}
-		space.ClosedAt = now()
+		space.close()
 		changed = true
 	}
 	keys := make(map[string]string, len(open))
@@ -368,7 +381,8 @@ func (s *Store) SeeSpaces(herdr string, connection uint64, open []shares.Space) 
 			space = s.newSpace(seen)
 		}
 		changed = changed || len(s.spaces) != count || !space.seen || space.Name != seen.Name || space.order != order
-		space.Name, space.order, space.seen = seen.Name, order, true
+		moved = moved || !slices.Equal(space.Terminals, seen.Terminals)
+		space.Name, space.Terminals, space.order, space.seen = seen.Name, seen.Terminals, order, true
 		keys[seen.ID] = space.Key
 	}
 	for _, seen := range open {
@@ -379,8 +393,10 @@ func (s *Store) SeeSpaces(herdr string, connection uint64, open []shares.Space) 
 		changed = changed || space.Parent != keys[seen.Parent.ID]
 		space.Parent = keys[seen.Parent.ID]
 	}
-	if changed {
+	if changed || moved {
 		s.tidySpaces()
+	}
+	if changed {
 		s.announce()
 	}
 }
@@ -395,14 +411,14 @@ func (s *Store) adopt(seen *shares.Space) *Space {
 	last, watched := s.connections[seen.Herdr]
 	unbroken := seen.Connection != nil && watched && *seen.Connection == last
 	space := s.record(seen.Herdr, seen.ID)
-	if space != nil && seen.Herdr == tui && !unbroken && space.Name != seen.Name {
-		space.ClosedAt = now()
+	if space != nil && !space.still(*seen, unbroken) {
+		space.close()
 		space = nil
 	}
 	if space == nil {
 		space = s.newSpace(*seen)
 	}
-	space.Name = seen.Name
+	space.Name, space.Terminals = seen.Name, seen.Terminals
 	if parent != nil {
 		space.Parent = parent.Key
 	}

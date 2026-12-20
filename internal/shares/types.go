@@ -52,6 +52,9 @@ type Space struct {
 	// is nil when the read wasn't within one, and then a Herdr TUI's ID may have
 	// gone to another workspace since the last read.
 	Connection *uint64
+	// Terminals are the Herdr terminal IDs in a Herdr TUI workspace. Another
+	// terminal never gets one of them, also after Herdr restarts.
+	Terminals []string
 }
 
 // Key is the exact terminal: no other terminal, earlier or later, has it.

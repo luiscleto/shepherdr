@@ -69,7 +69,7 @@ Most tickets never need to be put anywhere. Linking a space brings in its existi
 - **A closed space stays linked**, marked **Closed**, so its tickets stay in the project until the person unlinks it.
 - **A new space with the same name is not linked.** Names prove nothing, and an agent can choose them. The person links it.
 - For Herdr Core, the ID alone decides.
-- For the Herdr TUI, a workspace that Shepherdr has seen close stays closed for good, even if its ID returns. After Shepherdr starts or reconnects to Herdr, the ID and the name must both match. Otherwise it counts as closed. A workspace renamed while Shepherdr was off may need linking again, which is safer than collecting a stranger's tickets.
+- For the Herdr TUI, a workspace that Shepherdr has seen close stays closed for good, even if its ID returns. While Shepherdr stays connected, the ID alone says which workspace it is, also when its name changes. After Shepherdr starts or reconnects to Herdr, the ID must match, and so must either the name or the Herdr terminal ID of one of its panes. Otherwise it counts as closed. (The terminal IDs were added 2026-12-20: a workspace nobody named takes its folder's name, which changes by itself.)
 - A Herdr that isn't running closes nothing.
 - In the TUI, linking a workspace also covers the worktrees Home groups under it. Each new worktree is a new workspace, so otherwise the person would link every one.
 
@@ -265,6 +265,7 @@ Also left out:
 - Menus get longer. A space in four projects gets seven new items.
 - Many closed worktrees make the editor's list long. Closed spaces go last, newest first.
 - If Shepherdr is off while a TUI workspace closes, its ID is reused and the new workspace has the same name, Shepherdr takes it for the old one: it keeps the link and shows the old tickets. The person can untick it, but those tickets stay under that space.
+- Restarting the Herdr TUI gives every pane a new terminal ID, and can also change the name of a workspace nobody named, because Herdr takes the name from its folder. Nothing is then left to recognize that workspace by, so its link shows **Closed** and the person ticks it again. Its earlier tickets stay in the project. Workspaces with a name of their own aren't affected.
 - A task can sit unread until item C ships, because agents don't check on their own.
 - The sent line hasn't been tried with a real agent.
 

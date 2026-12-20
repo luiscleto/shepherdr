@@ -79,12 +79,15 @@ func TestThePersonsChangesToProjects(t *testing.T) {
 func TestOpenSpacesHaveTheirParentsAndOnlySpaces(t *testing.T) {
 	snapshot := herdr.Snapshot{
 		Workspaces: []herdr.WorkspaceInfo{{WorkspaceID: "w2", Label: "shop-fix"}, {WorkspaceID: "w1", Label: "shop"}, {WorkspaceID: "w3", Label: "empty"}},
-		Panes:      []herdr.PaneInfo{{PaneID: "p1", WorkspaceID: "w2"}, {PaneID: "p2", WorkspaceID: herdr.OtherTerminalsID}},
+		Panes:      []herdr.PaneInfo{{PaneID: "p1", WorkspaceID: "w2", TerminalID: "term_b"}, {PaneID: "p4", WorkspaceID: "w2", TerminalID: "term_a"}, {PaneID: "p2", WorkspaceID: herdr.OtherTerminalsID}},
 	}
 	home := herdr.Home{Workspaces: []herdr.Workspace{{ID: "w1", Worktrees: []herdr.Workspace{{ID: "w2"}}}}}
 	spaces := openSpaces(herdr.BackendTUI, snapshot, home, nil)
 	if len(spaces) != 3 || spaces[0].ID != "w1" || spaces[1].ID != "w2" || spaces[1].Parent == nil || spaces[1].Parent.ID != "w1" || spaces[2].Name != "empty" {
 		t.Fatalf("spaces = %+v", spaces)
+	}
+	if got := strings.Join(spaces[1].Terminals, " "); got != "term_a term_b" || len(spaces[0].Terminals) != 0 {
+		t.Fatalf("terminals = %+v", spaces)
 	}
 	if space := terminalSpace(spaces, snapshot, "p1"); space == nil || space.ID != "w2" || space.Parent == nil {
 		t.Fatalf("space = %+v", space)
