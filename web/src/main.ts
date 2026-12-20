@@ -588,13 +588,16 @@ function renderTicketsPage(): void {
       renderTickets();
     },
   });
+  ticketsPage.show();
   renderTickets();
   syncSharedView();
 }
 
-function closeTicketsPage(): void {
-  ticketsPage?.destroy();
-  ticketsPage = undefined;
+// closeTicketsPage takes the page away. Signing out also forgets what was written
+// on it.
+function closeTicketsPage(forget = false): void {
+  ticketsPage?.hide();
+  if (forget) ticketsPage = undefined;
 }
 
 function renderSharedPage(): void {
@@ -656,7 +659,7 @@ function render(): void {
     terminalPage?.destroy();
     terminalPage = undefined;
     closeSharedPage();
-    closeTicketsPage();
+    closeTicketsPage(true);
     accessController.renderTrust(app, trustToken ?? "");
     return;
   }
@@ -664,7 +667,7 @@ function render(): void {
     terminalPage?.destroy();
     terminalPage = undefined;
     closeSharedPage();
-    closeTicketsPage();
+    closeTicketsPage(true);
     accessController.renderSignIn(app);
     return;
   }

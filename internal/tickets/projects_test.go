@@ -194,6 +194,27 @@ func TestProjectNames(t *testing.T) {
 	project(t)(agent.NewProject(strings.Repeat("x", maxProjectName)))
 }
 
+func TestNoProjectHasOneOfShepherdrsOwnNames(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	person, agent := store.Person(), store.Agent(terminal("art")).In(space("sp1", "lantern"))
+	game := project(t)(person.SaveProject("", 0, "Game", nil))
+	for _, name := range []string{
+		"No project", "Follow its space", "Follow its workspace", "All projects and spaces", "All projects and workspaces", "Closed spaces", "Closed workspaces",
+		"NO PROJECT", "no  project", "No\u00a0project", "No pro\u200dject", "N\u043e project", "\u039do project", "No pr\u03bfject", "N0 project",
+		"\uff2e\uff4f project", "\U0001d40d\U0001d428 project", "N\u00f3 project", "Fo||ow its space", "FoIIow its space", "Fo11ow 1ts space", "\u0410ll projects and spaces",
+	} {
+		_, err := person.SaveProject("", 0, name, nil)
+		because(t, Invalid, err)
+		_, err = person.SaveProject(game.ID, game.Revision, name, nil)
+		because(t, Invalid, err)
+		_, err = agent.NewProject(name)
+		because(t, Invalid, err)
+	}
+	for _, name := range []string{"No projects", "Project", "Spaces", "Closed", "Follow", "\u041f\u0440\u043e\u0435\u043a\u0442", "\u00c9lan"} {
+		project(t)(person.SaveProject("", 0, name, nil))
+	}
+}
+
 func TestTwoDevicesEditAProject(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
 	person := store.Person()

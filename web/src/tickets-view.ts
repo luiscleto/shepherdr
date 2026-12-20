@@ -13,7 +13,7 @@ import {
 } from "./projects-model";
 import { followLabel, itemLabel } from "./projects-view";
 import { agentName, bold, nameNode, sharedBy, whoName, you, type Terminals, type WhoName } from "./ticket-names";
-import { aboutText, Painter, stateTag, TicketView, type TicketDraft } from "./ticket-view";
+import { aboutText, Painter, stateTag, TicketView, type TicketDraft, type UnsavedChange } from "./ticket-view";
 import {
   assignedToPerson,
   nextForYou,
@@ -158,6 +158,10 @@ export class TicketsPage {
   // ticket's view, so leaving and coming back can't send another.
   readonly #saving = new Map<number, TicketChange>();
   readonly #unsure = new Map<number, SentChange[]>();
+  // unsaved is the last change to each ticket that failed with nobody there to
+  // be told. It is said when they are back on the ticket.
+  readonly #unsaved = new Map<number, UnsavedChange>();
+  #showing = false;
   #model: TicketsPageModel | undefined;
   #view: TicketView | undefined;
   #detail: TicketDetail | undefined;
@@ -249,17 +253,35 @@ export class TicketsPage {
     this.#page.append(side, open);
     this.#layer = element(document, "div", "shared-layer");
     this.#viewer = new SharedViewer(this.#layer, { back: "Back to the ticket", close: () => this.#closeViewer() });
-    host.className = "shared-screen";
-    host.replaceChildren(this.#page, this.#layer);
+    this.show();
+  }
+
+  // show puts the page in its host, until hide.
+  show(): void {
+    if (this.#showing) return;
+    this.#showing = true;
+    const document = this.#document;
+    this.#host.className = "shared-screen";
+    this.#host.replaceChildren(this.#page, this.#layer);
     document.addEventListener("keydown", this.#keydown);
     document.addEventListener("click", this.#documentClick, true);
     // Times like "2 min ago" move on while the page is open.
     this.#clock = document.defaultView?.setInterval(() => { if (this.#model) this.#render(this.#model); }, 30_000);
   }
 
-  destroy(): void {
+  // hide takes the page away. What the person wrote stays for when they are
+  // back, as a change on its way may still fail.
+  hide(): void {
+    if (!this.#showing) return;
+    this.#showing = false;
+    this.#leaveTicket();
+    this.#closeSheet();
+    this.#closeMenu(false);
     this.#viewer.remove();
-    this.#view?.destroy();
+    this.#model = undefined;
+    this.#shown = undefined;
+    this.#saved = undefined;
+    this.#listScroll = 0;
     if (this.#clock !== undefined) this.#document.defaultView?.clearInterval(this.#clock);
     this.#document.removeEventListener("keydown", this.#keydown);
     this.#document.removeEventListener("click", this.#documentClick, true);
@@ -268,6 +290,7 @@ export class TicketsPage {
   }
 
   update(model: TicketsPageModel): void {
+    if (!this.#showing) return;
     const { filter: asked, ...at } = model.route;
     const filter = model.tickets ? knownFilter(model.groups, asked) : asked;
     this.#model = { ...model, files: model.files?.map((file) => ({ ...file, name: plainFileName(file.name) })), route: { ...at, ...(filter ? { filter } : {}) } };
@@ -276,6 +299,8 @@ export class TicketsPage {
     if (moved) {
       if (this.#shown === "list") this.#listScroll = this.#document.defaultView?.scrollY ?? 0;
       this.#shown = place;
+      // What they were told on the ticket they leave isn't said again.
+      if (this.#view && this.#detail) this.#unsaved.delete(this.#view.number);
       this.#leaveTicket();
       this.#closeSheet();
       this.#closeMenu(false);
@@ -377,6 +402,7 @@ export class TicketsPage {
     const late = unsure.filter((sent) => saved(ticket, sent));
     this.#unsure.set(ticket.number, unsure.filter((sent) => !late.includes(sent)));
     for (const { body, change } of late) view.saved(change, String(body.text));
+    if (late.some(({ change }) => change === this.#unsaved.get(ticket.number)?.change)) this.#unsaved.delete(ticket.number);
     if (!before && this.#saved?.on === ticket.number) this.#appeared = Date.now();
     const seen = before?.revision ?? this.#drafts.get(ticket.number)?.revision;
     if (ticket.state === "for_you") {
@@ -398,13 +424,23 @@ export class TicketsPage {
   // #change makes one change at a time to a ticket, and ignores any other.
   async #change(number: number, change: TicketChange, body: Record<string, unknown> = {}): Promise<TicketResult | undefined> {
     if (this.#saving.has(number) || this.#appeared !== undefined && Date.now() - this.#appeared < doubleTap) return undefined;
+    const view = this.#view;
     this.#saving.set(number, change);
+    this.#unsaved.delete(number);
     if (this.#model) this.#render(this.#model);
     const result = await this.#send(number, change, body);
     this.#saving.delete(number);
     if (result.ticket) this.#take(result.ticket, result.ok ? change : undefined);
+    if (this.#view !== view) this.#tellLater(number, change, result);
     if (this.#model) this.#render(this.#model);
     return result;
+  }
+
+  // #tellLater keeps a failure for when the person is on the ticket. A changed or
+  // already answered question says so itself.
+  #tellLater(number: number, change: TicketChange, { ok, reason, text, unsure }: TicketResult): void {
+    if (ok || reason === "stale" || reason === "already_answered") return;
+    this.#unsaved.set(number, { change, text: text ?? "That didn't work. Try again.", unsure: unsure === true });
   }
 
   // #send sends one change. An answer or a comment has a key, the same one when
@@ -485,7 +521,7 @@ export class TicketsPage {
     this.#renderMissing(number, gone);
     if (this.#view) {
       this.#view.element.hidden = !ticket;
-      if (ticket) this.#view.update({ files: model.files, groups: model.groups, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket });
+      if (ticket) this.#view.update({ files: model.files, groups: model.groups, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, unsaved: this.#unsaved.get(number) });
     }
     this.#renderViewer(model, ticket);
   }
@@ -524,7 +560,7 @@ export class TicketsPage {
     this.#filterButton.classList.toggle("on", model.route.filter !== undefined);
     this.#paint.paint(this.#filterButton, [name, own], () => {
       const text = element(this.#document, "span");
-      text.append(...(name === undefined ? [own] : [element(this.#document, "small", undefined, `${own} `), bold(this.#document, name)]));
+      text.append(...(name === undefined ? [nameNode(this.#document, { own: true, text: own })] : [element(this.#document, "small", undefined, `${own} `), bold(this.#document, name)]));
       return [text];
     });
     this.#filterButton.setAttribute("aria-label", `Show: ${name === undefined ? own : `${own} ${name}`}`);
@@ -587,7 +623,9 @@ export class TicketsPage {
         const empty = element(document, "section", "shared-empty");
         empty.append(
           element(document, "h2", undefined, model.list === "all" ? "No tickets yet" : "Nothing for you right now"),
-          element(document, "p", undefined, "When an agent needs you to decide something or review its work, its ticket appears here."),
+          element(document, "p", undefined, model.list === "all"
+            ? "When an agent needs you to decide something or review its work, its ticket appears here. So do tasks, from you or from agents."
+            : "When an agent needs you to decide something or review its work, its ticket appears here. So do tasks assigned to you."),
         );
         return [empty];
       }

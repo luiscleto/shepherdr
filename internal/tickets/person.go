@@ -20,14 +20,18 @@ var person = Who{Kind: ThePerson}
 // Answer records the person's answer to the question as they saw it, at
 // revision. The first answer stands. With nobody assigned, a choice or an
 // approval finishes the ticket; otherwise it is Open for its assignee. Asking
-// for changes always leaves it Open and needs a note.
-func (p Person) Answer(number, revision int, answer Answer) (Ticket, error) {
+// for changes always leaves it Open and needs a note. Sent again with its key,
+// an answer already made changes nothing.
+func (p Person) Answer(number, revision int, answer Answer, key string) (Ticket, error) {
 	note, err := personText("the note", answer.Note)
 	if err != nil {
 		return Ticket{}, err
 	}
 	answer.Note, answer.At = note, now()
 	return p.store.change(number, func(t *Ticket) error {
+		if t.made(key) {
+			return nil
+		}
 		if t.State != ForYou {
 			if t.Answer != nil {
 				return refuse(AlreadyAnswered, "#%d is already answered", number)
@@ -52,7 +56,7 @@ func (p Person) Answer(number, revision int, answer Answer) (Ticket, error) {
 		if t.Assignee != nil || answer.Kind == Changes {
 			to = Open
 		}
-		t.move(to, Entry{Who: person, What: Answered, Answer: &answer})
+		t.move(to, Entry{Who: person, What: Answered, Answer: &answer, Key: key})
 		return nil
 	})
 }
@@ -71,6 +75,25 @@ type NewTask struct {
 	Space string
 	// Project is the ID of the one to put it in, or empty to follow its space.
 	Project string
+	// Key is the page's own, or empty. Sent again with it, the task already
+	// created is the one returned.
+	Key string
+}
+
+// Created is the ticket the person created with this key, if there is one.
+func (p Person) Created(key string) (Ticket, bool) {
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	return p.store.created(key)
+}
+
+func (s *Store) created(key string) (Ticket, bool) {
+	for _, ticket := range s.tickets {
+		if key != "" && ticket.Trail[0].Key == key {
+			return ticket, true
+		}
+	}
+	return Ticket{}, false
 }
 
 // New creates a task.
@@ -86,6 +109,9 @@ func (p Person) New(task NewTask) (Ticket, error) {
 	s := p.store
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if made, found := s.created(task.Key); found {
+		return made, nil
+	}
 	ticket := Ticket{AskedBy: person, Kind: Task, Title: title, Body: body, State: Open, Revision: 1}
 	if task.Project != "" {
 		if err := s.changeable(); err != nil {
@@ -102,7 +128,7 @@ func (p Person) New(task NewTask) (Ticket, error) {
 			return Ticket{}, refuse(NotFound, "where you opened this has closed; try again")
 		}
 	}
-	ticket.add(Entry{Who: person, What: Created, To: Open})
+	ticket.add(Entry{Who: person, What: Created, To: Open, Key: task.Key})
 	if task.Terminal != nil {
 		who := terminalWho(*task.Terminal)
 		ticket.assign(&who, person)
@@ -175,9 +201,9 @@ func (p Person) RemoveWatcher(number int, handle string) (Ticket, error) {
 	})
 }
 
-// Comment adds the person's words to the trail.
-func (p Person) Comment(number int, text string) (Ticket, error) {
-	add, err := comment(person, text)
+// Comment adds the person's words to the trail, once for each key.
+func (p Person) Comment(number int, text, key string) (Ticket, error) {
+	add, err := comment(person, text, key)
 	if err != nil {
 		return Ticket{}, err
 	}

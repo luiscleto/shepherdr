@@ -3247,8 +3247,15 @@ li:first-child > .t-row {
   box-shadow: inset 4px 0 var(--ink);
 }
 
-.t-pick .t-own {
-  font-weight: 600;
+/* What Shepherdr offers beside names. Names there are always bold. */
+.t-pick .t-own,
+.t-filter .t-own {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.t-own + small {
+  font-weight: 400;
 }
 
 .t-count {

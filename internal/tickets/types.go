@@ -194,6 +194,9 @@ type Entry struct {
 	// that changed, or why a terminal started to watch.
 	Text   string  `json:"text,omitempty"`
 	Answer *Answer `json:"answer,omitempty"`
+	// Key is the page's own for what the person created, answered or commented.
+	// Sent again with the same key, because no reply came, it isn't made twice.
+	Key string `json:"key,omitempty"`
 }
 
 // Ticket is one ticket with its trail. The store replaces a ticket as a whole
@@ -239,6 +242,11 @@ func (t Ticket) clone() Ticket {
 	t.Files = slices.Clone(t.Files)
 	t.Trail = slices.Clone(t.Trail)
 	return t
+}
+
+// made reports a change with this key that the trail already has.
+func (t *Ticket) made(key string) bool {
+	return key != "" && slices.ContainsFunc(t.Trail, func(entry Entry) bool { return entry.Key == key })
 }
 
 func (t *Ticket) add(entry Entry) {

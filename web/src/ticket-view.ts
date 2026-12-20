@@ -51,6 +51,24 @@ export interface TicketViewModel {
   summary: TicketSummary | undefined;
   terminals: Terminals;
   ticket: TicketDetail;
+  // unsaved is the person's last change if it failed while they were away from
+  // the ticket.
+  unsaved: UnsavedChange | undefined;
+}
+
+// UnsavedChange is a change that may not have been saved, or wasn't, with why.
+export interface UnsavedChange {
+  change: TicketChange;
+  text: string;
+  unsure: boolean;
+}
+
+function unsavedText({ change, text, unsure }: UnsavedChange): string {
+  const what = change === "answer" || change === "comment" ? `Your ${change}` : "Your last change";
+  if (!unsure) return `${what} wasn't saved. ${text}`;
+  return `${what} may not have been saved. ` + (change === "answer" ? "Check it, then save it again."
+    : change === "comment" ? "Check the trail, and add it again if it isn't there."
+      : "Check this ticket, and try again if nothing changed.");
 }
 
 const excerptBytes = 2048;
@@ -103,6 +121,7 @@ export class TicketView {
   readonly #main: HTMLElement;
   readonly #side: HTMLElement;
   readonly #notice: HTMLElement;
+  readonly #unsaved: HTMLElement;
   readonly #images: HTMLElement;
   readonly #files: HTMLElement;
   readonly #answer: HTMLElement;
@@ -143,6 +162,9 @@ export class TicketView {
     this.#notice.setAttribute("role", "status");
     this.#notice.tabIndex = -1;
     this.#notice.hidden = true;
+    this.#unsaved = element(document, "div", "t-notice");
+    this.#unsaved.setAttribute("role", "status");
+    this.#unsaved.hidden = true;
     this.#head = element(document, "div");
     this.#images = element(document, "section");
     this.#images.setAttribute("aria-label", "Images");
@@ -185,7 +207,7 @@ export class TicketView {
     this.#commentFoot.append(this.#commentFeedback, this.#addComment, this.#finish);
     comment.append(commentHeading, this.#comment, hint, this.#commentFoot);
 
-    this.#main.append(this.#notice, this.#head, this.#decided, this.#images, this.#files, this.#answer);
+    this.#main.append(this.#notice, this.#unsaved, this.#head, this.#decided, this.#images, this.#files, this.#answer);
     this.#side.append(this.#assigned, this.#project, this.#watchers, this.#watcherFeedback, this.#trail);
     this.element.append(this.#main, this.#side, comment);
   }
@@ -251,6 +273,7 @@ export class TicketView {
     this.#choices.toggleAttribute("inert", model.saving === "answer");
     this.#note.readOnly = model.saving === "answer";
     for (const control of [this.#save, this.#addComment, this.#finish]) control.disabled = model.saving !== undefined;
+    this.#renderUnsaved(model.unsaved);
     this.#renderHead(model);
     this.#renderImages(model);
     this.#renderFiles(model);
@@ -289,6 +312,16 @@ export class TicketView {
       this.#notice.focus({ preventScroll: true });
     }));
     this.#answerFeedback.hidden = false;
+  }
+
+  // #renderUnsaved says so above the ticket, and why beside what to tap again,
+  // since the notice can be off the screen.
+  #renderUnsaved(unsaved: UnsavedChange | undefined): void {
+    const text = unsaved ? unsavedText(unsaved) : "";
+    if (this.#unsaved.textContent === text) return;
+    this.#say(this.#unsaved, text || undefined);
+    if (unsaved?.change === "answer" && !this.#changed) this.#say(this.#answerFeedback, unsaved.text);
+    if (unsaved?.change === "comment" || unsaved?.change === "finish") this.#say(this.#commentFeedback, unsaved.text);
   }
 
   // #changedNote is the notice right above the choices.

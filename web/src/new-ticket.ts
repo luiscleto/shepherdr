@@ -187,6 +187,8 @@ export class NewTicketSheet {
       return (typeof to === "object" ? openSpace(groups, to.live.herdr, to.live.workspaceID) : undefined) ?? findSpace(groups, from.space);
     };
     const toKey = () => typeof to === "object" ? to.key : to;
+    // filled is everything the person entered.
+    const filled = () => JSON.stringify([title.value, details.value, toKey(), project]);
     const setDefault = () => {
       if (!chosen) project = (typeof to === "object" ? this.#model.latest.get(to.key) : from.project) ?? "";
     };
@@ -256,7 +258,7 @@ export class NewTicketSheet {
       };
       // Sent again because no reply came, the same ticket keeps its key, so it is
       // created only once.
-      const asks = JSON.stringify(body);
+      const asks = filled();
       const key = unsure?.asks === asks ? unsure.key : requestKey();
       saving = true;
       say(undefined);
@@ -284,7 +286,6 @@ export class NewTicketSheet {
     this.#update = render;
     render();
     // A tap beside the sheet doesn't throw away what the person changed.
-    const filled = () => JSON.stringify([title.value, details.value, toKey(), project]);
     const first = filled();
     this.#close = openSheet(this.#host, "New ticket", [form], () => { if (filled() === first) this.close(); }, document.activeElement as HTMLElement | null);
     title.focus({ preventScroll: true });

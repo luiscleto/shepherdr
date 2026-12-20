@@ -108,8 +108,8 @@ func TestTicketNoticesGoOnceToWhoChoseThemWithoutAgentText(t *testing.T) {
 	sent("a comment", map[string]string{all: fromOutside("commented")})
 	must(art.Comment(1, text))
 	sent("another comment within the minute", map[string]string{})
-	must(person.Comment(1, text))
-	must(person.Answer(1, 1, tickets.Answer{Kind: tickets.Choice, Option: "SECRET a"}))
+	must(person.Comment(1, text, ""))
+	must(person.Answer(1, 1, tickets.Answer{Kind: tickets.Choice, Option: "SECRET a"}, ""))
 	sent("the person's own changes", map[string]string{})
 
 	must(art.Ask(question))
@@ -118,7 +118,7 @@ func TestTicketNoticesGoOnceToWhoChoseThemWithoutAgentText(t *testing.T) {
 	sent("assigned to you", map[string]string{defaults: strings.ReplaceAll(strings.ReplaceAll(from("assigned"), "#ticket=1", "#ticket=2"), `"ticket":1`, `"ticket":2`)})
 	must(person.AssignNobody(2))
 	must(art.Take(2))
-	must(person.Answer(2, 1, tickets.Answer{Kind: tickets.Choice, Option: "SECRET a"}))
+	must(person.Answer(2, 1, tickets.Answer{Kind: tickets.Choice, Option: "SECRET a"}, ""))
 	later()
 	must(art.Start(2))
 	two := func(kind string) map[string]string {

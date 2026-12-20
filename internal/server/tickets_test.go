@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -307,12 +308,9 @@ func TestThePersonCreatesATask(t *testing.T) {
 	}
 }
 
-func TestAChangeSentAgainWithItsKeyIsMadeOnce(t *testing.T) {
-	store := openTickets(t)
-	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
-	application.SetTickets(store, nil)
-	server := signInOffServer(t, application)
-	post := func(path, body string) (status, number, changes int) {
+// postTicket makes one change and returns the ticket it came back with.
+func postTicket(t *testing.T, server *httptest.Server) func(path, body string) (status, number, changes int) {
+	return func(path, body string) (status, number, changes int) {
 		t.Helper()
 		request, _ := http.NewRequest(http.MethodPost, server.URL+ticketsPath+path, strings.NewReader(body))
 		request.Header.Set("Origin", server.URL)
@@ -329,6 +327,84 @@ func TestAChangeSentAgainWithItsKeyIsMadeOnce(t *testing.T) {
 		}
 		return response.StatusCode, number, changes
 	}
+}
+
+func TestANewTicketSentAgainIsThereWhenItsAgentHasClosed(t *testing.T) {
+	store := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	closed := false
+	application.SetTickets(store, func(_ context.Context, herdrName, pane string) (*shares.Source, *shares.Space, error) {
+		if closed {
+			return nil, nil, errors.New("no agent")
+		}
+		return &shares.Source{Herdr: herdrName, PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Place: "lantern", Agent: "claude-code"}, nil, nil
+	})
+	post := postTicket(t, signInOffServer(t, application))
+	body := func(digit string) string {
+		return `{"title":"Once","to":"terminal","terminal":{"herdr":"core","pane_id":"t1","terminal_id":"core:t1"},"key":"` + strings.Repeat(digit, 32) + `"}`
+	}
+	if status, number, _ := post("new", body("a")); status != http.StatusOK || number != 1 {
+		t.Fatalf("new = %d, #%d", status, number)
+	}
+	closed = true
+	if status, number, _ := post("new", body("a")); status != http.StatusOK || number != 1 {
+		t.Errorf("sent again = %d, #%d", status, number)
+	}
+	// Another ticket still needs its agent.
+	if status, number, _ := post("new", body("b")); status != http.StatusConflict || number != 0 {
+		t.Errorf("another = %d, #%d", status, number)
+	}
+	if got := len(store.List()); got != 1 {
+		t.Errorf("%d tickets, want 1", got)
+	}
+}
+
+func TestAChangeSentAgainAfterARestartIsMadeOnce(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tickets")
+	title := "Which?"
+	for start := range 3 {
+		store, err := tickets.OpenStore(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if start == 0 {
+			if _, err := store.Agent(nil).Ask(tickets.Question{Title: &title, Options: []string{"A", "B"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+		application.SetTickets(store, nil)
+		post := postTicket(t, signInOffServer(t, application))
+		for _, test := range []struct {
+			path, body      string
+			number, changes int
+		}{
+			{"new", `{"title":"Once","to":"nobody","key":"` + strings.Repeat("a", 32) + `"}`, 2, 1},
+			{"comment", `{"number":2,"text":"ok","key":"` + strings.Repeat("b", 32) + `"}`, 2, 2},
+			{"answer", `{"number":1,"revision":1,"answer":"choice","option":"A","key":"` + strings.Repeat("c", 32) + `"}`, 1, 2},
+		} {
+			want := test.changes
+			if test.path == "new" && start > 0 {
+				want = 2 // with the comment
+			}
+			if status, number, changes := post(test.path, test.body); status != http.StatusOK || number != test.number || changes != want {
+				t.Errorf("start %d: %s = %d, #%d with %d changes", start, test.path, status, number, changes)
+			}
+		}
+		if got := len(store.List()); got != 2 {
+			t.Errorf("start %d: %d tickets, want 2", start, got)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAChangeSentAgainWithItsKeyIsMadeOnce(t *testing.T) {
+	store := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	application.SetTickets(store, nil)
+	post := postTicket(t, signInOffServer(t, application))
 	key := func(digit string) string { return `"key":"` + strings.Repeat(digit, 32) + `"` }
 	// Also when both arrive at once.
 	var both sync.WaitGroup

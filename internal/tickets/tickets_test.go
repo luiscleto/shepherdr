@@ -94,14 +94,14 @@ func TestOnlyTheAskerChangesOrWithdrawsItsQuestion(t *testing.T) {
 		t.Fatalf("changed = %+v", changed)
 	}
 	// The person answers what they saw, not what it became.
-	refused(t, Stale)(store.Person().Answer(1, 1, Answer{Kind: Choice, Option: "A. Dawn"}))
-	refused(t, Invalid)(store.Person().Answer(1, 2, Answer{Kind: Choice, Option: "A. Day"}))
-	refused(t, Invalid)(store.Person().Answer(1, 2, Answer{Kind: Approved}))
-	answered := must(t)(store.Person().Answer(1, 2, Answer{Kind: Choice, Option: "B. Dusk", Note: "Keep the moon."}))
+	refused(t, Stale)(store.Person().Answer(1, 1, Answer{Kind: Choice, Option: "A. Dawn"}, ""))
+	refused(t, Invalid)(store.Person().Answer(1, 2, Answer{Kind: Choice, Option: "A. Day"}, ""))
+	refused(t, Invalid)(store.Person().Answer(1, 2, Answer{Kind: Approved}, ""))
+	answered := must(t)(store.Person().Answer(1, 2, Answer{Kind: Choice, Option: "B. Dusk", Note: "Keep the moon."}, ""))
 	if answered.State != Finished || answered.Answer.Note != "Keep the moon." {
 		t.Fatalf("answered = %+v", answered)
 	}
-	refused(t, AlreadyAnswered)(store.Person().Answer(1, 2, Answer{Kind: Choice, Option: "A. Dawn"}))
+	refused(t, AlreadyAnswered)(store.Person().Answer(1, 2, Answer{Kind: Choice, Option: "A. Dawn"}, ""))
 	refused(t, WrongState)(asker.AskAgain(1, decision("Again?")))
 	refused(t, WrongState)(asker.Drop(1))
 	if got := whats(answered); got != "asked watched question_changed answered" {
@@ -120,8 +120,8 @@ func TestAskingForChangesLetsTheAskerAskAgain(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
 	asker, person := store.Agent(terminal("art")), store.Person()
 	must(t)(asker.Ask(Question{Title: text("Review the music"), Review: true}))
-	refused(t, Invalid)(person.Answer(1, 1, Answer{Kind: Changes, Note: " \n"}))
-	open := must(t)(person.Answer(1, 1, Answer{Kind: Changes, Note: "Slower"}))
+	refused(t, Invalid)(person.Answer(1, 1, Answer{Kind: Changes, Note: " \n"}, ""))
+	open := must(t)(person.Answer(1, 1, Answer{Kind: Changes, Note: "Slower"}, ""))
 	if open.State != Open {
 		t.Fatalf("asking for changes left it %s", open.State)
 	}
@@ -133,7 +133,7 @@ func TestAskingForChangesLetsTheAskerAskAgain(t *testing.T) {
 		t.Fatalf("the trail lost the first answer: %+v", again.Trail)
 	}
 	must(t)(person.AssignToMe(1))
-	if approved := must(t)(person.Answer(1, 2, Answer{Kind: Approved})); approved.State != Open {
+	if approved := must(t)(person.Answer(1, 2, Answer{Kind: Approved}, "")); approved.State != Open {
 		t.Fatalf("an approval with an assignee left it %s", approved.State)
 	}
 	refused(t, WrongState)(asker.AskAgain(1, Question{}))
@@ -163,7 +163,7 @@ func TestAgentsAssignOnlyThemselvesAndThePerson(t *testing.T) {
 	refused(t, WrongState)(engine.Start(1))
 	refused(t, WrongState)(engine.Finish(1))
 	refused(t, WrongState)(person.Finish(1))
-	if open := must(t)(person.Answer(1, 1, Answer{Kind: Choice, Option: "A. Day"})); open.State != Open {
+	if open := must(t)(person.Answer(1, 1, Answer{Kind: Choice, Option: "A. Day"}, "")); open.State != Open {
 		t.Fatalf("answered with an assignee = %s", open.State)
 	}
 	must(t)(engine.Start(1))
@@ -323,8 +323,8 @@ func TestJoinersAreKeptButDontTellLabelsApart(t *testing.T) {
 		}
 		must(t)(art.AskAgain(asked.Number, Question{Title: text(word + " 2")}))
 		must(t)(art.Comment(asked.Number, word))
-		must(t)(person.Comment(asked.Number, "ok "+word))
-		ticket := must(t)(person.Answer(asked.Number, 2, Answer{Kind: Choice, Option: word, Note: word + "\n" + word}))
+		must(t)(person.Comment(asked.Number, "ok "+word, ""))
+		ticket := must(t)(person.Answer(asked.Number, 2, Answer{Kind: Choice, Option: word, Note: word + "\n" + word}, ""))
 		trail := ticket.Trail
 		if ticket.Title != word+" 2" || trail[3].Text != word || trail[4].Text != "ok "+word || ticket.Answer.Option != word || ticket.Answer.Note != word+"\n"+word {
 			t.Errorf("%+q became %+q, %+v in %+v", word, ticket.Title, ticket.Answer, trail)
@@ -368,8 +368,8 @@ func TestThePersonsTextLosesOnlyControlCharacters(t *testing.T) {
 		"a\x1b[31m\x00b\x07\x7f\u0085\u009b0m\r\nc":                             "a[31mb0m\nc",
 	} {
 		number := must(t)(art.Ask(Question{Title: text("Q"), Review: true})).Number
-		must(t)(person.Comment(number, typed))
-		ticket := must(t)(person.Answer(number, 1, Answer{Kind: Changes, Note: typed}))
+		must(t)(person.Comment(number, typed, ""))
+		ticket := must(t)(person.Answer(number, 1, Answer{Kind: Changes, Note: typed}, ""))
 		if comment := ticket.Trail[2].Text; comment != kept || ticket.Answer.Note != kept {
 			t.Errorf("%+q was kept as the comment %+q and the note %+q", typed, comment, ticket.Answer.Note)
 		}
@@ -378,7 +378,7 @@ func TestThePersonsTextLosesOnlyControlCharacters(t *testing.T) {
 	// It is the same after a restart.
 	typed := scotland + "\u200f\n\t\u2028."
 	number := must(t)(art.Ask(Question{Title: text("Q"), Review: true})).Number
-	must(t)(person.Comment(number, typed))
+	must(t)(person.Comment(number, typed, ""))
 	store.Close()
 	store = openStore(t, store.dir)
 	if comment := must(t)(store.Get(number)).Trail[2].Text; comment != typed {
@@ -386,10 +386,10 @@ func TestThePersonsTextLosesOnlyControlCharacters(t *testing.T) {
 	}
 	// Text that shows nothing is still no comment and no note.
 	for _, nothing := range []string{"", " \n\t", "\x07", "\u200f", "\u200d"} {
-		refused(t, Invalid)(store.Person().Comment(number, nothing))
-		refused(t, Invalid)(store.Person().Answer(number, 1, Answer{Kind: Changes, Note: nothing}))
+		refused(t, Invalid)(store.Person().Comment(number, nothing, ""))
+		refused(t, Invalid)(store.Person().Answer(number, 1, Answer{Kind: Changes, Note: nothing}, ""))
 	}
-	refused(t, Invalid)(store.Person().Comment(number, strings.Repeat("x", maxText+1)))
+	refused(t, Invalid)(store.Person().Comment(number, strings.Repeat("x", maxText+1), ""))
 	// An agent's text keeps its own rules.
 	agents := must(t)(store.Agent(nil).Comment(number, " "+typed+" "))
 	if comment := agents.Trail[3].Text; comment != "\U0001f3f4\n\t\n." {
@@ -478,7 +478,7 @@ func TestAgentsCantFillATicketWithoutEnd(t *testing.T) {
 		t.Fatal("a refused change was kept")
 	}
 	// The person's and Shepherdr's own entries are always kept.
-	must(t)(person.Comment(1, long))
+	must(t)(person.Comment(1, long, ""))
 	if size() <= maxSize {
 		t.Fatal("the ticket isn't past the limit")
 	}
@@ -486,7 +486,7 @@ func TestAgentsCantFillATicketWithoutEnd(t *testing.T) {
 	refused(t, Full)(store.Agent(terminal("qa")).Watch(1))
 	refused(t, Full)(store.Agent(terminal("qa")).Take(1))
 	must(t)(person.Assign(1, *terminal("engine")))
-	must(t)(person.Answer(1, 1, Answer{Kind: Approved}))
+	must(t)(person.Answer(1, 1, Answer{Kind: Approved}, ""))
 	store.dropClosed(func(source shares.Source) bool { return source.Tab == "art" })
 	// Agents can still settle it.
 	must(t)(engine.Start(1))

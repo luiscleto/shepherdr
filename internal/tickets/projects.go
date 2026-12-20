@@ -501,6 +501,11 @@ func (s *Store) projectName(id, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	for _, own := range ownNames {
+		if looksLike(name, own) {
+			return "", refuse(Invalid, "a project can't have this name, because Shepherdr uses %s itself; pick another one", quoted(own))
+		}
+	}
 	for _, project := range s.projects {
 		if project.ID != id && sameProject(project.Name, name) {
 			return "", refuse(Invalid, "there's already a project that looks the same: %s", quoted(project.Name))

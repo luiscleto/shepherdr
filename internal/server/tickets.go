@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/luiscleto/shepherdr/internal/shares"
@@ -28,43 +27,6 @@ const (
 // shares.Herdrs.AgentTerminal does.
 type AgentTerminals func(ctx context.Context, herdr, paneID string) (*shares.Source, *shares.Space, error)
 
-// madeOnce remembers the person's last changes by the key the page gave each. A
-// page that got no reply in time sends a change again with the same key, and it
-// is still made only once.
-type madeOnce struct {
-	mu      sync.Mutex
-	tickets map[string]int
-	keys    []string
-}
-
-const maxMadeKeys = 1000
-
-// run makes a change, unless one with this key was made already, and returns
-// the number of its ticket. A change without a key is always made.
-func (m *madeOnce) run(key string, change func() (int, error)) (int, error) {
-	if key == "" {
-		return change()
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if number, made := m.tickets[key]; made {
-		return number, nil
-	}
-	number, err := change()
-	if err != nil {
-		return number, err
-	}
-	if m.tickets == nil {
-		m.tickets = map[string]int{}
-	}
-	m.tickets[key] = number
-	if m.keys = append(m.keys, key); len(m.keys) > maxMadeKeys {
-		delete(m.tickets, m.keys[0])
-		m.keys = m.keys[1:]
-	}
-	return number, nil
-}
-
 // SetTickets serves the questions agents asked, kept in store. Only these
 // routes reach store.Person.
 func (s *Server) SetTickets(store *tickets.Store, terminals AgentTerminals) {
@@ -76,10 +38,10 @@ func (s *Server) SetTickets(store *tickets.Store, terminals AgentTerminals) {
 // ticketsPath.
 var ticketRoutes = map[string]func(*Server, ticketRequest) (tickets.Ticket, error){
 	"answer": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
-		return s.tickets.Person().Answer(r.Number, r.Revision, tickets.Answer{Kind: r.Answer, Option: r.Option, Note: r.Text})
+		return s.tickets.Person().Answer(r.Number, r.Revision, tickets.Answer{Kind: r.Answer, Option: r.Option, Note: r.Text}, r.Key)
 	},
 	newTicket: func(s *Server, r ticketRequest) (tickets.Ticket, error) {
-		return s.tickets.Person().New(tickets.NewTask{Title: r.Title, Body: r.Text, Terminal: r.terminal, In: r.in, Mine: r.To == "person", Space: r.Space, Project: r.Project})
+		return s.tickets.Person().New(tickets.NewTask{Title: r.Title, Body: r.Text, Terminal: r.terminal, In: r.in, Mine: r.To == "person", Space: r.Space, Project: r.Project, Key: r.Key})
 	},
 	"assign": (*Server).ticketAssign,
 	"watchers/add": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
@@ -92,7 +54,7 @@ var ticketRoutes = map[string]func(*Server, ticketRequest) (tickets.Ticket, erro
 		return s.tickets.Person().Move(r.Number, r.Project)
 	},
 	"comment": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
-		return s.tickets.Person().Comment(r.Number, r.Text)
+		return s.tickets.Person().Comment(r.Number, r.Text, r.Key)
 	},
 	"finish": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
 		return s.tickets.Person().Finish(r.Number)
@@ -119,7 +81,8 @@ func ticketNumber(path string) (int, bool) {
 
 // ticketRequest is one change. Each route uses only its own fields.
 type ticketRequest struct {
-	// Key is the page's own for a change that mustn't be made twice.
+	// Key is the page's own for a new ticket, an answer or a comment. Sent again
+	// with it, because no reply came, the change is still made only once.
 	Key    string `json:"key"`
 	Number int    `json:"number"`
 	// Revision is the question as the person saw it when they answered.
@@ -510,23 +473,26 @@ func (s *Server) ticketChange(name string) http.HandlerFunc {
 	change := ticketRoutes[name]
 	return personChange(s, func(body ticketRequest) bool { return body.valid(name) }, func(writer http.ResponseWriter, request *http.Request, body ticketRequest) error {
 		var err error
-		if body.Terminal != nil {
+		var ticket tickets.Ticket
+		// One created already stays created when its agent has closed since.
+		made := false
+		if name == newTicket {
+			ticket, made = s.tickets.Person().Created(body.Key)
+		}
+		if !made && body.Terminal != nil {
 			body.terminal, body.in, err = s.pickedTerminal(request.Context(), *body.Terminal)
 		}
 		return withCommitAuthority(request, func() error {
-			number := body.Number
-			if err == nil {
-				number, err = s.ticketsMade.run(body.Key, func() (int, error) {
-					ticket, err := change(s, body)
-					return ticket.Number, err
-				})
+			if !made && err == nil {
+				ticket, err = change(s, body)
 			}
 			if err == nil && name == "delete" || err != nil && name == newTicket {
 				writeOutcome(writer, err)
 				return nil
 			}
-			if err != nil {
-				number = body.Number
+			number := body.Number
+			if name == newTicket {
+				number = ticket.Number
 			}
 			s.writeTicket(writer, number, err)
 			return nil

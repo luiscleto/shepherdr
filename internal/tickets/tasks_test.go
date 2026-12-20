@@ -31,7 +31,7 @@ func TestATaskIsStartedAndFinishedByItsAssignee(t *testing.T) {
 	// It is never a question.
 	must(t)(art.New(task("Second"), ForItself))
 	refused(t, WrongState)(art.AskAgain(2, decision("Which?")))
-	refused(t, WrongState)(store.Person().Answer(2, 1, Answer{Kind: Approved}))
+	refused(t, WrongState)(store.Person().Answer(2, 1, Answer{Kind: Approved}, ""))
 	if finished := must(t)(store.Person().Finish(2)); finished.State != Finished {
 		t.Fatalf("finished by the person = %+v", finished)
 	}
@@ -159,7 +159,7 @@ func TestTheLatestActiveProject(t *testing.T) {
 	time.Sleep(2 * time.Millisecond)
 	// Others' changes, and only watching, aren't its own.
 	must(t)(engine.Comment(3, "hello"))
-	must(t)(person.Comment(2, "hello"))
+	must(t)(person.Comment(2, "hello", ""))
 	must(t)(engine.Watch(1))
 	must(t)(art.Unwatch(2))
 	want("others' changes", "art", "Game")

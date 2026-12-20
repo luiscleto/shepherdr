@@ -272,15 +272,15 @@ func (a Agent) canDropTask(t *Ticket) error {
 
 // Comment adds the caller's words to the trail.
 func (a Agent) Comment(number int, text string) (Ticket, error) {
-	add, err := comment(a.who, text)
+	add, err := comment(a.who, text, "")
 	if err != nil {
 		return Ticket{}, err
 	}
 	return a.addTo(number, add)
 }
 
-// comment is the change that adds who's words to a trail.
-func comment(who Who, text string) (func(*Ticket) error, error) {
+// comment is the change that adds who's words to a trail, once for each key.
+func comment(who Who, text, key string) (func(*Ticket) error, error) {
 	clean := cleanText
 	if who.Kind == ThePerson {
 		clean = personText
@@ -293,7 +293,9 @@ func comment(who Who, text string) (func(*Ticket) error, error) {
 		return nil, refuse(Invalid, "the comment is empty")
 	}
 	return func(t *Ticket) error {
-		t.add(Entry{Who: who, What: Commented, Text: text})
+		if !t.made(key) {
+			t.add(Entry{Who: who, What: Commented, Text: text, Key: key})
+		}
 		return nil
 	}, nil
 }

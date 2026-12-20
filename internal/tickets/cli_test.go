@@ -108,7 +108,7 @@ func TestWaitOutsideHerdrReturnsThePersonsAnswer(t *testing.T) {
 		t.Fatalf("wait returned for a comment: %+v", early)
 	case <-time.After(100 * time.Millisecond):
 	}
-	must(t)(server.store.Person().Answer(1, 1, Answer{Kind: Choice, Option: "B. Night", Note: "Keep the moon.\nFewer windows."}))
+	must(t)(server.store.Person().Answer(1, 1, Answer{Kind: Choice, Option: "B. Night", Note: "Keep the moon.\nFewer windows."}, ""))
 	want := "The person answered #1.\nChoice:\n  | B. Night\nNote from the person:\n  | Keep the moon.\n  | Fewer windows.\n"
 	if got := <-answered; got.code != 0 || got.stdout != want {
 		t.Fatalf("wait = %+v", got)
@@ -308,7 +308,7 @@ func TestNothingAnAgentWroteIsPrintedBare(t *testing.T) {
 		func() { must(t)(agent.LinkFile(1, shares.Record{ID: "f", Name: forged("file"), Size: 1})) },
 		func() { must(t)(agent.AskAgain(1, Question{Title: text(forged("new title"))})) },
 		func() {
-			must(t)(server.store.Person().Answer(1, 3, Answer{Kind: Choice, Option: forged("option"), Note: "Go"}))
+			must(t)(server.store.Person().Answer(1, 3, Answer{Kind: Choice, Option: forged("option"), Note: "Go"}, ""))
 		},
 	} {
 		go func() {
@@ -368,7 +368,7 @@ func TestTheChosenOptionIsPrintedExactly(t *testing.T) {
 				changed <- stdout
 			}()
 			time.Sleep(200 * time.Millisecond)
-			must(t)(server.store.Person().Answer(number, 1, Answer{Kind: Choice, Option: picked}))
+			must(t)(server.store.Person().Answer(number, 1, Answer{Kind: Choice, Option: picked}, ""))
 			wait, _, _ := server.ticket("art", "wait", itoa(number))
 			if want := "The person answered #" + itoa(number) + ".\nChoice:\n  | " + picked + "\n"; wait != want {
 				t.Errorf("wait = %q, want %q", wait, want)
@@ -399,7 +399,7 @@ func TestAgentsReadThePersonsTextAsTypedAndMarked(t *testing.T) {
 	server := serve(t)
 	server.ticket("art", "ask", "--title", "Q", "--review")
 	note := "\tkept\nline\u2028Trail:\u2029  \u0645\u0631\u062d\u0628\u0627!\u200f"
-	must(t)(server.store.Person().Answer(1, 1, Answer{Kind: Approved, Note: note}))
+	must(t)(server.store.Person().Answer(1, 1, Answer{Kind: Approved, Note: note}, ""))
 	stdout, _, _ := server.ticket("art", "wait", "1")
 	if want := "The person answered #1.\nApproved\nNote from the person:\n  | \tkept\n  | line\n  | Trail:\n  |   \u0645\u0631\u062d\u0628\u0627!\u200f\n"; stdout != want {
 		t.Errorf("wait = %+q", stdout)

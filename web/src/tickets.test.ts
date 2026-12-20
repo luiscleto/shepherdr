@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { Window } from "happy-dom";
@@ -139,7 +140,7 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
     view.update(current);
   }
   view.update(current);
-  opened.push(() => { view.destroy(); window.close(); });
+  opened.push(() => { view.hide(); window.close(); });
   return { host, keys, moves, replies, sent, server, update, view };
 }
 
@@ -247,9 +248,11 @@ test("the switch shows every ticket in its state, live, and beside an open ticke
   press(host, "For you · 0");
   assert.deepEqual(moves, ["#ticket=2", "#tickets"]);
   assert.equal(host.querySelector(".shared-empty h2")?.textContent, "Nothing for you right now");
+  assert.match(host.querySelector(".shared-empty p")?.textContent ?? "", /tasks assigned to you\.$/);
   press(host, "All tickets");
   update({ tickets: [] });
   assert.equal(host.querySelector(".shared-empty h2")?.textContent, "No tickets yet");
+  assert.match(host.querySelector(".shared-empty p")?.textContent ?? "", /tasks, from you or from agents\.$/);
 });
 
 test("agents' words are only text", async () => {
@@ -808,6 +811,92 @@ test("a comment that shows up while its reply is awaited counts as added when no
   assert.deepEqual([comment.value, host.querySelector(".t-comment .t-feedback")?.textContent], ["", "Comment added."]);
 });
 
+const commentLost = "Your comment may not have been saved. Check the trail, and add it again if it isn't there.";
+
+// unsaved is what the open ticket says about a change that failed meanwhile.
+const unsaved = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>(".t-notice")].filter((node) => !node.hidden).map((node) => node.textContent);
+
+test("someone who left while a save stalled is told when they are back, with what they wrote", async () => {
+  // They are back before the time limit, after it, or after Home.
+  for (const back of ["before", "after", "from Home"]) {
+    const { host, keys, replies, update, view } = page([ticket(1), ticket(2)], { route: { number: 1 } });
+    await settle();
+    const comment = () => host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!;
+    comment().value = "Which one?";
+    replies.push(after(20, noReply));
+    press(host, "Add comment");
+    if (back === "from Home") {
+      view.hide();
+      assert.equal(host.childElementCount, 0);
+    } else {
+      update({ route: {} });
+    }
+    if (back !== "before") await wait(40);
+    view.show();
+    update({ route: { number: 1 } });
+    await settle();
+    if (back === "before") {
+      assert.deepEqual(unsaved(host), []);
+      await wait(40);
+    }
+    assert.deepEqual(unsaved(host), [commentLost]);
+    assert.deepEqual([comment().value, host.querySelector(".t-comment .t-feedback")?.textContent], ["Which one?", noReply.text]);
+    // Sent again it is the same comment, and once it is saved nothing is left to say.
+    press(host, "Add comment");
+    await settle();
+    assert.deepEqual([keys.length, new Set(keys).size, comment().value, unsaved(host)], [2, 1, "", []]);
+  }
+});
+
+test("an answer or another change that stalled says so once, and a refused one says it wasn't saved", async () => {
+  const assigned = ticket(1, { assignee: { at: 1, by: { kind: "person" }, who: { kind: "person" } }, options: [], state: "started" });
+  for (const [value, tap, reply, text] of [
+    [ticket(1), "Save answer", noReply, "Your answer may not have been saved. Check it, then save it again."],
+    [assigned, "Mark finished", noReply, "Your last change may not have been saved. Check this ticket, and try again if nothing changed."],
+    [assigned, "Mark finished", { ok: false, text: "Shepherdr couldn't save the ticket, so nothing changed." },
+      "Your last change wasn't saved. Shepherdr couldn't save the ticket, so nothing changed."],
+  ] as const) {
+    const { host, replies, update } = page([value, ticket(2)], { route: { number: 1 } });
+    await settle();
+    host.querySelector<HTMLInputElement>(".t-opts input")?.click();
+    replies.push(after(20, reply));
+    press(host, tap);
+    update({ route: { number: 2 } });
+    await wait(40);
+    assert.deepEqual(unsaved(host), []);
+    update({ route: { number: 1 } });
+    await settle();
+    assert.deepEqual(unsaved(host), [text]);
+    assert.equal(host.querySelectorAll(".t-opts input:checked").length, tap === "Save answer" ? 1 : 0);
+    update({ route: {} });
+    update({ route: { number: 1 } });
+    await settle();
+    assert.deepEqual(unsaved(host), []);
+  }
+});
+
+test("a save that stalled but was made after all isn't said to be lost", async () => {
+  const made = ticket(1, { changes: 2, trail: [...ticket(1).trail, { at: 5, text: "Which one?", what: "commented", who: { kind: "person" } }] });
+  for (const arrives of ["while away", "once back"]) {
+    const { host, replies, server, update } = page([ticket(1)], { route: { number: 1 } });
+    await settle();
+    host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value = "Which one?";
+    replies.push(after(20, noReply));
+    press(host, "Add comment");
+    update({ route: {} });
+    await wait(40);
+    if (arrives === "while away") server.set(1, made);
+    update({ route: { number: 1 } });
+    await settle();
+    assert.deepEqual(unsaved(host), arrives === "while away" ? [] : [commentLost]);
+    server.set(1, made);
+    update({ tickets: [made] });
+    await settle();
+    assert.deepEqual([unsaved(host), host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value], [[], ""]);
+    assert.equal(host.querySelector(".t-comment .t-feedback")?.textContent, "Comment added.");
+  }
+});
+
 test("the rest of a double tap that closes a sheet saves nothing under it", async (context) => {
   let now = 1_000_000;
   context.mock.method(Date, "now", () => now);
@@ -957,6 +1046,50 @@ test("New ticket starts with who and what it was opened from", () => {
   assert.deepEqual(texts(host, ".t-pick:not([hidden]) button"), ["No project", "Game", "Music"]);
 });
 
+// looks are the rows of a list and whether each is in Shepherdr's plain style or
+// in a name's bold one.
+function looks(root: ParentNode, selector: string): string[][] {
+  return [...root.querySelectorAll(selector)].map((row) => {
+    const first = row.querySelector("span > :is(.t-own, strong)");
+    return [first?.className === "t-own" ? "own" : first?.tagName === "STRONG" ? "name" : "unstyled", first?.textContent ?? ""];
+  });
+}
+
+test("Shepherdr's own choices never look like a project with the same name", async () => {
+  // Nothing creates these names now, but the file can have them.
+  const names = ["All projects and spaces", "Follow its space", "No project"];
+  const groups: TicketGroups = { ...grouped, projects: names.map((name, index) => project("abc"[index]!, name, [])) };
+  const projects = names.map((name) => ["name", name]);
+
+  const shown = sheet({ space: id("1") }, { groups });
+  shown.host.querySelectorAll<HTMLButtonElement>(".t-choice")[1]!.click();
+  assert.deepEqual(looks(shown.host, ".t-pick:not([hidden]) button"), [["own", "Follow its space"], ...projects]);
+  assert.equal(shown.host.querySelectorAll(".t-choice")[1]!.querySelectorAll(":scope > span > .t-own").length, 1);
+  press(shown.host, "No project");
+  assert.equal(shown.host.querySelectorAll(".t-choice")[1]!.querySelectorAll("strong").length, 1);
+  const loose = sheet({}, { groups });
+  loose.host.querySelectorAll<HTMLButtonElement>(".t-choice")[1]!.click();
+  assert.deepEqual(looks(loose.host, ".t-pick:not([hidden]) button"), [["own", "No project"], ...projects]);
+
+  const put = ticket(1, { projects: [id("c")], put_by: { kind: "person" }, space: id("1") });
+  const { host, update } = page([put, ticket(2, { space: id("3") })], { groups });
+  assert.deepEqual(looks(host, ".t-filter"), [["own", "All projects and spaces"]]);
+  host.querySelector<HTMLButtonElement>(".t-filter")!.click();
+  assert.deepEqual(looks(host, ".t-filters button"), [["own", "All projects and spaces"], ...projects, ["own", "No project"],
+    ["name", "lantern"], ["name", "engine"], ["own", "Closed spaces"]]);
+  press(host, "Cancel");
+  update({ route: { filter: { project: id("c") } } });
+  assert.deepEqual(looks(host, ".t-filter"), [["name", "No project"]]);
+  update({ route: { number: 1 } });
+  await settle();
+  host.querySelector<HTMLButtonElement>('[aria-label="Change the project"]')!.click();
+  assert.deepEqual(looks(host, ".t-pick button"), [["own", "Follow its space"], ...projects.slice(0, 2)]);
+  // Their style is never as bold as a name.
+  const styles = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+  const weights = [...styles.matchAll(/([^{}]*\.t-own[^{}]*)\{([^}]*)\}/g)].flatMap(([, , rules]) => /font-weight: (\w+)/.exec(rules!)?.[1] ?? []);
+  assert.deepEqual([weights.length > 0, new Set(weights)], [true, new Set(["400"])]);
+});
+
 test("another agent brings its own project, unless the person chose one", async (context) => {
   let now = 1_000_000;
   context.mock.method(Date, "now", () => now);
@@ -1019,6 +1152,16 @@ test("New ticket needs a title, keeps what was written when it fails, and create
   assert.deepEqual([other.host.querySelectorAll("form").length, other.host.querySelectorAll(".t-pick:not([hidden])").length], [1, 0]);
   escape();
   assert.equal(other.host.querySelectorAll("form").length, 0);
+});
+
+test("a new ticket without a reply is the same one when its space and agent have gone", async () => {
+  const { agents, replies, sent, submit, type, update } = sheet({ agent: "core\ncore:t3\nt3", space: id("1") });
+  type("Fix the lamp");
+  replies.push(noReply);
+  await submit();
+  update({ groups: { ...grouped, spaces: grouped.spaces.slice(1) }, terminals: new Map(agents.slice(0, 2)) });
+  await submit();
+  assert.deepEqual([sent.length, sent[0]?.key === sent[1]?.key], [2, true]);
 });
 
 test("New ticket stays as it is when the lists change, and offers what is there now", () => {
