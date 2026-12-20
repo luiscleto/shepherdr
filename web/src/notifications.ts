@@ -716,7 +716,7 @@ class WakingSetting {
     const hint = element(document, "div", "notification-scope settings-choice-hint");
     hint.id = "settings-waking-hint";
     hint.append(
-      element(document, "p", undefined, "When a ticket changes, Shepherdr types one line into the Herdr app terminal of each agent watching it, once that agent is idle or done. The line only says which ticket changed."),
+      element(document, "p", undefined, "When a ticket changes, Shepherdr types one line into the Herdr app terminal of each agent watching it, once that agent is idle or done. The line only says which ticket changed. This needs Herdr Core 0.1.20 or newer."),
       element(document, "p", undefined, "It does this without a tap from you, and it uses those agents' time. If someone left unfinished text in that terminal, it can submit that too."),
       element(document, "p", undefined, "Applies to every device. Turning it off drops any wakes still waiting."),
     );

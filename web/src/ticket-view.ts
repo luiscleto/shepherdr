@@ -56,6 +56,8 @@ export interface TicketViewModel {
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
   groups: TicketGroups;
+  // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
+  oldCore: boolean;
   // saving is the person's change that is on its way.
   saving: TicketChange | undefined;
   // summary is the ticket in the live list, which knows which terminals are
@@ -750,16 +752,17 @@ export class TicketView {
     });
   }
 
-  #renderWatchers({ summary, terminals, ticket, waking }: TicketViewModel): void {
+  #renderWatchers({ oldCore, summary, terminals, ticket, waking }: TicketViewModel): void {
     const document = this.#document;
     const latest = this.#latest(summary, ticket);
-    const stopped = waking && latest.waking_stopped === true;
+    const stopped = waking && !oldCore && latest.waking_stopped === true;
     const hint = !waking ? "Waking is off. These agents see changes when they check."
+      : oldCore ? "Shepherdr doesn't wake these agents: that needs Herdr Core 0.1.20 or newer. They see changes when they check."
       : stopped ? "Waking stopped after 10 wakes. An answer or a comment from you starts it again."
-        : "Shepherdr wakes these agents when this ticket changes, once they are idle or done.";
+      : "Shepherdr wakes these agents when this ticket changes, once they are idle or done.";
     const unwoken = ({ from, waiting, wakes }: TicketWatcher, live: LiveTerminal | undefined): string[] => {
       if (waiting) return ["Waiting to wake it"];
-      if (!waking || wakes || !live?.status) return [];
+      if (!waking || wakes || !live?.status || oldCore && from.herdr === "core") return [];
       return [from.herdr === "tui" ? "Shepherdr doesn't wake Herdr TUI terminals" : "a different agent is there now"];
     };
     const watchers = latest.watchers.map((watcher) => ({ watcher, ...liveFrom(watcher.from, terminals) }));

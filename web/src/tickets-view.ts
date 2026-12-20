@@ -125,6 +125,8 @@ export interface TicketsPageModel {
   // herdrs are the Herdrs whose terminals are in terminals.
   herdrs: ReadonlySet<Herdr>;
   list: TicketList;
+  // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
+  oldCore: boolean;
   route: TicketRoute;
   terminals: Terminals;
   // tickets is undefined until the first list arrives.
@@ -569,7 +571,7 @@ export class TicketsPage {
     this.#renderMissing(number, gone);
     if (this.#view) {
       this.#view.element.hidden = !ticket;
-      if (ticket) this.#view.update({ files: model.files, groups: model.groups, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, unsaved: this.#unsaved.get(number), waking: model.waking });
+      if (ticket) this.#view.update({ files: model.files, groups: model.groups, oldCore: model.oldCore, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, unsaved: this.#unsaved.get(number), waking: model.waking });
     }
     this.#renderViewer(model, ticket);
   }
@@ -763,7 +765,8 @@ export class TicketsPage {
       node.setAttribute("role", "menuitem");
       return node;
     };
-    const { groups, waking, word } = this.#model!;
+    const { groups, word } = this.#model!;
+    const waking = this.#wakes();
     const dropped = `Agents ${waking ? "that watch it are woken to see" : "see"} that it's dropped${waking ? "" : " when they check"}. It can't be opened again.`;
     const space = findSpace(groups, this.#current()?.space);
     this.#menuPopover.replaceChildren(
@@ -965,7 +968,7 @@ export class TicketsPage {
     const ticket = this.#current();
     if (!ticket) return;
     this.#pick("Add a watcher", "This agent finds the ticket on its list of watched tickets, and " +
-      (this.#model?.waking ? "Shepherdr wakes it when the ticket changes, unless it is in the Herdr TUI." : "sees changes when it checks."),
+      (this.#wakes() ? "Shepherdr wakes it when the ticket changes, unless it is in the Herdr TUI." : "sees changes when it checks."),
       this.#agents(ticket.watchers.map((watcher) => watcher.from)), "watchers/add");
   }
 
@@ -973,9 +976,14 @@ export class TicketsPage {
     const ticket = this.#current();
     if (!ticket) return;
     const who = ticket.assignee?.who;
-    this.#pick("Assign to", `Whoever ${ticket.kind === "task" ? "does this task" : "acts on the answer"}. An agent you pick also watches the ticket${this.#model?.waking ? ", and Shepherdr wakes it to say so, unless it is in the Herdr TUI" : ""}.`,
+    this.#pick("Assign to", `Whoever ${ticket.kind === "task" ? "does this task" : "acts on the answer"}. An agent you pick also watches the ticket${this.#wakes() ? ", and Shepherdr wakes it to say so, unless it is in the Herdr TUI" : ""}.`,
       this.#agents(who?.from ? [who.from] : []), "assign",
       [...(who?.kind === "person" ? [] : [["You", "person"] as [string, string]]), ...(who ? [["Nobody", "nobody"] as [string, string]] : [])]);
+  }
+
+  // #wakes says whether Shepherdr wakes agents now.
+  #wakes(): boolean {
+    return this.#model?.waking === true && !this.#model.oldCore;
   }
 
   // #current is the open ticket as the live list has it.

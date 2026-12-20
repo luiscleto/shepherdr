@@ -269,6 +269,8 @@ type ticketsMessage struct {
 	ProjectsUnreadable bool `json:"projects_unreadable,omitempty"`
 	// Waking is Wake watching agents.
 	Waking bool `json:"waking"`
+	// OldCore says Herdr Core is too old for Shepherdr to type into its terminals.
+	OldCore bool `json:"old_core,omitempty"`
 }
 
 // ticketLatest is the default project of a new ticket for this exact terminal.
@@ -381,7 +383,7 @@ func (s *Server) ticketViews() ticketViews {
 func (s *Server) ticketList() ticketsMessage {
 	views := s.ticketViews()
 	message := ticketsMessage{Type: "tickets", Epoch: s.epoch, Tickets: []ticketSummary{}, Projects: []ticketProject{}, Spaces: []ticketSpace{}, Latest: []ticketLatest{},
-		ProjectsUnreadable: views.groups.Unreadable, Waking: views.waking}
+		ProjectsUnreadable: views.groups.Unreadable, Waking: views.waking, OldCore: s.ticketTyper != nil && coreTooOld(s.coreProjector.Current())}
 	for _, project := range views.groups.Projects {
 		message.Projects = append(message.Projects, ticketProject{ID: project.ID, Name: project.Name, Spaces: append([]string{}, project.Spaces...),
 			By: recordedWho(project.By), Revision: project.Revision})

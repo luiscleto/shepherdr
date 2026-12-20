@@ -128,6 +128,8 @@ let ticketGroups: TicketGroups = noGroups;
 let latestProjects: LatestProjects = new Map();
 // waking is Wake watching agents as Shepherdr last said.
 let waking = false;
+// oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
+let oldCore = false;
 // The list this browser last chose.
 let ticketList = readTicketList(() => window.localStorage);
 let ticketsPage: TicketsPage | undefined;
@@ -319,7 +321,7 @@ function activateHomeSocket(socket: WebSocket): void {
       if (listed) {
         homeConnections.recordValidFrame(socket);
         lastValidHomeFrameAt = now;
-        ({ groups: ticketGroups, latest: latestProjects, tickets, waking } = listed);
+        ({ groups: ticketGroups, latest: latestProjects, oldCore, tickets, waking } = listed);
         renderTickets();
         renderShared();
         scheduleHomeCheck();
@@ -583,7 +585,7 @@ function renderTickets(): void {
   renderTerminalTickets();
   const terminals = liveTerminals(sides);
   projectSheets.update({ groups: ticketGroups, tickets: tickets ?? [], word: placeWord() });
-  newTicket.update({ groups: ticketGroups, latest: latestProjects, terminals, word: placeWord() });
+  newTicket.update({ groups: ticketGroups, latest: latestProjects, oldCore, terminals, word: placeWord() });
   (terminalPage?.createdNotice ?? createdNotice).update(tickets ?? [], terminals);
   const route = parseTicketRoute(window.location.hash);
   if (ticketsPage && route) {
@@ -592,7 +594,7 @@ function renderTickets(): void {
       route.filter = filter;
       history.replaceState(history.state, "", ticketHash(route));
     }
-    ticketsPage.update({ files: sharedFiles, groups: ticketGroups, herdrs: liveHerdrs(sides), list: route.list ?? ticketList, route, terminals, tickets, waking, word: placeWord() });
+    ticketsPage.update({ files: sharedFiles, groups: ticketGroups, herdrs: liveHerdrs(sides), list: route.list ?? ticketList, oldCore, route, terminals, tickets, waking, word: placeWord() });
   }
 }
 

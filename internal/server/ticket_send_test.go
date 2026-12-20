@@ -132,6 +132,7 @@ func TestSendingFromThePage(t *testing.T) {
 		{name: "another agent", live: func(live *shares.LiveAgent) { live.Source.Agent = "codex" }, typed: "none", what: tickets.NotSent, why: tickets.UnsentOtherAgent},
 		{name: "core says blocked", err: &herdr.APIError{Code: "blocked"}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentBlocked},
 		{name: "core says it changed", err: &herdr.APIError{Code: "status_mismatch"}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentChanged},
+		{name: "core is too old", err: &herdr.MutationError{Err: herdr.ErrSendTooOld}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentOldCore},
 		{name: "no reply", err: &herdr.MutationError{Err: context.DeadlineExceeded, Submitted: true}, typed: "idle", what: tickets.Unconfirmed},
 		{name: "not reached", err: &herdr.MutationError{Err: errors.New("refused")}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentUnreachable},
 	} {

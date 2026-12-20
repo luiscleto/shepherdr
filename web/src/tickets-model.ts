@@ -66,7 +66,7 @@ export interface TicketAnswer {
 
 // TicketUnsent is why nothing is typed into a terminal. The last four are only for
 // wakes.
-export type TicketUnsent = "outside" | "tui" | "closed" | "no_agent" | "other_agent" | "blocked" | "error" | "unknown" | "changed" | "unreachable" | "unsupported" | "signed_out" |
+export type TicketUnsent = "outside" | "tui" | "closed" | "no_agent" | "other_agent" | "blocked" | "error" | "unknown" | "changed" | "unreachable" | "unsupported" | "old_core" | "signed_out" |
   "unwatched" | "off" | "too_many" | "restarted";
 
 // TicketReply is what may be typed now into the terminal that asked: the whole
@@ -243,7 +243,7 @@ function parseAnswer(value: unknown): TicketAnswer | undefined {
   return { at: answer.at, kind: answer.kind, note, option };
 }
 
-const unsentKinds = new Set<TicketUnsent>(["outside", "tui", "closed", "no_agent", "other_agent", "blocked", "error", "unknown", "changed", "unreachable", "unsupported", "signed_out",
+const unsentKinds = new Set<TicketUnsent>(["outside", "tui", "closed", "no_agent", "other_agent", "blocked", "error", "unknown", "changed", "unreachable", "unsupported", "old_core", "signed_out",
   "unwatched", "off", "too_many", "restarted"]);
 
 // unsentReason reads why nothing was typed. One this page doesn't know is unknown.
@@ -379,6 +379,8 @@ function parseLatest(value: unknown): [string, string] | undefined {
 export interface TicketsMessage {
   groups: TicketGroups;
   latest: LatestProjects;
+  // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
+  oldCore: boolean;
   tickets: TicketSummary[];
   // waking is Wake watching agents, for every device.
   waking: boolean;
@@ -388,14 +390,14 @@ export interface TicketsMessage {
 // sends, or undefined for any other or malformed message.
 export function parseTicketsMessage(value: unknown): TicketsMessage | undefined {
   const message = record(value);
-  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "latest", "projects", "spaces", "tickets", "type"], ["projects_unreadable", "waking"]) ||
+  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "latest", "projects", "spaces", "tickets", "type"], ["old_core", "projects_unreadable", "waking"]) ||
     typeof message.epoch !== "string" || !serverEpochPattern.test(message.epoch)) return undefined;
   const tickets = parseAll(message.tickets, (ticket) => parseSummary(ticket));
   const projects = parseAll(message.projects, parseProject);
   const spaces = parseAll(message.spaces, parseSpace);
   const latest = parseAll(message.latest, parseLatest);
   return tickets && projects && spaces && latest && {
-    groups: { projects, spaces, unreadable: message.projects_unreadable === true }, latest: new Map(latest), tickets, waking: message.waking === true,
+    groups: { projects, spaces, unreadable: message.projects_unreadable === true }, latest: new Map(latest), oldCore: message.old_core === true, tickets, waking: message.waking === true,
   };
 }
 

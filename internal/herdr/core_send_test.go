@@ -20,6 +20,22 @@ func TestCoreSendAsksOnceWithoutForceOrCaller(t *testing.T) {
 	}
 	core.set(func(core *testCore) {
 		core.hello["methods"] = append(core.hello["methods"].([]string), "terminal.send")
+	})
+	// Cores before 0.1.20 offer it, but type a held text after the caller gave up.
+	for _, version := range []string{"0.1.15", "0.1.19", "0.1.20-rc.1", "dev"} {
+		core.set(func(core *testCore) {
+			core.hello["version"] = version
+			core.requests = nil
+		})
+		if _, err := client.Send(ctx, "t1", "text", StatusIdle); !errors.Is(err, ErrSendTooOld) || MutationMayHaveRun(err) {
+			t.Fatalf("%s = %v", version, err)
+		}
+		if got := strings.Join(core.methods(), "\n"); got != `hello {"framed":true,"generation":1}` {
+			t.Fatalf("%s was asked %s", version, got)
+		}
+	}
+	core.set(func(core *testCore) {
+		core.hello["version"] = "0.1.20"
 		core.requests = nil
 	})
 	for _, status := range []Status{StatusIdle, StatusWorking, ""} {
@@ -50,6 +66,7 @@ func TestCoreSendSaysWhetherTheTextMayHaveBeenTyped(t *testing.T) {
 	core, path := newTestCore(t)
 	core.set(func(core *testCore) {
 		core.hello["methods"] = append(core.hello["methods"].([]string), "terminal.send")
+		core.hello["version"] = "0.1.23"
 	})
 	client := NewCoreClient(path, discardLogger())
 	for kind, typed := range map[string]bool{"blocked": false, "status_mismatch": false, "not_found": false, "finished": false, "some_new_error": true} {

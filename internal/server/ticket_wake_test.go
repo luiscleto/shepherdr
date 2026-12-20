@@ -17,7 +17,7 @@ import (
 func TestWakingAWatcher(t *testing.T) {
 	watcher := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Start: 7, Place: "lantern", Tab: "art", Agent: "claude-code"}
 	home := func(status herdr.Status) herdr.State {
-		state := herdr.State{Connection: herdr.ConnectionLive}
+		state := herdr.State{Connection: herdr.ConnectionLive, HerdrVersion: "0.1.20"}
 		if status != "" {
 			state.Snapshot.Agents = []herdr.AgentInfo{{PaneID: "t5", TerminalID: "core:t5", AgentStatus: status}}
 		}
@@ -25,6 +25,8 @@ func TestWakingAWatcher(t *testing.T) {
 	}
 	notLive := home("idle")
 	notLive.LastKnown = true
+	old, oldWorking, oldNotLive := home("idle"), home("working"), notLive
+	old.HerdrVersion, oldWorking.HerdrVersion, oldNotLive.HerdrVersion = "0.1.19", "0.1.15", "0.1.19"
 	ended, changed := herdr.Status(""), herdr.StatusWorking
 	waits := tickets.What("")
 	for _, test := range []struct {
@@ -50,6 +52,10 @@ func TestWakingAWatcher(t *testing.T) {
 		{name: "blocked by the fresh read", home: home("idle"), live: func(l *shares.LiveAgent) { l.Status = "blocked" }, typed: "none", what: waits},
 		{name: "without a status", home: home("idle"), live: func(l *shares.LiveAgent) { l.Status = "" }, typed: "none", what: waits},
 		{name: "Home isn't live", home: notLive, typed: "none", what: waits},
+		{name: "an old core", home: old, typed: "none", what: tickets.NotWoken, why: tickets.UnsentOldCore},
+		{name: "an old core, working", home: oldWorking, typed: "none", what: tickets.NotWoken, why: tickets.UnsentOldCore},
+		{name: "an old core that may be updating", home: oldNotLive, typed: "none", what: waits},
+		{name: "replaced by an old core", home: home("idle"), err: &herdr.MutationError{Err: herdr.ErrSendTooOld}, typed: "idle", what: tickets.NotWoken, why: tickets.UnsentOldCore},
 		{name: "unreadable", home: home("idle"), gone: errors.New("no core"), typed: "none", what: waits},
 		{name: "closed", home: home(""), gone: shares.ErrNoTerminal, typed: "none", what: tickets.NotWoken, why: tickets.UnsentClosed},
 		{name: "a shell", home: home(""), gone: shares.ErrNoAgent, typed: "none", what: tickets.NotWoken, why: tickets.UnsentNoAgent},
@@ -142,7 +148,7 @@ func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 			_, _ = store.Person().Comment(1, "Hm", "")
 			started, ended := time.Now(), time.Time{}
 			go func() {
-				application.wake(t.Context(), herdr.State{Connection: herdr.ConnectionLive}, watcher)
+				application.wake(t.Context(), herdr.State{Connection: herdr.ConnectionLive, HerdrVersion: "0.1.20"}, watcher)
 				ended = time.Now()
 			}()
 			<-typer.started

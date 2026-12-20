@@ -74,8 +74,16 @@ func (s *Server) neverTyped(asker tickets.Who) tickets.Unsent {
 		return tickets.UnsentTUI
 	case s.ticketTyper == nil:
 		return tickets.UnsentUnsupported
+	case coreTooOld(s.coreProjector.Current()):
+		return tickets.UnsentOldCore
 	}
 	return ""
+}
+
+// coreTooOld reports a live Herdr Core that Shepherdr doesn't type with. Send
+// checks again, as Core can be replaced.
+func coreTooOld(state herdr.State) bool {
+	return state.Connection == herdr.ConnectionLive && !state.LastKnown && !herdr.CoreCanSend(state.HerdrVersion)
 }
 
 // shownReply is the reply by the Home the page has now.
@@ -213,6 +221,8 @@ func (s *Server) typeNow(ctx context.Context, to shares.Source, text string, onl
 		return tickets.Unconfirmed, ""
 	case errors.Is(err, herdr.ErrSendUnsupported):
 		return tickets.NotSent, tickets.UnsentUnsupported
+	case errors.Is(err, herdr.ErrSendTooOld):
+		return tickets.NotSent, tickets.UnsentOldCore
 	case errors.As(err, &refused):
 		switch refused.Code {
 		case herdr.SendCancelled:

@@ -10,10 +10,28 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
-// ErrSendUnsupported is a Herdr Core without terminal.send.
-var ErrSendUnsupported = errors.New("this Herdr Core can't send text to a terminal")
+var (
+	// ErrSendUnsupported is a Herdr Core without terminal.send.
+	ErrSendUnsupported = errors.New("this Herdr Core can't send text to a terminal")
+	// ErrSendTooOld is a Herdr Core that CoreCanSend refuses.
+	ErrSendTooOld = errors.New("this Herdr Core is too old to send text to a terminal safely")
+)
+
+// minimumSendCoreVersion is the first core that holds a text back while somebody
+// has unsent text in the terminal, and that can be asked to give up. An older one
+// submits both together, and types a held text even after its caller is gone.
+const minimumSendCoreVersion = "0.1.20"
+
+// CoreCanSend reports whether Send types with a core of this version. One that
+// can't be read is refused.
+func CoreCanSend(version string) bool {
+	parsed, ok := parseSemanticVersion(version)
+	return ok && semver.Compare(parsed, "v"+minimumSendCoreVersion) >= 0
+}
 
 // notTyped are the refusals after which core has typed nothing.
 var notTyped = []string{"not_found", "machine_unknown", "finished", "blocked", "status_mismatch", "invalid_params", SendCancelled}
@@ -64,6 +82,9 @@ func (c *CoreClient) Send(ctx context.Context, address, text string, onlyIf Stat
 	hello, err := connection.hello(c)
 	if err == nil && !contains(hello.Methods, "terminal.send") {
 		err = ErrSendUnsupported
+	}
+	if err == nil && !CoreCanSend(hello.Version) {
+		err = ErrSendTooOld
 	}
 	if err == nil {
 		err = ctx.Err()

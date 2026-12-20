@@ -108,8 +108,8 @@ export function answeredLine(number: number): string {
 export const assignedPreview = "Shepherdr: ticket N is assigned to you. Read it with: shepherdr ticket show N";
 
 // canTell says the line about a new ticket may be typed to this agent now.
-export function canTell({ herdr, status }: LiveTerminal): boolean {
-  return herdr === "core" && (status === "idle" || status === "working" || status === "done");
+export function canTell({ herdr, status }: LiveTerminal, oldCore: boolean): boolean {
+  return herdr === "core" && !oldCore && (status === "idle" || status === "working" || status === "done");
 }
 
 const reasons: Record<TicketUnsent, string> = {
@@ -119,6 +119,7 @@ const reasons: Record<TicketUnsent, string> = {
   error: "its agent was in error",
   no_agent: "its agent had ended",
   off: "waking was turned off",
+  old_core: "its Herdr Core was older than 0.1.20",
   other_agent: "a different agent was there",
   outside: "it was asked from outside Herdr",
   restarted: "Shepherdr restarted",
@@ -167,6 +168,7 @@ export function whyOnlySaved(document: Document, asked: SharedFrom | undefined, 
     case "other_agent": return [there, " has a different agent now.", so];
     case "blocked": return [there, " is blocked, and typing there could answer its own question.", so];
     case "error": return [there, " is in error.", so];
+    case "old_core": return ["Shepherdr needs Herdr Core 0.1.20 or newer to type into a terminal, and this one is older.", so];
     default: return ["Shepherdr can't type into that terminal now.", so];
   }
 }

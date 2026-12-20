@@ -32,6 +32,8 @@ const (
 	// one that can't type.
 	UnsentUnreachable Unsent = "unreachable"
 	UnsentUnsupported Unsent = "unsupported"
+	// UnsentOldCore is a Herdr Core that herdr.CoreCanSend refuses.
+	UnsentOldCore Unsent = "old_core"
 	// UnsentSignedOut is a device that was signed out or removed right after.
 	UnsentSignedOut Unsent = "signed_out"
 	// UnsentStopped is a text Herdr was still holding back when Shepherdr stopped
@@ -69,6 +71,8 @@ func (u Unsent) words() string {
 		return "its agent's status changed just before"
 	case UnsentUnsupported:
 		return "this Herdr can't do that"
+	case UnsentOldCore:
+		return "its Herdr Core was older than 0.1.20"
 	case UnsentSignedOut:
 		return "the person's device was signed out just then"
 	case UnsentUnwatched:

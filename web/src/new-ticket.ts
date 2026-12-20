@@ -18,6 +18,8 @@ export interface NewTicketFrom {
 export interface NewTicketModel {
   groups: TicketGroups;
   latest: LatestProjects;
+  // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
+  oldCore: boolean;
   terminals: Terminals;
   word: PlaceWord;
 }
@@ -102,7 +104,7 @@ export class NewTicketSheet {
   readonly #actions: NewTicketActions;
   readonly #document: Document;
   readonly #host: HTMLElement;
-  #model: NewTicketModel = { groups: noGroups, latest: new Map(), terminals: new Map(), word: "space" };
+  #model: NewTicketModel = { groups: noGroups, latest: new Map(), oldCore: false, terminals: new Map(), word: "space" };
   #close: (() => void) | undefined;
   #update: (() => void) | undefined;
   // #escape closes an open list and says whether there was one.
@@ -234,12 +236,12 @@ export class NewTicketSheet {
 
     let shown = "";
     const render = () => {
-      const { groups, terminals, word } = this.#model;
+      const { groups, oldCore, terminals, word } = this.#model;
       // The agent keeps its place here if it closes; creating then says so.
       if (typeof to === "object") to = { key: to.key, live: terminals.get(to.key) ?? to.live };
       const agents = Array.from(terminals).filter(([, live]) => live.status !== undefined);
       const place = space();
-      const tell = typeof to === "object" && terminals.has(to.key) && canTell(to.live);
+      const tell = typeof to === "object" && terminals.has(to.key) && canTell(to.live, oldCore);
       if (tell !== telling) {
         if (telling !== undefined) turned = Date.now();
         telling = tell;
@@ -248,7 +250,7 @@ export class NewTicketSheet {
         create.textContent = tell ? "Create only" : "Create ticket";
         create.className = tell ? "" : "home-action-primary";
       }
-      const key = JSON.stringify([groups, word, agents, to, project, tell]);
+      const key = JSON.stringify([groups, word, agents, to, project, tell, oldCore]);
       if (key === shown) return;
       shown = key;
       const pick = (list: Dropdown, choose: () => void) => () => {
@@ -269,7 +271,7 @@ export class NewTicketSheet {
         ...agents.map(([key, live]) => ({ label: agentName(document, live), now: key === toKey(), pick: assignTo({ key, live }) })),
       ]);
       hint.hidden = tell;
-      hint.textContent = typeof to === "object" ? `${to.live.status === "blocked" ? "This agent is blocked. It" : "This agent"} sees it when it checks its tickets. Nothing is typed into its terminal.`
+      hint.textContent = typeof to === "object" ? `${to.live.status === "blocked" ? "This agent is blocked. It" : "This agent"} sees it when it checks its tickets. Nothing is typed into its terminal${oldCore && to.live.herdr === "core" ? ": that needs Herdr Core 0.1.20 or newer" : ""}.`
         : to === "person" ? "It shows under For you." : "An agent can take it.";
       const putIn = (id: string) => pick(projects, () => {
         project = id;

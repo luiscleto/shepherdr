@@ -117,7 +117,7 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
   const keys: unknown[] = [];
   const moves: string[] = [];
   const replies: Array<TicketResult | Promise<TicketResult>> = [];
-  let current: TicketsPageModel = { files: [], groups: noGroups, herdrs: new Set(["core"]), list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, waking: false, word: "space", ...model };
+  let current: TicketsPageModel = { files: [], groups: noGroups, herdrs: new Set(["core"]), list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), oldCore: false, tickets, waking: false, word: "space", ...model };
   const view = new TicketsPage(host, {
     change: async (change, { key, ...body }) => {
       sent.push([change, body]);
@@ -1229,7 +1229,7 @@ function sheet(from: NewTicketFrom, more: Partial<NewTicketModel> = {}) {
     workspaceID: `sp-${spaceName}`, ...(status ? { status } : {}),
   }];
   const agents = [live("t1", "lantern", "art", "idle"), live("t2", "lantern", "sound", "working"), live("t3", "engine", "build", "idle"), live("t4", "lantern", "shell")];
-  let model: NewTicketModel = { groups: grouped, latest: new Map(), terminals: new Map(agents), word: "space", ...more };
+  let model: NewTicketModel = { groups: grouped, latest: new Map(), oldCore: false, terminals: new Map(agents), word: "space", ...more };
   const view = new NewTicketSheet(host, {
     create: async (body) => {
       sent.push(body);
@@ -1973,7 +1973,7 @@ test("one Escape closes only the sheet on top, and a failed one behind it shows 
     const projects = sheets();
     const { host, page, window } = projects;
     const tickets = new NewTicketSheet(host, { create: async () => after(20, noReply), created: () => undefined });
-    tickets.update({ groups: grouped, latest: new Map(), terminals: new Map(), word: "space" });
+    tickets.update({ groups: grouped, latest: new Map(), oldCore: false, terminals: new Map(), word: "space" });
     opened.push(() => tickets.destroy());
     const open = () => host.querySelector("h2")?.textContent;
     const dialog = window.document.createElement("dialog");
@@ -2382,6 +2382,7 @@ test("an answer that can't be sent says why before the tap, and has only Save", 
     ["tui", "Shepherdr doesn't type into Herdr TUI terminals."], ["closed", "The terminal that asked isn't there now."], ["no_agent", "lantern / art has no agent now."],
     ["other_agent", "lantern / art has a different agent now."], ["blocked", "lantern / art is blocked, and typing there could answer its own question."],
     ["error", "lantern / art is in error."], ["unknown", "Shepherdr can't type into that terminal now."], ["unsupported", "Shepherdr can't type into that terminal now."],
+    ["old_core", "Shepherdr needs Herdr Core 0.1.20 or newer to type into a terminal, and this one is older."],
   ] as const) {
     const { host, sent } = page([ticket(1, { reply: { form: "nothing", why } })], { route: { number: 1 }, ...twoTabs });
     await settle();
@@ -2432,6 +2433,7 @@ test("how sending went follows the answer, on the notice, the ticket and its tra
     [{ result: "unconfirmed", to }, "Couldn't confirm that this reached lantern / art. Somebody may have been typing there. Check that terminal."],
     [{ result: "unconfirmed", to, why: "no_agent" }, "Couldn't confirm that this reached lantern / art: its agent had ended. Check that terminal."],
     [{ result: "not_sent", to, why: "blocked" }, "Not sent to lantern / art: its agent was blocked."],
+    [{ result: "not_sent", to, why: "old_core" }, "Not sent to lantern / art: its Herdr Core was older than 0.1.20."],
   ] as const) {
     update({ tickets: [ticket(1, { ...answered, changes: 3, delivery })] });
     assert.equal(said(), `Your answer to #1 is saved. ${text}`);
@@ -2482,6 +2484,10 @@ test("Create and send shows its one line and sends it, and Create only and Enter
     const other = sheet({ agent: key }, { terminals: new Map([[key, { ...live, ...change }]]) });
     assert.deepEqual(buttons(other.host), ["Cancel", "Create ticket"], JSON.stringify(change));
   }
+  // Nor is any in a Herdr Core that is too old, and the page says why.
+  const old = sheet(from, { oldCore: true });
+  assert.deepEqual(buttons(old.host), ["Cancel", "Create ticket"]);
+  assert.match(old.host.textContent!, /This agent sees it when it checks its tickets\. Nothing is typed into its terminal: that needs Herdr Core 0\.1\.20 or newer\./);
 });
 
 const musicHere: SharedFrom = { ...art, current: { pane_id: "t2", terminal_id: "core:t2", workspace_id: "lantern" }, source: "b".repeat(24), tab: "music" };
@@ -2515,6 +2521,16 @@ test("with waking off, the page says that agents see changes when they check", a
   assert.equal(host.querySelector(".t-wakes"), null);
   assert.equal(host.querySelector(".t-comment .t-hint")?.textContent, "Agents see it when they check this ticket.");
   assert.equal(watchersOf(host).querySelector(".t-hint")?.textContent, "Waking is off. These agents see changes when they check.");
+});
+
+test("with a Herdr Core that is too old, the page says that it wakes nobody and why", async () => {
+  const { host } = wakingPage({ reply: { form: "nothing", why: "old_core" }, watchers: [{ from: art, since: 1, why: "asked" }, { from: tuiThere, since: 1, why: "person" }] }, { oldCore: true });
+  await settle();
+  const watchers = watchersOf(host);
+  assert.equal(watchers.querySelector(".t-hint")?.textContent, "Shepherdr doesn't wake these agents: that needs Herdr Core 0.1.20 or newer. They see changes when they check.");
+  assert.equal(watchers.textContent!.includes("a different agent is there now"), false);
+  assert.equal(host.querySelector(".t-comment .t-hint")?.textContent, "A comment wakes nobody now. Agents see it when they check this ticket.");
+  assert.deepEqual([parseTicketsMessage({ ...message([]), old_core: true })?.oldCore, parseTicketsMessage(message([]))?.oldCore], [true, false]);
 });
 
 test("a waiting wake is on its watcher's row, and a ticket that woke too often says how it starts again", async () => {

@@ -70,8 +70,12 @@ func (s *Server) RunWakes(ctx context.Context) {
 }
 
 // wake types the notice if the watcher's agent is idle or done. It ends the wake
-// of one that is gone, and leaves any other to wait. state is Herdr Core's Home.
+// of one that is gone or that Herdr Core is too old for, and leaves any other to wait. state is Herdr Core's Home.
 func (s *Server) wake(ctx context.Context, state herdr.State, to shares.Source) {
+	if coreTooOld(state) {
+		s.tickets.DropWake(to, tickets.UnsentOldCore)
+		return
+	}
 	if !worthReading(state, to) {
 		return
 	}
