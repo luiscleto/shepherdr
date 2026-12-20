@@ -782,6 +782,9 @@ func printTrail(out io.Writer, trail []EntryView) {
 			did = "didn't send this to " + whom + ", because " + Unsent(entry.Text).words()
 		case Unconfirmed:
 			did = "couldn't confirm that this reached " + whom
+			if entry.Text != "" {
+				did += ", because " + Unsent(entry.Text).words()
+			}
 		case WatcherClosed:
 			did = "ended the watch of " + whom + ", because its terminal closed"
 		}

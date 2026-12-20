@@ -20,7 +20,7 @@ const ticketSendTime = 15 * time.Second
 // TicketTyper types text into one Herdr Core terminal and presses Enter, as
 // herdr.CoreClient.Send does.
 type TicketTyper interface {
-	Send(ctx context.Context, address, text string, onlyIf herdr.Status) error
+	Send(ctx context.Context, address, text string, onlyIf herdr.Status) (herdr.Status, error)
 }
 
 // SetTicketTyper lets a tap send an answer, or the line about a new task.
@@ -194,11 +194,11 @@ func (s *Server) typeOnce(ctx context.Context, d delivery) (tickets.What, ticket
 	if reply.Form == tickets.Notice {
 		onlyIf = "" // Core has no condition for done
 	}
-	err := s.ticketTyper.Send(ctx, d.to.PaneID, d.text, onlyIf)
+	typedAt, err := s.ticketTyper.Send(ctx, d.to.PaneID, d.text, onlyIf)
 	var refused *herdr.APIError
 	switch {
 	case err == nil:
-		return tickets.Sent, ""
+		return s.typedInto(ctx, d, typedAt)
 	case herdr.MutationMayHaveRun(err):
 		return tickets.Unconfirmed, ""
 	case errors.Is(err, herdr.ErrSendUnsupported):
@@ -215,6 +215,25 @@ func (s *Server) typeOnce(ctx context.Context, d delivery) (tickets.What, ticket
 		return tickets.NotSent, tickets.UnsentUnsupported
 	}
 	return tickets.NotSent, tickets.UnsentUnreachable
+}
+
+// typedInto says whether the agent was there for a text that was typed at this
+// status. A done agent can end or go into error while Core waits, and Core then
+// types all the same. Core also needs a moment to notice that an agent ended, so
+// this looks once more.
+func (s *Server) typedInto(ctx context.Context, d delivery, typedAt herdr.Status) (tickets.What, tickets.Unsent) {
+	if typedAt == "" {
+		return tickets.Unconfirmed, tickets.UnsentNoAgent
+	}
+	if form, why := tickets.FormFor(string(typedAt)); form == tickets.Nothing {
+		return tickets.Unconfirmed, why
+	}
+	reply, _ := s.freshReply(ctx, tickets.Who{Kind: tickets.Terminal, Terminal: &d.to})
+	switch reply.Why {
+	case tickets.UnsentClosed, tickets.UnsentNoAgent, tickets.UnsentOtherAgent:
+		return tickets.Unconfirmed, reply.Why
+	}
+	return tickets.Sent, ""
 }
 
 // sessionOf is the sign-in a request came with, nil while sign-in is off.

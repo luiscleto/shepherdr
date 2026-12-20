@@ -252,7 +252,7 @@ function parseDelivery(value: unknown): TicketDelivery | undefined {
     result !== "sending" && result !== "sent" && result !== "not_sent" && result !== "unconfirmed") return undefined;
   const to = Object.hasOwn(delivery, "to") ? parseFrom(delivery.to) : undefined;
   if (Object.hasOwn(delivery, "to") && !to) return undefined;
-  return { result, ...(to ? { to: plainFrom(to) } : {}), ...(result === "not_sent" ? { why: unsentReason(delivery.why) } : {}) };
+  return { result, ...(to ? { to: plainFrom(to) } : {}), ...(result === "not_sent" || result === "unconfirmed" && delivery.why ? { why: unsentReason(delivery.why) } : {}) };
 }
 
 function parseAssignee(value: unknown): TicketAssignee | undefined {

@@ -15,7 +15,7 @@ func TestCoreSendAsksOnceWithoutForceOrCaller(t *testing.T) {
 	defer cancel()
 
 	// A core without terminal.send is asked nothing.
-	if err := client.Send(ctx, "t1", "text", StatusIdle); !errors.Is(err, ErrSendUnsupported) || MutationMayHaveRun(err) {
+	if _, err := client.Send(ctx, "t1", "text", StatusIdle); !errors.Is(err, ErrSendUnsupported) || MutationMayHaveRun(err) {
 		t.Fatalf("unsupported = %v", err)
 	}
 	core.set(func(core *testCore) {
@@ -23,8 +23,8 @@ func TestCoreSendAsksOnceWithoutForceOrCaller(t *testing.T) {
 		core.requests = nil
 	})
 	for _, status := range []Status{StatusIdle, StatusWorking, ""} {
-		if err := client.Send(ctx, "t1", "one\ntwo", status); err != nil {
-			t.Fatalf("send while %q = %v", status, err)
+		if typedAt, err := client.Send(ctx, "t1", "one\ntwo", status); err != nil || typedAt != StatusWorking {
+			t.Fatalf("send while %q = %q, %v", status, typedAt, err)
 		}
 	}
 	want := `hello {"generation":1}
@@ -40,7 +40,7 @@ terminal.send {"terminal":"t1","text":"one\ntwo"}`
 		address string
 		status  Status
 	}{{"", StatusIdle}, {"other/t1", StatusIdle}, {"t1", StatusDone}, {"t1", StatusBlocked}} {
-		if err := client.Send(ctx, wrong.address, "text", wrong.status); err == nil || MutationMayHaveRun(err) {
+		if _, err := client.Send(ctx, wrong.address, "text", wrong.status); err == nil || MutationMayHaveRun(err) {
 			t.Errorf("%+v = %v", wrong, err)
 		}
 	}
@@ -55,7 +55,7 @@ func TestCoreSendSaysWhetherTheTextMayHaveBeenTyped(t *testing.T) {
 	for kind, typed := range map[string]bool{"blocked": false, "status_mismatch": false, "not_found": false, "finished": false, "some_new_error": true} {
 		core.set(func(core *testCore) { core.send = kind })
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		err := client.Send(ctx, "t1", "text", StatusIdle)
+		_, err := client.Send(ctx, "t1", "text", StatusIdle)
 		cancel()
 		var refused *APIError
 		if MutationMayHaveRun(err) != typed || !errors.As(err, &refused) || refused.Code != kind {
@@ -76,13 +76,13 @@ func TestCoreSendSaysWhetherTheTextMayHaveBeenTyped(t *testing.T) {
 	} {
 		ctx, cancel := end(context.Background())
 		started := time.Now()
-		err := client.Send(ctx, "t1", "text", StatusIdle)
+		_, err := client.Send(ctx, "t1", "text", StatusIdle)
 		cancel()
 		if !MutationMayHaveRun(err) || time.Since(started) > 5*time.Second {
 			t.Errorf("%s = %v after %v", name, err, time.Since(started))
 		}
 	}
-	if err := NewCoreClient(path+"-gone", discardLogger()).Send(context.Background(), "t1", "text", StatusIdle); err == nil || MutationMayHaveRun(err) {
+	if _, err := NewCoreClient(path+"-gone", discardLogger()).Send(context.Background(), "t1", "text", StatusIdle); err == nil || MutationMayHaveRun(err) {
 		t.Errorf("no core = %v", err)
 	}
 }

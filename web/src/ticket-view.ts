@@ -2,7 +2,7 @@ import { button, doubleTap, element, icon } from "./dom";
 import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile, type SharedFrom } from "./shared-model";
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
-import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, whyOnlySaved } from "./ticket-send";
+import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, unconfirmedWhy, whyOnlySaved } from "./ticket-send";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   clockTime,
@@ -788,7 +788,7 @@ export class TicketView {
         return [name(entry.who), ticket.space ? " made this follow its space again" : " took this out of its project"];
       case "sent": return ["Sent to ", ...(whom ? [name(whom)] : [])];
       case "not_sent": return notSentText(document, whom?.from, unsentReason(entry.text), terminals);
-      case "unconfirmed": return ["Couldn't confirm that this reached ", ...(whom ? [name(whom)] : [])];
+      case "unconfirmed": return ["Couldn't confirm that this reached ", ...(whom ? [name(whom)] : []), unconfirmedWhy(entry.text ? unsentReason(entry.text) : undefined)];
       case "started": return [name(entry.who), " started this"];
       case "finished": return [name(entry.who), " finished this"];
       case "dropped": return [name(entry.who), " dropped this"];

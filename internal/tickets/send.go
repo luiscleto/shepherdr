@@ -10,7 +10,8 @@ import (
 // An answer or a line about a new task is typed only after the person tapped to
 // send it, once, and only as the text their page showed.
 
-// Unsent is why nothing is typed into a terminal.
+// Unsent is why nothing is typed into a terminal, or why a text that was typed
+// may not have reached its agent.
 type Unsent string
 
 const (
@@ -195,7 +196,8 @@ type Delivery struct {
 	// Result is Sent, NotSent or Unconfirmed, or empty while it is on its way.
 	Result What
 	// To is nil when the terminal the person picked was gone already.
-	To  *shares.Source
+	To *shares.Source
+	// Why is empty for Unconfirmed when Herdr didn't say how it went.
 	Why Unsent
 }
 

@@ -103,6 +103,9 @@ const reasons: Record<TicketUnsent, string> = {
   unsupported: "this Herdr can't do that",
 };
 
+// unconfirmedWhy is the end of a sentence about a text that may not have arrived.
+export const unconfirmedWhy = (why: TicketUnsent | undefined): string => why ? `: ${reasons[why]}` : "";
+
 // notSentText says what wasn't sent to whom, and why.
 export function notSentText(document: Document, to: SharedFrom | undefined, why: TicketUnsent, terminals: Terminals): Array<Node | string> {
   return ["Not sent to ", to ? placeNode(document, to, terminals) : "the agent you picked", `: ${reasons[why]}`];
@@ -130,7 +133,7 @@ export function deliveryText(document: Document, { result, to, why }: TicketDeli
   switch (result) {
     case "sending": return ["Sending to ", name, "…"];
     case "sent": return ["Sent to ", name, "."];
-    case "unconfirmed": return ["Couldn't confirm that this reached ", name, ". Somebody may have been typing there. Check that terminal."];
+    case "unconfirmed": return ["Couldn't confirm that this reached ", name, unconfirmedWhy(why), why ? "." : ". Somebody may have been typing there.", " Check that terminal."];
     case "not_sent": return [...notSentText(document, to, why ?? "unreachable", terminals), "."];
   }
 }

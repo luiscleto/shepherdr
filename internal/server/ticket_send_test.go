@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,13 +22,23 @@ type testTyper struct {
 	mu    sync.Mutex
 	typed []string
 	err   error
+	// at is the status Core typed at, when it isn't the condition or done.
+	at *herdr.Status
+	// then happens right after.
+	then func()
 }
 
-func (typer *testTyper) Send(_ context.Context, address, text string, onlyIf herdr.Status) error {
+func (typer *testTyper) Send(_ context.Context, address, text string, onlyIf herdr.Status) (herdr.Status, error) {
 	typer.mu.Lock()
 	defer typer.mu.Unlock()
 	typer.typed = append(typer.typed, address+" if "+string(onlyIf)+": "+text)
-	return typer.err
+	if typer.then != nil {
+		typer.then()
+	}
+	if typer.at != nil {
+		return *typer.at, typer.err
+	}
+	return cmp.Or(onlyIf, herdr.StatusDone), typer.err
 }
 
 func (typer *testTyper) take() []string {
@@ -145,6 +156,33 @@ func TestSendingFromThePage(t *testing.T) {
 		}
 	}
 	typer.err = nil
+
+	// Core typed it, but the agent wasn't there for it any more.
+	ended, failed, done := herdr.Status(""), herdr.StatusError, herdr.StatusDone
+	for _, test := range []struct {
+		name string
+		at   *herdr.Status
+		then func()
+		what tickets.What
+		why  tickets.Unsent
+	}{
+		{"ended first", &ended, nil, tickets.Unconfirmed, tickets.UnsentNoAgent},
+		{"in error first", &failed, nil, tickets.Unconfirmed, tickets.UnsentError},
+		{"ended, and Core noticed later", &done, func() { set(nil, shares.ErrNoAgent) }, tickets.Unconfirmed, tickets.UnsentNoAgent},
+		{"closed, and Core noticed later", &done, func() { set(nil, shares.ErrNoTerminal) }, tickets.Unconfirmed, tickets.UnsentClosed},
+		{"asks for permission to read it", &done, func() { set(status("blocked"), nil) }, tickets.Sent, ""},
+	} {
+		number := ask(&asker)
+		set(status("done"), nil)
+		typer.at, typer.then = test.at, test.then
+		if code, _, _ := post("answer", answer(number, asker.Handle(), tickets.AnsweredLine(number))); code != 200 {
+			t.Fatalf("%s = %d", test.name, code)
+		}
+		if what, why := result(number); what != test.what || why != test.why || len(typer.take()) != 1 {
+			t.Errorf("%s: %s %s", test.name, what, why)
+		}
+	}
+	typer.at, typer.then = nil, nil
 	set(nil, nil)
 
 	// What differs from the page saves and types nothing.
@@ -253,13 +291,13 @@ func TestSendingFromThePage(t *testing.T) {
 // waitingTyper is a terminal somebody is typing in: core doesn't answer.
 type waitingTyper struct{ started chan struct{} }
 
-func (typer waitingTyper) Send(ctx context.Context, _, _ string, _ herdr.Status) error {
+func (typer waitingTyper) Send(ctx context.Context, _, _ string, _ herdr.Status) (herdr.Status, error) {
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 15*time.Second {
-		return errors.New("it may wait for longer than 15 seconds")
+		return "", errors.New("it may wait for longer than 15 seconds")
 	}
 	close(typer.started)
 	<-ctx.Done()
-	return &herdr.MutationError{Err: ctx.Err(), Submitted: true}
+	return "", &herdr.MutationError{Err: ctx.Err(), Submitted: true}
 }
 
 func TestRemovingTheDeviceStopsItsSend(t *testing.T) {
