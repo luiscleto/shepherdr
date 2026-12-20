@@ -329,3 +329,5 @@ Home's bottom bar is for agents only. The **for you** count leaves it and become
 ## 20. Send in one tap (decided by the human 2026-12-20, for v0.10.0)
 
 **Send** on a ticket's answer sends on the first tap, for decisions and reviews alike. The earlier rule that a first tap only brings **What will be sent** into view is dropped: the answer is Shepherdr's fixed wording plus the person's own note, and the second tap confused more than it protected. **What will be sent** still shows the exact text above the button, with hidden characters shown as codes, and the tap guards against double taps stay.
+
+**Addition after review (decided by the human 2026-12-20):** **Open link?** shows the website a link really opens (its host, as the browser will resolve it, with any name and @ before it removed and look-alikes in punycode) on its own prominent line at the top, with the full address below it. This applies to the one shared sheet, so Terminal links get it too. Links are not removed or made untappable.
