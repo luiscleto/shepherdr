@@ -1611,7 +1611,7 @@ button.terminal-row:hover {
   accent-color: var(--accent);
 }
 
-.notification-choice:nth-child(-n + 6) span {
+.notification-status {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -3778,10 +3778,6 @@ body:has(> .created-notice:not(.gone)) .notification-invitation {
 .terminal-tickets .workspace-menu-popover button {
   border: 0;
   background: transparent;
-}
-
-.notification-form .ticket-events .notification-choice span {
-  font-family: inherit;
 }
 
 /* From a tablet's width the ticket has two columns. */

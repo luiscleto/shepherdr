@@ -765,6 +765,9 @@ const eventChoices: ReadonlyArray<[keyof NotificationEvents, string]> = [
   ["file_shared", "File shared"],
 ];
 
+// Herdr's status words, which the page shows in the status font.
+const statusEvents: ReadonlySet<keyof NotificationEvents> = new Set(["working", "blocked", "error", "idle", "done", "unknown"]);
+
 const ticketChoices: ReadonlyArray<[keyof NotificationEvents, string]> = [
   ["ticket_for_you", "For you"],
   ["ticket_assigned", "Assigned to you"],
@@ -811,7 +814,7 @@ function eventCheckbox(
   input.type = "checkbox";
   input.name = name;
   input.checked = checked;
-  field.append(input, element(document, "span", undefined, label));
+  field.append(input, element(document, "span", statusEvents.has(name) ? "notification-status" : undefined, label));
   return field;
 }
 

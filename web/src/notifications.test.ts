@@ -628,6 +628,10 @@ test("lifecycle click opens Home", async () => {
   assert.equal(worker.matched(), 0);
 });
 
+function statusFontLabels(root: ParentNode): string {
+  return Array.from(root.querySelectorAll(".notification-choice .notification-status"), (node) => node.textContent).join(" ");
+}
+
 async function submitSettings(window: Window, root: ParentNode): Promise<void> {
   const nodeFormData = globalThis.FormData;
   globalThis.FormData = window.FormData as unknown as typeof FormData;
@@ -653,6 +657,7 @@ test("with only Herdr Core, settings say space and offer error, which starts on"
   const labels = Array.from(root.querySelectorAll(".notification-choice span"), (node) => node.textContent);
   assert.deepEqual(labels.slice(0, 7), ["working", "blocked", "error", "idle", "done", "unknown", "Space opened"]);
   assert.equal(labels[7], "Space closed");
+  assert.equal(statusFontLabels(root), "working blocked error idle done unknown");
 
   root.querySelector<HTMLInputElement>('input[name="error"]')!.checked = false;
   await submitSettings(window, root);
@@ -676,6 +681,7 @@ test("with only the Herdr TUI, or neither, settings keep workspace words and kee
   assert.equal(root.querySelectorAll('input[name="error"]').length, 0);
   const labels = Array.from(root.querySelectorAll(".notification-choice span"), (node) => node.textContent);
   assert.equal(labels.includes("Workspace opened"), true);
+  assert.equal(statusFontLabels(root), "working blocked idle done unknown");
   await submitSettings(window, root);
   assert.equal(api.saved.at(-1)?.events.error, false);
 
