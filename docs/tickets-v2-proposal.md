@@ -1,6 +1,6 @@
 # Tickets, second round: proposal
 
-Status: **approved by the human 2026-12-20**, with decisions 1, 3, 4 and 5 chosen as recommended (Approve then Send; nobody's, own and unstarted own tasks; any file whose ID it has; Paused). Decision 2 follows the recommendation (longest waiting first, with Unblocks on the row) unless the human says otherwise. The cap of 50 and the Settings text in section 5 are approved with it.
+Status: **approved by the human 2026-12-20** (with the readings in section 5 confirmed after review: an agent's assignment waits for idle or done; a ticket the person assigned can't be reassigned by another agent, though its assignee can hand it on or give it up), with decisions 1, 3, 4 and 5 chosen as recommended (Approve then Send; nobody's, own and unstarted own tasks; any file whose ID it has; Paused). Decision 2 follows the recommendation (longest waiting first, with Unblocks on the row) unless the human says otherwise. The cap of 50 and the Settings text in section 5 are approved with it.
 
 Base: `d9d779e`. It extends `docs/tracker-proposal.md` and `docs/projects-proposal.md`, whose rules stay unless section 14 names them. Nothing here was run; it comes from reading the code and the stealthproj lead's review. The mocks 03-v2 and 06-v2 aren't in the repository, so "Waiting on" and "Unblocks" follow their description in the tracker proposal.
 
@@ -141,11 +141,11 @@ Until now an agent could sign up only itself, so one agent couldn't have another
 | Limit | What it does |
 | --- | --- |
 | Fixed text | Only today's notice is typed: "Shepherdr: automatic notice, ticket 14 changed. Read it with: shepherdr ticket show 14". Nothing an agent wrote is in it. |
-| When | The new assignee is woken only at **idle** or **done**. A newly assigned ticket is Open, so the notice never interrupts a working agent. Never at blocked, error or unknown. |
+| When | An assignment made by another agent wakes the new assignee only at **idle** or **done**. Later changes to that ticket follow the Open-or-Started assignee rule in docs/tracker-proposal.md, so the assigning agent's comments can interrupt a working assignee (accepted by the human 2026-12-20). Never at blocked, error or unknown. |
 | How often | Changes gathered for 10 seconds, at most one notice a minute per terminal, and a stop after 10 wakes on one ticket. |
 | Who | Only a checked terminal. Callers from Outside Herdr can't assign others, which includes Codex in its usual mode. |
 | Person's removal | If the person removed a terminal from a ticket's watchers, an agent can't assign it that ticket. |
-| Off | Either switch stops the typing. |
+| Off | Turning off **Let agents assign tickets to each other** stops new assignments between agents. Only turning off **Wake watching agents** stops all typing; comments on tickets an agent already assigned still wake the assignee (accepted by the human 2026-12-20). A notice names at most 20 tickets, lowest number first, which the human also accepted. |
 
 **What stays possible:**
 
