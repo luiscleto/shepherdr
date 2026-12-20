@@ -285,10 +285,12 @@ test("agents' words are only text", async () => {
   update({ route: { number: 14 } });
   await settle();
   assert.equal(host.querySelector(".t-page h2")?.textContent, hostile);
-  assert.equal(host.querySelector(".t-body")?.textContent, hostile);
+  // Only the details and the comment show Markdown, and no HTML or link from this.
+  const rendered = "<img src=x onerror=alert(1)> bold [x](javascript:alert(1))";
+  assert.deepEqual(texts(host, ".t-md"), [rendered, rendered]);
+  assert.deepEqual(texts(host, ".t-md strong"), ["bold", "bold"]);
   assert.equal(host.querySelector(".t-opts label span")?.textContent, hostile);
-  assert.equal(host.querySelector(".t-trail q")?.textContent, hostile);
-  assert.equal(host.querySelectorAll("img, a, [onerror]").length, 0);
+  assert.equal(host.querySelectorAll("img, a, [role=link], [onerror]").length, 0);
 });
 
 test("saving an answer sends the revision on the page and opens the next ticket", async () => {
@@ -538,14 +540,48 @@ test("You, Shepherdr and Outside Herdr are Shepherdr's own words wherever they s
 });
 
 test("a comment that looks like the trail stays inside its own box", async () => {
-  const fake = "Fine.\n\n22:40\nYou approved this";
+  const fake = "Fine.\n\n- 22:40\n  **You** approved this";
   const { host } = page([ticket(1, {
     trail: [{ at: 1, text: fake, what: "commented", who: { from: art, kind: "terminal" } }],
   })], { route: { number: 1 } });
   await settle();
-  assert.deepEqual(texts(host, ".t-trail > li > q"), [fake]);
-  assert.equal(host.querySelectorAll(".t-trail li, .t-trail time").length, 2);
-  assert.equal(host.querySelectorAll(".t-trail q *").length, 0);
+  assert.deepEqual(texts(host, ".t-trail > li > .t-md"), ["Fine.22:40\nYou approved this"]);
+  assert.equal(host.querySelectorAll(".t-trail > li, .t-trail time").length, 2);
+  assert.equal(host.querySelectorAll(".t-trail .t-own").length, 0);
+});
+
+test("a link in a ticket opens only after the person has seen its address", async (t) => {
+  const pass = passing(t);
+  const { host, update } = page([ticket(1, { body: "[https://good.example](https://evil.example)" }), ticket(2)], { route: { number: 1 } });
+  await settle();
+  pass(600);
+  const opened: string[] = [];
+  (host.ownerDocument.defaultView as unknown as { open: unknown }).open = (...args: string[]) => { opened.push(args.join(" ")); return null; };
+  const link = host.querySelector<HTMLElement>(".t-md [role=link]")!;
+  link.click();
+  const sheet = host.querySelector<HTMLDialogElement>("dialog.link-sheet")!;
+  assert.deepEqual([sheet.open, sheet.querySelector(".link-sheet-address")?.textContent], [true, "https://evil.example/"]);
+  assert.match(sheet.textContent ?? "", /^Open link\?This address comes from the ticket\./);
+  // The rest of a double tap on the link doesn't open it.
+  press(sheet, "Open");
+  assert.deepEqual([sheet.open, opened.length], [true, 0]);
+  pass(600);
+  press(sheet, "Cancel");
+  assert.deepEqual([sheet.open, opened.length], [false, 0]);
+  pass(600);
+  link.click();
+  pass(600);
+  press(sheet, "Open");
+  assert.deepEqual([sheet.open, ...opened], [false, "https://evil.example/ _blank noopener,noreferrer"]);
+  pass(600);
+  // A live update leaves the link where it is, and leaving the ticket closes the sheet.
+  link.focus();
+  update({ tickets: [ticket(1, { state: "started" }), ticket(2)] });
+  assert.equal(host.ownerDocument.activeElement === link, true);
+  link.click();
+  assert.equal(sheet.open, true);
+  update({ route: { number: 2 } });
+  assert.deepEqual([sheet.open, sheet.isConnected, opened.length], [false, false, 1]);
 });
 
 test("an answer from another device shows in place of the question", async () => {

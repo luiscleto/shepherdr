@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- Ticket details and comments show **Markdown**. A link asks first and shows its full address. Images and HTML stay text.
+
 ## [0.10.0] - 2026-12-20
 
 ### Added
