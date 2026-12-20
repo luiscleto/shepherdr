@@ -2517,6 +2517,23 @@ test("with waking on, the page says who an answer and a comment wake", async () 
   assert.equal(watchersOf(host).querySelector(".t-hint")?.textContent, "Shepherdr wakes these agents when this ticket changes, once they are idle or done.");
 });
 
+test("the page says that the agent working on a Started ticket is woken right away", async () => {
+  const art1 = { from: art, since: 1, wakes: true as const, why: "asked" as const }, music1 = { from: musicHere, since: 1, wakes: true as const, why: "assigned" as const };
+  const assignee = { at: 1, by: { kind: "person" as const }, who: { from: musicHere, kind: "terminal" as const } };
+  const hints = async (more: Partial<TicketDetail>) => {
+    const { host } = wakingPage({ answer: undefined, assignee, reply: undefined, state: "started", ...more });
+    await settle();
+    return [host.querySelector(".t-comment .t-hint")?.textContent, watchersOf(host).querySelector(".t-hint")?.textContent];
+  };
+  const usual = "Shepherdr wakes these agents when this ticket changes, once they are idle or done.";
+  const started = "Shepherdr wakes these agents when this ticket changes, once they are idle or done, or right away for the agent working on it.";
+  assert.deepEqual(await hints({ watchers: [art1, music1] }), ["A comment wakes lantern / art and lantern / music once they are idle or done, or right away for the agent working on it.", started]);
+  assert.deepEqual(await hints({ watchers: [music1] }), ["A comment wakes lantern / music once it is working, idle or done.", started]);
+  // Not while it is Open, nor for a watcher that isn't the assignee.
+  assert.deepEqual(await hints({ state: "open", watchers: [music1] }), ["A comment wakes lantern / music once it is idle or done.", usual]);
+  assert.deepEqual(await hints({ watchers: [art1] }), ["A comment wakes lantern / art once it is idle or done.", usual]);
+});
+
 test("with waking off, the page says that agents see changes when they check", async () => {
   const off = [{ from: art, since: 1, why: "asked" as const }, { from: musicHere, since: 1, why: "itself" as const }];
   const { host } = wakingPage({ watchers: off }, { waking: false });

@@ -3,7 +3,7 @@ import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, 
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
 import { TicketFold } from "./ticket-fold";
-import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, scrolledTo, sentText, unconfirmedWhy, wakeWhy, whyOnlySaved, wokenBy, wokenText } from "./ticket-send";
+import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, scrolledTo, sentText, unconfirmedWhy, wakeWhy, whenWoken, whyOnlySaved, wokenBy, wokenText } from "./ticket-send";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   clockTime,
@@ -743,11 +743,13 @@ export class TicketView {
 
   // #renderCommentHint says who a comment wakes.
   #renderCommentHint({ summary, terminals, ticket, waking }: TicketViewModel): void {
-    const { watchers } = this.#latest(summary, ticket);
+    const latest = this.#latest(summary, ticket);
+    const { watchers } = latest;
     const woken = waking ? wokenBy(watchers) : [];
-    this.#paint.paint(this.#commentHint, [waking, watchers.length, woken.map((from) => liveFrom(from, terminals))], () => {
+    const when = whenWoken(latest, woken, woken.length === 1);
+    this.#paint.paint(this.#commentHint, [waking, watchers.length, when, woken.map((from) => liveFrom(from, terminals))], () => {
       if (woken.length === 0) return [`${waking ? "A comment wakes nobody now. " : ""}Agents see it when they check this ticket.`];
-      return ["A comment wakes ", ...wokenText(this.#document, woken, terminals), ` once ${woken.length > 1 ? "they are" : "it is"} idle or done.`,
+      return ["A comment wakes ", ...wokenText(this.#document, woken, terminals), ` ${when}`,
         ...(woken.length < watchers.length ? [" Others see it when they check."] : [])];
     });
   }
@@ -759,7 +761,7 @@ export class TicketView {
     const hint = !waking ? "Waking is off. These agents see changes when they check."
       : oldCore ? "Shepherdr doesn't wake these agents: that needs Herdr Core 0.1.20 or newer. They see changes when they check."
       : stopped ? "Waking stopped after 10 wakes. An answer or a comment from you starts it again."
-      : "Shepherdr wakes these agents when this ticket changes, once they are idle or done.";
+      : `Shepherdr wakes these agents when this ticket changes, ${whenWoken(latest, wokenBy(latest.watchers), false)}`;
     const unwoken = ({ from, waiting, wakes }: TicketWatcher, live: LiveTerminal | undefined): string[] => {
       if (oldCore && from.herdr === "core") return []; // the hint says that it isn't woken
       if (waiting) return ["Waiting to wake it"];

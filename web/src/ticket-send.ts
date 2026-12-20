@@ -1,7 +1,7 @@
 import { element } from "./dom";
 import { bold, liveFrom, nameNode, type Terminals } from "./ticket-names";
 import { placeText, type SharedFrom } from "./shared-model";
-import type { LiveTerminal, TicketAnswer, TicketDelivery, TicketUnsent, TicketWatcher } from "./tickets-model";
+import type { LiveTerminal, TicketAnswer, TicketDelivery, TicketSummary, TicketUnsent, TicketWatcher } from "./tickets-model";
 
 // What Shepherdr types into a terminal when the person sends an answer or tells
 // an agent about a new ticket. The server builds the same text and types nothing
@@ -143,6 +143,15 @@ export const wakeWhy = (why: TicketUnsent | undefined): string => why ? ` — ${
 // wokenBy are the watchers that a change of the person's wakes, without except.
 export function wokenBy(watchers: readonly TicketWatcher[], except?: SharedFrom): SharedFrom[] {
   return watchers.filter(({ from, wakes }) => wakes && from.source !== except?.source).map(({ from }) => from);
+}
+
+// whenWoken ends a sentence about waking one agent or several, with when. The
+// assignee of a Started ticket is woken while it works too.
+export function whenWoken(ticket: TicketSummary, woken: readonly SharedFrom[], one: boolean): string {
+  const assignee = ticket.state === "started" ? ticket.assignee?.who.from?.source : undefined;
+  const started = assignee !== undefined && woken.some(({ source }) => source === assignee);
+  if (one) return started ? "once it is working, idle or done." : "once it is idle or done.";
+  return `once they are idle or done${started ? ", or right away for the agent working on it" : ""}.`;
 }
 
 // wokenText names terminals in a sentence.
