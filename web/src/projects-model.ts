@@ -1,4 +1,4 @@
-import { assignedName, assignedTo } from "./assigned-filter";
+import { assignedClosed, assignedName, assignedTo } from "./assigned-filter";
 import type { Herdr } from "./home-model";
 import { herdrNames } from "./shared-model";
 import type { Terminals } from "./ticket-names";
@@ -57,24 +57,27 @@ export function filterTickets<T extends TicketSummary>(tickets: readonly T[], gr
 // FilterName is a filter in words: Shepherdr's own, and after them the project's,
 // space's or terminal's name.
 export interface FilterName {
+  // closed says the terminal has closed. A space that did says so in own.
+  closed?: boolean;
   name?: string;
   own: string;
 }
 
 export interface FilterNames {
   groups: TicketGroups;
+  herdrs: ReadonlySet<Herdr>;
   terminals: Terminals;
   // tickets is undefined until the first list arrives.
   tickets: readonly TicketSummary[] | undefined;
   word: PlaceWord;
 }
 
-export function filterName({ groups, terminals, tickets, word }: FilterNames, filter: TicketFilter | undefined): FilterName {
+export function filterName({ groups, herdrs, terminals, tickets, word }: FilterNames, filter: TicketFilter | undefined): FilterName {
   if (!filter) return { own: `All projects and ${word}s` };
   if ("assigned" in filter) {
     if (typeof filter.assigned === "string") return { own: `Assigned to ${filter.assigned}` };
     const name = assignedName(tickets ?? [], terminals, filter.assigned);
-    return name === undefined ? { own: "Assigned to an unavailable terminal" } : { name, own: "Assigned to" };
+    return name === undefined ? { own: "Assigned to an unavailable terminal" } : { closed: assignedClosed(tickets ?? [], herdrs, filter.assigned), name, own: "Assigned to" };
   }
   if ("project" in filter) {
     const project = groups.projects.find(({ id }) => id === filter.project);

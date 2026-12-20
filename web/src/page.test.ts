@@ -31,6 +31,7 @@ async function openPage(t: TestContext) {
   const saves: Array<(reply: Response) => void> = [];
   let signedIn = true;
   const sockets: Socket[] = [];
+  const list = (spaces: unknown[]) => new MessageEvent("message", { data: JSON.stringify({ epoch, latest: [], projects: [project], spaces, tickets: [summary], type: "tickets" }) });
   class Socket extends EventTarget {
     readyState = 1;
     constructor() {
@@ -38,7 +39,7 @@ async function openPage(t: TestContext) {
       sockets.push(this);
       setTimeout(() => {
         this.dispatchEvent(new Event("open"));
-        this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ epoch, latest: [], projects: [project], spaces: [], tickets: [summary], type: "tickets" }) }));
+        this.dispatchEvent(list([]));
       });
     }
     close(): void {
@@ -107,7 +108,9 @@ async function openPage(t: TestContext) {
     });
     sockets.at(-1)!.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ core: side(true), epoch, tui: side(false) }) }));
   };
-  return { button, document, escape, go, home, saves, signedIn: () => signedIn, signOut };
+  // inSpace puts that terminal in a space, so its page has a Tickets button.
+  const inSpace = () => sockets.at(-1)!.dispatchEvent(list([{ herdr: "core", id: "w1", key: "b".repeat(16), name: "Work" }]));
+  return { button, document, escape, go, home, inSpace, saves, signedIn: () => signedIn, signOut };
 }
 
 test("signing out forgets what was written on a ticket and not sent", async (t) => {
@@ -210,13 +213,68 @@ test("creating a ticket stays on the page, says so without taking the focus, and
   await go("#tickets", () => document.querySelector(".tickets-page") !== null);
   await new Promise((resolve) => setTimeout(resolve, 600));
   await create();
-  // The rest of a double tap on Create ticket doesn't press Open.
+  // The rest of a double tap on Create ticket, or a tap meant for what was there,
+  // doesn't press Open.
   button("Open")!.click();
   assert.equal(window.location.hash, "#tickets");
   await new Promise((resolve) => setTimeout(resolve, 600));
   button("Open")!.click();
   await until(() => document.querySelector(".t-comment") !== null);
   assert.deepEqual([window.location.hash, said()], ["#ticket=1", undefined]);
+});
+
+test("on Terminal the notice of a new ticket is with the terminal's other notices, under the header and its menus", async (t) => {
+  const { button, document, go, home, inSpace, saves } = await openPage(t);
+  Object.defineProperty(document, "fonts", { value: { load: () => new Promise(() => undefined) } });
+  await until(() => button("New ticket")?.hidden === false);
+  inSpace();
+  home();
+  await go("#terminal=p1&herdr=core", () => document.querySelector(".terminal-tickets [role=menuitem]") !== null);
+  const address = window.location.hash;
+  button("New ticket")!.click();
+  document.querySelector<HTMLInputElement>(".home-action-form input")!.value = "Fix the lamp";
+  button("Create ticket")!.click();
+  await until(() => saves.length === 1);
+  saves[0]!(await fetch("/api/tickets/1"));
+  const shown = () => Array.from(document.querySelectorAll(".created-notice:not(.gone)"));
+  await until(() => shown().length > 0);
+  assert.deepEqual(shown().map((node) => [node.parentElement?.className, node.querySelector("span")?.textContent]), [["terminal-notices", "Ticket #1 created"]]);
+  assert.deepEqual([shown()[0]!.contains(document.activeElement), window.location.hash], [false, address]);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  document.querySelector<HTMLButtonElement>('.terminal-notices [aria-label="Open ticket #1"]')!.click();
+  await until(() => document.querySelector(".t-comment") !== null);
+  assert.deepEqual([window.location.hash, shown().length], ["#ticket=1", 0]);
+});
+
+test("Terminal's Assigned to this terminal is All tickets in the address, whatever this browser chose", async (t) => {
+  const { button, document, go, home, inSpace } = await openPage(t);
+  Object.defineProperty(document, "fonts", { value: { load: () => new Promise(() => undefined) } });
+  const all = () => document.querySelector(".t-switch [aria-pressed=true]")?.textContent;
+  const item = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".terminal-tickets [role=menuitem]")).find(({ textContent }) => textContent === "Assigned to this terminal");
+  await until(() => button("New ticket")?.hidden === false);
+  inSpace();
+  home();
+  await go("#tickets", () => document.querySelector(".t-comment") === null);
+  assert.equal(all(), "For you · 1");
+  await go("#terminal=p1&herdr=core", () => item() !== undefined);
+  item()!.click();
+  await until(() => all() !== undefined);
+  const address = "#tickets&assigned=core&pane=p1&terminal_id=t1&list=all";
+  assert.deepEqual([window.location.hash, all()], [address, "All tickets"]);
+  // Elsewhere it is still For you, and here it isn't.
+  await go("#tickets", () => all() !== "All tickets");
+  assert.equal(all(), "For you · 1");
+  await go(address, () => all() === "All tickets");
+  assert.equal(all(), "All tickets");
+  // Places opened from there keep the list, and so does a list chosen there.
+  button("Show all")!.click();
+  assert.equal(window.location.hash, "#tickets&list=all");
+  await until(() => document.querySelector(".t-row") !== null);
+  document.querySelector<HTMLButtonElement>(".t-row")!.click();
+  await until(() => window.location.hash !== "#tickets&list=all");
+  assert.equal(window.location.hash, "#ticket=1&list=all");
+  button("For you · 1")!.click();
+  assert.deepEqual([window.location.hash, all()], ["#ticket=1&list=for_you", "For you · 1"]);
 });
 
 test("one Escape closes Settings, and then shows the ticket that couldn't be created behind it", async (t) => {

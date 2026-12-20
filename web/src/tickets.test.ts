@@ -7,6 +7,7 @@ import { Window } from "happy-dom";
 import { emptyHomeState, type HomeSides, type HomeState } from "./home-model.ts";
 import type { SharedFile, SharedFrom } from "./shared-model.ts";
 import {
+  liveHerdrs,
   liveTerminals,
   nextForYou,
   numberList,
@@ -115,7 +116,7 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
   const keys: unknown[] = [];
   const moves: string[] = [];
   const replies: Array<TicketResult | Promise<TicketResult>> = [];
-  let current: TicketsPageModel = { files: [], groups: noGroups, list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, word: "space", ...model };
+  let current: TicketsPageModel = { files: [], groups: noGroups, herdrs: new Set(["core"]), list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, word: "space", ...model };
   const view = new TicketsPage(host, {
     change: async (change, { key, ...body }) => {
       sent.push([change, body]);
@@ -1549,7 +1550,8 @@ test("a filter shows who tickets are assigned to, and names every terminal with 
   press(host, filter()!);
   assert.equal(texts(host, ".t-filters [aria-current]").join(), "Assigned to lantern / art · claude-code1 for you");
   press(host, "Assigned to lantern / art · claude-codeClosed");
-  assert.deepEqual([filter(), numbers(), moves.at(-1)], ["Assigned to lantern / art · claude-code", "#5", `#tickets&assigned=core&source=${"c".repeat(24)}`]);
+  assert.deepEqual([filter(), numbers(), moves.at(-1)], ["Assigned to lantern / art · claude-code · Closed", "#5", `#tickets&assigned=core&source=${"c".repeat(24)}`]);
+  assert.equal(host.querySelector(".t-filter")?.getAttribute("aria-label"), "Show: Assigned to lantern / art · claude-code · Closed");
   press(host, filter()!);
   press(host, "Assigned to you1 for you");
   assert.deepEqual([filter(), numbers()], ["Assigned to you", "#4"]);
@@ -1593,11 +1595,14 @@ test("a later terminal with the same IDs doesn't get the tickets of the one befo
 
 test("terminals that show the same name are told apart among the assignees", () => {
   const terminals = liveTerminals(home([{ label: "art", terminals: ["t1", "t2"] }]));
-  const hints = (tickets: TicketDetail[], live = terminals) => assignedRows(tickets, live).slice(1, -1).map(({ hint }) => hint);
+  const hints = (tickets: TicketDetail[], herdrs: Array<"core" | "tui"> = ["core"], live = terminals) => assignedRows(tickets, live, new Set(herdrs)).slice(1, -1).map(({ hint }) => hint);
   const tickets = [assigned(1, seat("b", "art", "t2")), assigned(2, seat("a", "art", "t1")), assigned(3, seat("c", "art")), assigned(4, seat("d", "art")), assigned(5, seat("c", "art"))];
   assert.deepEqual(hints(tickets), ["Terminal 1", "Terminal 2", "Closed · #3 and #5", "Closed · #4"]);
   // While its Herdr isn't connected, nothing says that a terminal closed.
-  assert.deepEqual(hints([assigned(1, seat("b", "art"))], new Map()), [undefined]);
+  assert.deepEqual(hints([assigned(1, seat("b", "art"))], ["tui"], new Map()), [undefined]);
+  // It may have been the last terminal there.
+  assert.deepEqual(hints([assigned(1, seat("b", "art"))], ["core"], new Map()), ["Closed"]);
+  assert.deepEqual([[...liveHerdrs(home([]))], [...liveHerdrs({ core: emptyHomeState(), tui: emptyHomeState() })]], [["core"], []]);
 });
 
 test("a ticket says which projects it is in and why, and moves", async () => {

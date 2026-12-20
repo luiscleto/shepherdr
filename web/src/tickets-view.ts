@@ -1,6 +1,7 @@
 import { assignedRows } from "./assigned-filter";
 import { button, doubleTap, element, escapeCloses, icon, openSheet, sheetJustClosed } from "./dom";
 import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
+import type { Herdr } from "./home-model";
 import { SharedViewer } from "./shared-viewer";
 import {
   filterName,
@@ -119,6 +120,8 @@ export interface TicketsPageModel {
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
   groups: TicketGroups;
+  // herdrs are the Herdrs whose terminals are in terminals.
+  herdrs: ReadonlySet<Herdr>;
   list: TicketList;
   route: TicketRoute;
   terminals: Terminals;
@@ -578,15 +581,16 @@ export class TicketsPage {
 
   // #renderFilter names the filter on its button.
   #renderFilter(model: TicketsPageModel): void {
-    const { name, own } = filterName(model, model.route.filter);
+    const { closed, name, own } = filterName(model, model.route.filter);
     this.#filterButton.hidden = model.tickets === undefined;
     this.#filterButton.classList.toggle("on", model.route.filter !== undefined);
-    this.#paint.paint(this.#filterButton, [name, own], () => {
+    this.#paint.paint(this.#filterButton, [closed, name, own], () => {
       const text = element(this.#document, "span");
       text.append(...(name === undefined ? [nameNode(this.#document, { own: true, text: own })] : [element(this.#document, "small", undefined, `${own} `), bold(this.#document, name)]));
+      if (closed) text.append(element(this.#document, "small", undefined, " · Closed"));
       return [text];
     });
-    this.#filterButton.setAttribute("aria-label", `Show: ${name === undefined ? own : `${own} ${name}`}`);
+    this.#filterButton.setAttribute("aria-label", `Show: ${name === undefined ? own : `${own} ${name}`}${closed ? " · Closed" : ""}`);
   }
 
   #showAll(): HTMLButtonElement {
@@ -856,7 +860,7 @@ export class TicketsPage {
       });
       if (this.#filtered({ space: "closed" }).length > 0) rows.push({ filter: { space: "closed" } });
     }
-    assignedRows(model.tickets ?? [], model.terminals).forEach((row, index) => rows.push({ ...row, ...(index === 0 ? { heading: "Assigned" } : {}) }));
+    assignedRows(model.tickets ?? [], model.terminals, model.herdrs).forEach((row, index) => rows.push({ ...row, ...(index === 0 ? { heading: "Assigned" } : {}) }));
     const list = element(document, "div", "t-pick t-filters");
     for (const { filter, heading, hint } of rows) {
       if (heading) list.append(element(document, "h3", undefined, heading));
@@ -885,7 +889,7 @@ export class TicketsPage {
     });
     const cancel = this.#cancel();
     buttons.append(edit, cancel);
-    this.#sheet = openSheet(this.#layer, "Show tickets in", [list, buttons], () => this.#closeSheet(), this.#filterButton);
+    this.#sheet = openSheet(this.#layer, "Show tickets", [list, buttons], () => this.#closeSheet(), this.#filterButton);
     (list.querySelector<HTMLButtonElement>("[aria-current]") ?? cancel).focus({ preventScroll: true });
   }
 

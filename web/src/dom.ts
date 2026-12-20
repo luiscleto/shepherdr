@@ -46,13 +46,14 @@ export function closeDialog(dialog: HTMLDialogElement): void {
   dialog.close();
 }
 
-// ignoreTaps notes that something over a terminal goes away now, such as a menu,
-// so a double tap on it must not press what was under it.
+// ignoreTaps notes that something over the page goes away or appears now, such as
+// a menu or a notice, so a tap meant for what was there must not press what is
+// there now.
 export function ignoreTaps(document: Document): void {
   tapsFrom.set(document, Date.now());
 }
 
-// tapsIgnored says this tap may be the second half of such a double tap.
+// tapsIgnored says this tap may be such a tap.
 export function tapsIgnored(document: Document): boolean {
   return Date.now() - (tapsFrom.get(document) ?? -Infinity) < doubleTap;
 }

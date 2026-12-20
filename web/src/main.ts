@@ -64,6 +64,7 @@ import {
 } from "./shared-model";
 import { SharedPage } from "./shared-view";
 import {
+  liveHerdrs,
   liveTerminals,
   parseTicketRoute,
   parseTicketsMessage,
@@ -124,9 +125,8 @@ let sharedPage: SharedPage | undefined;
 let tickets: TicketSummary[] | undefined;
 let ticketGroups: TicketGroups = noGroups;
 let latestProjects: LatestProjects = new Map();
-// The list this browser last chose, and the one in view.
-let chosenTicketList = readTicketList(() => window.localStorage);
-let ticketList = chosenTicketList;
+// The list this browser last chose.
+let ticketList = readTicketList(() => window.localStorage);
 let ticketsPage: TicketsPage | undefined;
 // The list in view that this browser last told the server about, so it can
 // mark those files seen; "" when none is.
@@ -233,19 +233,24 @@ const newTicket = new NewTicketSheet(projectLayer, {
     // The live list can come after the reply.
     if (tickets && !tickets.some(({ number }) => number === ticket.number)) tickets = [...tickets, ticket];
     renderTickets();
-    createdNotice.show(ticket.number);
+    if (terminalPage) terminalPage.ticketCreated(ticket.number);
+    else createdNotice.show(ticket.number);
   },
 });
-const createdNotice = new CreatedNotice(document.body, (number) => {
-  const filter = parseTicketRoute(window.location.hash)?.filter;
-  window.location.hash = ticketHash({ number, ...(filter ? { filter } : {}) });
-});
+// createdNotice is for every page but Terminal, which has its own.
+const createdNotice = new CreatedNotice(document.body, openTicket);
+
+// openTicket opens a ticket over the filter and list in view, if any.
+function openTicket(number: number): void {
+  const { filter, list } = parseTicketRoute(window.location.hash) ?? {};
+  window.location.hash = ticketHash({ number, ...(filter ? { filter } : {}), ...(list ? { list } : {}) });
+}
 
 // openTickets shows the list this browser chose. What an agent has to do is
-// mostly not for the person, so Terminal's item for it shows All tickets.
+// mostly not for the person, so Terminal's item for it shows All tickets, and the
+// address keeps that.
 function openTickets(filter?: TicketFilter): void {
-  ticketList = filter && "assigned" in filter ? "all" : chosenTicketList;
-  window.location.hash = ticketHash(filter ? { filter } : {});
+  window.location.hash = ticketHash({ ...(filter ? { filter } : {}), ...(filter && "assigned" in filter ? { list: "all" } : {}) });
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -583,7 +588,7 @@ function renderTickets(): void {
       route.filter = filter;
       history.replaceState(history.state, "", ticketHash(route));
     }
-    ticketsPage.update({ files: sharedFiles, groups: ticketGroups, list: ticketList, route, terminals, tickets, word: placeWord() });
+    ticketsPage.update({ files: sharedFiles, groups: ticketGroups, herdrs: liveHerdrs(sides), list: route.list ?? ticketList, route, terminals, tickets, word: placeWord() });
   }
 }
 
@@ -596,16 +601,20 @@ function renderTicketsPage(): void {
     load: (number) => ticketRequest(String(number)),
     openTerminal: ({ herdr, paneID, terminalID }) => { window.location.hash = terminalHash(herdr, paneID, terminalID); },
     navigate: (route, replace) => {
-      if (replace) window.location.replace(ticketHash(route));
-      else window.location.hash = ticketHash(route);
+      const list = parseTicketRoute(window.location.hash)?.list;
+      const hash = ticketHash({ ...route, ...(list ? { list } : {}) });
+      if (replace) window.location.replace(hash);
+      else window.location.hash = hash;
     },
     newTicket: () => {
       const filter = parseTicketRoute(window.location.hash)?.filter;
       newTicket.open(filter && "project" in filter ? { project: filter.project } : {});
     },
     showList: (list) => {
-      chosenTicketList = ticketList = list;
+      ticketList = list;
       rememberTicketList(() => window.localStorage, list);
+      const route = parseTicketRoute(window.location.hash);
+      if (route?.list) history.replaceState(history.state, "", ticketHash({ ...route, list }));
       renderTickets();
     },
   });
@@ -1004,6 +1013,7 @@ function renderTerminal(route: TerminalRoute): void {
     onShared: () => openSharedFiles(exact),
     onFilteredTickets: openTickets,
     onNewTicket: newTicketFromTerminal,
+    onOpenTicket: openTicket,
     since: pageSince,
     ...(sharedFiles ? { shared: sharedFiles } : {}),
     ...(draft ? { draft } : {}),

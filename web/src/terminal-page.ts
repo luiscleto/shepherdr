@@ -19,6 +19,7 @@ import { currentlyFrom, sortFiles, unseenCount, type SharedFile, type SharedTerm
 import { SharedFilesAction } from "./shared-view";
 import type { SpaceTicketsItem } from "./projects-model";
 import { itemLabel } from "./projects-view";
+import { CreatedNotice } from "./created-notice";
 import type { TicketFilter } from "./tickets-model";
 import { ticketsIcon } from "./tickets-view";
 
@@ -39,6 +40,7 @@ interface TerminalPageOptions {
   onShared?(): void;
   onFilteredTickets?(filter: TicketFilter): void;
   onNewTicket?(): void;
+  onOpenTicket?(number: number): void;
   // shared is the shared files list when the page opens, if one has
   // arrived: files already here bring no notice. Without it, the first list
   // the page is given counts as already here.
@@ -150,6 +152,10 @@ export class TerminalPage {
     if (!this.#ticketsMenu?.contains(target)) this.#closeTickets(false);
     if (!this.#strip.contains(target) && !this.#more.contains(target)) this.#closeStrip(false);
   };
+  // #notices are over the top of the terminal, one below the other, so the terminal
+  // keeps its size. The header's strip and menus open over them.
+  #notices = element("div", "terminal-notices");
+  #createdNotice: CreatedNotice;
   #sharedNotice: HTMLDivElement | undefined;
   #sharedNoticeText: HTMLSpanElement | undefined;
   #sharedShow: HTMLButtonElement | undefined;
@@ -223,7 +229,9 @@ export class TerminalPage {
     }
     this.#guardTaps(options.since ?? -Infinity);
     this.#surface.append(this.#terminalMount);
-    if (options.onShared) this.#surface.append(this.#mountSharedNotice(options.onShared));
+    if (options.onShared) this.#notices.append(this.#mountSharedNotice(options.onShared));
+    this.#createdNotice = new CreatedNotice(this.#notices, (number) => options.onOpenTicket?.(number));
+    this.#surface.append(this.#notices);
     host.className = `terminal-screen ${this.#mobile ? "terminal-reader-page terminal-shared-page" : "terminal-desktop-page"}`;
     host.replaceChildren(header, this.#surface);
     this.#linkSheet = new LinkSheet(host);
@@ -405,9 +413,12 @@ export class TerminalPage {
     return { herdr: this.herdr, paneID: this.paneID, terminalID: this.terminalID };
   }
 
-  // The notice for files this terminal shares while the page is open. It
-  // overlays the top of the terminal, so the terminal keeps its size, and
-  // never covers the composer.
+  // ticketCreated says that a ticket was created from here.
+  ticketCreated(number: number): void {
+    this.#createdNotice.show(number);
+  }
+
+  // The notice for files this terminal shares while the page is open.
   #mountSharedNotice(openShared: () => void): HTMLDivElement {
     const notice = element("div", "reader-history-banner shared-here-banner");
     notice.hidden = true;
@@ -480,6 +491,7 @@ export class TerminalPage {
   destroy(): void {
     this.#destroyed = true;
     this.#generation++;
+    this.#createdNotice.hide();
     document.removeEventListener("keydown", this.#headerKeydown, true);
     document.removeEventListener("pointerdown", this.#headerPointerdown, true);
     if (this.#retry !== undefined) window.clearTimeout(this.#retry);
@@ -531,6 +543,7 @@ export class TerminalPage {
       },
     }, { collapsibleComposer: true, endpoint: "/api/terminal/read", herdr: this.herdr });
     this.#reader = reader;
+    this.#notices.prepend(reader.historyHint);
     const input = new ReaderInputQueue({
       onFailed: (message) => reader.inputFailed(message, () => { void input.retry(false); }),
       onForwarded: () => {

@@ -1,4 +1,5 @@
 import { fullName, type SharedFilter, type SharedTerminal } from "./shared-model";
+import type { Herdr } from "./home-model";
 import { liveFrom, type Terminals } from "./ticket-names";
 import { numberList, over, terminalKey, type AssignedTo, type TicketFilter, type TicketSummary } from "./tickets-model";
 
@@ -36,6 +37,13 @@ export function assignedName(tickets: readonly TicketSummary[], terminals: Termi
   return live && fullName(live.from);
 }
 
+// assignedClosed says the terminal has closed. While its Herdr isn't in herdrs,
+// nothing says so.
+export function assignedClosed(tickets: readonly TicketSummary[], herdrs: ReadonlySet<Herdr>, to: SharedFilter): boolean {
+  const from = newestFirst(tickets, to)[0]?.assignee?.who.from;
+  return from !== undefined && !from.current && herdrs.has(to.herdr);
+}
+
 export interface AssignedRow {
   filter: TicketFilter;
   hint?: string;
@@ -44,7 +52,7 @@ export interface AssignedRow {
 // assignedRows are the person, each terminal with unfinished tickets assigned to
 // it, and nobody. Terminals are in Home's order, and after them those that aren't
 // there now, the last assigned first. Rows with the same name have a hint.
-export function assignedRows(tickets: readonly TicketSummary[], terminals: Terminals): AssignedRow[] {
+export function assignedRows(tickets: readonly TicketSummary[], terminals: Terminals, herdrs: ReadonlySet<Herdr>): AssignedRow[] {
   const order = [...terminals.keys()];
   const found = new Map<string, { at: number; hint?: string; name: string; numbers: number[]; place: number; to: SharedFilter }>();
   for (const ticket of tickets) {
@@ -58,10 +66,8 @@ export function assignedRows(tickets: readonly TicketSummary[], terminals: Termi
     }
     const { herdr, source } = from;
     const { live } = liveFrom(from, terminals);
-    // Its Herdr has other terminals now, but not this one.
-    const closed = !from.current && [...terminals.values()].some((other) => other.herdr === herdr);
-    const hint = live ? live.hint : closed ? "Closed" : undefined;
     const to: SharedFilter = { herdr, source, ...(live ? { terminal: { herdr, paneID: live.paneID, terminalID: live.terminalID } } : {}) };
+    const hint = live ? live.hint : assignedClosed(tickets, herdrs, to) ? "Closed" : undefined;
     found.set(source, {
       at: ticket.assignee!.at, name: assignedName(tickets, terminals, to)!, numbers: [ticket.number],
       place: live ? order.indexOf(terminalKey(herdr, { pane_id: live.paneID, terminal_id: live.terminalID })) : order.length, to, ...(hint ? { hint } : {}),

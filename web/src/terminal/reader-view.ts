@@ -85,7 +85,8 @@ export class ReaderView {
   #fileSelectionAvailable = false;
   #historyLines = historyPageLines;
   #historyRefreshPending = false;
-  #historyHint: HTMLDivElement;
+  // historyHint goes where the page shows its notices.
+  readonly historyHint: HTMLDivElement;
   #historyMessage: HTMLSpanElement;
   #alternateScreen = false;
   // A full-screen program found by a visit's first read shows the banner
@@ -145,9 +146,9 @@ export class ReaderView {
     this.#output.setAttribute("aria-label", "Terminal output");
     this.#scroll = document.createElement("div");
     this.#scroll.className = "reader-scroll";
-    this.#historyHint = document.createElement("div");
-    this.#historyHint.className = "reader-history-banner";
-    this.#historyHint.hidden = true;
+    this.historyHint = document.createElement("div");
+    this.historyHint.className = "reader-history-banner";
+    this.historyHint.hidden = true;
     const historyMessage = document.createElement("span");
     historyMessage.setAttribute("role", "status");
     historyMessage.textContent = readerHistoryHint(false);
@@ -165,7 +166,7 @@ export class ReaderView {
       this.#historyHintRequested = false;
       this.#setHistoryHint(false);
     });
-    this.#historyHint.append(historyMessage, openTerminal, dismissHistory);
+    this.historyHint.append(historyMessage, openTerminal, dismissHistory);
     this.#scroll.append(this.#topSentinel, this.#output);
     this.#scroll.addEventListener("wheel", (event) => {
       if (!event.ctrlKey && !event.buttons && event.deltaY < 0) this.#requestHistoryHint();
@@ -280,7 +281,7 @@ export class ReaderView {
       this.#composer.hidden = true;
     }
     this.#composer.append(this.#fileMenu, this.#fileInput, this.#photoInput, this.#fileList);
-    host.replaceChildren(this.#scroll, this.#composer, this.#sendFeedback, this.#draftNotice, this.#historyHint);
+    host.replaceChildren(this.#scroll, this.#composer, this.#sendFeedback, this.#draftNotice, this.historyHint);
 
     this.#intersectionObserver = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) this.#readOlderOutput();
@@ -365,7 +366,7 @@ export class ReaderView {
     this.#historyStop = undefined;
     this.#historyHintRequested = false;
     this.#historyHintDismissed = false;
-    this.#historyHint.hidden = true;
+    this.historyHint.hidden = true;
     await this.refresh(true, false);
     return this.#dimensions;
   }
@@ -888,7 +889,7 @@ export class ReaderView {
   #setHistoryHint(visible: boolean): void {
     if (visible) this.#historyMessage.textContent = readerHistoryHint(this.#alternateScreen);
     else if (this.#openingHint === "shown") this.#openingHint = undefined;
-    this.#historyHint.hidden = !visible || this.#historyHintDismissed || !this.#visible;
+    this.historyHint.hidden = !visible || this.#historyHintDismissed || !this.#visible;
   }
 
   #atLatest(): boolean {

@@ -454,16 +454,22 @@ export function terminalKey(herdr: Herdr, target: Pick<SharedTarget, "pane_id" |
   return JSON.stringify([herdr, target.pane_id, target.terminal_id]);
 }
 
+// liveHerdrs are the Herdrs whose terminals Home knows now.
+export function liveHerdrs(sides: HomeSides): Set<Herdr> {
+  return new Set((["core", "tui"] as const).filter((herdr) => {
+    const state = sides[herdr];
+    return state.has_home && state.connection === "live" && !state.last_known;
+  }));
+}
+
 // liveTerminals are the terminals of both Herdrs as Home names them, by
 // terminalKey. Terminals that show the same name each get a hint: their Herdr
 // and their place in Home's order, as far as those differ.
 export function liveTerminals(sides: HomeSides): Map<string, LiveTerminal> {
   const groups = new Map<string, Array<{ entry: TerminalEntry; live: LiveTerminal }>>();
   const result = new Map<string, LiveTerminal>();
-  for (const herdr of ["core", "tui"] as const) {
-    const state = sides[herdr];
-    if (!state.has_home || state.connection !== "live" || state.last_known) continue;
-    for (const entry of allTerminals(state.home)) {
+  for (const herdr of liveHerdrs(sides)) {
+    for (const entry of allTerminals(sides[herdr].home)) {
       const { pane_id, terminal_id, agent } = entry.terminal;
       const live: LiveTerminal = {
         from: plainFrom(terminalFrom(herdr, entry)), herdr, paneID: pane_id, terminalID: terminal_id, workspaceID: entry.workspace.id,
@@ -538,10 +544,12 @@ function assignedParameters(to: AssignedTo): string {
 }
 
 // TicketRoute is the Tickets page's place in the address: the list, or one
-// ticket, with one of its files open, and the filter on the list.
+// ticket, with one of its files open, and the filter on the list. list is only
+// there when the place has its own list, whatever this browser last chose.
 export interface TicketRoute {
   file?: string;
   filter?: TicketFilter;
+  list?: TicketList;
   number?: number;
 }
 
@@ -554,15 +562,17 @@ export function parseTicketRoute(hash: string): TicketRoute | undefined {
     : space === "closed" || keyPattern.test(space) ? { space } : parseAssigned(parameters);
   const number = parameters.get("ticket") ?? "";
   const file = parameters.get("file") ?? "";
+  const list = parameters.get("list");
   return {
     ...(filter ? { filter } : {}),
+    ...(list === "all" || list === "for_you" ? { list } : {}),
     ...(/^[1-9][0-9]{0,8}$/.test(number) ? { number: Number(number), ...(sharedIDPattern.test(file) ? { file } : {}) } : {}),
   };
 }
 
-export function ticketHash({ file, filter, number }: TicketRoute): string {
+export function ticketHash({ file, filter, list, number }: TicketRoute): string {
   const shown = !filter ? "" : "project" in filter ? `&project=${filter.project}` : "space" in filter ? `&space=${filter.space}` : assignedParameters(filter.assigned);
-  return (number === undefined ? "#tickets" : `#ticket=${number}${file ? `&file=${file}` : ""}`) + shown;
+  return (number === undefined ? "#tickets" : `#ticket=${number}${file ? `&file=${file}` : ""}`) + shown + (list ? `&list=${list}` : "");
 }
 
 // TicketResult is what a ticket request came back with: the ticket as it is
