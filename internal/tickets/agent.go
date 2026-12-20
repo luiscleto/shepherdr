@@ -12,6 +12,7 @@ import (
 type Agent struct {
 	store *Store
 	who   Who
+	space *shares.Space
 }
 
 // Agent is the caller from a checked terminal, or with nil Outside Herdr.
@@ -20,6 +21,14 @@ func (s *Store) Agent(source *shares.Source) Agent {
 		return Agent{store: s, who: Who{Kind: Outside}}
 	}
 	return Agent{store: s, who: terminalWho(*source)}
+}
+
+// In is the same caller in the space its terminal is in, nil for none.
+func (a Agent) In(space *shares.Space) Agent {
+	if a.who.Terminal != nil {
+		a.space = space
+	}
+	return a
 }
 
 // unanswered refuses another question from a caller with too many waiting.
@@ -59,15 +68,17 @@ func (a Agent) Ask(question Question) (Ticket, error) {
 	if question.Body != nil {
 		ticket.Body = *question.Body
 	}
-	if question.Project != nil {
-		ticket.Project = *question.Project
-	} else if a.who.Terminal != nil {
-		ticket.Project = projectOf(a.who.Terminal.Place)
-	}
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
 	if err := a.unanswered(); err != nil {
 		return Ticket{}, err
+	}
+	if question.Project != nil {
+		project, err := a.choose(*question.Project)
+		if err != nil {
+			return Ticket{}, err
+		}
+		ticket.Project = project.ID
 	}
 	ticket.State = ForYou
 	ticket.add(Entry{Who: a.who, What: Asked, To: ForYou})
@@ -76,7 +87,12 @@ func (a Agent) Ask(question Question) (Ticket, error) {
 			return Ticket{}, err
 		}
 	}
-	return a.store.create(ticket)
+	// Without the projects' file a key would lead nowhere.
+	space := a.store.adopt(a.space)
+	if a.store.projectsUnreadable {
+		space = nil
+	}
+	return a.store.create(ticket, space)
 }
 
 // mine refuses a change to a question somebody else asked, or one that is
@@ -111,6 +127,9 @@ func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
 	if err != nil {
 		return Ticket{}, err
 	}
+	if question.Project != nil {
+		return Ticket{}, refuse(NotAllowed, "only the person can move a ticket to another project; leave out --project")
+	}
 	return a.addTo(number, func(t *Ticket) error {
 		if err := a.mine(t, "change"); err != nil {
 			return err
@@ -132,7 +151,6 @@ func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
 			t.Kind, t.Options = Decision, question.Options
 			parts = append(parts, "options")
 		}
-		set("project", &t.Project, question.Project)
 		changed := strings.Join(parts, ", ")
 		if t.State == ForYou {
 			if changed == "" {

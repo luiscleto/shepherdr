@@ -170,6 +170,9 @@ const (
 	Unwatched       What = "unwatched"
 	WatcherRemoved  What = "watcher_removed"
 	WatcherClosed   What = "watcher_closed"
+	// Moved is the person putting the ticket in a project, named by Text, or
+	// without Text letting it follow its space again.
+	Moved What = "moved"
 )
 
 // Entry is one line of the trail. Entries are only ever added.
@@ -191,9 +194,13 @@ type Entry struct {
 // Ticket is one ticket with its trail. The store replaces a ticket as a whole
 // and never changes one it handed out; treat it as read-only.
 type Ticket struct {
-	Version  int             `json:"version"`
-	Number   int             `json:"number"`
-	Project  string          `json:"project"`
+	Version int `json:"version"`
+	Number  int `json:"number"`
+	// Space is the key of the space it belongs to, or empty. It never changes.
+	Space string `json:"space,omitempty"`
+	// Project is the ID of the one project it was put in. Without one, or once
+	// that project is deleted, it follows its space.
+	Project  string          `json:"project,omitempty"`
 	Kind     Kind            `json:"kind"`
 	Title    string          `json:"title"`
 	Body     string          `json:"body,omitempty"`

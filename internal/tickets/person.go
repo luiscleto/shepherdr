@@ -165,6 +165,7 @@ func (p Person) Delete(number int) error {
 		return fmt.Errorf("delete ticket #%d: %w", number, err)
 	}
 	delete(s.tickets, number)
+	s.tidySpaces()
 	s.announce()
 	return shares.SyncDirectory(s.root, ".")
 }

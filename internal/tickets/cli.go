@@ -33,14 +33,21 @@ can decide or look up yourself, and put one question in each ticket.
   wait N                     return when the person has answered
   wait N --change            return at the next change of any kind
   show N [N …]               the ticket, its answer and its trail
-  list [--project P] [--watching]
-                             every ticket, or those this terminal watches
+  list [--project P] [--space] [--watching]
+                             every ticket, or those of a project, of this
+                             terminal's space, or that this terminal watches
+  projects                   every project, and which include this space
+  new-project NAME           create a project with this space in it
   comment N TEXT             add a comment for everyone who reads the ticket
   watch N, unwatch N         keep the ticket in list --watching, or stop
   assign N me|you|none       take a ticket nobody has, give it to the person,
                              or give up your own
   start N, finish N          say you started or finished a ticket assigned to
                              you
+
+A project is a name that groups the tickets of its spaces. A ticket follows
+its space into all of the space's projects. Use those; don't create a project
+for each piece of work.
 
 Link files for the person to look at with: shepherdr share --ticket N FILE...
 
@@ -75,8 +82,9 @@ Options:
   --option LABEL  one possible answer, given 2 to 5 times; one line, at most
                   60 characters, and no two that look the same
   --review        ask the person to approve, or to ask for changes
-  --project P     a short name to group tickets by (default: the name of this
-                  terminal's space)
+  --project P     put a new ticket in this one project, which must be one of
+                  this terminal's space (default: all of its projects); only
+                  the person can move it later
 
 At most 20 questions from one terminal can wait at once.
 `,
@@ -101,19 +109,34 @@ Options:
 
 Prints each ticket: the question, its options and files, the answer, who
 watches it, and its trail, for at most 20 tickets at once. A terminal is always
-shown as terminal "its name". The project and a file's name are in quotes too;
+shown as terminal "its name". Projects, spaces and file names are in quotes too;
 the person, Outside Herdr and Shepherdr never are. A quotation mark inside the
 quotes is shown as an apostrophe. The chosen option has its own line, after a |,
 exactly as it was offered. A file marked as deleted was deleted from Shared
 files by the person.
 `,
-	"list": `Usage: shepherdr ticket list [--project P] [--watching]
+	"list": `Usage: shepherdr ticket list [--project P] [--space] [--watching]
 
 Lists every ticket with its state, from every terminal.
 
 Options:
-  --project P   only tickets of this project
+  --project P   only tickets in this project
+  --space       only tickets of this terminal's space
   --watching    only tickets this terminal watches
+`,
+	"projects": `Usage: shepherdr ticket projects
+
+Lists every project, and which of them include this terminal's space.
+`,
+	"new-project": `Usage: shepherdr ticket new-project NAME
+
+Creates a project with this terminal's space in it. The name is one line of at
+most 40 characters, and can't look the same as another project's. The tickets
+this space already has show in it too.
+
+Use the projects this space already has. Don't create one for each piece of
+work. An agent can't create one when its space is already in 5. Only the person
+can add other spaces, rename or delete a project, or move a ticket.
 `,
 	"comment": `Usage: shepherdr ticket comment N TEXT
 
@@ -199,7 +222,7 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 	flags.SetOutput(io.Discard)
 	socket := flags.String("socket", "", "")
 	asJSON := flags.Bool("json", false, "")
-	var title, body, project textFlag
+	var title, body, project, filter textFlag
 	var options listFlag
 	switch command {
 	case "ask":
@@ -211,7 +234,8 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 	case "wait":
 		flags.BoolVar(&request.Change, "change", false, "")
 	case "list":
-		flags.StringVar(&request.Project, "project", "", "")
+		flags.Var(&filter, "project", "")
+		flags.BoolVar(&request.Space, "space", false, "")
 		flags.BoolVar(&request.Watching, "watching", false, "")
 	}
 	words, err := parse(flags, arguments[1:])
@@ -236,6 +260,12 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 	if request.Question, err = request.Question.Check(); err == nil {
 		request.Text, err = cleanText("the comment", request.Text)
 	}
+	if command == "new-project" {
+		filter.value = &request.Project
+	}
+	if err == nil && filter.value != nil {
+		request.Project, err = checkLine("the project's name", *filter.value, maxProjectName)
+	}
 	if err != nil {
 		fail(err.Error(), *asJSON, stdout, stderr)
 		return 2
@@ -259,7 +289,11 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 		code = 1
 	}
 	if *asJSON {
-		if response.Ticket != nil {
+		if command == "projects" || command == "new-project" {
+			printJSON(stdout, struct {
+				Projects []ProjectView `json:"projects"`
+			}{append([]ProjectView{}, response.Projects...)})
+		} else if response.Ticket != nil {
 			printJSON(stdout, struct {
 				Ticket  *TicketView `json:"ticket"`
 				Changes []EntryView `json:"changes,omitempty"`
@@ -336,10 +370,16 @@ func (r *Request) words(words []string) error {
 	}
 	var err error
 	switch r.Op {
-	case "list":
+	case "list", "projects":
 		if len(words) > 0 {
-			return fmt.Errorf("list takes no %q", words[0])
+			return fmt.Errorf("%s takes no %q", r.Op, words[0])
 		}
+		return nil
+	case "new-project":
+		if len(words) == 0 {
+			return errors.New("give the project's name")
+		}
+		r.Project = strings.Join(words, " ")
 		return nil
 	case "show":
 		if len(words) == 0 {
@@ -388,8 +428,15 @@ func (r *Request) words(words []string) error {
 
 func print(out io.Writer, request Request, response Response) {
 	if response.Ticket == nil {
-		if request.Op == "list" {
+		switch request.Op {
+		case "list":
 			printList(out, request, response.List)
+			return
+		case "projects":
+			printProjects(out, response.Projects)
+			return
+		case "new-project":
+			fmt.Fprintf(out, "Created the project %s with this terminal's space in it.\n", quoted(response.Projects[0].Name))
 			return
 		}
 		for index, ticket := range response.List {
@@ -448,13 +495,53 @@ func print(out io.Writer, request Request, response Response) {
 	}
 }
 
+func printProjects(out io.Writer, projects []ProjectView) {
+	if len(projects) == 0 {
+		fmt.Fprintln(out, "No projects.")
+		return
+	}
+	for _, project := range projects {
+		here := ""
+		if project.Here {
+			here = "includes this space; "
+		}
+		fmt.Fprintf(out, "%s  %screated by %s\n", quoted(project.Name), here, project.By.named())
+	}
+}
+
+// grouped writes a ticket's projects, or its space when it is in none.
+func (t TicketView) grouped() (label, names string) {
+	names = quoteAll(t.Projects)
+	switch {
+	case len(t.Projects) > 1:
+		return "projects", names
+	case len(t.Projects) == 1:
+		return "project", names
+	case t.Space != "":
+		return "space", quoted(t.Space)
+	}
+	return "", ""
+}
+
+func quoteAll(names []string) string {
+	list := make([]string, 0, len(names))
+	for _, name := range names {
+		list = append(list, quoted(name))
+	}
+	return strings.Join(list, ", ")
+}
+
 func printList(out io.Writer, request Request, list []TicketView) {
 	if len(list) == 0 {
 		switch {
-		case request.Watching:
+		case request.Watching && !request.Space && request.Project == "":
 			fmt.Fprintln(out, "This terminal watches no tickets.")
+		case request.Watching || request.Space && request.Project != "":
+			fmt.Fprintln(out, "No such tickets.")
 		case request.Project != "":
 			fmt.Fprintln(out, "No tickets in that project.")
+		case request.Space:
+			fmt.Fprintln(out, "No tickets in this terminal's space.")
 		default:
 			fmt.Fprintln(out, "No tickets.")
 		}
@@ -466,8 +553,8 @@ func printList(out io.Writer, request Request, list []TicketView) {
 		if t.Assignee != nil {
 			details = append(details, "assigned to "+t.Assignee.named())
 		}
-		if t.Project != "" {
-			details = append(details, "project "+quoted(t.Project))
+		if label, names := t.grouped(); label != "" {
+			details = append(details, label+" "+names)
 		}
 		details = append(details, "changed "+clock(t.Changed))
 		fmt.Fprintf(out, "    %s\n", strings.Join(details, "; "))
@@ -515,8 +602,11 @@ func printTicket(out io.Writer, t TicketView) {
 		what = "Review"
 	}
 	fmt.Fprintf(out, "Ticket #%d: %s\n%s. %s", t.Number, t.State.Label(), what, "Asked by "+t.AskedBy.named()+", "+clock(t.AskedAt)+".\n")
-	if t.Project != "" {
-		fmt.Fprintf(out, "Project: %s\n", quoted(t.Project))
+	if len(t.Projects) > 0 {
+		fmt.Fprintf(out, "Project: %s\n", quoteAll(t.Projects))
+	}
+	if t.Space != "" {
+		fmt.Fprintf(out, "Space: %s\n", quoted(t.Space))
 	}
 	if t.Assignee == nil {
 		fmt.Fprintln(out, "Assigned to nobody.")
@@ -603,6 +693,11 @@ func printTrail(out io.Writer, trail []EntryView) {
 			did = "stopped watching"
 		case WatcherRemoved:
 			did = "removed the watcher " + whom
+		case Moved:
+			did = "moved the ticket to the project " + quoted(entry.Text)
+			if entry.Text == "" {
+				did = "took the ticket out of the project it was put in"
+			}
 		case WatcherClosed:
 			did = "ended the watch of " + whom + ", because its terminal closed"
 		}

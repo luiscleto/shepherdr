@@ -35,6 +35,8 @@ func terminal(id string) *shares.Source {
 	return &shares.Source{Herdr: "core", PaneID: id, TerminalID: "c:" + id, PID: 100, Start: 7, Place: "lantern", Tab: id, Agent: "claude-code"}
 }
 
+func space(id, name string) *shares.Space { return &shares.Space{Herdr: "core", ID: id, Name: name} }
+
 func text(value string) *string { return &value }
 
 func decision(title string) Question {
@@ -74,7 +76,7 @@ func TestOnlyTheAskerChangesOrWithdrawsItsQuestion(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
 	asker, other, outside := store.Agent(terminal("art")), store.Agent(terminal("engine")), store.Agent(nil)
 	ticket := must(t)(asker.Ask(decision("Which harbour?")))
-	if ticket.Number != 1 || ticket.State != ForYou || ticket.Project != "lantern" || !ticket.watching(*terminal("art")) {
+	if ticket.Number != 1 || ticket.State != ForYou || !ticket.watching(*terminal("art")) {
 		t.Fatalf("asked = %+v", ticket)
 	}
 	for _, agent := range []Agent{other, outside} {
@@ -316,16 +318,16 @@ func TestJoinersAreKeptButDontTellLabelsApart(t *testing.T) {
 		dir.Place = word
 		art, person := store.Agent(&dir), store.Person()
 		asked := must(t)(art.Ask(Question{Title: text(word + " ok?"), Body: text(word), Options: []string{word, "No"}}))
-		if asked.Title != word+" ok?" || asked.Body != word || asked.Options[0] != word || asked.Project != word {
-			t.Errorf("%+q was kept as %+q %+q %+q %+q", word, asked.Title, asked.Body, asked.Options, asked.Project)
+		if asked.Title != word+" ok?" || asked.Body != word || asked.Options[0] != word {
+			t.Errorf("%+q was kept as %+q %+q %+q", word, asked.Title, asked.Body, asked.Options)
 		}
-		must(t)(art.AskAgain(asked.Number, Question{Project: text(word + " 2")}))
+		must(t)(art.AskAgain(asked.Number, Question{Title: text(word + " 2")}))
 		must(t)(art.Comment(asked.Number, word))
 		must(t)(person.Comment(asked.Number, "ok "+word))
 		ticket := must(t)(person.Answer(asked.Number, 2, Answer{Kind: Choice, Option: word, Note: word + "\n" + word}))
 		trail := ticket.Trail
-		if ticket.Project != word+" 2" || trail[3].Text != word || trail[4].Text != "ok "+word || ticket.Answer.Option != word || ticket.Answer.Note != word+"\n"+word {
-			t.Errorf("%+q became %+q, %+v in %+v", word, ticket.Project, ticket.Answer, trail)
+		if ticket.Title != word+" 2" || trail[3].Text != word || trail[4].Text != "ok "+word || ticket.Answer.Option != word || ticket.Answer.Note != word+"\n"+word {
+			t.Errorf("%+q became %+q, %+v in %+v", word, ticket.Title, ticket.Answer, trail)
 		}
 		if name := ticket.AskedBy.Name(); !strings.HasPrefix(name, `terminal "`+word+" ") {
 			t.Errorf("a space named %+q is shown as %+q", word, name)
@@ -344,8 +346,8 @@ func TestJoinersAreKeptButDontTellLabelsApart(t *testing.T) {
 			refused(t, Invalid)(art.Ask(decision(label)))
 			refused(t, Invalid)(art.Ask(Question{Title: text("Q"), Review: true, Project: text(label)}))
 			refused(t, Invalid)(art.Comment(1, label))
-			if project := projectOf(label); project != "" {
-				t.Errorf("a space named %+q gives the project %+q", label, project)
+			if name := (Space{Name: label}).ShownName(); name != "Space" {
+				t.Errorf("a space named %+q is shown as %+q", label, name)
 			}
 		}
 		// Beside a joiner, the other invisible characters are still refused.

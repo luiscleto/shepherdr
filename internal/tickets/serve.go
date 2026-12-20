@@ -17,9 +17,12 @@ type Request struct {
 	Question Question `json:"question,omitzero"`
 	Text     string   `json:"text,omitempty"`
 	To       string   `json:"to,omitempty"`
-	Project  string   `json:"project,omitempty"`
-	Watching bool     `json:"watching,omitempty"`
-	Change   bool     `json:"change,omitempty"`
+	// Project is the name of a project to list, or of a new one.
+	Project  string `json:"project,omitempty"`
+	Watching bool   `json:"watching,omitempty"`
+	// Space lists only the tickets of the caller's own space.
+	Space  bool `json:"space,omitempty"`
+	Change bool `json:"change,omitempty"`
 }
 
 // Response answers a Request. Ticket, Tickets or Error is also what --json
@@ -33,6 +36,16 @@ type Response struct {
 	Ticket  *TicketView  `json:"ticket,omitempty"`
 	List    []TicketView `json:"list,omitempty"`
 	Changes []EntryView  `json:"changes,omitempty"`
+	// Projects are all of them, or the one just created.
+	Projects []ProjectView `json:"projects,omitempty"`
+}
+
+// ProjectView is a project as agents see it.
+type ProjectView struct {
+	Name string `json:"name"`
+	// Here says it includes the caller's space.
+	Here bool    `json:"this_space"`
+	By   WhoView `json:"created_by"`
 }
 
 // Service answers the ticket half of the share socket.
@@ -57,28 +70,29 @@ func (svc Service) Link(number int, source *shares.Source, record shares.Record)
 
 // Answer runs one request as the agent it came from. Nothing here can answer
 // a question or act for another terminal.
-func (svc Service) Answer(ctx context.Context, source *shares.Source, raw json.RawMessage) any {
+func (svc Service) Answer(ctx context.Context, source *shares.Source, space *shares.Space, raw json.RawMessage) any {
 	response := Response{Here: true, Outside: source == nil}
 	var request Request
 	if err := json.Unmarshal(raw, &request); err != nil {
 		response.Error = "Shepherdr couldn't read the request"
 		return response
 	}
-	agent := svc.Store.Agent(source)
+	agent := svc.Store.Agent(source).In(space)
 	one := func(ticket Ticket, err error) (Ticket, bool) {
 		if err != nil {
 			response.Error = err.Error()
 			return Ticket{}, false
 		}
-		view := svc.view(ticket, agent.who)
+		view := svc.view(ticket, agent.who, svc.Store.Groups())
 		view.Body, view.Trail = ticket.Body, trailView(ticket, agent.who)
 		response.Ticket = &view
 		return ticket, true
 	}
 	list := func(tickets []Ticket, full bool) {
 		response.List = make([]TicketView, 0, len(tickets))
+		groups := svc.Store.Groups()
 		for _, ticket := range tickets {
-			view := svc.view(ticket, agent.who)
+			view := svc.view(ticket, agent.who, groups)
 			if full {
 				view.Body, view.Trail = ticket.Body, trailView(ticket, agent.who)
 			}
@@ -140,13 +154,28 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, raw json.R
 				return response
 			}
 		}
-		kept := tickets[:0]
-		for _, ticket := range tickets {
-			if request.Project == "" || ticket.Project == request.Project {
-				kept = append(kept, ticket)
-			}
+		tickets, err := agent.Listed(tickets, request.Project, request.Space)
+		if err != nil {
+			response.Error = err.Error()
+			return response
 		}
-		list(kept, false)
+		list(tickets, false)
+	case "projects":
+		projects, here, err := agent.Projects()
+		if err != nil {
+			response.Error = err.Error()
+			return response
+		}
+		for _, project := range projects {
+			response.Projects = append(response.Projects, ProjectView{Name: project.Name, Here: here[project.ID], By: project.By.view(agent.who)})
+		}
+	case "new-project":
+		project, err := agent.NewProject(request.Project)
+		if err != nil {
+			response.Error = err.Error()
+			return response
+		}
+		response.Projects = []ProjectView{{Name: project.Name, Here: true, By: project.By.view(agent.who)}}
 	case "wait":
 		ticket, seen, err := svc.Store.Wait(ctx, request.Number, request.Change)
 		if errors.Is(err, context.Canceled) {
@@ -210,8 +239,11 @@ type EntryView struct {
 // TicketView is a ticket as agents see it. It has no shared file IDs: agents
 // can't list or read shared files.
 type TicketView struct {
-	Number   int           `json:"number"`
-	Project  string        `json:"project"`
+	Number int `json:"number"`
+	// Projects are the names of the projects it is in.
+	Projects []string `json:"projects"`
+	// Space is its space's name, or empty for none.
+	Space    string        `json:"space,omitempty"`
 	Kind     Kind          `json:"kind"`
 	Title    string        `json:"title"`
 	Body     string        `json:"body,omitempty"`
@@ -238,13 +270,16 @@ func (w Who) view(caller Who) WhoView {
 }
 
 // view is t without its body and trail, as a list has it.
-func (svc Service) view(t Ticket, caller Who) TicketView {
+func (svc Service) view(t Ticket, caller Who, groups Groups) TicketView {
 	who := func(w Who) WhoView { return w.view(caller) }
 	view := TicketView{
-		Number: t.Number, Project: t.Project, Kind: t.Kind, Title: t.Title, State: t.State,
+		Number: t.Number, Projects: []string{}, Space: groups.SpaceName(t), Kind: t.Kind, Title: t.Title, State: t.State,
 		AskedBy: who(t.AskedBy), AskedAt: t.Trail[0].At, Options: t.Options, Answer: t.Answer,
 		Revision: t.Revision, Changed: t.Trail[len(t.Trail)-1].At,
 		Watchers: []WatcherView{}, Files: []FileView{},
+	}
+	for _, project := range groups.Of(t) {
+		view.Projects = append(view.Projects, project.Name)
 	}
 	if t.Assignee != nil {
 		view.Assignee = &AssigneeView{WhoView: who(t.Assignee.Who), By: who(t.Assignee.By), At: t.Assignee.At}

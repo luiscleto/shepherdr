@@ -40,6 +40,20 @@ type Source struct {
 	Agent string `json:"agent,omitempty"`
 }
 
+// Space is a space or workspace as one read of its Herdr shows it. It is never
+// kept with a shared file: released versions refuse an index with more fields.
+type Space struct {
+	Herdr string
+	ID    string
+	Name  string
+	// Parent is the Herdr TUI workspace Home groups this worktree under.
+	Parent *Space
+	// Connection tells Shepherdr's unbroken connections to this Herdr apart. It
+	// is nil when the read wasn't within one, and then a Herdr TUI's ID may have
+	// gone to another workspace since the last read.
+	Connection *uint64
+}
+
 // Key is the exact terminal: no other terminal, earlier or later, has it.
 func (s Source) Key() string {
 	return fmt.Sprintf("%s|%s|%s|%d|%d", s.Herdr, s.PaneID, s.TerminalID, s.PID, s.Start)

@@ -145,6 +145,9 @@ func (s *Server) Handler() http.Handler {
 		for name := range ticketRoutes {
 			mux.HandleFunc("POST "+ticketsPath+name, s.ticketChange(name))
 		}
+		for name := range projectRoutes {
+			mux.HandleFunc("POST "+ticketsPath+name, s.projectChange(name))
+		}
 	}
 	if s.notifications != nil {
 		mux.HandleFunc("POST /api/notifications/config", s.notificationConfig)

@@ -306,7 +306,7 @@ type served struct {
 	shared chan []Record
 }
 
-func serve(t *testing.T, attribute func(context.Context, int, Claim) *Source, limit, total int64) served {
+func serve(t *testing.T, attribute func(context.Context, int, Claim) (*Source, *Space), limit, total int64) served {
 	t.Helper()
 	base := shortDir(t)
 	store := openStore(t, filepath.Join(base, "shared"), limit, total)
@@ -449,19 +449,19 @@ func TestAttributionChecksTheClaimedTerminalIsAnAncestor(t *testing.T) {
 	}
 	claim := Claim{TUI: &TUIClaim{Socket: "/run/herdr.sock", Pane: "w1:p1"}}
 	honest := Herdrs{TUISocket: "/run/herdr.sock", TUI: lookup(os.Getppid())}
-	source := honest.Attribute(context.Background(), os.Getpid(), claim)
+	source, _ := honest.Attribute(context.Background(), os.Getpid(), claim)
 	if source == nil || source.Herdr != "tui" || source.PaneID != "w1:p1" || source.PID != os.Getppid() || source.Start == 0 {
 		t.Fatalf("honest claim = %+v", source)
 	}
 	forged := Herdrs{TUISocket: "/run/herdr.sock", TUI: lookup(stranger.Process.Pid)}
-	if source := forged.Attribute(context.Background(), os.Getpid(), claim); source != nil {
+	if source, _ := forged.Attribute(context.Background(), os.Getpid(), claim); source != nil {
 		t.Fatalf("forged claim = %+v", source)
 	}
 	otherSocket := Herdrs{TUISocket: "/run/other.sock", TUI: lookup(os.Getppid())}
-	if source := otherSocket.Attribute(context.Background(), os.Getpid(), claim); source != nil {
+	if source, _ := otherSocket.Attribute(context.Background(), os.Getpid(), claim); source != nil {
 		t.Fatal("a claim naming an unfollowed Herdr was accepted")
 	}
-	if source := honest.Attribute(context.Background(), os.Getpid(), Claim{}); source != nil {
+	if source, _ := honest.Attribute(context.Background(), os.Getpid(), Claim{}); source != nil {
 		t.Fatal("no claim was attributed")
 	}
 }
@@ -543,7 +543,7 @@ func TestPickingALiveAgentTerminalMatchesItsOwnClaim(t *testing.T) {
 	herdrs := Herdrs{CoreSocket: "/core.sock", Core: func(_ context.Context, claimed string) (Terminal, bool, error) {
 		return Terminal{PID: os.Getppid(), PaneID: claimed, TerminalID: "c:" + claimed, Place: "site", Agent: agent}, claimed == "t1", nil
 	}}
-	claimed := herdrs.Attribute(context.Background(), os.Getpid(), Claim{Core: &CoreClaim{Socket: "/core.sock", Terminal: "t1"}})
+	claimed, _ := herdrs.Attribute(context.Background(), os.Getpid(), Claim{Core: &CoreClaim{Socket: "/core.sock", Terminal: "t1"}})
 	picked, err := herdrs.AgentTerminal(context.Background(), "core", "t1")
 	if err != nil || claimed == nil || picked.Key() != claimed.Key() {
 		t.Fatalf("picked %+v %v, claimed %+v", picked, err, claimed)

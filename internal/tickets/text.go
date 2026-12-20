@@ -13,7 +13,7 @@ import (
 
 const (
 	maxTitle      = 120 // characters
-	maxLabel      = 60  // characters, also for a project
+	maxLabel      = 60  // characters
 	maxText       = 8 << 10
 	minOptions    = 2
 	maxOptions    = 5
@@ -189,19 +189,6 @@ func quoted(line string) string {
 	}, line) + `"`
 }
 
-// projectOf is the project a ticket gets from its asker's space name.
-func projectOf(place string) string {
-	runes := []rune(plainLine(place))
-	if len(runes) > maxLabel {
-		runes = runes[:maxLabel]
-	}
-	project := strings.TrimSpace(string(runes))
-	if blank(project) {
-		return ""
-	}
-	return project
-}
-
 // distinct is the tickets one show is for, each once.
 func distinct(numbers []int) ([]int, error) {
 	seen := map[int]bool{}
@@ -222,8 +209,9 @@ func distinct(numbers []int) ([]int, error) {
 // Question is what a ticket asks. Nil fields keep what an existing ticket
 // has; a new ticket needs a title, and options or Review.
 type Question struct {
-	Title   *string  `json:"title,omitempty"`
-	Body    *string  `json:"body,omitempty"`
+	Title *string `json:"title,omitempty"`
+	Body  *string `json:"body,omitempty"`
+	// Project is the name of one of the space's projects, for a new ticket only.
 	Project *string  `json:"project,omitempty"`
 	Options []string `json:"options,omitempty"`
 	Review  bool     `json:"review,omitempty"`
@@ -241,7 +229,7 @@ func (q Question) Check() (Question, error) {
 		return &checked
 	}
 	q.Title = line("the title", q.Title, maxTitle)
-	q.Project = line("the project", q.Project, maxLabel)
+	q.Project = line("the project", q.Project, maxProjectName)
 	if err != nil {
 		return q, err
 	}

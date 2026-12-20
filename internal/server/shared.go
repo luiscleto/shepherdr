@@ -384,10 +384,15 @@ func (s *Server) sharedDelete(writer http.ResponseWriter, request *http.Request)
 }
 
 // TUIShareLookup finds a Herdr TUI pane for a share's claim with one fresh
-// read: its shell's process and the labels Home shows.
-func TUIShareLookup(client *herdr.Client) shares.Lookup {
+// read: its shell's process, the labels Home shows and its workspace. projector
+// follows the same Herdr.
+func TUIShareLookup(client *herdr.Client, projector *herdr.Projector) shares.Lookup {
 	return func(ctx context.Context, paneID string) (shares.Terminal, bool, error) {
-		snapshot, err := client.Snapshot(ctx)
+		var snapshot herdr.Snapshot
+		connection, err := duringConnection(projector, func() (err error) {
+			snapshot, err = client.Snapshot(ctx)
+			return err
+		})
 		if err != nil {
 			return shares.Terminal{}, false, err
 		}
@@ -404,19 +409,25 @@ func TUIShareLookup(client *herdr.Client) shares.Lookup {
 			return shares.Terminal{}, false, err
 		}
 		terminal.PID = pid
+		terminal.Space = terminalSpace(openSpaces(herdr.BackendTUI, snapshot, home, connection), snapshot, paneID)
 		return terminal, true, nil
 	}
 }
 
 // CoreShareLookup finds a Herdr Core terminal, by the address in
-// HC_TERMINAL_ID, with one fresh read: its process and the labels Home shows.
-func CoreShareLookup(client *herdr.CoreClient, homeFolder string) shares.Lookup {
+// HC_TERMINAL_ID, with one fresh read: its process, the labels Home shows and
+// its space. projector follows the same Herdr.
+func CoreShareLookup(client *herdr.CoreClient, projector *herdr.Projector, homeFolder string) shares.Lookup {
 	return func(ctx context.Context, address string) (shares.Terminal, bool, error) {
-		read, err := client.Read(ctx)
+		var read herdr.CoreRead
+		connection, err := duringConnection(projector, func() (err error) {
+			read, err = client.Read(ctx)
+			return err
+		})
 		if err != nil {
 			return shares.Terminal{}, false, err
 		}
-		_, home, err := herdr.ProjectCore(read, homeFolder)
+		snapshot, home, err := herdr.ProjectCore(read, homeFolder)
 		if err != nil {
 			return shares.Terminal{}, false, err
 		}
@@ -424,6 +435,7 @@ func CoreShareLookup(client *herdr.CoreClient, homeFolder string) shares.Lookup 
 		if !found {
 			return shares.Terminal{}, false, nil
 		}
+		terminal.Space = terminalSpace(openSpaces(herdr.BackendCore, snapshot, home, connection), snapshot, address)
 		for _, candidate := range read.Terminals {
 			if candidate.Address == address && candidate.PID != nil {
 				terminal.PID = int(*candidate.PID)

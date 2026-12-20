@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +19,12 @@ import (
 	"github.com/luiscleto/shepherdr/internal/tickets"
 )
 
+func changeRoutes() []string {
+	return slices.AppendSeq(slices.Collect(maps.Keys(ticketRoutes)), maps.Keys(projectRoutes))
+}
+
 func TestTicketRoutesAreInTheProtectedInventory(t *testing.T) {
-	for name := range ticketRoutes {
+	for _, name := range changeRoutes() {
 		if got := classifyProtectedRoute(ticketsPath+name, http.MethodPost); got != routeProtected {
 			t.Errorf("POST %s = %d, want protected", name, got)
 		}
@@ -53,7 +59,7 @@ func TestTicketRoutesNeedTheSessionOriginAndJSON(t *testing.T) {
 	}
 	handler := application.Handler()
 	const origin = "https://shepherdr.private"
-	for name := range ticketRoutes {
+	for _, name := range changeRoutes() {
 		path := ticketsPath + name
 		for why, got := range map[string]int{
 			"no session":   serveProtected(handler, http.MethodPost, path, origin, "", true).Code,

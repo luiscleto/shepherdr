@@ -353,9 +353,9 @@ func run() error {
 			defer ticketStore.Close()
 		}
 	}
-	shareHerdrs := shares.Herdrs{TUISocket: *socketPath, TUI: server.TUIShareLookup(actionClient)}
+	shareHerdrs := shares.Herdrs{TUISocket: *socketPath, TUI: server.TUIShareLookup(actionClient, tuiProjector)}
 	if coreClient != nil {
-		shareHerdrs.CoreSocket, shareHerdrs.Core = coreSocketPath, server.CoreShareLookup(coreClient, homeFolder)
+		shareHerdrs.CoreSocket, shareHerdrs.Core = coreSocketPath, server.CoreShareLookup(coreClient, coreProjector, homeFolder)
 	}
 
 	listener, err := net.Listen("tcp", *listenAddress)
@@ -397,6 +397,11 @@ func run() error {
 		application.SetTickets(ticketStore, shareHerdrs.AgentTerminal)
 		shareService.Tickets = tickets.Service{Store: ticketStore, Kept: shareStore.Has}
 		go ticketStore.Run(ctx)
+		// A projector tells one observer, so the upload records are told through this.
+		tuiProjector.SetPublishedSnapshotObserver(server.WatchSpaces(tuiProjector, herdr.BackendTUI, ticketStore, uploadManager))
+		if coreUploadManager != nil {
+			coreProjector.SetPublishedSnapshotObserver(server.WatchSpaces(coreProjector, herdr.BackendCore, ticketStore, coreUploads{coreUploadManager}))
+		}
 	}
 	shareCommand := "shepherdr share FILE"
 	if shareStore != nil {

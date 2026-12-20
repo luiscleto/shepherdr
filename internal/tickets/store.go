@@ -43,6 +43,13 @@ type Store struct {
 	unreadable map[int]bool
 	last       int
 	closed     bool
+	projects   []Project
+	spaces     []*Space
+	// projectsData is what the projects' file holds.
+	projectsData       []byte
+	projectsUnreadable bool
+	// connections are the last connection SeeSpaces had from each Herdr.
+	connections map[string]uint64
 	// changed is closed and replaced after each change.
 	changed chan struct{}
 	observe func(Change)
@@ -76,7 +83,7 @@ func OpenStore(dir string, logger *slog.Logger) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{dir: dir, root: root, lock: lock, logger: logger,
-		tickets: map[int]Ticket{}, unreadable: map[int]bool{}, changed: make(chan struct{})}
+		tickets: map[int]Ticket{}, unreadable: map[int]bool{}, connections: map[string]uint64{}, changed: make(chan struct{})}
 	if err := store.load(); err != nil {
 		store.Close()
 		return nil, err
@@ -131,6 +138,10 @@ func (s *Store) load() error {
 		if err := s.read(name, &ticket); err == nil {
 			err = ticket.check(number)
 			if err == nil {
+				// Before projects, this was any text an agent typed.
+				if !validID(ticket.Project) {
+					ticket.Project = ""
+				}
 				s.tickets[number] = ticket
 				continue
 			}
@@ -140,6 +151,7 @@ func (s *Store) load() error {
 		}
 		s.unreadable[number] = true
 	}
+	s.loadProjects()
 	return nil
 }
 
@@ -223,9 +235,16 @@ func (s *Store) keep(ticket Ticket, before int) {
 
 // create gives ticket the next number and keeps it. The number is spent
 // before the ticket is written, so a stop in between skips it and no number
-// is ever used twice, even after its ticket is deleted.
-func (s *Store) create(ticket Ticket) (Ticket, error) {
+// is ever used twice, even after its ticket is deleted. The record of its
+// space, nil for none, is kept first too, so no ticket refers to one that isn't.
+func (s *Store) create(ticket Ticket, space *Space) (Ticket, error) {
 	number := s.last + 1
+	if space != nil {
+		if err := s.saveProjects(space); err != nil {
+			return Ticket{}, s.couldntSave(number, err)
+		}
+		ticket.Space = space.Key
+	}
 	if err := s.write(lastName, lastNumber{Version: version, Last: number}); err != nil {
 		return Ticket{}, s.couldntSave(number, err)
 	}
@@ -303,8 +322,8 @@ func (s *Store) List() []Ticket {
 	return list
 }
 
-// Changed is closed at the next change to any ticket. Take it before reading,
-// so no change falls in between.
+// Changed is closed at the next change to any ticket, project or space. Take it
+// before reading, so no change falls in between.
 func (s *Store) Changed() <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()

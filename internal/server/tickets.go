@@ -46,6 +46,9 @@ var ticketRoutes = map[string]func(*Server, ticketRequest) (tickets.Ticket, erro
 	"watchers/remove": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
 		return s.tickets.Person().RemoveWatcher(r.Number, r.Watcher)
 	},
+	"move": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
+		return s.tickets.Person().Move(r.Number, r.Project)
+	},
 	"comment": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
 		return s.tickets.Person().Comment(r.Number, r.Text)
 	},
@@ -84,6 +87,8 @@ type ticketRequest struct {
 	Terminal *pickedTerminal `json:"terminal"`
 	// Watcher is the handle of the watcher to remove.
 	Watcher string `json:"watcher"`
+	// Project is the ID of the one to move it to, or empty to follow its space.
+	Project string `json:"project"`
 
 	terminal *shares.Source
 }
@@ -142,12 +147,17 @@ type ticketAnswer struct {
 
 // ticketSummary is a ticket in the list: everything but its body and trail.
 type ticketSummary struct {
-	Number  int           `json:"number"`
-	Kind    tickets.Kind  `json:"kind"`
-	State   tickets.State `json:"state"`
-	Title   string        `json:"title"`
-	Project string        `json:"project,omitempty"`
-	AskedBy ticketWho     `json:"asked_by"`
+	Number int           `json:"number"`
+	Kind   tickets.Kind  `json:"kind"`
+	State  tickets.State `json:"state"`
+	Title  string        `json:"title"`
+	// Space is the key of its space.
+	Space string `json:"space,omitempty"`
+	// Projects are the IDs of the projects it is in.
+	Projects []string `json:"projects"`
+	// PutBy is who put it in its project, or nil when it follows its space.
+	PutBy   *ticketWho `json:"put_by,omitempty"`
+	AskedBy ticketWho  `json:"asked_by"`
 	// AskedAt is when it last became For you.
 	AskedAt int64 `json:"asked_at"`
 	// ChangedAt is when someone last did anything to it. Shepherdr ending the
@@ -181,18 +191,45 @@ type ticketDetail struct {
 	Full bool `json:"full,omitempty"`
 }
 
+type ticketProject struct {
+	ID     string    `json:"id"`
+	Name   string    `json:"name"`
+	Spaces []string  `json:"spaces"`
+	By     ticketWho `json:"by"`
+	// Revision is what an edit is made to.
+	Revision int `json:"revision"`
+}
+
+// ticketSpace is an open space, or a closed one that a ticket or project uses.
+type ticketSpace struct {
+	Key   string `json:"key"`
+	Herdr string `json:"herdr"`
+	// ID is the space Home lists. A closed one has none, because a Herdr TUI can
+	// give its ID to another.
+	ID     string `json:"id,omitempty"`
+	Name   string `json:"name"`
+	Closed bool   `json:"closed,omitempty"`
+	// Parent is the key of the workspace this worktree is grouped under.
+	Parent string `json:"parent,omitempty"`
+}
+
 // ticketsMessage is the complete list, sent on the Home connection when it
-// opens and whenever a ticket, or whether one of its terminals is current,
-// changes.
+// opens and whenever a ticket, a project, a space, or whether one of the
+// tickets' terminals is current, changes.
 type ticketsMessage struct {
-	Type    string          `json:"type"`
-	Epoch   string          `json:"epoch"`
-	Tickets []ticketSummary `json:"tickets"`
+	Type     string          `json:"type"`
+	Epoch    string          `json:"epoch"`
+	Tickets  []ticketSummary `json:"tickets"`
+	Projects []ticketProject `json:"projects"`
+	Spaces   []ticketSpace   `json:"spaces"`
+	// ProjectsUnreadable says projects can't be shown or changed.
+	ProjectsUnreadable bool `json:"projects_unreadable,omitempty"`
 }
 
 // ticketViews builds what the browser sees, checking each terminal once.
 type ticketViews struct {
 	server  *Server
+	groups  tickets.Groups
 	current map[string]*sharedTarget
 }
 
@@ -242,10 +279,17 @@ func answerView(answer *tickets.Answer) *ticketAnswer {
 
 func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 	view := ticketSummary{
-		Number: ticket.Number, Kind: ticket.Kind, State: ticket.State, Title: ticket.Title, Project: ticket.Project,
+		Number: ticket.Number, Kind: ticket.Kind, State: ticket.State, Title: ticket.Title, Space: ticket.Space, Projects: []string{},
 		AskedBy: v.who(ticket.AskedBy), Options: ticket.Options, Answer: answerView(ticket.Answer),
 		Revision: ticket.Revision, Changes: len(ticket.Trail),
 		Watchers: make([]ticketWatcher, 0, len(ticket.Watchers)), Files: make([]ticketFile, 0, len(ticket.Files)),
+	}
+	for _, project := range v.groups.Of(ticket) {
+		view.Projects = append(view.Projects, project.ID)
+	}
+	if _, put := v.groups.Put(ticket); put {
+		by := recordedWho(ticket.PutBy())
+		view.PutBy = &by
 	}
 	for _, entry := range slices.Backward(ticket.Trail) {
 		if entry.To == tickets.ForYou {
@@ -271,9 +315,25 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 	return view
 }
 
+func (s *Server) ticketViews() ticketViews {
+	return ticketViews{server: s, groups: s.tickets.Groups(), current: map[string]*sharedTarget{}}
+}
+
 func (s *Server) ticketList() ticketsMessage {
-	views := ticketViews{server: s, current: map[string]*sharedTarget{}}
-	message := ticketsMessage{Type: "tickets", Epoch: s.epoch, Tickets: []ticketSummary{}}
+	views := s.ticketViews()
+	message := ticketsMessage{Type: "tickets", Epoch: s.epoch, Tickets: []ticketSummary{}, Projects: []ticketProject{}, Spaces: []ticketSpace{},
+		ProjectsUnreadable: views.groups.Unreadable}
+	for _, project := range views.groups.Projects {
+		message.Projects = append(message.Projects, ticketProject{ID: project.ID, Name: project.Name, Spaces: append([]string{}, project.Spaces...),
+			By: recordedWho(project.By), Revision: project.Revision})
+	}
+	for _, space := range views.groups.Spaces {
+		view := ticketSpace{Key: space.Key, Herdr: space.Herdr, ID: space.ID, Name: space.ShownName(), Closed: space.Closed(), Parent: space.Parent}
+		if view.Closed {
+			view.ID = ""
+		}
+		message.Spaces = append(message.Spaces, view)
+	}
 	for _, ticket := range s.tickets.List() {
 		message.Tickets = append(message.Tickets, views.summary(ticket))
 	}
@@ -281,7 +341,7 @@ func (s *Server) ticketList() ticketsMessage {
 }
 
 func (s *Server) ticketDetail(ticket tickets.Ticket) ticketDetail {
-	views := ticketViews{server: s, current: map[string]*sharedTarget{}}
+	views := s.ticketViews()
 	view := ticketDetail{ticketSummary: views.summary(ticket), Body: ticket.Body, Full: ticket.Full(),
 		Trail: make([]ticketEntry, 0, len(ticket.Trail))}
 	for _, entry := range ticket.Trail {
@@ -355,6 +415,74 @@ func (s *Server) writeTicket(writer http.ResponseWriter, number int, refused err
 // ticketChange is the handler for one of ticketRoutes.
 func (s *Server) ticketChange(name string) http.HandlerFunc {
 	change := ticketRoutes[name]
+	return personChange(s, func(body ticketRequest) bool {
+		return body.Number >= 1 && (body.Terminal != nil) == (name == "watchers/add" || name == "assign" && body.To == "terminal")
+	}, func(writer http.ResponseWriter, request *http.Request, body ticketRequest) error {
+		var err error
+		if body.Terminal != nil {
+			body.terminal, err = s.pickedTerminal(request.Context(), *body.Terminal)
+		}
+		return withCommitAuthority(request, func() error {
+			if err == nil {
+				_, err = change(s, body)
+			}
+			if err == nil && name == "delete" {
+				writer.Header().Set("Cache-Control", "no-store")
+				writeActionJSON(writer, http.StatusOK, ticketResponse{})
+				return nil
+			}
+			s.writeTicket(writer, body.Number, err)
+			return nil
+		})
+	})
+}
+
+// projectRequest saves or deletes a project. Without an ID it is a new one.
+type projectRequest struct {
+	ID string `json:"id"`
+	// Revision is the project as the person saw it when they opened it.
+	Revision int    `json:"revision"`
+	Name     string `json:"name"`
+	// Spaces are the keys of every space linked to it.
+	Spaces []string `json:"spaces"`
+}
+
+// projectRoutes are the person's changes to projects, each a POST under
+// ticketsPath.
+var projectRoutes = map[string]func(tickets.Person, projectRequest) error{
+	"projects/save": func(person tickets.Person, r projectRequest) error {
+		_, err := person.SaveProject(r.ID, r.Revision, r.Name, r.Spaces)
+		return err
+	},
+	"projects/delete": func(person tickets.Person, r projectRequest) error {
+		return person.DeleteProject(r.ID, r.Revision)
+	},
+}
+
+// projectChange is the handler for one of projectRoutes. The projects as they
+// are now arrive on the Home connection.
+func (s *Server) projectChange(name string) http.HandlerFunc {
+	change := projectRoutes[name]
+	return personChange(s, func(body projectRequest) bool { return body.ID != "" || body.Name != "" }, func(writer http.ResponseWriter, request *http.Request, body projectRequest) error {
+		return withCommitAuthority(request, func() error {
+			status, response := http.StatusOK, ticketResponse{}
+			if err := change(s.tickets.Person(), body); err != nil {
+				status, response.Text = http.StatusInternalServerError, err.Error()
+				var refusal *tickets.Refusal
+				if errors.As(err, &refusal) {
+					status, response.Reason = http.StatusConflict, refusal.Reason
+				}
+			}
+			writer.Header().Set("Cache-Control", "no-store")
+			writeActionJSON(writer, status, response)
+			return nil
+		})
+	})
+}
+
+// personChange reads a change the person made, if they are signed in, and
+// applies it.
+func personChange[Body any](s *Server, valid func(Body) bool, apply func(http.ResponseWriter, *http.Request, Body) error) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		request, lease, ok := s.bindAccessRequest(request)
 		if !ok {
@@ -365,30 +493,14 @@ func (s *Server) ticketChange(name string) http.HandlerFunc {
 			defer lease.Close()
 			defer cleanupBoundRequest(request)
 		}
-		var body ticketRequest
+		var body Body
 		decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, maxTicketBody))
 		decoder.DisallowUnknownFields()
-		if !exactJSONContentType(request) || decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || body.Number < 1 ||
-			(body.Terminal != nil) != (name == "watchers/add" || name == "assign" && body.To == "terminal") {
+		if !exactJSONContentType(request) || decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || !valid(body) {
 			writeRefusal(writer, http.StatusBadRequest, "invalid_request", "")
 			return
 		}
-		var changeErr error
-		if body.Terminal != nil {
-			body.terminal, changeErr = s.pickedTerminal(request.Context(), *body.Terminal)
-		}
-		if err := withCommitAuthority(request, func() error {
-			if changeErr == nil {
-				_, changeErr = change(s, body)
-			}
-			if changeErr == nil && name == "delete" {
-				writer.Header().Set("Cache-Control", "no-store")
-				writeActionJSON(writer, http.StatusOK, ticketResponse{})
-				return nil
-			}
-			s.writeTicket(writer, body.Number, changeErr)
-			return nil
-		}); err != nil {
+		if err := apply(writer, request, body); err != nil {
 			writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
 		}
 	}

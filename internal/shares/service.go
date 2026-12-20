@@ -67,9 +67,10 @@ type fileHeader struct {
 // Tickets is the ticket half of the socket.
 type Tickets interface {
 	// Answer handles one shepherdr ticket request from source, nil for
-	// Outside Herdr. Its result is sent as one JSON line, unless it is nil.
-	// ctx ends when the command goes away.
-	Answer(ctx context.Context, source *Source, request json.RawMessage) any
+	// Outside Herdr, in space, nil for a terminal outside every space. Its
+	// result is sent as one JSON line, unless it is nil. ctx ends when the
+	// command goes away.
+	Answer(ctx context.Context, source *Source, space *Space, request json.RawMessage) any
 	// CanLink reports why a file can't be linked to a ticket.
 	CanLink(number int) error
 	// Link adds a file source just shared to a ticket.
@@ -103,6 +104,8 @@ type Terminal struct {
 	Place      string
 	Tab        string
 	Agent      string
+	// Space is the space it is in, nil for none.
+	Space *Space
 }
 
 // Lookup reads one terminal, named as the claim names it, from its Herdr.
@@ -119,8 +122,9 @@ type Herdrs struct {
 // Attribute checks a claim: the claimed terminal's process, from one fresh
 // read of the Herdr whose socket the claim names, must be an ancestor of the
 // connecting process. A claim that fails, or none, is Outside Herdr (nil).
-// The label is display text only; it never grants anything.
-func (h Herdrs) Attribute(ctx context.Context, peer int, claim Claim) *Source {
+// The label is display text only; it never grants anything. The space is the
+// one the terminal is in, nil for none.
+func (h Herdrs) Attribute(ctx context.Context, peer int, claim Claim) (*Source, *Space) {
 	type candidate struct {
 		herdr, socket, followed, id string
 		lookup                      Lookup
@@ -153,9 +157,9 @@ func (h Herdrs) Attribute(ctx context.Context, peer int, claim Claim) *Source {
 		return &Source{
 			Herdr: c.herdr, PaneID: terminal.PaneID, TerminalID: terminal.TerminalID,
 			PID: terminal.PID, Start: start, Place: terminal.Place, Tab: terminal.Tab, Agent: terminal.Agent,
-		}
+		}, terminal.Space
 	}
-	return nil
+	return nil, nil
 }
 
 // descendant reports whether ancestor is pid or one of its parents.
@@ -276,7 +280,7 @@ type Service struct {
 	Store *Store
 	// Attribute checks a connection's claim; nil makes every share Outside
 	// Herdr.
-	Attribute func(ctx context.Context, peer int, claim Claim) *Source
+	Attribute func(ctx context.Context, peer int, claim Claim) (*Source, *Space)
 	// Origin, when set, is Shepherdr's address, printed with each file.
 	Origin string
 	// MinRate is the slowest average a share may arrive at, in bytes a
@@ -332,8 +336,9 @@ func (svc *Service) handle(ctx context.Context, connection *net.UnixConn) {
 		return
 	}
 	var source *Source
+	var space *Space
 	if svc.Attribute != nil {
-		source = svc.Attribute(ctx, peer, open.Claim)
+		source, space = svc.Attribute(ctx, peer, open.Claim)
 	}
 	var stored []Record
 	defer func() {
@@ -349,7 +354,7 @@ func (svc *Service) handle(ctx context.Context, connection *net.UnixConn) {
 			return
 		}
 		if header.Ticket != nil {
-			svc.ticket(ctx, connection, reader, paced, source, header.Ticket, reply)
+			svc.ticket(ctx, connection, reader, paced, source, space, header.Ticket, reply)
 			return
 		}
 		if header.Link != 0 {
@@ -417,7 +422,7 @@ func (svc *Service) handle(ctx context.Context, connection *net.UnixConn) {
 // ticket answers one ticket request, the last on its connection. A wait can
 // take as long as the person does, so it ends when the command goes away.
 func (svc *Service) ticket(ctx context.Context, connection *net.UnixConn, reader *bufio.Reader, paced *pacedConnection,
-	source *Source, request json.RawMessage, reply func(any) error) {
+	source *Source, space *Space, request json.RawMessage, reply func(any) error) {
 	if svc.Tickets == nil {
 		_ = reply(Reply{Tickets: true, Error: ticketsOff})
 		return
@@ -432,7 +437,7 @@ func (svc *Service) ticket(ctx context.Context, connection *net.UnixConn, reader
 		_, _ = reader.Peek(1)
 		gone()
 	}()
-	if answer := svc.Tickets.Answer(asking, source, request); answer != nil {
+	if answer := svc.Tickets.Answer(asking, source, space, request); answer != nil {
 		_ = reply(answer)
 	}
 }
