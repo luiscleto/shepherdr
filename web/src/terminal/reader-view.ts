@@ -757,10 +757,12 @@ export class ReaderView {
     });
   }
 
+  // #openFileInput clicks input before anything else: the page ignores taps once a
+  // menu closes, and this click would be one of them.
   #openFileInput(input: HTMLInputElement): void {
+    input.click();
     this.#closeFileMenu(true);
     ignoreTaps(this.#host.ownerDocument);
-    input.click();
   }
 
   #openFileMenu(): void {

@@ -1159,6 +1159,41 @@ for (const late of [false, true]) {
   });
 }
 
+for (const reader of [true, false]) {
+  for (const [choice, kind] of [["Choose photos", "photo"], ["Choose files", "file"]]) {
+    test(`the first tap on ${choice} in the ${reader ? "Reader" : "phone's full terminal"} opens the chooser, and the rest of a double tap presses nothing`, async t => {
+      const pass = passing(t);
+      const { drawn, host, sockets } = pageBrowser(t, true, undefined, "core");
+      await tick(); sockets[0].frame();
+      if (!reader) named(host, "Full terminal").click();
+      drawn();
+      pass(600);
+      // A browser opens the chooser for a click on the input that nothing cancels.
+      const opened: string[] = [];
+      for (const one of ["photo", "file"]) {
+        host.querySelector(`.reader-${one}-input`)!.addEventListener("click", event => opened.push(`${one} ${event.defaultPrevented}`));
+      }
+      named(host, reader ? "Message" : "Attach files").click();
+      if (reader) named(host, "Add files").click();
+      drawn();
+      pass(600);
+      named(host, choice).click();
+      assert.equal(opened.join(), `${kind} false`);
+      assert.equal(host.querySelector<HTMLElement>(".reader-file-menu")!.hidden, true);
+      for (const ms of [80, 220, 250]) {
+        pass(ms);
+        for (const under of ["Enter", "Esc", "Send keys", "Release", "Add files", choice]) named(host, under).click();
+        assert.equal(`${opened.length} ${sockets[0].commands.filter(command => command.type === "terminal.send-key").length} ${host.querySelector<HTMLDialogElement>(".keys-sheet")!.open} ${host.querySelector<HTMLElement>(".reader-file-menu")!.hidden} ${sockets.length}`, "1 0 false true 1", `${ms} ms later`);
+      }
+      pass(50);
+      named(host, "Add files").click();
+      pass(600);
+      named(host, choice).click();
+      assert.equal(opened.join(), `${kind} false,${kind} false`);
+    });
+  }
+}
+
 test("a tap just after a header button came presses nothing on those it moved, and elsewhere works at once", async t => {
   const pass = passing(t);
   const went: string[] = [];
