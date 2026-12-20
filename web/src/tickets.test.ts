@@ -117,8 +117,13 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
   const keys: unknown[] = [];
   const moves: string[] = [];
   const replies: Array<TicketResult | Promise<TicketResult>> = [];
-  let current: TicketsPageModel = { files: [], groups: noGroups, herdrs: new Set(["core"]), list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), oldCore: false, tickets, waking: false, word: "space", ...model };
+  let current: TicketsPageModel = { back: false, files: [], groups: noGroups, herdrs: new Set(["core"]), list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), oldCore: false, scroll: 0, tickets, waking: false, word: "space", ...model };
   const view = new TicketsPage(host, {
+    back: () => {
+      moves.push("back");
+      const { filter } = current.route;
+      update({ route: filter ? { filter } : {} });
+    },
     change: async (change, { key, ...body }) => {
       sent.push([change, body]);
       if (key !== undefined) keys.push(key);
@@ -642,13 +647,15 @@ async function wait(delay: number): Promise<void> {
 }
 
 for (const delay of [20, 300]) {
-  test(`leaving while an answer takes ${delay} ms to save leaves the next ticket open, with what the person wrote`, async () => {
+  test(`leaving while an answer takes ${delay} ms to save leaves the next ticket open, with what the person wrote`, async (t) => {
+    const pass = passing(t);
     const { host, moves, replies, server, update } = page([ticket(1), ticket(2), ticket(3)], { route: { number: 1 } });
     await settle();
     host.querySelector<HTMLInputElement>(".t-opts input")!.click();
     replies.push(after(delay, { ok: true, ticket: ticket(1, answered) }));
     press(host, "Save");
-    press(host, "BackClose");
+    press(host, "Back");
+    pass(600);
     host.querySelectorAll<HTMLButtonElement>(".t-row")[1]!.click();
     await settle();
     host.querySelectorAll<HTMLInputElement>(".t-opts input")[1]!.click();
@@ -659,7 +666,7 @@ for (const delay of [20, 300]) {
     server.set(1, ticket(1, answered));
     update({ tickets: [server.get(1)!, ticket(2), ticket(3)] });
     await settle();
-    assert.deepEqual(moves, ["#tickets", "#ticket=2"]);
+    assert.deepEqual(moves, ["back", "#ticket=2"]);
     assert.equal(host.querySelector(".cols") === shown, true);
     assert.equal(host.querySelector<HTMLElement>(".cols")?.hidden, false);
     assert.equal(host.querySelector(".t-page h2")?.textContent, "Question 2");
@@ -1554,7 +1561,8 @@ function groupedTickets(): TicketDetail[] {
   ];
 }
 
-test("a filter shows one project's or space's tickets on both lists, stays in the address, and offers Show all", async () => {
+test("a filter shows one project's or space's tickets on both lists, stays in the address, and offers Show all", async (t) => {
+  const pass = passing(t);
   const { host, moves, update } = page(groupedTickets(), { groups: grouped });
   const filter = () => host.querySelector(".t-filter")?.textContent;
   const names = () => texts(host, ".t-name");
@@ -1577,8 +1585,9 @@ test("a filter shows one project's or space's tickets on both lists, stays in th
   // It stays on while a ticket opens and closes.
   host.querySelector<HTMLButtonElement>(".t-row")!.click();
   await settle();
-  host.querySelector<HTMLButtonElement>('[aria-label="Back to tickets"]')!.click();
-  assert.deepEqual(moves.slice(1), [`#ticket=1&project=${id("a")}`, `#tickets&project=${id("a")}`]);
+  press(host, "Back");
+  pass(600);
+  assert.deepEqual(moves.slice(1), [`#ticket=1&project=${id("a")}`, "back"]);
 
   update({ route: { filter: { space: "closed" } } });
   assert.equal(filter(), "Closed spaces");
