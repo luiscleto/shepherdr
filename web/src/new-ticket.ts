@@ -1,7 +1,7 @@
 import { button, doubleTap, element, escapeCloses, FailedSheets, focusSheet, ignoreRest, openSheet } from "./dom";
 import { findSpace, noGroups, openSpace, type PlaceWord } from "./projects-model";
 import { followLabel } from "./projects-view";
-import { assignedPreview, canTell } from "./ticket-send";
+import { assignedPreview, canTell, scrolledTo } from "./ticket-send";
 import { agentName, bold, nameNode, type Terminals } from "./ticket-names";
 import { requestKey, type LatestProjects, type LiveTerminal, type TicketDetail, type TicketGroups, type TicketResult, type TicketSpace } from "./tickets-model";
 
@@ -200,9 +200,12 @@ export class NewTicketSheet {
     create.type = "submit";
     const send = button(document, "Create and send", () => submit(true), "home-action-primary");
     // telling is whether the agent can be told now, and turned when that last
-    // changed by itself.
+    // changed by itself, or a tap on send only scrolled.
     let telling: boolean | undefined;
     let turned = -Infinity;
+    // looked is the agent for which such a tap brought its line into view. The next
+    // one sends, as the line and the button may not fit on the screen together.
+    let looked: string | undefined;
     const sending = element(document, "div", "t-sending");
     const line = element(document, "pre", undefined, assignedPreview);
     line.dir = "ltr";
@@ -287,10 +290,19 @@ export class NewTicketSheet {
 
     const submit = (tell: boolean) => {
       // The buttons just changed, so the tap was meant for what was there before.
-      if (saving || justPicked() || Date.now() - turned < doubleTap) return;
+      if (saving || justPicked()) return;
+      if (Date.now() - turned < doubleTap) {
+        turned = Date.now();
+        return;
+      }
       if (title.value.trim() === "") {
         say("Give it a title.");
         title.focus();
+        return;
+      }
+      if (tell && looked !== toKey() && scrolledTo(what)) {
+        looked = toKey();
+        turned = Date.now();
         return;
       }
       const menu = findSpace(this.#model.groups, from.space)?.key;

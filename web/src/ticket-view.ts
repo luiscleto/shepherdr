@@ -2,7 +2,7 @@ import { button, doubleTap, element, icon } from "./dom";
 import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile, type SharedFrom } from "./shared-model";
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
-import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, unconfirmedWhy, whyOnlySaved } from "./ticket-send";
+import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, scrolledTo, sentText, unconfirmedWhy, whyOnlySaved } from "./ticket-send";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   clockTime,
@@ -134,6 +134,7 @@ export class TicketView {
   readonly #noteHeading: HTMLElement;
   readonly #answerFeedback: HTMLElement;
   readonly #sending: HTMLElement;
+  readonly #foot: HTMLElement;
   readonly #save: HTMLButtonElement;
   readonly #send: HTMLButtonElement;
   readonly #decided: HTMLElement;
@@ -155,9 +156,12 @@ export class TicketView {
   // changed says the question changed while the person had it open.
   #changed = false;
   // offer is what the buttons under the answer do, and offered when that last
-  // changed while the person was looking.
+  // changed while the person was looking, or a tap on Send only scrolled.
   #offer: string | undefined;
   #offered = -Infinity;
+  // looked is the text that such a tap brought into view. The next one sends it,
+  // as the text and the button may not fit on the screen together.
+  #looked: string | undefined;
 
   constructor(document: Document, number: number, actions: TicketViewActions, draft: TicketDraft | undefined) {
     this.number = number;
@@ -191,12 +195,12 @@ export class TicketView {
     this.#note.value = draft?.note ?? "";
     this.#note.addEventListener("input", () => this.#answerTouched());
     this.#answerFeedback = this.#feedback();
-    this.#sending = element(document, "div");
+    this.#sending = element(document, "div", "t-what");
     this.#save = button(document, "Save", () => void this.#saveAnswer(false));
     this.#send = button(document, "", () => void this.#saveAnswer(true), "home-action-primary");
-    const answerFoot = element(document, "div", "t-foot");
-    answerFoot.append(this.#answerFeedback, this.#save, this.#send);
-    this.#answer.append(this.#choices, this.#noteHeading, this.#note, this.#sending, answerFoot);
+    this.#foot = element(document, "div", "t-foot");
+    this.#foot.append(this.#answerFeedback, this.#save, this.#send);
+    this.#answer.append(this.#choices, this.#noteHeading, this.#note, this.#sending, this.#foot);
 
     this.#decided = element(document, "section");
     this.#delivery = element(document, "p", "t-sent");
@@ -812,8 +816,14 @@ export class TicketView {
 
   async #saveAnswer(send: boolean): Promise<void> {
     const ticket = this.#model?.ticket;
-    // The buttons just changed, so the tap was meant for what was there before.
-    if (!ticket || Date.now() - this.#offered < doubleTap) return;
+    if (!ticket) return;
+    // The buttons just changed, so the tap was meant for what was there before. Or
+    // it is the rest of a double tap, or a held key, on the first one, which only
+    // brought the text into view.
+    if (Date.now() - this.#offered < doubleTap) {
+      this.#offered = Date.now();
+      return;
+    }
     const answer = this.#picked(ticket)?.kind;
     if (!answer) {
       if (this.#changed) this.#answerTouched();
@@ -828,6 +838,11 @@ export class TicketView {
     const shown = this.#sending.querySelector("pre")?.textContent;
     const source = ticket.asked_by.from?.source;
     if (send && (!shown || !source)) return;
+    if (send && this.#looked !== shown && scrolledTo(this.#sending, this.#foot)) {
+      this.#looked = shown;
+      this.#offered = Date.now();
+      return;
+    }
     const result = await this.#run(this.#answerFeedback, "answer", {
       answer, revision: ticket.revision, text: this.#note.value, ...(ticket.kind === "decision" ? { option: this.#option } : {}),
       ...(send ? { send: { source, text: shown } } : {}),

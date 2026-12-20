@@ -2160,6 +2160,66 @@ test("Save only sends nothing to a terminal", async () => {
   assert.equal(host.querySelector(".t-saved p")?.textContent, "Your answer to #1 is saved. The agent sees it when it checks the ticket.");
 });
 
+// outOfView puts shown where the person can't see it, until something scrolls to it.
+function outOfView(shown: HTMLElement): () => void {
+  let top = 2000;
+  shown.getBoundingClientRect = () => ({ top }) as DOMRect;
+  shown.scrollIntoView = () => { top = 100; };
+  return () => { top = 2000; };
+}
+
+test("the first tap on Send only brings what will be sent into view, and a double tap doesn't send", async (context) => {
+  let now = 1_000_000;
+  context.mock.method(Date, "now", () => now);
+  const { host, sent } = page([ticket(1, whole)], { route: { number: 1 }, ...twoTabs });
+  await settle();
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  const what = host.querySelector<HTMLElement>(".t-what")!;
+  const leave = outOfView(what);
+  const taps = async (...waits: number[]) => {
+    for (const wait of waits) {
+      now += wait;
+      press(host, "Send to lantern / art");
+      await settle();
+    }
+    return sent.length;
+  };
+  // The last of these come from a held key.
+  assert.deepEqual([await taps(0), what.getBoundingClientRect().top, footer(host)[1]], [0, 100, "Send to lantern / art"]);
+  assert.equal(await taps(300, 500, 500), 0);
+  // Another text is brought into view again; one the person was shown is not, also
+  // when they had to scroll away from it to reach the button.
+  const note = host.querySelector<HTMLTextAreaElement>(".t-answer textarea")!;
+  note.value = "Go.";
+  note.dispatchEvent(new (host.ownerDocument.defaultView as unknown as typeof globalThis).Event("input"));
+  leave();
+  assert.deepEqual([await taps(600), what.getBoundingClientRect().top], [0, 100]);
+  leave();
+  assert.equal(await taps(600), 1);
+  // Saving types nothing, so it doesn't ask for a look.
+  const other = page([ticket(1, whole)], { route: { number: 1 }, ...twoTabs });
+  await settle();
+  other.host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  outOfView(other.host.querySelector(".t-what")!);
+  press(other.host, "Save only");
+  await settle();
+  assert.equal(other.sent.length, 1);
+});
+
+test("the first tap on Create and send only brings its line into view", async (context) => {
+  let now = 1_000_000;
+  context.mock.method(Date, "now", () => now);
+  const { host, sent, type } = sheet({ agent: "core\ncore:t1\nt1", space: id("1") });
+  type("Fix the lamp");
+  outOfView(host.querySelector(".t-sending")!.parentElement!);
+  for (const [wait, created] of [[0, 0], [300, 0], [600, 1]] as const) {
+    now += wait;
+    press(host, "Create and send");
+    await settle();
+    assert.equal(sent.length, created);
+  }
+});
+
 test("an agent that is done gets the one line, and the page shows that line", async () => {
   const { host, sent } = page([ticket(1, { kind: "review", options: [], reply: { form: "notice" } })], { route: { number: 1 }, ...twoTabs });
   await settle();
