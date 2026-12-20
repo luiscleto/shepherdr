@@ -182,16 +182,32 @@ func plainLine(value string) string {
 const looksQuoted = "\u02ba\u02dd\u02ee\u02f5\u02f6\u05f4\u2033\u2036\u2057\u3003" +
 	"\u275b\u275c\u275d\u275e\u275f\u2760\u276e\u276f\U0001f676\U0001f677\U0001f678"
 
+func quotationMark(r rune) bool {
+	return unicode.In(r, unicode.Quotation_Mark, unicode.Pi, unicode.Pf) || strings.ContainsRune(looksQuoted, r)
+}
+
 // quoted is one line an agent chose, such as a name or a title, in quotes it
 // can't close itself, because every quotation mark in it becomes an
 // apostrophe.
 func quoted(line string) string {
 	return `"` + strings.Map(func(r rune) rune {
-		if unicode.In(r, unicode.Quotation_Mark, unicode.Pi, unicode.Pf) || strings.ContainsRune(looksQuoted, r) {
+		if quotationMark(r) {
 			return '\''
 		}
 		return r
 	}, line) + `"`
+}
+
+// escaped is quoted as Go writes a string, so that what can't be seen shows as
+// a code. Other marks that could pass for the closing one become apostrophes,
+// because Go leaves them as they are.
+func escaped(line string) string {
+	return strconv.Quote(strings.Map(func(r rune) rune {
+		if r != '"' && quotationMark(r) {
+			return '\''
+		}
+		return r
+	}, line))
 }
 
 // distinct is the tickets one show is for, each once.

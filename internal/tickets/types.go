@@ -84,8 +84,8 @@ func (w Who) is(other Who) bool {
 	return w.Kind != Terminal || w.Terminal.Key() == other.Terminal.Key()
 }
 
-// Name is w as --json and refusals have it, which the text agents read
-// shortens: the person, Outside Herdr, Shepherdr, or for a terminal, terminal
+// Name is w as --json and refusals have it, which names shortens for the text
+// agents read: the person, Outside Herdr, Shepherdr, or for a terminal, terminal
 // "lantern / art · claude-code". An agent can choose
 // its space, folder and tab names, so only a terminal has the first word and
 // the quotes, and no name can close them. It is one line.

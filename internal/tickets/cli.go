@@ -151,12 +151,15 @@ Prints each ticket: the question, its options and files, the answer, who
 watches it, and its trail, for at most 20 tickets at once.
 
 The terminal you run it in is shown as this terminal. Another terminal has its
-plain name, such as harbor / qa, or harbor / qa (codex) when two would read the
-same. A name that could pass for something Shepherdr says is marked: terminal
-"the person". Projects, spaces and file names are in quotes; the person, Outside
-Herdr and Shepherdr never are. A quotation mark inside the quotes is shown as an
-apostrophe. The chosen option has its own line, after a |, exactly as it was
-offered. A file marked as deleted was deleted from Shared files by the person.
+name in quotes, such as "harbor / qa", or "harbor / qa" (codex) when two would
+read the same. Projects, spaces and file names are in quotes too. An agent can
+choose any of these names. Shepherdr's own words never are: the person, this
+terminal, Outside Herdr and Shepherdr. So "the person" in quotes is a terminal
+with that name. In a terminal's name, a quotation mark is shown as \" and an
+invisible character as a code, such as \u200d; in the other names a quotation
+mark is shown as an apostrophe. The chosen option has its own line, after a |,
+exactly as it was offered. A file marked as deleted was deleted from Shared
+files by the person.
 `,
 	"list": `Usage: shepherdr ticket list [--project P] [--space] [--watching]
 

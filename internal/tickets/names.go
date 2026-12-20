@@ -1,14 +1,11 @@
 package tickets
 
-import (
-	"strings"
-	"unicode"
-)
+import "github.com/luiscleto/shepherdr/internal/herdr"
 
 // names writes who did something in the text agents read: this terminal for the
-// one that ran the command, and another terminal by its plain name. It holds
-// the plain names that more than one other terminal in the same output has;
-// those also get their agent.
+// one that ran the command, and another terminal by its name in quotes. It holds
+// the names that more than one other terminal in the same output has; those
+// also get their agent.
 type names map[string]bool
 
 func namesOf(everyone []WhoView) names {
@@ -31,14 +28,19 @@ func (n names) of(who WhoView) string {
 	switch {
 	case who.Me:
 		return "this terminal"
-	case who.Kind != Terminal || who.passes():
+	case who.Kind != Terminal:
 		return who.Name
 	}
 	short := who.short()
-	if n[short] && who.Agent != "" {
-		return short + " (" + who.Agent + ")"
+	if !n[short] || who.Agent == "" {
+		return short
 	}
-	return short
+	// A terminal can report any agent, so only one Shepherdr knows has no quotes.
+	agent := who.Agent
+	if !herdr.KnownAgent(agent) {
+		agent = escaped(agent)
+	}
+	return short + " (" + agent + ")"
 }
 
 // again is who in a sentence that already names other.
@@ -49,33 +51,14 @@ func (n names) again(who, other WhoView) string {
 	return "itself"
 }
 
+// short is the terminal's name, always in quotes: an agent can choose its space,
+// folder and tab names, and Shepherdr's own words, such as the person, are never
+// in quotes.
 func (w WhoView) short() string {
 	if w.Tab == "" {
-		return w.Place
+		return escaped(w.Place)
 	}
-	return w.Place + " / " + w.Tab
-}
-
-// passes reports a terminal whose plain name could pass for something
-// Shepherdr says, such as the person approving. An agent can choose its space,
-// folder and tab names, so such a name keeps its quotes.
-func (w WhoView) passes() bool {
-	name := w.short() + " " + w.Agent
-	if w.Place == "" || strings.ContainsAny(name, ";[]|") || quoted(name) != `"`+name+`"` {
-		return true
-	}
-	words := func(text string) []string {
-		return strings.FieldsFunc(skeleton(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
-	}
-	said := " " + strings.Join(words(name), " ") + " "
-	for _, own := range []string{"this terminal", "itself", "you", "person", "nobody", "outside"} {
-		if strings.Contains(said, " "+skeleton(own)+" ") {
-			return true
-		}
-	}
-	// A space called shepherdr is ordinary, as long as a tab follows it.
-	place := words(w.Place)
-	return len(place) > 0 && place[0] == skeleton("Shepherdr") && (len(place) > 1 || w.Tab == "")
+	return escaped(w.Place + " / " + w.Tab)
 }
 
 // everyone is who the ticket's text names.

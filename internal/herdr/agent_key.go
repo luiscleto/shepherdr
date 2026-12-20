@@ -51,6 +51,9 @@ func agentKey(name string) string {
 	return agentKeys[strings.ToLower(name)]
 }
 
+// KnownAgent reports the name of an agent Shepherdr knows.
+func KnownAgent(name string) bool { return agentKey(name) != "" }
+
 // coreAgentKey is the agent a Herdr Core terminal runs: the one its status
 // report names, else the program running in it, for agents that report
 // nothing. A reported name Shepherdr doesn't know gives no key.
