@@ -1311,6 +1311,15 @@ button.terminal-row:hover {
   color: var(--ink);
 }
 
+.attention-bar.crowded {
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.attention-bar.crowded button {
+  padding: 0.65rem 0.7rem;
+}
+
 .terminal-screen {
   position: fixed;
   display: grid;
@@ -1857,8 +1866,8 @@ button.terminal-row:hover {
   }
 }
 
-/* Shared files: the tray button with its new-files count, the page, its
-   sheets and the viewer. */
+/* Shared files: the tray button with its new-files count, which Tickets shares,
+   the page, its sheets and the viewer. */
 .shared-files-action {
   position: relative;
   display: grid;
@@ -2517,40 +2526,9 @@ button.terminal-row:hover {
   }
 }
 
-/* Tickets: Home's button, the lists and the ticket page. A ticket's
-   state is a square tag in the ordinary typeface; only Herdr's own status
-   words have the ring, the colour and the monospace type. */
-.home-tickets {
-  display: grid;
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  min-height: 44px;
-  flex: 0 0 44px;
-  place-items: center;
-  padding: 0;
-}
-
-.home-tickets svg {
-  width: 20px;
-  height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
-  pointer-events: none;
-}
-
-.attention-bar.crowded {
-  flex-wrap: wrap;
-  gap: 0.55rem;
-}
-
-.attention-bar.crowded button {
-  padding: 0.65rem 0.7rem;
-}
-
+/* Tickets: the lists and the ticket page. A ticket's state is a square tag
+   in the ordinary typeface; only Herdr's own status words have the ring, the
+   colour and the monospace type. */
 .tickets-page {
   min-height: 100dvh;
 }

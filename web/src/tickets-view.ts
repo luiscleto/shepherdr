@@ -1,4 +1,5 @@
 import { assignedRows } from "./assigned-filter";
+import { CountAction } from "./count-action";
 import { button, doubleTap, element, escapeCloses, focusSheet, icon, ignoreRest, ignoreTaps, openSheet, sheetJustClosed, tapsIgnored } from "./dom";
 import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import type { Herdr } from "./home-model";
@@ -54,20 +55,11 @@ export function ticketsIcon(document: Document): SVGSVGElement {
   return icon(document, ticketPaths);
 }
 
-// TicketsAction is Home's button that opens Tickets.
-export class TicketsAction {
-  readonly element: HTMLButtonElement;
-
+// TicketsAction is Home's button that opens Tickets, with the number of tickets
+// for the person.
+export class TicketsAction extends CountAction {
   constructor(document: Document, run: () => void) {
-    this.element = button(document, "", run, "home-tickets");
-    this.element.title = "Tickets";
-    this.element.append(ticketsIcon(document));
-    this.setCount(0);
-  }
-
-  // setCount says how many tickets are for the person.
-  setCount(count: number): void {
-    this.element.setAttribute("aria-label", count ? `Tickets, ${count} for you` : "Tickets");
+    super(document, run, { className: "home-tickets", counted: "for you", icon: ticketsIcon(document), label: "Tickets", title: "Tickets" });
   }
 }
 

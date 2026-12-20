@@ -820,6 +820,33 @@ test("The Herdr TUI keeps workspace words and never shows an error count", () =>
   window.close();
 });
 
+test("Home's Tickets button carries the for-you count, and the bottom bar stays for agents", () => {
+  const window = new Window({ url: "http://localhost/" });
+  const { app, view } = makeView(window);
+  render(view, state(coreHome()), { herdr: "core" });
+  const shown = () => {
+    const button = app.querySelector(".home-tickets");
+    const badge = button?.querySelector<HTMLElement>(".shared-count-badge");
+    return [button?.getAttribute("aria-label"), badge?.hidden ? undefined : badge?.textContent];
+  };
+  assert.equal(app.querySelector(".home-tickets"), null);
+  view.setTicketsForYou(0);
+  assert.deepEqual(shown(), ["Tickets", undefined]);
+  view.setTicketsForYou(1);
+  assert.deepEqual(shown(), ["Tickets, 1 for you", "1"]);
+  view.setTicketsForYou(123);
+  assert.deepEqual(shown(), ["Tickets, 123 for you", "99+"]);
+  assert.deepEqual(
+    Array.from(app.querySelectorAll(".attention-bar > :not([hidden])"), (node) => node.textContent),
+    ["0 working", "1 blocked", "1 error"],
+  );
+  view.setTicketsForYou(0);
+  assert.deepEqual(shown(), ["Tickets", undefined]);
+  view.setTicketsForYou(undefined);
+  assert.equal(app.querySelector(".home-tickets"), null);
+  window.close();
+});
+
 test("the Herdr switch shows only when asked, with fixed labels and the shown Herdr pressed", () => {
   const window = new Window({ url: "http://localhost/" });
   const picked: string[] = [];

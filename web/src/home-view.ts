@@ -306,8 +306,6 @@ export class HomeView {
   readonly #notificationsAction: HTMLButtonElement;
   readonly #sharedAction: SharedFilesAction;
   readonly #ticketsAction: TicketsAction;
-  readonly #attentionTickets: HTMLButtonElement;
-  #ticketsForYou = 0;
   #ticketGroups: TicketGroups = noGroups;
   #ticketGroupsKey = "";
   readonly #homeTools: HTMLElement;
@@ -419,8 +417,6 @@ export class HomeView {
     this.#attentionError = this.#button("", () => actions.onShowError?.());
     this.#attentionPinned = this.#button("", () => actions.onShowPinned?.());
     this.#attentionPinned.className = "attention-pinned";
-    this.#attentionTickets = this.#button("", () => actions.onTickets?.());
-    this.#attentionTickets.className = "attention-pinned";
     this.#attentionShowAll = this.#button("Show all terminals", actions.onShowAll);
     this.#attention.append(this.#attentionWorking, this.#attentionBlocked, this.#attentionError, this.#attentionShowAll);
 
@@ -561,9 +557,6 @@ export class HomeView {
     const shown = this.#ticketsAction.element.parentElement !== null;
     if (count === undefined && shown) this.#ticketsAction.element.remove();
     if (count !== undefined && !shown) this.#sharedAction.element.before(this.#ticketsAction.element);
-    if (this.#ticketsForYou === (count ?? 0)) return;
-    this.#ticketsForYou = count ?? 0;
-    if (this.#attention.isConnected && this.#lastRender) this.#renderAttention(this.#lastRender);
   }
 
   // setTicketGroups gives the menus of the spaces in groups their ticket items.
@@ -749,14 +742,12 @@ export class HomeView {
     // Herdr Core shares pins with the Herdr app; only nonzero shows.
     const pinned = core ? pinnedCount(model.state.home) : 0;
     setText(this.#attentionPinned, `${pinned} pinned`);
-    setText(this.#attentionTickets, `${this.#ticketsForYou} for you`);
-    const buttons = [showBlocked, showError, pinned > 0, this.#ticketsForYou > 0].filter(Boolean).length;
+    const buttons = [showBlocked, showError, pinned > 0].filter(Boolean).length;
     setClass(this.#attention, !showAll && buttons > 1 ? "attention-bar crowded" : "attention-bar");
     reconcileChildren(this.#attention, [
       this.#attentionWorking,
       this.#attentionBlocked,
       this.#attentionError,
-      ...(!showAll && this.#ticketsForYou > 0 ? [this.#attentionTickets] : []),
       ...(!showAll && pinned > 0 ? [this.#attentionPinned] : []),
       this.#attentionShowAll,
     ]);
