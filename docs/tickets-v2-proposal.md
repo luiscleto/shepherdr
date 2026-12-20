@@ -315,3 +315,7 @@ The stealthproj lead reviewed the built round on #35. The human approved three s
 ## 19. Home's ticket count (decided by the human 2026-12-20, for v0.10.0)
 
 Home's bottom bar is for agents only. The **for you** count leaves it and becomes a number bubble on Home's **Tickets** button, like the unseen count on **Shared files**. It still counts every ticket for you, whatever project is chosen, and shows nothing at zero. This replaces "**3 for you** in Home's bottom bar" in docs/tracker-proposal.md (shot 01-home).
+
+## 20. Send in one tap (decided by the human 2026-12-20, for v0.10.0)
+
+**Send** on a ticket's answer sends on the first tap, for decisions and reviews alike. The earlier rule that a first tap only brings **What will be sent** into view is dropped: the answer is Shepherdr's fixed wording plus the person's own note, and the second tap confused more than it protected. **What will be sent** still shows the exact text above the button, with hidden characters shown as codes, and the tap guards against double taps stay.
