@@ -414,7 +414,13 @@ export class TicketView {
   }
 
   #markdown(text: string): HTMLElement {
-    return renderMarkdown(this.#document, text, this.#actions.openLink);
+    const node = renderMarkdown(this.#document, text, this.#actions.openLink);
+    // The browser lays out only the details and comments near the screen. Until
+    // then each keeps about the height of its text, so scrolling a long ticket
+    // brings them in a few at a time.
+    const lines = text.split("\n").length + Math.floor(text.length / 45);
+    node.style.containIntrinsicSize = `auto ${Math.round(lines * 1.45)}em`;
+    return node;
   }
 
   #commentText(at: number, text: string): HTMLElement {
