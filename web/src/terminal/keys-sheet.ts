@@ -1,3 +1,4 @@
+import { closeDialog, sheetClosing } from "../dom";
 import { isCommand, keyPurpose, readAgentRow, restoreAgentRow, rowKeyLabel, saveAgentRow, validCommand, type KnownAgent, type RowItem } from "./agent-rows";
 import { commonKeys, coreCanSend, defaultShortcuts, keyLabel, keyModifiers, modifierLabels, readShortcuts, saveShortcuts, spokenKeyLabel, validateKey, validCharacter, type KeySelection, type KeyResult } from "./keys";
 
@@ -66,7 +67,7 @@ export class KeysSheet {
     this.#dialog.setAttribute("aria-labelledby", this.#heading.id);
     const header = node("header", undefined, "keys-sheet-header");
     this.#editAction = button("Edit shortcuts", () => { this.#editing = true; this.#render(); });
-    const close = button("×", () => this.#dialog.close());
+    const close = button("×", () => closeDialog(this.#dialog));
     close.setAttribute("aria-label", "Close Send keys");
     header.append(this.#heading, this.#editAction, close);
     this.#send = button("Send", () => {
@@ -94,7 +95,9 @@ export class KeysSheet {
     this.#feedback.setAttribute("role", "status");
     this.#footer.append(this.#preview, this.#pinTo, this.#pin, this.#send, this.#feedback, this.#dismiss);
     this.#dialog.append(header, this.#body, this.#footer);
-    this.#dialog.addEventListener("click", event => { if (event.target === this.#dialog) this.#dialog.close(); });
+    this.#dialog.addEventListener("click", event => { if (event.target === this.#dialog) closeDialog(this.#dialog); });
+    // Escape closes it without the calls above.
+    this.#dialog.addEventListener("close", () => sheetClosing(document));
     host.append(this.#dialog);
     window.visualViewport?.addEventListener("resize", this.#viewport);
     window.visualViewport?.addEventListener("scroll", this.#viewport);
@@ -139,9 +142,7 @@ export class KeysSheet {
     if (result !== "accepted") {
       if (this.#editing) { this.#editing = false; this.#command = undefined; this.#render(); }
       this.open();
-    } else if (this.#dialog.open) {
-      this.#dialog.close();
-    }
+    } else closeDialog(this.#dialog);
     this.#sync();
   }
 

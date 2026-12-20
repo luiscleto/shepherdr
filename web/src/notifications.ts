@@ -1,5 +1,5 @@
 import { agentNote } from "./agent-note";
-import { coverPage } from "./dom";
+import { coverPage, escapeCloses, sheetClosing } from "./dom";
 import { terminalReaderForDevice } from "./terminal/device";
 import { readTerminalScreenReader, saveTerminalScreenReader } from "./terminal/screen-reader";
 
@@ -280,6 +280,7 @@ export class NotificationsController {
 
   #closeSettings(): void {
     this.#dialogOpen = false;
+    sheetClosing(this.#document);
     this.#notificationsExpanded = false;
     const devicesWereExpanded = this.#devicesExpanded;
     this.#devicesExpanded = false;
@@ -578,7 +579,7 @@ export class NotificationsController {
       if (event.target === layer) this.#closeSettings();
     });
     layer.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") this.#closeSettings();
+      if (escapeCloses(event, this.#document)) this.#closeSettings();
     });
     this.#root.replaceChildren(layer);
     coverPage(this.#document);

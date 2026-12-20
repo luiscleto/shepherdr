@@ -1541,6 +1541,18 @@ test("spaces with the same name are told apart, and a worktree is in its workspa
   assert.equal(filterTickets([ticket(1, { space: id("5") })], groups, { space: id("4") }).length, 0);
 });
 
+// passing lets a test pass time on the clock without waiting.
+const passing = (t: test.TestContext) => {
+  const now = Date.now.bind(Date);
+  let passed = 0;
+  t.mock.method(Date, "now", () => now() + passed);
+  return (ms: number) => { passed += ms; };
+};
+
+// escape is one press of Escape, or held, as a browser gives it to the page.
+const escape = (window: Window, repeat = false) =>
+  window.document.dispatchEvent(new window.KeyboardEvent("keydown", { bubbles: true, key: "Escape", repeat }));
+
 function sheets(groups: TicketGroups = grouped) {
   const window = new Window({ url: "http://localhost/" });
   window.document.body.innerHTML = '<main id="app"><textarea></textarea></main>';
@@ -1560,7 +1572,7 @@ function sheets(groups: TicketGroups = grouped) {
   const name = () => host.querySelector<HTMLInputElement>("input[type=text]")!;
   const ticks = () => [...host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
   const submit = () => host.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as never);
-  return { host, name, page, replies, sent, submit, ticks, update, view };
+  return { host, name, page, replies, sent, submit, ticks, update, view, window };
 }
 
 test("Edit projects creates, renames, links and deletes in one form", async () => {
@@ -1634,7 +1646,8 @@ test("leaving the page while a project is saved keeps its sheet until the save i
   assert.equal(host.querySelector(".home-action-help:not([hidden])")?.textContent, noReply.text);
 });
 
-test("a sheet over another page keeps the focus, and Cancel only closes it", async () => {
+test("a sheet over another page keeps the focus, and Cancel only closes it", async (t) => {
+  const pass = passing(t);
   for (const removing of [false, true]) {
     const { host, name, page, replies, submit, view } = sheets();
     const document = host.ownerDocument;
@@ -1663,6 +1676,10 @@ test("a sheet over another page keeps the focus, and Cancel only closes it", asy
     const said = () => host.querySelector(".home-action-help:not([hidden])")?.textContent;
     assert.deepEqual([said(), page.hasAttribute("inert"), inSheet()], [noReply.text, true, true]);
     if (!removing) assert.equal(name().value, "Songs");
+    // The rest of a double tap on the first Cancel doesn't close it.
+    press(host, "Cancel");
+    assert.equal(said(), noReply.text);
+    pass(600);
     press(host, "Cancel");
     assert.deepEqual([host.childElementCount, document.activeElement === document.body], [0, true]);
 
@@ -1672,6 +1689,7 @@ test("a sheet over another page keeps the focus, and Cancel only closes it", asy
     press(host, "Cancel");
     under.focus();
     await wait(40);
+    pass(600);
     if (removing) press(host, "Delete project");
     else submit();
     await settle();
@@ -1690,7 +1708,8 @@ test("a sheet over another page keeps the focus, and Cancel only closes it", asy
   }
 });
 
-test("a closed sheet whose save failed waits until no other sheet is open", async () => {
+test("a closed sheet whose save failed waits until no other sheet is open", async (t) => {
+  const pass = passing(t);
   const { host, name, page, replies, submit, view } = sheets();
   const open = () => host.querySelector("h2")?.textContent;
   view.openList();
@@ -1712,11 +1731,111 @@ test("a closed sheet whose save failed waits until no other sheet is open", asyn
   // It stays over the next page too, such as a ticket just created.
   view.leavePage();
   assert.deepEqual([open(), name().value], ["Edit project", "Songs"]);
+  pass(600);
   press(host, "Cancel");
   assert.equal(open(), undefined);
 });
 
-test("New ticket closed while it is created comes back if that fails, and never gives the focus back to the page", async () => {
+test("one Escape closes only the sheet on top, and a failed one behind it shows with what was written and why", async (t) => {
+  const pass = passing(t);
+  for (const top of ["New ticket", "Edit projects", "a browser dialog"]) {
+    const projects = sheets();
+    const { host, page, window } = projects;
+    const tickets = new NewTicketSheet(host, { create: async () => after(20, noReply), created: () => undefined });
+    tickets.update({ groups: grouped, latest: new Map(), terminals: new Map(), word: "space" });
+    opened.push(() => tickets.destroy());
+    const open = () => host.querySelector("h2")?.textContent;
+    const dialog = window.document.createElement("dialog");
+    page.append(dialog as never);
+    // The one that fails is a project under New ticket, and else a ticket.
+    if (top === "New ticket") {
+      projects.view.openNew(id("1"));
+      projects.name().value = "Songs";
+      projects.replies.push(after(20, noReply));
+      projects.submit();
+    } else {
+      tickets.open({});
+      projects.name().value = "Songs";
+      press(host, "Create ticket");
+    }
+    press(host, "Cancel");
+    if (top === "New ticket") tickets.open({});
+    else if (top === "Edit projects") projects.view.openList();
+    else dialog.showModal();
+    await wait(40);
+    assert.equal(open(), top === "a browser dialog" ? undefined : top);
+    pass(600);
+
+    escape(window);
+    // The browser closes its own dialog after the page has had the key.
+    if (top === "a browser dialog") dialog.close();
+    await settle();
+    const said = () => host.querySelector(".home-action-help[role=status]:not([hidden])")?.textContent;
+    const back = [top === "New ticket" ? "New project" : "New ticket", "Songs", noReply.text];
+    assert.deepEqual([open(), projects.name().value, said()], back, top);
+    // Nor does holding the key close it, or the rest of a double press.
+    escape(window, true);
+    escape(window);
+    assert.deepEqual([open(), projects.name().value, said()], back, top);
+    pass(600);
+    escape(window, true);
+    assert.equal(open(), back[0]);
+    escape(window);
+    assert.equal(open(), undefined);
+  }
+});
+
+test("a project sheet that came back keeps its text through Delete project and the next page, and comes back only once", async (t) => {
+  const pass = passing(t);
+  const { host, name, replies, submit, view } = sheets();
+  const open = () => host.querySelector("h2")?.textContent;
+  const fail = () => {
+    view.openList();
+    press(host, "MusicNo spaces");
+    name().value = "Songs";
+    replies.push(after(20, noReply));
+    submit();
+  };
+  for (const leaves of ["after Cancel", "before Cancel"]) {
+    fail();
+    press(host, "Cancel");
+    press(host, "Close");
+    await wait(40);
+    pass(600);
+    assert.deepEqual([open(), name().value], ["Edit project", "Songs"]);
+    press(host, "Delete project");
+    if (leaves === "before Cancel") view.leavePage();
+    assert.equal(open(), "Delete project");
+    press(host, "Cancel");
+    view.leavePage();
+    assert.deepEqual([open(), name().value], ["Edit project", "Songs"], leaves);
+    press(host, "Cancel");
+    assert.equal(open(), undefined);
+  }
+
+  // It failed while Delete project was over it. Seen from there, it is said.
+  fail();
+  press(host, "Delete project");
+  await wait(40);
+  press(host, "Cancel");
+  assert.deepEqual([open(), host.querySelector(".home-action-form > .home-action-help:not([hidden])")?.textContent], ["Edit project", noReply.text]);
+  press(host, "Cancel");
+  press(host, "Close");
+  await settle();
+  assert.equal(open(), undefined);
+  // Nor is there anything to say about a project that was deleted.
+  fail();
+  press(host, "Delete project");
+  await wait(40);
+  press(host, "Delete project");
+  await settle();
+  press(host, "Close");
+  await settle();
+  assert.equal(open(), undefined);
+});
+
+test("New ticket closed while it is created comes back if that fails, and never gives the focus back to the page", async (t) => {
+  const pass = passing(t);
   for (const closes of ["Cancel", "Escape", "created"]) {
     const { created, host, page, replies, sent, submit, type, view, window } = sheet({});
     const document = host.ownerDocument;
@@ -1735,6 +1854,7 @@ test("New ticket closed while it is created comes back if that fails, and never 
     const said = () => host.querySelector("[role=status]:not([hidden])")?.textContent;
     const inSheet = () => host.querySelector(".home-action-panel")?.contains(document.activeElement) === true;
     assert.deepEqual([said(), host.querySelector("input")?.value, page.hasAttribute("inert"), inSheet()], [noReply.text, "Fix the lamp", true, true]);
+    pass(600);
     if (closes === "created") {
       await submit();
       // Sent again without a reply to the first, it is the same ticket.

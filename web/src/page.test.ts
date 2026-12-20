@@ -91,7 +91,9 @@ async function openPage(t: TestContext) {
     signedIn = false;
     sockets.at(-1)!.close();
   };
-  return { button, document, go, saves, signedIn: () => signedIn, signOut };
+  // escape is one press of the key, where the focus is.
+  const escape = () => (document.activeElement ?? document.body).dispatchEvent(new browser.KeyboardEvent("keydown", { bubbles: true, key: "Escape" }) as never);
+  return { button, document, escape, go, saves, signedIn: () => signedIn, signOut };
 }
 
 test("signing out forgets what was written on a ticket and not sent", async (t) => {
@@ -183,6 +185,28 @@ test("the page of a ticket just created leaves the focus alone, so a held Enter 
   saves[0]!(await fetch("/api/tickets/1"));
   await until(() => document.querySelector(".t-comment") !== null);
   assert.equal(focused()?.includes("terminal-home"), false);
+});
+
+test("one Escape closes Settings, and then shows the ticket that couldn't be created behind it", async (t) => {
+  const { button, document, escape, go, saves } = await openPage(t);
+  const shown = () => document.querySelector(".home-action-title, #settings-title")?.textContent;
+  const name = () => document.querySelector<HTMLInputElement>(".home-action-form input")!;
+  const settings = () => document.querySelector<HTMLButtonElement>('#app button[aria-label="Settings"]');
+  await until(() => button("New ticket")?.hidden === false);
+  button("New ticket")!.click();
+  name().value = "Fix the lamp";
+  button("Create ticket")!.click();
+  await until(() => saves.length === 1);
+  button("Cancel")!.click();
+  await go("", () => settings() !== null);
+  settings()!.click();
+  saves[0]!(Response.json({ reason: "invalid", text: "that title is too long" }, { status: 400 }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(shown(), "Settings");
+  escape();
+  await until(() => shown() !== undefined);
+  assert.deepEqual([shown(), name()?.value], ["New ticket", "Fix the lamp"]);
+  assert.equal(document.querySelector(".home-action-form > [role=status].home-action-help:not([hidden])")?.textContent, "That title is too long.");
 });
 
 test("Settings keeps the focus from the page under it, and signing out gives the page back", async (t) => {

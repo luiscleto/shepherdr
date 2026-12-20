@@ -1,3 +1,4 @@
+import { ignoreTaps } from "../dom";
 import { renderANSI } from "./ansi-dom";
 import type { TerminalDimensions } from "./adapter";
 import type { ReaderActionAvailability } from "./reader-availability";
@@ -757,6 +758,7 @@ export class ReaderView {
 
   #openFileInput(input: HTMLInputElement): void {
     this.#closeFileMenu(true);
+    ignoreTaps(this.#host.ownerDocument);
     input.click();
   }
 

@@ -1,4 +1,4 @@
-import { button, doubleTap, element, icon, openSheet, sheetJustClosed } from "./dom";
+import { button, doubleTap, element, escapeCloses, icon, openSheet, sheetJustClosed } from "./dom";
 import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import { SharedViewer } from "./shared-viewer";
 import {
@@ -179,7 +179,7 @@ export class TicketsPage {
   #sheet: (() => void) | undefined;
   #clock: number | undefined;
   #keydown = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape") return;
+    if (!escapeCloses(event, this.#document)) return;
     if (this.#sheet) this.#closeSheet();
     else if (!this.#menuPopover.hidden) this.#closeMenu(true);
     else if (this.#viewer.file) this.#closeViewer();

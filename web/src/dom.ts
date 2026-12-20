@@ -32,6 +32,30 @@ export function icon(document: Document, paths: readonly string[]): SVGSVGElemen
 export const doubleTap = 600;
 
 const sheetClosed = new WeakMap<Document, number>();
+const tapsFrom = new WeakMap<Document, number>();
+
+// sheetClosing notes that a sheet or dialog closes now.
+export function sheetClosing(document: Document): void {
+  sheetClosed.set(document, Date.now());
+  ignoreTaps(document);
+}
+
+// closeDialog closes one of the browser's own dialogs.
+export function closeDialog(dialog: HTMLDialogElement): void {
+  if (dialog.open) sheetClosing(dialog.ownerDocument);
+  dialog.close();
+}
+
+// ignoreTaps notes that something over a terminal goes away now, such as a menu,
+// so a double tap on it must not press what was under it.
+export function ignoreTaps(document: Document): void {
+  tapsFrom.set(document, Date.now());
+}
+
+// tapsIgnored says this tap may be the second half of such a double tap.
+export function tapsIgnored(document: Document): boolean {
+  return Date.now() - (tapsFrom.get(document) ?? -Infinity) < doubleTap;
+}
 
 // sheetJustClosed says a sheet closed so lately that the tap being handled may
 // be the second half of the one that closed it, on what was under the sheet.
@@ -62,6 +86,20 @@ export function focusSheet(host: HTMLElement, target?: HTMLElement): void {
   (target ?? panel).focus({ preventScroll: true });
 }
 
+const lastSheet = new WeakMap<Document, Element>();
+const returnedSheet = new WeakMap<Document, Element>();
+const usedEscapes = new WeakSet<Event>();
+
+// escapeCloses says whether this key press may close the sheet or menu that asks.
+// One press closes one thing: not also what shows when that is gone, nor what is
+// under a browser dialog, which closes by itself. Holding the key closes no more.
+export function escapeCloses(event: KeyboardEvent, document: Document): boolean {
+  if (event.key !== "Escape" || event.repeat || usedEscapes.has(event) || document.querySelector("dialog[open]")) return false;
+  if (returnedSheet.get(document)?.isConnected && sheetJustClosed(document)) return false;
+  usedEscapes.add(event);
+  return true;
+}
+
 // FailedSheets brings back the sheets that the person closed while their change
 // was on its way, because that failed. Over another sheet one would take away what
 // the person is writing there, so it waits, unless replace says that the open one
@@ -73,19 +111,33 @@ export class FailedSheets {
   forgotten = 0;
   #waiting: Array<() => void> = [];
   readonly #covered: MutationObserver;
+  readonly #document: Document;
   readonly #page: Element | null;
   readonly #replace: () => boolean;
 
   constructor(document: Document, replace: () => boolean = () => false) {
+    this.#document = document;
     this.#replace = replace;
     this.#page = document.querySelector("#app");
-    this.#covered = new (document.defaultView as unknown as typeof globalThis).MutationObserver(() => this.#show());
-    if (this.#page) this.#covered.observe(this.#page, { attributeFilter: ["inert"] });
+    this.#covered = new (document.defaultView as unknown as typeof globalThis).MutationObserver((changes) => {
+      // A browser dialog that Escape closes says so only later.
+      if (changes.some(({ target }) => (target as Element).matches("dialog:not([open])"))) sheetClosing(document);
+      this.#show();
+    });
+    if (this.#page) this.#covered.observe(this.#page, { attributeFilter: ["inert", "open"], subtree: true });
   }
 
   add(show: () => void): void {
     this.#waiting.push(show);
     this.#show();
+  }
+
+  // drop takes a sheet off the wait, because the person has it open again or is
+  // done with it, and says whether it was waiting.
+  drop(show: () => void): boolean {
+    const waiting = this.#waiting.length;
+    this.#waiting = this.#waiting.filter((one) => one !== show);
+    return this.#waiting.length < waiting;
   }
 
   forget(): void {
@@ -98,8 +150,19 @@ export class FailedSheets {
   }
 
   #show(): void {
-    if (this.#waiting.length === 0 || this.#page?.hasAttribute("inert") && !this.#replace()) return;
+    if (this.#waiting.length === 0 || this.#page?.hasAttribute("inert") && !this.#replace() || this.#document.querySelector("dialog[open]")) return;
+    const early = sheetJustClosed(this.#document);
     this.#waiting.shift()!();
+    const sheet = lastSheet.get(this.#document);
+    if (!early || !sheet) return;
+    // The rest of a double tap on the sheet before it must not close this one,
+    // or save it again.
+    returnedSheet.set(this.#document, sheet);
+    sheet.addEventListener("click", (event) => {
+      if (!sheetJustClosed(this.#document)) return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+    }, true);
   }
 }
 
@@ -120,9 +183,10 @@ export function openSheet(host: HTMLElement, title: string, content: readonly HT
   layer.addEventListener("click", (event) => { if (event.target === layer) dismiss(); });
   host.querySelector(".shared-sheet")?.remove();
   host.append(layer);
+  lastSheet.set(document, layer);
   coverPage(document);
   return () => {
-    sheetClosed.set(document, Date.now());
+    sheetClosing(document);
     layer.remove();
     coverPage(document);
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });

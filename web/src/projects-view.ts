@@ -1,4 +1,4 @@
-import { button, element, FailedSheets, focusSheet, openSheet } from "./dom";
+import { button, element, escapeCloses, FailedSheets, focusSheet, openSheet } from "./dom";
 import { bold, nameNode } from "./ticket-names";
 import { fullName } from "./shared-model";
 import { filterTickets, findSpace, noGroups, projectsWith, spaceHint, type PlaceWord, type SpaceTicketsItem } from "./projects-model";
@@ -67,7 +67,7 @@ export class ProjectSheets {
   // The list has nothing to lose when a failed sheet takes its place.
   readonly #failed: FailedSheets;
   #keydown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape" && this.#close) this.#dismiss();
+    if (this.#close && escapeCloses(event, this.#document)) this.#dismiss();
   };
 
   constructor(host: HTMLElement, actions: ProjectSheetsActions) {
@@ -114,14 +114,14 @@ export class ProjectSheets {
     else this.#dismiss();
   }
 
-  // #sayLater brings back a sheet that was closed while its change was on its
-  // way, because that failed.
-  #sayLater(show: () => void): void {
-    this.#failed.add(() => {
+  // #later is what brings back the sheet that show opens, for #failed, after its
+  // change failed while it was closed.
+  #later(show: () => void): () => void {
+    return () => {
       this.#returnFocus = null;
       show();
       this.#returned = true;
-    });
+    };
   }
 
   // openList shows every project, and New project.
@@ -224,7 +224,13 @@ export class ProjectSheets {
     save.type = "submit";
     const cancel = button(document, "Cancel", leave);
     const buttons = element(document, "div", "home-action-buttons");
-    if (project) buttons.append(button(document, "Delete project", () => this.#confirmDelete(seen!, open), "t-delete"));
+    if (project) buttons.append(button(document, "Delete project", () => {
+      const returned = this.#returned;
+      this.#confirmDelete(seen!, returned, () => {
+        open();
+        if (returned) this.#returned = true;
+      }, () => this.#failed.drop(later));
+    }, "t-delete"));
     buttons.append(cancel, save);
     form.append(changed, field, spaces, feedback, buttons);
 
@@ -307,7 +313,7 @@ export class ProjectSheets {
         if (result.reason !== "stale") say(result.text ?? "That didn't work. Try again.");
         else say("Nothing was saved, because this project has changed since you opened it.");
         if (closed) {
-          this.#sayLater(show);
+          this.#failed.add(later);
           return;
         }
         this.#update?.();
@@ -317,8 +323,11 @@ export class ProjectSheets {
     // A tap beside the sheet doesn't throw away what the person changed.
     const show = () => {
       this.#open(project ? "Edit project" : "New project", [form], render, () => { if (!touched) leave(); });
+      // Open again before it came back by itself, it has what that would have had.
+      this.#returned = this.#failed.drop(later);
       focusSheet(this.#host);
     };
+    const later = this.#later(show);
     const open = () => {
       show();
       input.focus({ preventScroll: true });
@@ -326,10 +335,13 @@ export class ProjectSheets {
     open();
   }
 
-  #confirmDelete(project: TicketProject, back: () => void): void {
+  // #confirmDelete asks before deleting project. back goes back to its editor, and
+  // deleted says there is nothing to go back to. With returned, that editor came
+  // back with what the person wrote, so this stays over the next page as it does.
+  #confirmDelete(project: TicketProject, returned: boolean, back: () => void, deleted: () => void): void {
     const document = this.#document;
     const page = this.#page;
-    const leave = this.#backOrClose(back);
+    const leave = returned ? back : this.#backOrClose(back);
     const done = this.#backOrClose(() => this.#showList());
     const count = filterTickets(this.#model.tickets, this.#model.groups, { project: project.id }).length;
     const copy = element(document, "p", "home-action-copy");
@@ -350,6 +362,7 @@ export class ProjectSheets {
         const closed = !copy.isConnected;
         if (!closed) this.#saving = false;
         if (result.ok || result.reason === "not_found") {
+          deleted();
           if (!closed) done();
           return;
         }
@@ -357,7 +370,7 @@ export class ProjectSheets {
         feedback.hidden = false;
         feedback.textContent = result.reason !== "stale" ? result.text ?? "That didn't work. Try again."
           : `This project has changed since you opened it, so it wasn't deleted.${page === this.#page ? " Cancel to look at it again." : ""}`;
-        if (closed) this.#sayLater(show);
+        if (closed) this.#failed.add(later);
         else focusSheet(this.#host, remove);
       });
     }, "home-action-primary");
@@ -365,8 +378,10 @@ export class ProjectSheets {
     buttons.append(cancel, remove);
     const show = () => {
       this.#open("Delete project", [copy, feedback, buttons], undefined, leave);
+      this.#returned = returned;
       focusSheet(this.#host);
     };
+    const later = this.#later(show);
     show();
     cancel.focus({ preventScroll: true });
   }

@@ -1,3 +1,5 @@
+import { closeDialog, sheetClosing } from "../dom";
+
 // Terminal output chooses link addresses, so only web addresses can open, and
 // only in a separate tab after the person has seen the exact address.
 export function openableLink(uri: string): string | undefined {
@@ -28,19 +30,19 @@ export class LinkSheet {
     actions.className = "link-sheet-actions";
     this.#cancel.type = "button";
     this.#cancel.textContent = "Cancel";
-    this.#cancel.addEventListener("click", () => this.#dialog.close());
+    this.#cancel.addEventListener("click", () => closeDialog(this.#dialog));
     const open = document.createElement("button");
     open.type = "button";
     open.className = "link-sheet-open";
     open.textContent = "Open";
     open.addEventListener("click", () => {
       if (this.#href) window.open(this.#href, "_blank", "noopener,noreferrer");
-      this.#dialog.close();
+      closeDialog(this.#dialog);
     });
     actions.append(this.#cancel, open);
     this.#dialog.append(heading, help, this.#address, actions);
-    this.#dialog.addEventListener("close", () => { this.#href = undefined; this.#address.textContent = ""; });
-    this.#dialog.addEventListener("click", event => { if (event.target === this.#dialog) this.#dialog.close(); });
+    this.#dialog.addEventListener("close", () => { sheetClosing(document); this.#href = undefined; this.#address.textContent = ""; });
+    this.#dialog.addEventListener("click", event => { if (event.target === this.#dialog) closeDialog(this.#dialog); });
     host.append(this.#dialog);
   }
 

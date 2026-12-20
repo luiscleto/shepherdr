@@ -9,10 +9,10 @@ import type { TerminalAdapterEvents } from "./terminal/adapter";
 // Browsers have no Node Buffer. The grapheme addon decodes its tables through
 // Buffer when it exists and misreads Node's pooled bytes, which can loop forever.
 const bundle = await build({
-  stdin: { contents: 'export { closeTerminalWhileCached, TerminalPage } from "./terminal-page"; export { openSheet } from "./dom"; export { XTermAdapter } from "./terminal/xterm-adapter"; export { saveTerminalScreenReader } from "./terminal/screen-reader"; export { Terminal } from "@xterm/xterm";', resolveDir: `${process.cwd()}/src` },
+  stdin: { contents: 'export { closeTerminalWhileCached, TerminalPage } from "./terminal-page"; export { FailedSheets, openSheet } from "./dom"; export { XTermAdapter } from "./terminal/xterm-adapter"; export { saveTerminalScreenReader } from "./terminal/screen-reader"; export { Terminal } from "@xterm/xterm";', resolveDir: `${process.cwd()}/src` },
   bundle: true, format: "esm", write: false, define: { Buffer: "undefined" },
 });
-const { closeTerminalWhileCached, openSheet, saveTerminalScreenReader, Terminal, TerminalPage, XTermAdapter } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { closeTerminalWhileCached, FailedSheets, openSheet, saveTerminalScreenReader, Terminal, TerminalPage, XTermAdapter } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 // Node's own async work, such as reading a file or a reply's body, can take
@@ -21,7 +21,16 @@ const until = async (ready: () => boolean, ms = 10_000) => {
   for (const deadline = Date.now() + ms; !ready() && Date.now() < deadline;) await tick();
 };
 
+// passing lets a test pass time on the clock without waiting.
+const passing = (t: test.TestContext) => {
+  const now = Date.now.bind(Date);
+  let passed = 0;
+  t.mock.method(Date, "now", () => now() + passed);
+  return (ms: number) => { passed += ms; };
+};
+
 test("logical keys leave the Reader draft alone and require deliberate recovery without reconnecting", async t => {
+  const pass = passing(t);
   const { host, browser, sockets } = pageBrowser(t, true);
   await tick(); sockets[0].frame();
   const byText = (text: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === text)!;
@@ -60,6 +69,7 @@ test("logical keys leave the Reader draft alone and require deliberate recovery 
   assert.equal(host.querySelector<HTMLElement>(".reader-composer")!.hidden, false);
   assert.equal(browser.document.activeElement === editor, false);
   assert.equal(sockets.length, 1);
+  pass(600);
   byText("Send keys").click();
   pick("Send Ctrl + Backspace").click();
   sockets[0].message({ type: "terminal.key-result", request_id: 2, result: "not_sent" });
@@ -78,6 +88,7 @@ test("logical keys leave the Reader draft alone and require deliberate recovery 
   assert.equal(sockets[0].commands.length, 3);
   assert.equal(editor.value, "unsent message");
   sheet.close();
+  pass(600);
   host.querySelector<HTMLButtonElement>('[aria-label="Enter"]')!.click();
   assert.equal(JSON.stringify(sockets[0].commands[3].key), JSON.stringify({ base: "enter" }));
   sockets[0].message({ type: "terminal.key-result", request_id: 4, result: "accepted" });
@@ -434,20 +445,141 @@ test("a Herdr Core terminal opens controlling, releases to observing without Tak
 
 for (const closed of [true, false]) {
   test(`a terminal that connects ${closed ? "after a sheet closed over it leaves the focus alone until the person asks for control" : "takes the focus"}`, async t => {
+    const pass = passing(t);
     const { host, browser, sockets } = pageBrowser(t, false, undefined, "core", { since: Date.now() });
     const focused = () => (XTermAdapter.prototype.focus as unknown as test.Mock<() => void>).mock.callCount();
     if (closed) openSheet(browser.document.body, "Edit project", [], () => undefined, null)();
     await tick(); sockets[0].frame();
     assert.equal(focused(), closed ? 0 : 1);
+    pass(600);
     const control = host.querySelector<HTMLButtonElement>(".terminal-control-action")!;
     control.click();
     await tick(); sockets[1].frame();
-    await new Promise(resolve => setTimeout(resolve, 5));
     control.click();
     await tick(); sockets[2].frame();
     assert.equal(focused(), closed ? 1 : 2);
   });
 }
+
+// Each closes something over the page as a tap on it does. The rest of a double
+// tap lands on what was under it.
+const closes: Array<[string, (page: ReturnType<typeof pageBrowser>) => void | (() => void)]> = [
+  ["a sheet", ({ browser }) => openSheet(browser.document.body, "New ticket", [], () => undefined, null)],
+  ["Send keys", ({ host }) => {
+    named(host, "Send keys").click();
+    return () => named(host, "Close Send keys").click();
+  }],
+  ["Edit shortcuts", ({ host }) => {
+    named(host, "Send keys").click();
+    named(host, "Edit shortcuts").click();
+    return () => host.querySelector<HTMLElement>(".keys-sheet")!.click();
+  }],
+  ["Escape in Send keys", ({ host }) => {
+    named(host, "Send keys").click();
+    return () => host.querySelector<HTMLDialogElement>(".keys-sheet")!.close();
+  }],
+  ["Open link?", ({ events, host }) => {
+    events().onLink!("https://example.com/");
+    return () => Array.from(host.querySelectorAll<HTMLButtonElement>(".link-sheet button")).find(button => button.textContent === "Cancel")!.click();
+  }],
+  ["the header strip", ({ host }) => {
+    named(host, "More").click();
+    return () => named(host, "Settings").click();
+  }],
+  ["the Tickets menu", ({ host, page }) => {
+    page.setTickets([{ filter: { space: "1" }, own: "Tickets for this space" }]);
+    named(host, "Tickets").click();
+    return () => named(host, "New ticket").click();
+  }],
+];
+const named = (host: HTMLElement, name: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button"))
+  .find(button => (button.getAttribute("aria-label") ?? button.textContent) === name)!;
+
+for (const reader of [true, false]) {
+  test(`a double tap that closes something over the ${reader ? "Reader" : "full terminal"} presses nothing under it`, async t => {
+    const pass = passing(t);
+    let clock = 10_000;
+    t.mock.method(performance, "now", () => clock);
+    const opened = pageBrowser(t, true, undefined, "core", { onFilteredTickets() {}, onNewTicket() {}, onNotifications() {} });
+    const { host, browser, page, sockets } = opened;
+    await tick(); sockets[0].frame();
+    page.updateTarget("Trial", "idle", "claude");
+    if (!reader) named(host, "Full terminal").click();
+    clock += 500;
+    pass(600);
+    const composer = host.querySelector<HTMLElement>(".reader-composer")!;
+    const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    const sent = () => sockets[0].commands.filter(command => command.type === "terminal.send-key" || command.type === "terminal.input").length;
+    const rows = ["Enter", "Esc", "Ctrl + O, transcript", "/compact", "Send keys", "Release", reader ? "Message" : "Attach files"];
+    const did = () => `${sent()} ${composer.hidden} ${host.querySelector<HTMLDialogElement>(".keys-sheet")!.open} ${sockets.length}`;
+    for (const [what, open] of closes) {
+      const close = open(opened);
+      close!();
+      for (const ms of [0, 80, 220]) {
+        pass(ms);
+        for (const row of rows) named(host, row).click();
+      }
+      assert.equal(did(), "0 true false 1", what);
+      pass(600);
+    }
+    if (reader) {
+      // The button that sends a message is under a sheet too.
+      named(host, "Message").click();
+      editor.value = "draft"; editor.dispatchEvent(new browser.Event("input"));
+      openSheet(browser.document.body, "New ticket", [], () => undefined, null)();
+      named(host, "Send text").click();
+      assert.equal(sent(), 0);
+      pass(600);
+    }
+    // With nothing just closed, one tap works at once.
+    named(host, "Enter").click();
+    assert.equal(sent(), 1);
+  });
+}
+
+for (const mobile of [true, false]) {
+  test(`a click on the ${mobile ? "phone's full" : "desktop"} terminal just after a sheet closed doesn't reach its program`, async t => {
+    const pass = passing(t);
+    const { host, browser, sockets } = pageBrowser(t, mobile, undefined, "core");
+    await tick(); sockets[0].frame();
+    const mount = host.querySelector<HTMLElement>(".terminal-full-mount")!;
+    const screen = browser.document.createElement("div") as unknown as HTMLElement;
+    mount.append(screen);
+    const got: string[] = [];
+    for (const type of ["mousemove", "mousedown"]) screen.addEventListener(type, () => got.push(type));
+    const focused = () => (XTermAdapter.prototype.focus as unknown as test.Mock<() => void>).mock.callCount();
+    const before = focused();
+    const click = () => { for (const type of ["mousemove", "mousedown"]) screen.dispatchEvent(new browser.MouseEvent(type, { bubbles: true, cancelable: true }) as never); };
+    openSheet(browser.document.body, "New ticket", [], () => undefined, null)();
+    click();
+    // On a desktop the click still gives the terminal the focus.
+    assert.equal(`${got.join()} ${focused() - before}`, mobile ? " 0" : " 1");
+    pass(600);
+    named(host, "More").click(); named(host, "More").click();
+    click();
+    assert.equal(got.join(), mobile ? "" : "mousemove,mousedown");
+    got.length = 0;
+    pass(600);
+    click();
+    assert.equal(got.join(), "mousemove,mousedown");
+  });
+}
+
+test("a sheet whose change failed waits until Send keys closes", async t => {
+  const { host, browser } = pageBrowser(t, true);
+  host.id = "app";
+  await tick();
+  const failed = new FailedSheets(browser.document);
+  t.after(() => failed.destroy());
+  let shown = 0;
+  named(host, "Send keys").click();
+  failed.add(() => { shown += 1; });
+  await tick();
+  assert.equal(shown, 0);
+  named(host, "Close Send keys").click();
+  await tick();
+  assert.equal(shown, 1);
+});
 
 test("a Herdr Core page keeps its size while in view, lets it go out of view, and Release says so", async t => {
   const { host, browser, sockets } = pageBrowser(t, false, undefined, "core");

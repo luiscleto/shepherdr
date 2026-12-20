@@ -45,7 +45,7 @@ import { WorkspaceActionsClient } from "./workspace-actions";
 import { TerminalActionsClient, type TerminalActionTarget } from "./terminal-actions";
 import { NotificationsController } from "./notifications";
 import { settingsAction } from "./settings-action";
-import { coverPage } from "./dom";
+import { coverPage, ignoreTaps } from "./dom";
 import {
   clearBrowserCopies,
   filterSource,
@@ -612,14 +612,19 @@ function renderSharedPage(): void {
         const terminal = parseSharedRoute(window.location.hash)?.filter?.terminal;
         if (!terminal) return;
         askingTerminal = terminal;
+        ignoreTaps(document);
         window.location.hash = terminalHash(terminal.herdr, terminal.paneID, terminal.terminalID);
       },
       back: () => {
         const back = parseSharedRoute(window.location.hash)?.back;
+        ignoreTaps(document);
         window.location.hash = back ? terminalHash(back.herdr, back.paneID, back.terminalID) : "";
       },
       navigate: (route: SharedRoute) => { window.location.hash = sharedHash(route); },
-      openTerminal: (herdr, target) => { window.location.hash = terminalHash(herdr, target.pane_id, target.terminal_id); },
+      openTerminal: (herdr, target) => {
+        ignoreTaps(document);
+        window.location.hash = terminalHash(herdr, target.pane_id, target.terminal_id);
+      },
       remove: removeSharedFiles,
       sort: (sort) => {
         sharedSort = sort;

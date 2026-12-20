@@ -1,4 +1,4 @@
-import { button, element, icon, openSheet } from "./dom";
+import { button, element, escapeCloses, icon, openSheet } from "./dom";
 import type { Herdr } from "./home-model";
 import {
   agentText,
@@ -125,7 +125,7 @@ export class SharedPage {
   #viewerReturn: string | undefined;
   #clock: number | undefined;
   #keydown = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape") return;
+    if (!escapeCloses(event, this.#document)) return;
     if (this.#sheet) this.#closeSheet();
     else if (this.#openMenu !== undefined) this.#closeMenus(true);
     else if (this.#viewer.file) this.#closeViewer();

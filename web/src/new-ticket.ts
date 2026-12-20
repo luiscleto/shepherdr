@@ -1,4 +1,4 @@
-import { button, doubleTap, element, FailedSheets, focusSheet, openSheet } from "./dom";
+import { button, doubleTap, element, escapeCloses, FailedSheets, focusSheet, openSheet } from "./dom";
 import { findSpace, noGroups, openSpace, type PlaceWord } from "./projects-model";
 import { followLabel } from "./projects-view";
 import { agentName, bold, nameNode, type Terminals } from "./ticket-names";
@@ -106,7 +106,7 @@ export class NewTicketSheet {
   #escape: (() => boolean) | undefined;
   readonly #failed: FailedSheets;
   #keydown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape" && this.#close && !this.#escape?.()) this.#dismiss();
+    if (this.#close && escapeCloses(event, this.#document) && !this.#escape?.()) this.#dismiss();
   };
 
   constructor(host: HTMLElement, actions: NewTicketActions) {

@@ -3,7 +3,7 @@ import { isCommand, keyPurpose, knownAgent, readAgentRow, rowKeyLabel, type Know
 import { coreCanSend, keyLabel, spokenKeyLabel, type KeySelection } from "./terminal/keys";
 import { KeysSheet } from "./terminal/keys-sheet";
 import { LinkSheet } from "./terminal/link-sheet";
-import { sheetClosedSince } from "./dom";
+import { ignoreTaps, sheetClosedSince, sheetJustClosed, tapsIgnored } from "./dom";
 import { settingsAction } from "./settings-action";
 import { personInputFilter, type TerminalDimensions } from "./terminal/adapter";
 import { terminalReaderForDevice } from "./terminal/device";
@@ -220,6 +220,7 @@ export class TerminalPage {
     for (const type of ["keydown", "keyup", "beforeinput", "paste"] as const) {
       this.#terminalMount.addEventListener(type, () => { if (personInput(type) && this.#canType()) this.#fitAgain(); }, true);
     }
+    this.#guardTaps();
     this.#surface.append(this.#terminalMount);
     if (options.onShared) this.#surface.append(this.#mountSharedNotice(options.onShared));
     host.className = `terminal-screen ${this.#mobile ? "terminal-reader-page terminal-shared-page" : "terminal-desktop-page"}`;
@@ -239,6 +240,30 @@ export class TerminalPage {
     if (options.shared) this.setShared(options.shared);
     if (options.draft) this.#reader?.restoreDraft(options.draft);
     if (options.message) this.#fillMessage(options.message);
+  }
+
+  // #guardTaps ignores the second half of a double tap that closed a sheet or menu
+  // over this page. It would press a key, or send Message, under it.
+  #guardTaps(): void {
+    for (const part of [this.#commandBar, this.#agentBar, this.#surface]) {
+      part.addEventListener("click", event => {
+        if (!tapsIgnored(document)) return;
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      }, true);
+    }
+    // A program can ask for taps on the terminal itself. On a desktop, a click
+    // after a sheet still gives the terminal the focus, and nothing else, and one
+    // that closes a menu is an ordinary click.
+    for (const type of ["mousemove", "mousedown"] as const) {
+      this.#terminalMount.addEventListener(type, event => {
+        if (!(this.#mobile ? tapsIgnored(document) : sheetJustClosed(document))) return;
+        event.stopImmediatePropagation();
+        if (type === "mousemove") return;
+        event.preventDefault();
+        if (!this.#mobile) this.#xterm.focus();
+      }, true);
+    }
   }
 
   // draft is Reader's unsent message and pending files, for this terminal's
@@ -281,6 +306,7 @@ export class TerminalPage {
   #closeStrip(restoreFocus: boolean): void {
     if (!this.#stripOpen()) return;
     this.#more.setAttribute("aria-expanded", "false");
+    ignoreTaps(document);
     if (restoreFocus) this.#more.focus({ preventScroll: true });
   }
 
@@ -327,6 +353,7 @@ export class TerminalPage {
   #closeTickets(restoreFocus: boolean): void {
     if (!this.#ticketsPopover || this.#ticketsPopover.hidden) return;
     this.#ticketsPopover.hidden = true;
+    ignoreTaps(document);
     this.#ticketsButton?.setAttribute("aria-expanded", "false");
     if (restoreFocus) this.#ticketsReturn?.focus({ preventScroll: true });
   }
