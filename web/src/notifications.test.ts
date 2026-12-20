@@ -307,6 +307,9 @@ test("only touch devices offer screen reader support in the full terminal, off b
   await phone.controller.init();
   phone.controller.openSettings();
   await settle();
+  assert.equal(phone.root.querySelector(".settings-terminal input") === null, true);
+  buttonWithText(phone.root, "Terminal").click();
+  assert.equal(phone.root.ownerDocument.activeElement?.getAttribute("data-settings-section"), "terminal");
   const label = phone.root.querySelector(".settings-terminal label")?.textContent;
   assert.equal(label, "Screen reader support in the full terminal");
   const input = () => phone.root.querySelector<HTMLInputElement>(".settings-terminal input[type=checkbox]")!;
@@ -319,6 +322,7 @@ test("only touch devices offer screen reader support in the full terminal, off b
   buttonWithText(phone.root, "Close").click();
   phone.controller.openSettings();
   await settle();
+  buttonWithText(phone.root, "Terminal").click();
   assert.equal(input().checked, true);
   input().click();
   assert.equal(phone.storage.getItem("shepherdr.terminal.screen-reader"), null);
@@ -839,11 +843,12 @@ test("Wake watching agents shows with tickets only, and changes once Shepherdr c
   controller.openSettings();
   await settle();
   const box = () => root.querySelector<HTMLInputElement>(".settings-waking input");
-  assert.equal(box(), null);
+  assert.equal(root.querySelector(".settings-tickets") === null, true);
   controller.setWaking(false);
+  assert.equal(box() === null, true);
+  buttonWithText(root, "Tickets").click();
   assert.equal(box()?.checked, false);
-  const words = root.querySelector(".settings-waking")!.textContent!;
-  for (const said of ["every device", "without a tap", "agents' time", "unfinished text", "drops any wakes"]) assert.equal(words.includes(said), true, said);
+  assert.equal(root.querySelector("#settings-waking-hint")?.textContent, "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.");
 
   const asked: boolean[] = [];
   let reply: (result: { ok: boolean; text?: string }) => void = () => {};
@@ -868,5 +873,33 @@ test("Wake watching agents shows with tickets only, and changes once Shepherdr c
   assert.equal(box() === input, true);
   assert.equal(input.checked, false);
   controller.setWaking(undefined);
-  assert.equal(box(), null);
+  assert.equal(root.querySelector(".settings-tickets") === null, true);
+});
+
+test("every setting is in a folding section, closed at first and again after Settings closes", async () => {
+  const { controller, root, window } = notificationView(true);
+  controller.setDeviceSettingsHandler(() => {}, () => {});
+  await controller.init();
+  controller.setDeviceSettingsAvailable(true);
+  controller.setWaking(true);
+  const sections = () => Array.from(root.querySelectorAll(".settings-section-toggle"), (toggle) => `${toggle.textContent} ${toggle.getAttribute("aria-expanded")}`);
+  const closed = ["Notifications false", "Tickets false", "Terminal false", "Devices false", "For your agents false"];
+  controller.openSettings();
+  await settle();
+  assert.deepEqual(sections(), closed);
+  assert.equal(root.querySelectorAll("input").length, 0);
+  for (const [index, name] of ["Notifications", "Tickets", "Terminal", "Devices", "For your agents"].entries()) {
+    buttonWithText(root, name).click();
+    const toggle = buttonWithText(root, name);
+    assert.equal(window.document.activeElement?.textContent, name);
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(root.querySelectorAll(".settings-section-content").length, index + 1);
+    assert.equal(root.querySelector(`#${toggle.getAttribute("aria-controls")}`)?.closest("section") === toggle.closest("section"), true);
+  }
+  buttonWithText(root, "Tickets").click();
+  assert.equal(root.querySelector(".settings-waking") === null, true);
+  buttonWithText(root, "Close").click();
+  controller.openSettings();
+  await settle();
+  assert.deepEqual(sections(), closed);
 });

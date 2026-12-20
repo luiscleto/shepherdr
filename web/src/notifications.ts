@@ -205,14 +205,13 @@ export class NotificationsController {
   #events = { ...defaultNotificationEvents };
   #present: PresentHerdrs = { tui: false, core: false };
   #devicesAvailable = false;
-  #devicesExpanded = false;
-  #notificationsExpanded = false;
-  #agentsExpanded = false;
+  // expanded are the open sections of Settings. All are closed at first.
+  readonly #expanded = new Set<SettingsSection>();
   #agentNoteCopied: string | undefined;
   readonly #waking: WakingSetting;
   #openDevices: ((host: HTMLElement, closeSettings: () => void) => void) | undefined;
   #closeDevices: (() => void) | undefined;
-  #focusSection: "agents" | "devices" | "notifications" | undefined;
+  #focusSection: SettingsSection | undefined;
   #returnFocus: HTMLElement | undefined;
   #subscription: BrowserPushSubscription | undefined;
 
@@ -273,10 +272,7 @@ export class NotificationsController {
   }
 
   setDeviceSettingsAvailable(available: boolean): void {
-    if (!available && this.#devicesExpanded) {
-      this.#devicesExpanded = false;
-      this.#closeDevices?.();
-    }
+    if (!available && this.#expanded.delete("devices")) this.#closeDevices?.();
     this.#devicesAvailable = available;
     if (this.#dialogOpen) this.#renderSettings();
   }
@@ -286,9 +282,7 @@ export class NotificationsController {
     this.#returnFocus = HTMLElementConstructor && this.#document.activeElement instanceof HTMLElementConstructor
       ? this.#document.activeElement
       : undefined;
-    this.#notificationsExpanded = false;
-    this.#devicesExpanded = false;
-    this.#agentsExpanded = false;
+    this.#expanded.clear();
     this.#agentNoteCopied = undefined;
     this.#dialogOpen = true;
     this.#renderSettings();
@@ -298,10 +292,8 @@ export class NotificationsController {
   #closeSettings(): void {
     this.#dialogOpen = false;
     sheetClosing(this.#document);
-    this.#notificationsExpanded = false;
-    const devicesWereExpanded = this.#devicesExpanded;
-    this.#devicesExpanded = false;
-    if (devicesWereExpanded) this.#closeDevices?.();
+    if (this.#expanded.has("devices")) this.#closeDevices?.();
+    this.#expanded.clear();
     this.#render();
     this.#returnFocus?.focus({ preventScroll: true });
     this.#returnFocus = undefined;
@@ -335,7 +327,7 @@ export class NotificationsController {
   async #turnOn(): Promise<void> {
     if (this.#busy) return;
     this.#busy = true;
-    this.#notificationsExpanded = true;
+    this.#expanded.add("notifications");
     let permission: NotificationPermission;
     try {
       permission = await this.#platform.requestPermission();
@@ -474,23 +466,8 @@ export class NotificationsController {
     const header = element(this.#document, "header", "notification-panel-header");
     header.append(heading, close);
     panel.append(header);
-    const notificationSection = element(this.#document, "section", "settings-section");
-    const notificationHeading = element(this.#document, "h3");
-    const notificationToggle = action(
-      this.#document,
-      "Notifications",
-      () => this.#toggleSection("notifications"),
-      "settings-section-toggle",
-    );
-    notificationToggle.setAttribute("aria-expanded", String(this.#notificationsExpanded));
-    notificationToggle.setAttribute("aria-controls", "settings-notifications-content");
-    notificationToggle.dataset.settingsSection = "notifications";
-    notificationHeading.append(notificationToggle);
-    notificationSection.append(notificationHeading);
-
-    if (this.#notificationsExpanded) {
-      const notificationContent = element(this.#document, "div", "settings-section-content");
-      notificationContent.id = "settings-notifications-content";
+    const { section: notificationSection, content: notificationContent } = this.#section("notifications", "Notifications");
+    if (notificationContent) {
       notificationContent.append(element(
         this.#document,
         "p",
@@ -561,35 +538,21 @@ export class NotificationsController {
         notificationContent.append(form);
         if (message) notificationContent.append(element(this.#document, "p", "notification-feedback", message));
       }
-      notificationSection.append(notificationContent);
     }
 
     panel.append(notificationSection);
-    if (this.#waking.shown) panel.append(this.#waking.element);
+    if (this.#waking.shown) {
+      const { section, content } = this.#section("tickets", "Tickets");
+      content?.append(this.#waking.element);
+      panel.append(section);
+    }
+    if (this.#browser.touch()) panel.append(this.#terminalSection());
     let devicesHost: HTMLElement | undefined;
     if (this.#devicesAvailable && this.#openDevices) {
-      const devicesSection = element(this.#document, "section", "settings-section settings-devices");
-      const devicesHeading = element(this.#document, "h3");
-      const devicesToggle = action(
-        this.#document,
-        "Devices",
-        () => this.#toggleSection("devices"),
-        "settings-section-toggle",
-      );
-      devicesToggle.setAttribute("aria-expanded", String(this.#devicesExpanded));
-      devicesToggle.setAttribute("aria-controls", "settings-devices-content");
-      devicesToggle.dataset.settingsSection = "devices";
-      devicesHeading.append(devicesToggle);
-      devicesSection.append(devicesHeading);
-      if (this.#devicesExpanded) {
-        devicesHost = element(this.#document, "div", "settings-section-content");
-        devicesHost.id = "settings-devices-content";
-        devicesSection.append(devicesHost);
-      }
-      panel.append(devicesSection);
+      const { section, content } = this.#section("devices", "Devices");
+      devicesHost = content;
+      panel.append(section);
     }
-
-    if (this.#browser.touch()) panel.append(this.#terminalScreenReaderSection());
     panel.append(this.#agentsSection());
 
     layer.append(panel);
@@ -612,10 +575,29 @@ export class NotificationsController {
     }
   }
 
-  // terminalScreenReaderSection is shown only on touch devices, where the full
-  // terminal leaves screen-reader support off unless this browser turns it on.
-  #terminalScreenReaderSection(): HTMLElement {
-    const section = element(this.#document, "section", "settings-section settings-terminal");
+  // section is one folding section of Settings. It has content only while open.
+  #section(name: SettingsSection, label: string): { section: HTMLElement; content: HTMLElement | undefined } {
+    const section = element(this.#document, "section", `settings-section settings-${name}`);
+    const heading = element(this.#document, "h3");
+    const toggle = action(this.#document, label, () => this.#toggleSection(name), "settings-section-toggle");
+    const open = this.#expanded.has(name);
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-controls", `settings-${name}-content`);
+    toggle.dataset.settingsSection = name;
+    heading.append(toggle);
+    section.append(heading);
+    if (!open) return { section, content: undefined };
+    const content = element(this.#document, "div", "settings-section-content");
+    content.id = `settings-${name}-content`;
+    section.append(content);
+    return { section, content };
+  }
+
+  // terminalSection is shown only on touch devices, where the full terminal
+  // leaves screen-reader support off unless this browser turns it on.
+  #terminalSection(): HTMLElement {
+    const { section, content } = this.#section("terminal", "Terminal");
+    if (!content) return section;
     const field = element(this.#document, "label", "settings-choice");
     const input = element(this.#document, "input");
     input.type = "checkbox";
@@ -630,24 +612,15 @@ export class NotificationsController {
       "Helps screen readers. While it's on, emoji, suggestions or dictation from some phone keyboards may not reach the terminal. Applies only to this browser.",
     );
     hint.id = "settings-terminal-hint";
-    section.append(field, hint);
+    content.append(field, hint);
     return section;
   }
 
   // agentsSection shows the note agents need to find `shepherdr share`, to
   // paste into their global instructions. Shepherdr never edits those files.
   #agentsSection(): HTMLElement {
-    const section = element(this.#document, "section", "settings-section settings-agents");
-    const heading = element(this.#document, "h3");
-    const toggle = action(this.#document, "For your agents", () => this.#toggleSection("agents"), "settings-section-toggle");
-    toggle.setAttribute("aria-expanded", String(this.#agentsExpanded));
-    toggle.setAttribute("aria-controls", "settings-agents-content");
-    toggle.dataset.settingsSection = "agents";
-    heading.append(toggle);
-    section.append(heading);
-    if (!this.#agentsExpanded) return section;
-    const content = element(this.#document, "div", "settings-section-content");
-    content.id = "settings-agents-content";
+    const { section, content } = this.#section("agents", "For your agents");
+    if (!content) return section;
     const help = element(this.#document, "p");
     help.append(
       "So agents can share files with you and ask you things with tickets, paste this into their global instructions, such as ",
@@ -676,24 +649,19 @@ export class NotificationsController {
       feedback.setAttribute("role", "status");
       content.append(feedback);
     }
-    section.append(content);
     return section;
   }
 
-  #toggleSection(section: "agents" | "devices" | "notifications"): void {
-    if (section === "agents") {
-      this.#agentsExpanded = !this.#agentsExpanded;
-      this.#agentNoteCopied = undefined;
-    } else if (section === "notifications") {
-      this.#notificationsExpanded = !this.#notificationsExpanded;
-    } else {
-      this.#devicesExpanded = !this.#devicesExpanded;
-      if (!this.#devicesExpanded) this.#closeDevices?.();
-    }
+  #toggleSection(section: SettingsSection): void {
+    if (!this.#expanded.delete(section)) this.#expanded.add(section);
+    else if (section === "devices") this.#closeDevices?.();
+    if (section === "agents") this.#agentNoteCopied = undefined;
     this.#focusSection = section;
     this.#renderSettings();
   }
 }
+
+type SettingsSection = "agents" | "devices" | "notifications" | "terminal" | "tickets";
 
 // WakingSetting is Wake watching agents. It is one node for as long as the page
 // is open, so what arrives while Settings is open changes only its box.
@@ -706,20 +674,20 @@ class WakingSetting {
   #saving = false;
 
   constructor(document: Document) {
-    this.element = element(document, "section", "settings-section settings-waking");
+    this.element = element(document, "div", "settings-waking");
     const field = element(document, "label", "settings-choice");
     this.#input = element(document, "input");
     this.#input.type = "checkbox";
     this.#input.setAttribute("aria-describedby", "settings-waking-hint");
     this.#input.addEventListener("change", () => void this.#change());
     field.append(this.#input, element(document, "span", undefined, "Wake watching agents"));
-    const hint = element(document, "div", "notification-scope settings-choice-hint");
-    hint.id = "settings-waking-hint";
-    hint.append(
-      element(document, "p", undefined, "When a ticket changes, Shepherdr types one line into the Herdr app terminal of each agent watching it, once that agent is idle or done. The line only says which ticket changed. This needs Herdr Core 0.1.20 or newer."),
-      element(document, "p", undefined, "It does this without a tap from you, and it uses those agents' time. If someone left unfinished text in that terminal, it can submit that too."),
-      element(document, "p", undefined, "Applies to every device. Turning it off drops any wakes still waiting."),
+    const hint = element(
+      document,
+      "p",
+      "notification-scope settings-choice-hint",
+      "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.",
     );
+    hint.id = "settings-waking-hint";
     this.#feedback = element(document, "p", "notification-feedback");
     this.#feedback.setAttribute("role", "status");
     this.#feedback.hidden = true;
