@@ -1,5 +1,5 @@
-import { button, element } from "./dom";
-import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
+import { button, element, icon } from "./dom";
+import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile, type SharedFrom } from "./shared-model";
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
@@ -8,6 +8,7 @@ import {
   over,
   ticketKindLabels,
   ticketStateLabels,
+  type LiveTerminal,
   type TicketChange,
   type TicketDetail,
   type TicketEntry,
@@ -38,6 +39,7 @@ export interface TicketViewActions {
   change(change: TicketChange, body?: Record<string, unknown>): Promise<TicketResult | undefined>;
   move(): void;
   openFile(id: string): void;
+  openTerminal(terminal: LiveTerminal): void;
 }
 
 export interface TicketViewModel {
@@ -341,15 +343,16 @@ export class TicketView {
     const kind = aboutText(this.#latest(summary, ticket), groups);
     const asked = summary?.asked_by ?? ticket.asked_by;
     const from = asked.kind === "person" ? you : whoName(asked, terminals);
+    const terminal = asked.from && liveFrom(asked.from, terminals);
     const when = formatShared(ticket.asked_at, new Date());
     const full = ticket.full && !over(ticket);
-    this.#paint.paint(this.#head, [ticket.state, kind, ticket.title, ticket.body, from, when, full], () => {
+    this.#paint.paint(this.#head, [ticket.state, kind, ticket.title, ticket.body, from, terminal, when, full], () => {
       const about = element(document, "div", "t-by");
       about.append(stateTag(document, ticket.state), element(document, "bdi", undefined, kind));
       const by = element(document, "div", "t-by");
       const line = element(document, "span");
       line.append("From ", nameNode(document, from), ` · ${when}`);
-      by.append(line);
+      by.append(line, ...this.#openTerminal(terminal, "asker"));
       const nodes: Node[] = [about, this.#words("h2", ticket.title), by];
       if (ticket.body) nodes.push(this.#words("p", ticket.body, "t-body"));
       if (full) {
@@ -567,6 +570,19 @@ export class TicketView {
     });
   }
 
+  // #openTerminal is the button beside a terminal's name while that exact terminal
+  // is there.
+  #openTerminal(terminal: { from: SharedFrom; live?: LiveTerminal | undefined } | undefined, keep: string): HTMLElement[] {
+    const live = terminal?.live;
+    if (!live) return [];
+    const open = button(this.#document, "", () => this.#actions.openTerminal(live), "t-icon t-terminal");
+    open.title = "Open terminal";
+    open.setAttribute("aria-label", `Open terminal ${fullName(terminal.from)}${live.hint ? `, ${live.hint}` : ""}`);
+    open.dataset.keep = `terminal ${keep}`;
+    open.append(icon(this.#document, ["M4 4h16v16H4z", "M7 8l4 4-4 4m6 0h4"]));
+    return [open];
+  }
+
   #renderAssigned({ summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
     const assignee = this.#latest(summary, ticket).assignee;
@@ -598,12 +614,14 @@ export class TicketView {
         });
         words.append(line);
       }
-      row.append(words);
+      const acts = element(document, "span", "t-acts");
+      acts.append(...this.#openTerminal(terminal, "assignee"));
+      row.append(words, acts);
       if (!done) {
         const change = button(document, assignee ? "Change" : "Assign", () => this.#actions.assign());
         change.dataset.keep = "assign";
         if (assignee) change.setAttribute("aria-label", "Change who this is assigned to");
-        row.append(change);
+        acts.append(change);
       }
       const list = element(document, "ul", "t-people");
       list.append(row);
@@ -630,10 +648,15 @@ export class TicketView {
         const row = element(document, "li");
         const words = element(document, "span");
         words.append(terminalName(document, from, live), element(document, "span", "why", why));
-        const remove = button(document, "Remove", () => void this.#removeWatcher(source, remove));
+        // Both are icons, so the name keeps its line on a phone.
+        const remove = button(document, "", () => void this.#removeWatcher(source, remove), "t-icon");
+        remove.append(icon(document, ["M18 6 6 18M6 6l12 12"]));
+        remove.title = "Remove";
         remove.setAttribute("aria-label", `Remove ${fullName(from)}${live?.hint ? `, ${live.hint}` : ""} from the watchers`);
         remove.dataset.keep = source;
-        row.append(words, remove);
+        const acts = element(document, "span", "t-acts");
+        acts.append(...this.#openTerminal({ from, live }, source), remove);
+        row.append(words, acts);
         list.append(row);
       }
       return [heading, list, element(document, "p", "t-hint", "These agents see changes when they check."), add];

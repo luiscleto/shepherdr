@@ -84,6 +84,7 @@ import { noGroups, openSpace, sameFilter, spaceTicketsItems, type PlaceWord } fr
 import { ProjectSheets } from "./projects-view";
 import { TicketsPage } from "./tickets-view";
 import { NewTicketSheet } from "./new-ticket";
+import { CreatedNotice } from "./created-notice";
 import { askForFileMessage } from "./agent-note";
 
 interface HomeHeartbeat {
@@ -231,9 +232,13 @@ const newTicket = new NewTicketSheet(projectLayer, {
   created: (ticket) => {
     // The live list can come after the reply.
     if (tickets && !tickets.some(({ number }) => number === ticket.number)) tickets = [...tickets, ticket];
-    const filter = parseTicketRoute(window.location.hash)?.filter;
-    window.location.hash = ticketHash({ number: ticket.number, ...(filter ? { filter } : {}) });
+    renderTickets();
+    createdNotice.show(ticket.number);
   },
+});
+const createdNotice = new CreatedNotice(document.body, (number) => {
+  const filter = parseTicketRoute(window.location.hash)?.filter;
+  window.location.hash = ticketHash({ number, ...(filter ? { filter } : {}) });
 });
 
 // openTickets shows the list this browser chose. What an agent has to do is
@@ -589,6 +594,7 @@ function renderTicketsPage(): void {
     editProjects: () => projectSheets.openList(),
     home: () => { window.location.hash = ""; },
     load: (number) => ticketRequest(String(number)),
+    openTerminal: ({ herdr, paneID, terminalID }) => { window.location.hash = terminalHash(herdr, paneID, terminalID); },
     navigate: (route, replace) => {
       if (replace) window.location.replace(ticketHash(route));
       else window.location.hash = ticketHash(route);
@@ -845,6 +851,7 @@ function accessSignedOut(): void {
   latestProjects = new Map();
   projectSheets.close();
   newTicket.close();
+  createdNotice.hide();
   showHerdr(undefined);
   publishedStateSignature = "";
   selectedTerminal = undefined;
@@ -1050,6 +1057,7 @@ window.addEventListener("hashchange", () => {
   pageSince = Date.now();
   projectSheets.leavePage();
   newTicket.leavePage();
+  createdNotice.hide();
   render();
 });
 const resumeHome = () => {

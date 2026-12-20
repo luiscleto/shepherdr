@@ -178,27 +178,45 @@ test("a project that couldn't be saved says so after a New ticket is created mea
   await until(() => saves.length === 2);
   assert.equal(shown(), "New ticket");
   saves[1]!(await fetch("/api/tickets/1"));
-  await until(() => document.querySelector(".t-comment") !== null);
-  assert.deepEqual([shown(), name()?.value], ["Edit project", "Not saved yet"]);
+  await until(() => shown() === "Edit project");
+  assert.deepEqual([shown(), name()?.value, window.location.hash], ["Edit project", "Not saved yet", "#tickets"]);
   assert.equal(document.querySelector(".home-action-form > [role=status].home-action-help:not([hidden])")?.textContent, "That name is too long.");
 });
 
-test("the page of a ticket just created leaves the focus alone, so a held Enter presses nothing on it", async (t) => {
-  const { button, document, go, saves } = await openPage(t);
-  const focused = () => document.activeElement === document.body ? "body" : document.activeElement?.className;
+test("creating a ticket stays on the page, says so without taking the focus, and Open goes to it", async (t) => {
+  const { button, document, go, home, saves } = await openPage(t);
+  const notice = document.querySelector<HTMLElement>(".created-notice")!;
+  const said = () => notice.classList.contains("gone") ? undefined : notice.querySelector("span")!.textContent;
+  const create = async () => {
+    const opener = button("New ticket")!;
+    opener.focus();
+    opener.click();
+    document.querySelector<HTMLInputElement>(".home-action-form input")!.value = "Fix the lamp";
+    const count = saves.length;
+    button("Create ticket")!.click();
+    await until(() => saves.length > count);
+    saves.at(-1)!(await fetch("/api/tickets/1"));
+    await until(() => said() !== undefined);
+    return opener;
+  };
   await until(() => button("New ticket")?.hidden === false);
-  await go("", () => document.querySelector(".t-comment") === null);
-  await go("#ticket=1", () => document.querySelector(".t-comment") !== null);
-  assert.equal(focused(), "terminal-home");
   await go("#tickets", () => document.querySelector(".t-comment") === null);
-  button("New ticket")!.focus();
-  button("New ticket")!.click();
-  document.querySelector<HTMLInputElement>(".home-action-form input")!.value = "Fix the lamp";
-  button("Create ticket")!.click();
-  await until(() => saves.length === 1);
-  saves[0]!(await fetch("/api/tickets/1"));
+  const opener = await create();
+  assert.deepEqual([said(), window.location.hash, document.activeElement === opener], ["Ticket #1 created", "#tickets", true]);
+  // It doesn't follow to another page.
+  home();
+  await go("", () => document.querySelector(".tickets-page") === null);
+  assert.equal(said(), undefined);
+  await go("#tickets", () => document.querySelector(".tickets-page") !== null);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  await create();
+  // The rest of a double tap on Create ticket doesn't press Open.
+  button("Open")!.click();
+  assert.equal(window.location.hash, "#tickets");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  button("Open")!.click();
   await until(() => document.querySelector(".t-comment") !== null);
-  assert.equal(focused()?.includes("terminal-home"), false);
+  assert.deepEqual([window.location.hash, said()], ["#ticket=1", undefined]);
 });
 
 test("one Escape closes Settings, and then shows the ticket that couldn't be created behind it", async (t) => {

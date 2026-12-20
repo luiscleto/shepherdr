@@ -111,6 +111,7 @@ export interface TicketsPageActions {
   // the browser's history.
   navigate(route: TicketRoute, replace?: boolean): void;
   newTicket(): void;
+  openTerminal(terminal: LiveTerminal): void;
   showList(list: TicketList): void;
 }
 
@@ -174,6 +175,8 @@ export class TicketsPage {
   #shown: number | "list" | undefined;
   // appeared is when the open ticket first showed, if it opened by itself.
   #appeared: number | undefined;
+  // entered is when the person came to the open ticket.
+  #entered = 0;
   // listScroll is how far down the list was when a ticket opened.
   #listScroll = 0;
   #shownFilter: TicketFilter | undefined;
@@ -313,8 +316,8 @@ export class TicketsPage {
       this.#document.defaultView?.scrollTo(0, place === "list" && !this.#saved && sameFilter(filter, this.#shownFilter) ? this.#listScroll : 0);
       for (const scroll of Array.from(this.#page.querySelectorAll(".tickets-open .tickets-scroll"))) scroll.scrollTop = 0;
       this.#list.querySelector(".t-row.here")?.scrollIntoView({ block: "nearest" });
-      // After a sheet, such as New ticket, the person may still be typing or
-      // holding Enter. On these buttons that would go Home and into a terminal.
+      // After a sheet, such as Delete, the person may still be holding Enter. On
+      // these buttons that would go Home and into a terminal.
       if (!sheetJustClosed(this.#document)) (model.route.number === undefined ? this.#homeButton : this.#backButton).focus({ preventScroll: true });
     } else if (!sameFilter(filter, this.#shownFilter) && place === "list") {
       this.#document.defaultView?.scrollTo(0, 0);
@@ -351,9 +354,15 @@ export class TicketsPage {
       change: async (change, body) => sheetJustClosed(this.#document) ? undefined : this.#change(number, change, body),
       move: () => this.#pickProject(),
       openFile: (id) => this.#go({ file: id, number }),
+      // The rest of a double tap that opened the ticket, or closed a sheet over
+      // it, stays on the ticket.
+      openTerminal: (terminal) => {
+        if (Date.now() - this.#entered >= doubleTap && !sheetJustClosed(this.#document)) this.#actions.openTerminal(terminal);
+      },
     }, this.#drafts.get(number));
     this.#detail = undefined;
     this.#appeared = undefined;
+    this.#entered = Date.now();
     this.#failed = undefined;
     this.#body.replaceChildren(this.#view.element);
   }

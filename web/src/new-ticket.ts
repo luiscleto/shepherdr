@@ -1,4 +1,4 @@
-import { button, doubleTap, element, escapeCloses, FailedSheets, focusSheet, openSheet } from "./dom";
+import { button, doubleTap, element, escapeCloses, FailedSheets, focusSheet, ignoreRest, openSheet } from "./dom";
 import { findSpace, noGroups, openSpace, type PlaceWord } from "./projects-model";
 import { followLabel } from "./projects-view";
 import { agentName, bold, nameNode, type Terminals } from "./ticket-names";
@@ -23,6 +23,8 @@ export interface NewTicketModel {
 
 export interface NewTicketActions {
   create(body: Record<string, unknown>): Promise<TicketResult>;
+  // created is for a ticket whose sheet was still open. The person stays where
+  // they are.
   created(ticket: TicketDetail): void;
 }
 
@@ -292,6 +294,7 @@ export class NewTicketSheet {
         if (result.ok && result.ticket) {
           if (closed) return;
           this.#dismiss();
+          ignoreRest(document);
           this.#actions.created(result.ticket);
           return;
         }

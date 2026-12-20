@@ -129,6 +129,7 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
       return found ? { ok: true, ticket: found } : { ok: false, reason: "not_found" };
     },
     newTicket: () => moves.push("new ticket"),
+    openTerminal: ({ herdr, paneID, terminalID }) => moves.push(`terminal ${herdr} ${paneID} ${terminalID}`),
     navigate: (route, replace) => {
       moves.push(`${replace ? "replace " : ""}${ticketHash(route)}`);
       // As in a browser, opening the address that is open already does nothing.
@@ -150,7 +151,7 @@ function texts(root: ParentNode, selector: string): string[] {
 }
 
 function press(root: ParentNode, text: string): void {
-  const found = [...root.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent === text);
+  const found = [...root.querySelectorAll<HTMLButtonElement>("button")].find((node) => (node.textContent || node.title) === text);
   if (!found) throw new Error(`missing button ${text}`);
   found.click();
 }
@@ -578,6 +579,39 @@ test("assigning and adding a watcher send the exact terminal picked", async () =
   assert.deepEqual(sent, [["watchers/add", { number: 1, terminal }], ["assign", { number: 1, terminal, to: "terminal" }]]);
 });
 
+test("Open terminal is beside every terminal that is there now, and opens that exact one", async (t) => {
+  const pass = passing(t);
+  const terminals = liveTerminals(home([{ label: "art", terminals: ["t1"] }, { label: "qa", terminals: ["t2"] }]));
+  const gone: SharedFrom = { agent: "claude-code", herdr: "core", place: "lantern", source: "c".repeat(24), tab: "art" };
+  const there = seat("b", "qa", "t2");
+  const watcher = (from: SharedFrom) => ({ from, since: 1, why: "itself" as const });
+  const { host, moves, update } = page([
+    ticket(1, { assignee: { at: 1, by: { kind: "person" }, who: { from: there, kind: "terminal" } }, watchers: [watcher(art), watcher(gone), watcher(there)] }),
+    ticket(2, { asked_by: { kind: "person" }, assignee: { at: 1, by: { kind: "person" }, who: { kind: "person" } }, watchers: [watcher(gone)] }),
+    ticket(3, { asked_by: { kind: "outside" }, watchers: [] }),
+  ], { route: { number: 1 }, terminals });
+  await settle();
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>(".t-terminal")];
+  const names = () => buttons().map((node) => node.getAttribute("aria-label"));
+  const [artName, qaName] = ["Open terminal lantern / art · claude-code", "Open terminal lantern / qa · claude-code"];
+  assert.deepEqual(names(), [artName, qaName, artName, qaName]);
+  // The rest of the double tap that opened the ticket does nothing.
+  buttons()[1]!.click();
+  assert.deepEqual(moves, []);
+  pass(600);
+  buttons()[1]!.click();
+  buttons()[2]!.click();
+  assert.deepEqual(moves, ["terminal core t2 core:t2", "terminal core t1 core:t1"]);
+  // Home no longer has it.
+  update({ terminals: new Map([...terminals].filter(([, live]) => live.paneID !== "t2")) });
+  assert.deepEqual(names(), [artName, artName]);
+  for (const number of [2, 3]) {
+    update({ route: { number } });
+    await settle();
+    assert.deepEqual(names(), []);
+  }
+});
+
 test("Drop and Delete ask first", async () => {
   const { host, moves, sent } = page([ticket(1)], { route: { number: 1 } });
   await settle();
@@ -589,6 +623,8 @@ test("Drop and Delete ask first", async () => {
   await settle();
   assert.deepEqual(sent, [["delete", { number: 1 }]]);
   assert.deepEqual(moves, ["replace #tickets"]);
+  // Enter may still be down, and on Home's button it would leave the page.
+  assert.equal(host.ownerDocument.activeElement?.className.includes("terminal-home") ?? false, false);
 });
 
 // after answers once delay has passed, like a slow connection.
@@ -1819,7 +1855,7 @@ test("a closed sheet whose save failed waits until no other sheet is open", asyn
   press(host, "Cancel");
   await settle();
   assert.deepEqual([open(), name().value, page.hasAttribute("inert")], ["Edit project", "Songs", true]);
-  // It stays over the next page too, such as a ticket just created.
+  // It stays over the next page too.
   view.leavePage();
   assert.deepEqual([open(), name().value], ["Edit project", "Songs"]);
   pass(600);
@@ -1957,6 +1993,15 @@ test("New ticket closed while it is created comes back if that fails, and never 
       await submit();
       // Sent again without a reply to the first, it is the same ticket.
       assert.deepEqual([created, sent[0]?.key === sent[1]?.key], [[7], true]);
+      // The rest of a double tap or a held Enter presses nothing under the sheet.
+      let pressed = 0;
+      page.addEventListener("click", () => { pressed += 1; });
+      const enter = (repeat: boolean) => under.dispatchEvent(new window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat }) as never);
+      under.click();
+      assert.deepEqual([pressed, enter(true), enter(false), enter(true)], [0, false, true, true]);
+      pass(600);
+      under.click();
+      assert.equal(pressed, 1);
     } else close(closes);
     assert.deepEqual([host.childElementCount, document.activeElement === document.body], [0, true]);
 

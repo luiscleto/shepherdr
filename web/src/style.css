@@ -3135,6 +3135,34 @@ li:first-child > .t-row {
   font-size: 0.86rem;
 }
 
+.t-acts {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.t-icon {
+  display: grid;
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  flex: 0 0 44px;
+  place-items: center;
+  border-color: var(--line-strong);
+  background: var(--paper-recessed);
+  padding: 0;
+}
+
+.t-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  pointer-events: none;
+}
+
 .t-add {
   margin-top: 0.2rem;
 }
@@ -3312,6 +3340,50 @@ li:first-child > .t-row {
 
 .t-filter.on {
   border-color: var(--ink);
+}
+
+/* A ticket was created: over the top of any page, below its header, so it never
+   covers a terminal's keys. While leaving it can't be seen but still takes taps. */
+.created-notice {
+  position: fixed;
+  z-index: 35;
+  top: calc(env(safe-area-inset-top) + 4rem);
+  right: max(0.75rem, env(safe-area-inset-right));
+  left: max(0.75rem, env(safe-area-inset-left));
+  display: flex;
+  max-width: 24rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-left: 4px solid var(--ink);
+  border-radius: 3px;
+  margin: 0 auto;
+  background: var(--paper-raised);
+  box-shadow: 0 8px 22px rgba(36, 31, 28, 0.18);
+  font-size: 0.95rem;
+  font-weight: 600;
+  padding: 0.4rem 0.4rem 0.4rem 0.75rem;
+}
+
+.created-notice button {
+  min-height: 44px;
+  border-color: var(--line-strong);
+  background: var(--paper-recessed);
+}
+
+.created-notice.leaving {
+  opacity: 0;
+}
+
+/* Its empty status stays, because screen readers only speak in one they know. */
+.created-notice.gone {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.created-notice.gone button {
+  visibility: hidden;
 }
 
 /* Assign to and Project in New ticket: the filter's button, over its list. */
