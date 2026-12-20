@@ -131,13 +131,20 @@ export class TerminalPage {
   #ticketsButton: HTMLButtonElement | undefined;
   #ticketsPopover: HTMLElement | undefined;
   #ticketsItems = "";
-  #ticketsKeydown = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || this.#ticketsPopover?.hidden !== false) return;
+  // On a narrow screen the header's buttons are in a strip that More opens.
+  #more: HTMLButtonElement;
+  #moreDot = element("span", "terminal-more-dot");
+  #strip = element("div", "terminal-header-strip");
+  #headerKeydown = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || !this.#stripOpen() && this.#ticketsPopover?.hidden !== false) return;
     event.preventDefault();
     this.#closeTickets(true);
+    this.#closeStrip(true);
   };
-  #ticketsClick = (event: MouseEvent): void => {
-    if (!this.#ticketsMenu?.contains(event.target as Node | null)) this.#closeTickets(false);
+  #headerPointerdown = (event: Event): void => {
+    const target = event.target as Node | null;
+    if (!this.#ticketsMenu?.contains(target)) this.#closeTickets(false);
+    if (!this.#strip.contains(target) && !this.#more.contains(target)) this.#closeStrip(false);
   };
   #sharedNotice: HTMLDivElement | undefined;
   #sharedNoticeText: HTMLSpanElement | undefined;
@@ -182,18 +189,19 @@ export class TerminalPage {
     this.#controlAction = action("Control", () => this.#ownershipAction(), "terminal-control-action");
     this.#controlAction.hidden = true;
     const settings = settingsAction(document, () => options.onNotifications?.(), "terminal-notifications");
-    header.append(action("Home", options.onHome, "terminal-home"), title);
-    if (options.onFilteredTickets) header.append(this.#mountTickets(options.onFilteredTickets));
+    this.#more = this.#mountStrip();
+    header.append(action("Home", options.onHome, "terminal-home"), title, this.#more, this.#strip);
+    if (options.onFilteredTickets) this.#strip.append(this.#mountTickets(options.onFilteredTickets));
     if (options.onShared) {
       const openShared = options.onShared;
       this.#sharedAction = new SharedFilesAction(document, openShared, "terminal-shared", "Shared files from this terminal");
-      header.append(this.#sharedAction.element);
+      this.#strip.append(this.#sharedAction.element);
     }
     if (this.#mobile) {
       this.#toggle = action("", () => this.#switchView(), "terminal-view-toggle");
-      header.append(this.#toggle);
+      this.#strip.append(this.#toggle);
     }
-    header.append(settings);
+    this.#strip.append(settings);
     this.#surface = element("div", "terminal-production-surface");
     this.#surface.setAttribute("aria-label", target.title);
     this.#terminalMount = element("div", "terminal-full-mount");
@@ -233,6 +241,46 @@ export class TerminalPage {
     return draft?.text || draft?.files.length ? draft : undefined;
   }
 
+  // #mountStrip is More, which opens and closes the strip. The style shows it
+  // only where the buttons don't fit beside the title, and the strip's buttons
+  // in the header everywhere else.
+  #mountStrip(): HTMLButtonElement {
+    const more = action("⋮", () => {
+      if (this.#stripOpen()) this.#closeStrip(false);
+      else more.setAttribute("aria-expanded", "true");
+    }, "terminal-more");
+    more.title = "More";
+    more.setAttribute("aria-expanded", "false");
+    this.#strip.id = "terminal-header-strip";
+    more.setAttribute("aria-controls", this.#strip.id);
+    this.#moreDot.setAttribute("aria-hidden", "true");
+    this.#moreDot.hidden = true;
+    more.setAttribute("aria-label", "More");
+    more.append(this.#moreDot);
+    // A choice closes the strip before the button acts, so what it opens
+    // returns focus to More and not to a button that is gone.
+    this.#strip.addEventListener("click", (event) => {
+      if ((event.target as Element).closest("button")) this.#closeStrip(true);
+    }, true);
+    document.addEventListener("keydown", this.#headerKeydown, true);
+    document.addEventListener("pointerdown", this.#headerPointerdown, true);
+    return more;
+  }
+
+  #stripOpen(): boolean { return this.#more.getAttribute("aria-expanded") === "true"; }
+
+  #closeStrip(restoreFocus: boolean): void {
+    if (!this.#stripOpen()) return;
+    this.#more.setAttribute("aria-expanded", "false");
+    if (restoreFocus) this.#more.focus({ preventScroll: true });
+  }
+
+  // #renderMore says on More what the buttons behind it would show.
+  #renderMore(newFiles: number): void {
+    this.#moreDot.hidden = newFiles === 0;
+    this.#more.setAttribute("aria-label", newFiles === 0 ? "More" : `More, ${newFiles} new shared ${newFiles === 1 ? "file" : "files"}`);
+  }
+
   // #mountTickets is the button whose menu opens the tickets of this terminal's
   // space. It shows once setTickets has given it some items.
   #mountTickets(open: (filter: TicketFilter) => void): HTMLElement {
@@ -241,6 +289,7 @@ export class TerminalPage {
     const trigger = action("", () => {
       const popover = this.#ticketsPopover!;
       if (!popover.hidden) return this.#closeTickets(false);
+      this.#ticketsReturn = document.activeElement === this.#more ? this.#more : trigger;
       popover.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
       popover.querySelector("button")?.focus({ preventScroll: true });
@@ -258,18 +307,17 @@ export class TerminalPage {
     this.#ticketsButton = trigger;
     this.#ticketsPopover = popover;
     this.#openTickets = open;
-    document.addEventListener("keydown", this.#ticketsKeydown, true);
-    document.addEventListener("click", this.#ticketsClick, true);
     return menu;
   }
 
   #openTickets: ((filter: TicketFilter) => void) | undefined;
+  #ticketsReturn: HTMLButtonElement | undefined;
 
   #closeTickets(restoreFocus: boolean): void {
     if (!this.#ticketsPopover || this.#ticketsPopover.hidden) return;
     this.#ticketsPopover.hidden = true;
     this.#ticketsButton?.setAttribute("aria-expanded", "false");
-    if (restoreFocus) this.#ticketsButton?.focus({ preventScroll: true });
+    if (restoreFocus) this.#ticketsReturn?.focus({ preventScroll: true });
   }
 
   // setTickets gives the Tickets button its items. A terminal outside every
@@ -329,7 +377,9 @@ export class TerminalPage {
     const known = this.#sharedKnown;
     const here = this.#sharedTerminal();
     const mine = files.filter((file) => currentlyFrom(file, here));
-    this.#sharedAction?.setCount(unseenCount(mine));
+    const unseen = unseenCount(mine);
+    this.#sharedAction?.setCount(unseen);
+    if (this.#sharedAction) this.#renderMore(unseen);
     const arrivals = sortFiles(mine.filter((file) => !known.has(file.id) && !this.#sharedDismissed.has(file.id)), "newest");
     this.#sharedArrivals = arrivals.map((file) => file.id);
     const notice = this.#sharedNotice;
@@ -370,8 +420,8 @@ export class TerminalPage {
   destroy(): void {
     this.#destroyed = true;
     this.#generation++;
-    document.removeEventListener("keydown", this.#ticketsKeydown, true);
-    document.removeEventListener("click", this.#ticketsClick, true);
+    document.removeEventListener("keydown", this.#headerKeydown, true);
+    document.removeEventListener("pointerdown", this.#headerPointerdown, true);
     if (this.#retry !== undefined) window.clearTimeout(this.#retry);
     this.#retry = undefined;
     void this.#session?.disconnect();

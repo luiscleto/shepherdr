@@ -937,3 +937,70 @@ test("Tickets opens the tickets of the terminal's space, and shows only when it 
   page.setTickets([]);
   assert.equal(menu.hidden, true);
 });
+
+test("More opens the header's other buttons in a strip, and an outside tap, Escape or a choice closes it", async t => {
+  const did: string[] = [];
+  const { host, browser, page } = pageBrowser(t, true, undefined, "tui", {
+    onFilteredTickets: () => did.push("tickets"), onNotifications: () => did.push("settings"), onShared: () => did.push("shared"),
+  });
+  await tick();
+  page.setTickets([{ filter: { space: "1" }, own: "Tickets for this workspace" }]);
+  const more = host.querySelector<HTMLButtonElement>(".terminal-more")!;
+  const strip = host.querySelector<HTMLElement>(`#${more.getAttribute("aria-controls")}`)!;
+  const named = (name: string) => strip.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+  const open = () => more.getAttribute("aria-expanded") === "true";
+  const focused = () => browser.document.activeElement?.className;
+  const press = (target: unknown) => (target as { dispatchEvent(event: unknown): void }).dispatchEvent(new browser.Event("pointerdown", { bubbles: true }));
+  const escape = () => browser.document.body.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(Array.from(host.querySelector(".terminal-header")!.children, (child) => child.className).join("|"), "terminal-home|terminal-title|terminal-more|terminal-header-strip");
+  assert.equal(Array.from(strip.querySelectorAll(":scope > button, .terminal-tickets-button"), (node) => node.getAttribute("aria-label")).join("|"),
+    "Tickets|Shared files from this terminal|Full terminal|Settings");
+
+  assert.equal(open(), false);
+  more.click();
+  assert.equal(open(), true);
+  press(strip);
+  assert.equal(open(), true);
+  press(host.querySelector(".terminal-production-surface"));
+  assert.equal(open(), false);
+  more.click(); more.click();
+  assert.equal(open(), false);
+  more.click(); escape();
+  assert.equal(`${open()} ${focused()}`, "false terminal-more");
+
+  more.click(); named("Settings").click();
+  assert.equal(`${open()} ${focused()}`, "false terminal-more");
+  more.click(); named("Shared files from this terminal").click();
+  more.click(); named("Full terminal").click();
+  assert.equal(`${open()} ${named("Reader") !== null}`, "false true");
+  assert.equal(did.join("|"), "settings|shared");
+
+  // Tickets leaves its own menu in the strip's place.
+  const popover = strip.querySelector<HTMLElement>(".workspace-menu-popover")!;
+  more.click(); named("Tickets").click();
+  assert.equal(`${open()} ${popover.hidden}`, "false false");
+  escape();
+  assert.equal(`${popover.hidden} ${focused()}`, "true terminal-more");
+  more.click(); named("Tickets").click(); press(host);
+  assert.equal(popover.hidden, true);
+  more.click(); named("Tickets").click(); popover.querySelector("button")!.click();
+  assert.equal(`${popover.hidden} ${did.at(-1)}`, "true tickets");
+});
+
+test("More says when Shared files behind it has new ones", async t => {
+  const { host, page } = pageBrowser(t, true, undefined, "tui", { onShared() {} });
+  await tick();
+  const more = host.querySelector<HTMLButtonElement>(".terminal-more")!;
+  const said = () => `${more.getAttribute("aria-label")} ${more.querySelector<HTMLElement>(".terminal-more-dot")!.hidden}`;
+  const file = (id: string, seen: boolean, paneID = "trial:p1") => ({
+    id, kind: "text", name: `${id}.txt`, seen, shared_at: 1, size: 1, tag: "TXT",
+    from: { herdr: "tui", place: "trial", source: "s", current: { pane_id: paneID, terminal_id: "term-trial" } },
+  });
+  assert.equal(said(), "More true");
+  page.setShared([file("a", false), file("b", true), file("c", false, "trial:p2")]);
+  assert.equal(said(), "More, 1 new shared file false");
+  page.setShared([file("a", false), file("b", false)]);
+  assert.equal(said(), "More, 2 new shared files false");
+  page.setShared([file("a", true)]);
+  assert.equal(said(), "More true");
+});

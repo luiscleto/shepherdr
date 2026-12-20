@@ -16,6 +16,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Deleting a shared file that tickets link to says which tickets.
 - The note in **Settings → For your agents** now covers tickets and projects, so paste it into your agents' instructions again.
 
+### Changed
+
+- On a phone, the buttons at the top of Terminal are now behind one "⋮" button, so the title has room. It opens them in a strip below it, and has a dot while Shared files has something new from that terminal. Wider screens keep the buttons side by side.
+
 ## [0.9.0] - 2026-12-19
 
 ### Added
