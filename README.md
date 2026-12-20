@@ -3,7 +3,7 @@
 <table>
   <tr>
     <td width="33%" align="center" valign="top">
-      <a href="docs/images/home.png"><strong>Home</strong><br><img src="docs/images/home.png" width="270" alt="Home in the Herdr Core view with spaces, their tabs, agent statuses, pins, and the working, blocked, for you, and pinned counts"></a>
+      <a href="docs/images/home.png"><strong>Home</strong><br><img src="docs/images/home.png" width="270" alt="Home in the Herdr Core view with spaces, their tabs, agent statuses, pins, the number of tickets for you on the Tickets button, new files on the Shared files button, and the working, blocked, and pinned counts"></a>
     </td>
     <td width="33%" align="center" valign="top">
       <a href="docs/images/send-files.png"><strong>Reader and files</strong><br><img src="docs/images/send-files.png" width="270" alt="Reader with terminal output, a message, two selected photos, terminal controls, and Claude Code's own shortcuts"></a>
