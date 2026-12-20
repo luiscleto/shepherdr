@@ -72,10 +72,10 @@ export interface TicketReview {
   text: string;
 }
 
-// TicketUnsent is why nothing is typed into a terminal. The last four are only for
+// TicketUnsent is why nothing is typed into a terminal. The last five are only for
 // wakes.
 export type TicketUnsent = "outside" | "tui" | "closed" | "no_agent" | "other_agent" | "blocked" | "error" | "unknown" | "changed" | "unreachable" | "unsupported" | "old_core" | "signed_out" |
-  "dropped" | "reassigned" | "unwatched" | "off" | "too_many" | "restarted";
+  "dropped" | "reassigned" | "unwatched" | "off" | "too_many" | "restarted" | "assigning_off";
 
 // TicketReply is what may be typed now into the terminal that asked: the whole
 // answer, one fixed line, or nothing and why.
@@ -264,7 +264,7 @@ function parseAnswer(value: unknown): TicketAnswer | undefined {
 }
 
 const unsentKinds = new Set<TicketUnsent>(["outside", "tui", "closed", "no_agent", "other_agent", "blocked", "error", "unknown", "changed", "unreachable", "unsupported", "old_core", "signed_out",
-  "dropped", "reassigned", "unwatched", "off", "too_many", "restarted"]);
+  "dropped", "reassigned", "unwatched", "off", "too_many", "restarted", "assigning_off"]);
 
 // unsentReason reads why nothing was typed. One this page doesn't know is unknown.
 export function unsentReason(value: unknown): TicketUnsent {

@@ -111,19 +111,27 @@ func (a Agent) mayAssignOthers() error {
 
 // mayAssign refuses a ticket the caller can't give to anyone. It can when nobody
 // has the ticket, when it is the caller's own, or when the caller created it as a
-// task, until its assignee has started it.
+// task, until its assignee has started it. Whom the person gave it to stays, unless
+// that terminal itself hands it on.
 func (a Agent) mayAssign(t *Ticket) error {
 	if err := unfinished(t); err != nil {
 		return err
 	}
 	// Two callers Outside Herdr can't be told apart, so none of them created it.
 	created := t.Kind == Task && a.who.Terminal != nil && t.AskedBy.is(a.who)
-	if t.Assignee == nil || a.assignee(t) || created && !t.startedByAssignee() {
+	if t.Assignee == nil || a.assignee(t) {
+		return nil
+	}
+	byPerson := t.Assignee.By.Kind == ThePerson
+	if created && !byPerson && !t.startedByAssignee() {
 		return nil
 	}
 	who := t.Assignee.Who
 	why := "; only the person can change that"
-	if created {
+	switch {
+	case byPerson:
+		why = ", as the person decided; only they can change that"
+	case created:
 		why = ", which has started it; only the person can change that"
 	}
 	return &Refusal{Reason: NotAllowed, Text: "#" + itoa(t.Number) + " is assigned to " + who.Name() + why, names: &who}

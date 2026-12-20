@@ -2653,6 +2653,7 @@ test("the trail says who was woken, who wasn't and why", async () => {
     { at: 4, text: "", what: "wake_unconfirmed", who, whom },
     { at: 5, text: "no_agent", what: "wake_unconfirmed", who, whom },
     { at: 6, text: "unwatched", what: "not_woken", who, whom },
+    { at: 7, text: "assigning_off", what: "not_woken", who, whom },
   ] });
   await settle();
   const trail = host.querySelector(".t-trail")!.textContent!;
@@ -2660,6 +2661,7 @@ test("the trail says who was woken, who wasn't and why", async () => {
     "Woke lantern / music · claude-code", "Didn't wake lantern / music · claude-code — its terminal had closed",
     "Didn't wake lantern / music · claude-code — waking stopped after too many wakes",
     "Didn't wake lantern / music · claude-code — it no longer watches this ticket",
+    "Didn't wake lantern / music · claude-code — assigning tickets to other agents was turned off",
     "Couldn't confirm waking lantern / music · claude-code", "Couldn't confirm waking lantern / music · claude-code — its agent had ended",
   ]) assert.equal(trail.includes(line), true, line);
 });

@@ -76,10 +76,83 @@ func TestAnAgentCantBringBackARemovedTerminal(t *testing.T) {
 	must(t)(store.Person().RemoveWatcher(1, terminal("engine").Handle()))
 	must(t)(art.Take(1))
 	refused(t, NotAllowed)(art.Assign(1, *terminal("engine")))
-	// The person can.
+	// The person can, and then so can others.
 	must(t)(store.Person().Assign(1, *terminal("engine")))
-	must(t)(art.Assign(1, *terminal("music")))
+	must(t)(store.Agent(terminal("engine")).Assign(1, *terminal("music")))
 	must(t)(art.Assign(1, *terminal("engine")))
+}
+
+func TestWhomThePersonAssignedStays(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	art, engine, person := store.Agent(terminal("art")), store.Agent(terminal("engine")), store.Person()
+	must(t)(art.New(task("One"), ForNobody))
+	stays := func(when string) {
+		t.Helper()
+		before, _ := store.Get(1)
+		refused(t, NotAllowed)(art.Assign(1, *terminal("music")))
+		refused(t, NotAllowed)(art.Take(1))
+		if before.Assignee.Who.Kind != ThePerson { // it is theirs already, which changes nothing
+			refused(t, NotAllowed)(art.GiveToPerson(1))
+		}
+		refused(t, NotAllowed)(art.GiveUp(1))
+		if after, _ := store.Get(1); len(after.Trail) != len(before.Trail) || !after.Assignee.Who.is(before.Assignee.Who) {
+			t.Fatalf("%s: %+v", when, after.Assignee)
+		}
+	}
+	// Over the creator's own choice, for a terminal and for themselves, before
+	// anyone started it.
+	must(t)(art.Assign(1, *terminal("music")))
+	must(t)(person.Assign(1, *terminal("engine")))
+	stays("given to engine")
+	must(t)(person.AssignToMe(1))
+	stays("the person's own")
+
+	// The terminal they gave it to can still hand it on or give it up, and then it
+	// isn't the person's choice any more.
+	must(t)(person.Assign(1, *terminal("engine")))
+	must(t)(engine.Assign(1, *terminal("music")))
+	must(t)(art.Assign(1, *terminal("engine")))
+	must(t)(person.Assign(1, *terminal("music")))
+	must(t)(store.Agent(terminal("music")).GiveUp(1))
+	must(t)(art.Assign(1, *terminal("engine")))
+}
+
+// An agent giving a ticket to another one doesn't interrupt it, though the ticket
+// is Open. The person doing so does, and so does a change after it.
+func TestAnotherAgentAssigningDoesntInterrupt(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		change  func(art Agent, person Person) (Ticket, error)
+		working bool
+	}{
+		{"an agent assigns it", func(art Agent, _ Person) (Ticket, error) { return art.Assign(1, *terminal("engine")) }, false},
+		{"an agent creates it for engine", func(art Agent, _ Person) (Ticket, error) {
+			return art.newTask(task("Two"), ForNobody, terminal("engine"), nil)
+		}, false},
+		{"the person assigns it", func(_ Agent, person Person) (Ticket, error) { return person.Assign(1, *terminal("engine")) }, true},
+		{"an agent assigns it and comments", func(art Agent, _ Person) (Ticket, error) {
+			_, _ = art.Assign(1, *terminal("engine"))
+			return art.Comment(1, "Hm")
+		}, true},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+			art, engine := store.Agent(terminal("art")), *terminal("engine")
+			must(t)(art.New(task("One"), ForNobody))
+			must(t)(test.change(art, store.Person()))
+			time.Sleep(gatherTime)
+			if got := store.WakesWorking(engine); got != test.working {
+				t.Errorf("%s: wakes it while it works: %v", test.name, got)
+			}
+			if waker := store.StartWake(engine, true); (waker != nil) != test.working {
+				t.Errorf("%s: types while it works: %v", test.name, waker != nil)
+			} else if waker == nil {
+				if store.StartWake(engine, false) == nil {
+					t.Errorf("%s: nothing once it is idle", test.name)
+				}
+			}
+		})
+	}
 }
 
 func TestAnAssignmentWakesOnlyTheNewAssignee(t *testing.T) {

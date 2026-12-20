@@ -45,8 +45,8 @@ type Wake struct {
 	// WasStarted says one of the changes ended a ticket assigned to the terminal
 	// that was Open or Started, such as dropping it.
 	WasStarted bool `json:"was_started,omitempty"`
-	// ByAssigning says it is only for another agent assigning the ticket, so it
-	// ends when the person turns that off.
+	// ByAssigning says it is only for another agent assigning the ticket. It waits
+	// while the agent works, and ends when the person turns assigning off.
 	ByAssigning bool `json:"by_assigning,omitempty"`
 }
 
@@ -138,9 +138,10 @@ func (s State) wakesWorking() bool { return s == Open || s == Started }
 
 // evenWorking reports a wake that is typed while its agent works too: the ticket
 // is Open or Started and assigned to it, or was until one of the changes. Agents
-// read such a line at their next step.
+// read such a line at their next step. Another agent assigning it to this one isn't
+// enough to interrupt it.
 func (t *Ticket) evenWorking(w Wake) bool {
-	return t.assignedTo(w.Terminal) && (t.State.wakesWorking() || w.WasStarted)
+	return !w.ByAssigning && t.assignedTo(w.Terminal) && (t.State.wakesWorking() || w.WasStarted)
 }
 
 // Waking reports a watcher with a wake that waits or is being typed.

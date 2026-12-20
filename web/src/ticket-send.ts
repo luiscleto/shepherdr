@@ -113,6 +113,7 @@ export function canTell({ herdr, status }: LiveTerminal, oldCore: boolean): bool
 }
 
 const reasons: Record<TicketUnsent, string> = {
+  assigning_off: "assigning tickets to other agents was turned off",
   blocked: "its agent was blocked",
   changed: "its agent's status changed just before",
   closed: "its terminal had closed",

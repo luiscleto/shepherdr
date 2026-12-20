@@ -390,6 +390,11 @@ func TestAPausedTaskDoesntWakeItsWorkingAssignee(t *testing.T) {
 		{"a comment, then paused", []func(*Store){comment, pause}, false},
 		{"paused, a comment, then started", []func(*Store){pause, comment, start}, true},
 		{"paused, then dropped", []func(*Store){pause, func(s *Store) { _, _ = s.Person().Drop(1) }}, false},
+		{"paused, then the last ticket it waits on is finished", []func(*Store){pause, func(s *Store) {
+			_, _ = s.Person().New(NewTask{Title: "First"})
+			_, _ = s.Person().WaitOn(1, 2)
+			_, _ = s.Person().Finish(2)
+		}}, false},
 		{"a review asked for, then a comment", []func(*Store){ask, comment}, false},
 		{"a comment, then a review asked for", []func(*Store){comment, ask}, false},
 		{"a comment, a review asked for and taken back", []func(*Store){comment, ask, start}, true},

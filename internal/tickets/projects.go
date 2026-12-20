@@ -161,7 +161,7 @@ func (g Groups) LatestProjects(tickets []Ticket) []TerminalProject {
 		for _, entry := range ticket.Trail {
 			var terminal *shares.Source
 			switch entry.What {
-			case Created, Asked, QuestionChanged, AskedAgain, FileLinked, Commented, StartedIt, FinishedIt:
+			case Created, Asked, QuestionChanged, AskedAgain, TaskChanged, ReviewAsked, FileLinked, Commented, StartedIt, FinishedIt:
 				terminal = entry.Who.Terminal
 			case Assigned:
 				if entry.Whom != nil {

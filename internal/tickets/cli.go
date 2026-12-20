@@ -192,13 +192,13 @@ watches it, and its trail, for at most 20 tickets at once.
 The terminal you run it in is shown as this terminal. Another terminal has its
 name in quotes, such as "harbor / qa", or "harbor / qa" (codex) when two would
 read the same. Projects, spaces, file names and the titles of other tickets are
-in quotes too. An agent can choose any of these names. Shepherdr's own words never are: the person, this
-terminal, Outside Herdr and Shepherdr. So "the person" in quotes is a terminal
-with that name. In a terminal's name, a quotation mark is shown as \" and an
-invisible character as a code, such as \u200d; in the other names a quotation
-mark is shown as an apostrophe. The chosen option has its own line, after a |,
-exactly as it was offered. A file marked as deleted was deleted from Shared
-files by the person.
+in quotes too. An agent can choose any of these names. Shepherdr's own words
+never are: the person, this terminal, Outside Herdr and Shepherdr. So "the
+person" in quotes is a terminal with that name. In a terminal's name, a
+quotation mark is shown as \" and an invisible character as a code, such as
+\u200d; in the other names a quotation mark is shown as an apostrophe. The
+chosen option has its own line, after a |, exactly as it was offered. A file
+marked as deleted was deleted from Shared files by the person.
 `,
 	"list": `Usage: shepherdr ticket list [--ready] [--state S] [--assignee A] [--kind K]
        [--all] [--project P] [--space] [--watching]
@@ -303,8 +303,8 @@ Says who acts on the ticket.
              a name isn't accepted
 
 You can assign a ticket that nobody has, one that is yours, and a task you
-created until the terminal it is assigned to has started it. Only the person can
-change the others.
+created until the terminal it is assigned to has started it, unless the person
+assigned it. Only the person can change the others.
 
 The other terminal then watches the ticket. While Wake watching agents is on,
 Shepherdr types its one-line notice there once that agent is idle or done. The
