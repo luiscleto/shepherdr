@@ -142,7 +142,7 @@ func (s *Server) answerTicket(r ticketRequest) (tickets.Ticket, error) {
 	reply := tickets.Reply{Source: r.Send.Source, Text: r.Send.Text, Now: r.now}
 	ticket, of, err := s.tickets.Person().AnswerAndSend(r.Number, r.Revision, answer, r.Key, reply)
 	if of > 0 {
-		s.startSend(r, delivery{number: ticket.Number, of: of, to: *ticket.AskedBy.Terminal, text: r.Send.Text, form: reply.Form(ticket.Number, *ticket.Answer)})
+		s.startSend(r, delivery{number: ticket.Number, of: of, to: *ticket.AnswersTo().Terminal, text: r.Send.Text, form: reply.Form(ticket.Number, *ticket.Answer)})
 	}
 	return ticket, err
 }

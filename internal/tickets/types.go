@@ -16,8 +16,10 @@ import (
 type State string
 
 const (
-	Open     State = "open"
-	Started  State = "started"
+	Open    State = "open"
+	Started State = "started"
+	// Paused is a task its assignee keeps but isn't working on.
+	Paused   State = "paused"
 	ForYou   State = "for_you"
 	Finished State = "finished"
 	Dropped  State = "dropped"
@@ -30,6 +32,8 @@ func (s State) Label() string {
 		return "Open"
 	case Started:
 		return "Started"
+	case Paused:
+		return "Paused"
 	case ForYou:
 		return "For you"
 	case Finished:
@@ -49,7 +53,8 @@ type Kind string
 const (
 	Decision Kind = "decision"
 	Review   Kind = "review"
-	// Task is something to do: no options and no answer, so it is never For you.
+	// Task is something to do, without options. It is For you only while its
+	// assignee waits for a review of it.
 	Task Kind = "task"
 )
 
@@ -146,6 +151,15 @@ type Answer struct {
 	At     time.Time  `json:"at"`
 }
 
+// Asking is a task's assignee asking the person to review it.
+type Asking struct {
+	// By is the exact terminal that asked, and the only one that gets the answer.
+	By Who       `json:"by"`
+	At time.Time `json:"at"`
+	// Text says what to look at.
+	Text string `json:"text,omitempty"`
+}
+
 // File is a linked shared file. Its name, size and kind stay when the shared
 // file is deleted.
 type File struct {
@@ -166,10 +180,15 @@ const (
 	QuestionChanged What = "question_changed"
 	AskedAgain      What = "asked_again"
 	Answered        What = "answered"
+	// ReviewAsked and ReviewWithdrawn are for the review of a task.
+	ReviewAsked     What = "review_asked"
+	ReviewWithdrawn What = "review_withdrawn"
+	TaskChanged     What = "task_changed"
 	Commented       What = "commented"
 	FileLinked      What = "file_linked"
 	Assigned        What = "assigned" // Whom is nil for nobody
-	StartedIt       What = "started"
+	StartedIt       What = "started"  // again, when From is Paused
+	PausedIt        What = "paused"
 	FinishedIt      What = "finished"
 	DroppedIt       What = "dropped"
 	Watched         What = "watched"
@@ -201,8 +220,8 @@ type Entry struct {
 	To   State `json:"to,omitempty"`
 	// Whom is the assignee or watcher the entry is about.
 	Whom *Who `json:"whom,omitempty"`
-	// Text is the comment, the linked file's name, the parts of a question
-	// that changed, why a terminal started to watch, or why nothing was typed.
+	// Text is the comment, the linked file's name, the parts of a question or
+	// task that changed, why a terminal started to watch, or why nothing was typed.
 	Text   string  `json:"text,omitempty"`
 	Answer *Answer `json:"answer,omitempty"`
 	// Key is the page's own for what the person created, answered or commented.
@@ -240,11 +259,16 @@ type Ticket struct {
 	// Wakes are the watchers to wake, once their agents' status allows it.
 	Wakes   []Wake   `json:"wakes,omitempty"`
 	Options []string `json:"options,omitempty"`
-	// Answer is the answer to the question as it stands now. Asking again
-	// clears it; the trail keeps every answer.
+	// Review is the review of a task that its assignee asked for last. It stays
+	// with its answer, and ends without one when it is taken back, or the task is
+	// dropped or assigned to somebody else.
+	Review *Asking `json:"review,omitempty"`
+	// Answer is the answer to the question, or to Review, as it stands now. Asking
+	// again clears it; the trail keeps every answer.
 	Answer *Answer `json:"answer,omitempty"`
 	Files  []File  `json:"files,omitempty"`
-	// Revision goes up whenever the question, options or files change.
+	// Revision goes up whenever the question or task, its options or files change,
+	// and when a review is asked for.
 	Revision int     `json:"revision"`
 	Trail    []Entry `json:"trail"`
 }
@@ -288,6 +312,9 @@ func (t *Ticket) add(entry Entry) {
 
 // move adds entry with the change to state, if it is one.
 func (t *Ticket) move(to State, entry Entry) {
+	if t.State == ForYou && to != ForYou && entry.What != Answered {
+		t.Review = nil
+	}
 	if t.State != to {
 		entry.From, entry.To = t.State, to
 		t.State = to
@@ -348,15 +375,15 @@ func (t *Ticket) unwatch(source shares.Source, by Who, what What) {
 	t.add(Entry{Who: by, What: what, Whom: &whom})
 }
 
-// assign sets or, with nil, clears the assignee. A started ticket goes back
-// to Open: the new assignee hasn't started.
+// assign sets or, with nil, clears the assignee. A started or paused ticket, or a
+// task that waits for a review, goes back to Open: the new assignee hasn't started.
 func (t *Ticket) assign(to *Who, by Who) {
 	t.Assignee = nil
 	if to != nil {
 		t.Assignee = &Assignee{Who: *to, By: by, At: now()}
 	}
 	state := t.State
-	if state == Started {
+	if state == Started || state == Paused || t.Kind == Task && state == ForYou {
 		state = Open
 	}
 	t.move(state, Entry{Who: by, What: Assigned, Whom: to})

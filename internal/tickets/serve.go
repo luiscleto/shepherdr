@@ -141,6 +141,10 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 		one(agent.Start(request.Number))
 	case "finish":
 		one(agent.Finish(request.Number))
+	case "pause":
+		one(agent.Pause(request.Number))
+	case "edit":
+		one(agent.Edit(request.Number, request.Question))
 	case "show":
 		numbers, err := distinct(request.Numbers)
 		if err != nil {
@@ -189,8 +193,8 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 		}
 		response.Projects = []ProjectView{{Name: project.Name, Here: true, By: project.By.view(agent.who)}}
 	case "wait":
-		if ticket, err := svc.Store.Get(request.Number); err == nil && ticket.Kind == Task && !request.Change {
-			response.Error = "#" + itoa(request.Number) + " is a task, so it has no answer to wait for; use shepherdr ticket wait " + itoa(request.Number) + " --change"
+		if ticket, err := svc.Store.Get(request.Number); err == nil && ticket.Kind == Task && ticket.Review == nil && !request.Change {
+			response.Error = "#" + itoa(request.Number) + " is a task and nobody waits for a review of it, so it has no answer to wait for; use shepherdr ticket wait " + itoa(request.Number) + " --change"
 			return response
 		}
 		ticket, seen, err := svc.Store.Wait(ctx, request.Number, request.Change)
@@ -231,6 +235,13 @@ type WatcherView struct {
 	Since time.Time `json:"since"`
 }
 
+// AskingView is the review of a task, as agents see it.
+type AskingView struct {
+	By   WhoView   `json:"by"`
+	At   time.Time `json:"at"`
+	Text string    `json:"text,omitempty"`
+}
+
 type FileView struct {
 	// Name is in quotes, as a terminal's is: an agent chose it.
 	Name string      `json:"name"`
@@ -269,11 +280,13 @@ type TicketView struct {
 	Assignee *AssigneeView `json:"assignee,omitempty"`
 	Watchers []WatcherView `json:"watchers"`
 	Options  []string      `json:"options,omitempty"`
-	Answer   *Answer       `json:"answer,omitempty"`
-	Files    []FileView    `json:"files"`
-	Revision int           `json:"revision"`
-	Changed  time.Time     `json:"changed_at"`
-	Trail    []EntryView   `json:"trail,omitempty"`
+	// Review is the review of a task its assignee asked for last.
+	Review   *AskingView `json:"review,omitempty"`
+	Answer   *Answer     `json:"answer,omitempty"`
+	Files    []FileView  `json:"files"`
+	Revision int         `json:"revision"`
+	Changed  time.Time   `json:"changed_at"`
+	Trail    []EntryView `json:"trail,omitempty"`
 }
 
 func (w Who) view(caller Who) WhoView {
@@ -293,6 +306,9 @@ func (svc Service) view(t Ticket, caller Who, groups Groups) TicketView {
 		AskedBy: who(t.AskedBy), AskedAt: t.Trail[0].At, Options: t.Options, Answer: t.Answer,
 		Revision: t.Revision, Changed: t.changed(),
 		Watchers: []WatcherView{}, Files: []FileView{},
+	}
+	if t.Review != nil {
+		view.Review = &AskingView{By: who(t.Review.By), At: t.Review.At, Text: t.Review.Text}
 	}
 	for _, project := range groups.Of(t) {
 		view.Projects = append(view.Projects, project.Name)

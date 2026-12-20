@@ -150,6 +150,7 @@ func (s *Server) Handler() http.Handler {
 			mux.HandleFunc("POST "+ticketsPath+name, s.projectChange(name))
 		}
 		mux.HandleFunc("POST "+wakingPath, s.wakingChange())
+		mux.HandleFunc("POST "+ticketEditPath, s.ticketEdit())
 	}
 	if s.notifications != nil {
 		mux.HandleFunc("POST /api/notifications/config", s.notificationConfig)

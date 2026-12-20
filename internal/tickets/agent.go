@@ -35,7 +35,7 @@ func (a Agent) In(space *shares.Space) Agent {
 func (a Agent) unanswered() error {
 	count := 0
 	for _, ticket := range a.store.tickets {
-		if ticket.State == ForYou && ticket.AskedBy.is(a.who) {
+		if ticket.State == ForYou && ticket.AnswersTo().is(a.who) {
 			count++
 		}
 	}
@@ -192,7 +192,8 @@ func (a Agent) addTo(number int, apply func(*Ticket) error) (Ticket, error) {
 }
 
 // AskAgain changes a question still waiting for the person, or asks again
-// once the person asked for changes. Fields left nil stay as they are.
+// once the person asked for changes. Fields left nil stay as they are. For a
+// task it asks for a review.
 func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
 	question, err := question.Check()
 	if err != nil {
@@ -203,7 +204,7 @@ func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
 	}
 	return a.addTo(number, func(t *Ticket) error {
 		if t.Kind == Task {
-			return refuse(WrongState, "#%d is a task, not a question; add a comment instead", number)
+			return a.askReview(t, question)
 		}
 		if err := a.mine(t, "change"); err != nil {
 			return err
@@ -424,16 +425,19 @@ func (a Agent) own(t *Ticket, action string) error {
 	return unfinished(t)
 }
 
-// Start says the caller is on its ticket.
+// Start says the caller is on its ticket, again if it was paused. It takes back a
+// review the caller waits for.
 func (a Agent) Start(number int) (Ticket, error) {
 	return a.store.change(number, func(t *Ticket) error {
 		if err := a.own(t, "start it"); err != nil {
 			return err
 		}
-		if t.State == ForYou {
+		switch {
+		case t.State == ForYou && t.Kind == Task:
+			t.move(Started, Entry{Who: a.who, What: ReviewWithdrawn})
+		case t.State == ForYou:
 			return refuse(WrongState, "#%d is waiting for the person's answer", number)
-		}
-		if t.State != Started {
+		case t.State != Started:
 			t.move(Started, Entry{Who: a.who, What: StartedIt})
 		}
 		return nil

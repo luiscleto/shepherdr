@@ -126,6 +126,19 @@ func FormFor(status string) (Form, Unsent) {
 	return Nothing, UnsentUnknown
 }
 
+// AnswersTo is the one function that says who gets the ticket's answer: the
+// terminal that asked the question or, for a task, the one that asked for its
+// review. That is never the task's creator as such, and nobody before anyone asked.
+func (t Ticket) AnswersTo() Who {
+	switch {
+	case t.Kind != Task:
+		return t.AskedBy
+	case t.Review != nil:
+		return t.Review.By
+	}
+	return Who{Kind: Outside}
+}
+
 // AnswerText is an answer as it is typed into the terminal that asked. The
 // option and the note are fenced as shepherdr ticket show prints them, so none
 // of their lines can pass for Shepherdr's. The page builds the same text;
@@ -184,7 +197,8 @@ func (r Reply) Form(number int, answer Answer) Form {
 // the same, and the trail says why it wasn't sent.
 func (r Reply) check(t *Ticket, answer Answer) error {
 	shown := r.Form(t.Number, answer)
-	if t.AskedBy.Terminal == nil || t.AskedBy.Terminal.Handle() != r.Source || shown == "" || r.Now != Nothing && r.Now != shown {
+	asker := t.AnswersTo().Terminal
+	if asker == nil || asker.Handle() != r.Source || shown == "" || r.Now != Nothing && r.Now != shown {
 		return refuse(Differs, "what will be sent has changed; look at it again")
 	}
 	return nil
@@ -299,10 +313,19 @@ func (t *Ticket) resultOf(of int) *Entry {
 	return nil
 }
 
-// sentTo is the terminal the entry at of is sent to.
+// sentTo is the terminal the entry at of is sent to. The trail says who asked for
+// the review that an answer is to, also after somebody else asked for another one.
 func (t *Ticket) sentTo(of int) *Who {
 	if whom := t.Trail[of].Whom; whom != nil {
 		return whom
+	}
+	if t.Kind == Task {
+		for _, entry := range slices.Backward(t.Trail[:of]) {
+			if entry.What == ReviewAsked {
+				return &entry.Who
+			}
+		}
+		return &Who{Kind: Outside}
 	}
 	asked := t.AskedBy
 	return &asked
@@ -321,7 +344,7 @@ type Delivery struct {
 // Delivery is nil when there was nothing to send, or the ticket has moved on
 // since: it was asked again, or somebody else has the task.
 func (t Ticket) Delivery() *Delivery {
-	if t.Kind == Task && t.State != Open || t.Kind != Task && t.Answer == nil {
+	if t.Answer == nil && (t.Kind != Task || t.State != Open) {
 		return nil
 	}
 	for of, entry := range slices.Backward(t.Trail) {
@@ -331,11 +354,11 @@ func (t Ticket) Delivery() *Delivery {
 				return nil
 			}
 			return &Delivery{Result: NotSent, Why: Unsent(entry.Text)}
-		case entry.What == Answered && !entry.Send:
+		case entry.What == Answered && (t.Answer == nil || !entry.Send):
 			return nil
 		case entry.Send:
 			to := t.sentTo(of).Terminal
-			if t.Kind == Task && !t.assignedTo(*to) {
+			if entry.What == Assigned && !t.assignedTo(*to) {
 				return nil
 			}
 			delivery := &Delivery{To: to}
@@ -350,7 +373,9 @@ func (t Ticket) Delivery() *Delivery {
 
 // ToldToSend reports a ticket the person created with a tap that also sent it.
 func (t Ticket) ToldToSend() bool {
-	return slices.ContainsFunc(t.Trail, func(entry Entry) bool { return entry.Send || entry.What == NotSent && entry.Of == 0 })
+	return slices.ContainsFunc(t.Trail, func(entry Entry) bool {
+		return entry.What == Assigned && entry.Send || entry.What == NotSent && entry.Of == 0
+	})
 }
 
 // endSends closes the sends a Shepherdr that stopped left without a result. They
