@@ -32,6 +32,10 @@ can decide or look up yourself, and put one question in each ticket.
                              create a task for yourself, the person or nobody
   ask N …                    change your question, or ask again after the
                              person asked for changes
+  ask N --review [--body TEXT]
+                             ask for a review of a task you started
+  edit N [--title T] [--body TEXT]
+                             change a task you created
   drop N                     withdraw your question, or your task until
                              somebody else has started it
   wait N                     return when the person has answered
@@ -49,6 +53,8 @@ can decide or look up yourself, and put one question in each ticket.
                              or give up your own
   start N, finish N          say you started or finished a ticket assigned to
                              you
+  pause N                    keep a task you started while you don't work on
+                             it; start N resumes it
 
 A project is a name that groups the tickets of its spaces. A ticket follows
 its space into all of the space's projects. Use those; don't create a project
@@ -96,6 +102,7 @@ One terminal can have at most 20 unfinished tasks that it created.
 	"ask": `Usage: shepherdr ticket ask --title T [--body TEXT] --option "A. …" --option "B. …"
        shepherdr ticket ask --title T [--body TEXT] --review
        shepherdr ticket ask N [--title T] [--body TEXT] [--option … | --review]
+       shepherdr ticket ask N --review [--body TEXT]
 
 Opens a ticket for the person and prints its number. Ask when you can't
 sensibly go on without them, not for what you can decide yourself.
@@ -103,6 +110,12 @@ sensibly go on without them, not for what you can decide yourself.
 With a ticket number, changes your own question while it waits. Once the
 person has asked for changes, asks again on the same ticket. What you leave
 out stays as it was; options are replaced together.
+
+With the number of a task that is assigned to you and Started, --review asks the
+person to review it, and --body says what to look at. The task is For you until
+they answer. Approving finishes it, and asking for changes makes it Started
+again. Only this terminal gets the answer. shepherdr ticket start N takes the
+request back. A review is optional: you can finish a task without one.
 
 Options:
   --title T       the question in one line, at most 120 characters
@@ -122,6 +135,23 @@ record.
 
 At most 20 questions from one terminal can wait at once.
 `,
+	"edit": `Usage: shepherdr ticket edit N [--title T] [--body TEXT]
+
+Changes the title or details of a task this terminal created, until it is
+Finished or Dropped. What you leave out stays as it was. To change a question,
+use shepherdr ticket ask N.
+
+Options:
+  --title T       the task in one line, at most 120 characters
+  --body TEXT     the details, at most 8 KiB
+`,
+	"pause": `Usage: shepherdr ticket pause N
+
+Says you aren't working on a task you started, and keeps it assigned to you. Say
+why in a comment if others need to know. shepherdr ticket start N resumes it.
+
+While it is Paused, its changes wake you only once you are idle or done.
+`,
 	"drop": `Usage: shepherdr ticket drop N
 
 Withdraws your own question when you no longer need the answer, or your own
@@ -131,7 +161,8 @@ task until somebody else has started it. The ticket stays, marked Dropped.
 
 Returns when the person has answered ticket N, and prints the answer. If they
 already have, it returns at once. It exits 1 if the ticket was dropped or
-deleted without an answer. A task has no answer: use --change.
+deleted without an answer. A task has an answer only when its review was asked
+for, and exits 1 too if that was taken back; otherwise use --change.
 
 The person may take hours, so run it where it can keep waiting. If it is
 stopped, run it again: an answer is kept.
@@ -225,11 +256,14 @@ Only the person can assign it to another terminal.
 `,
 	"start": `Usage: shepherdr ticket start N
 
-Says you started a ticket assigned to you. A question must be answered first.
+Says you started a ticket assigned to you, or resumes one you paused. A question
+must be answered first. While a task waits for the person's review, it takes
+that request back.
 `,
 	"finish": `Usage: shepherdr ticket finish N
 
-Says a ticket assigned to you is complete. A question must be answered first.
+Says a ticket assigned to you is complete. A question, or the review of a task,
+must be answered first.
 `,
 }
 
@@ -287,6 +321,9 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 		flags.Var(&project, "project", "")
 		flags.Var(&options, "option", "")
 		flags.BoolVar(&request.Question.Review, "review", false, "")
+	case "edit":
+		flags.Var(&title, "title", "")
+		flags.Var(&body, "body", "")
 	case "new":
 		flags.Var(&title, "title", "")
 		flags.Var(&body, "body", "")
@@ -316,6 +353,9 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 	}
 	if err == nil && command == "new" && title.value == nil {
 		err = errors.New("give the task's title with --title")
+	}
+	if err == nil && command == "edit" && title.value == nil && body.value == nil {
+		err = errors.New("give a new --title or --body")
 	}
 	if err != nil {
 		fail(err.Error(), *asJSON, stdout, stderr)
@@ -541,7 +581,9 @@ func print(out io.Writer, request Request, response Response) {
 		fmt.Fprintf(out, "Created task %s, assigned to %s.\n", name, whom)
 		outside()
 	case "ask":
-		if request.Number == 0 {
+		if t.Kind == Task {
+			fmt.Fprintf(out, "Asked the person to review %s. It is %s.\n", name, t.State.Label())
+		} else if request.Number == 0 {
 			fmt.Fprintf(out, "Ticket %s is waiting for the person.\n", name)
 		} else {
 			fmt.Fprintf(out, "Your question on %s is updated and waiting for the person.\n", name)
@@ -574,7 +616,9 @@ func print(out io.Writer, request Request, response Response) {
 		default:
 			fmt.Fprintf(out, "%s is assigned to nobody.\n", name)
 		}
-	case "start", "finish":
+	case "edit":
+		fmt.Fprintf(out, "Changed task %s.\n", name)
+	case "start", "finish", "pause":
 		fmt.Fprintf(out, "%s is %s.\n", name, t.State.Label())
 	case "wait":
 		if request.Change {
@@ -730,8 +774,15 @@ func printTicket(out io.Writer, t TicketView, names names) {
 		fmt.Fprintln(out, "Options:")
 		quote(out, "  ", strings.Join(t.Options, "\n"))
 	}
+	if t.Review != nil {
+		fmt.Fprintf(out, "\nReview asked for by %s, %s.\n", names.of(t.Review.By), clock(t.Review.At))
+		if t.Review.Text != "" {
+			fmt.Fprintf(out, "What to look at, written by %s:\n", names.of(t.Review.By))
+			quote(out, "  ", t.Review.Text)
+		}
+	}
 	switch {
-	case t.Kind == Task:
+	case t.Kind == Task && t.Review == nil:
 	case t.Answer == nil:
 		fmt.Fprintln(out, "\nNo answer from the person.")
 	default:
@@ -781,6 +832,14 @@ func printTrail(out io.Writer, trail []EntryView, names names) {
 			}
 		case Answered:
 			did = "answered"
+		case ReviewAsked:
+			did = "asked the person to review this"
+		case ReviewWithdrawn:
+			did = "took the review back"
+		case TaskChanged:
+			did = "changed the task: " + entry.Text
+		case PausedIt:
+			did = "paused"
 		case Commented:
 			did, text = "commented", entry.Text
 		case FileLinked:
@@ -792,6 +851,9 @@ func printTrail(out io.Writer, trail []EntryView, names names) {
 			}
 		case StartedIt:
 			did = "started"
+			if entry.From == Paused {
+				did = "started again"
+			}
 		case FinishedIt:
 			did = "finished"
 		case DroppedIt:

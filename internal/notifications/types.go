@@ -47,6 +47,8 @@ type EventSettings struct {
 	TicketFinished  bool `json:"ticket_finished"`
 	TicketDropped   bool `json:"ticket_dropped"`
 	TicketStopped   bool `json:"ticket_stopped"`
+	// TicketPaused comes right after TicketStarted in that order.
+	TicketPaused bool `json:"ticket_paused"`
 }
 
 func DefaultEventSettings() EventSettings {
@@ -78,6 +80,7 @@ func (s *EventSettings) UnmarshalJSON(data []byte) error {
 		TicketFinished       bool  `json:"ticket_finished"`
 		TicketDropped        bool  `json:"ticket_dropped"`
 		TicketStopped        *bool `json:"ticket_stopped"`
+		TicketPaused         bool  `json:"ticket_paused"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -94,6 +97,7 @@ func (s *EventSettings) UnmarshalJSON(data []byte) error {
 		Error: true, TrustedSignInAdded: true, TrustedSignInRemoved: true, FileShared: value.FileShared,
 		TicketForYou: true, TicketAssigned: true, TicketCommented: value.TicketCommented, TicketCreated: value.TicketCreated,
 		TicketOpen: value.TicketOpen, TicketStarted: value.TicketStarted, TicketFinished: value.TicketFinished, TicketDropped: value.TicketDropped, TicketStopped: true,
+		TicketPaused: value.TicketPaused,
 	}
 	// Settings saved before the Herdr app's error status or tickets existed, or
 	// sent by a page from then, have these on.

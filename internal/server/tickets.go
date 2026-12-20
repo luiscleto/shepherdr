@@ -178,6 +178,13 @@ type ticketAnswer struct {
 	At     int64              `json:"at"`
 }
 
+// ticketReview is who asked for the review of a task, and what to look at.
+type ticketReview struct {
+	By   ticketWho `json:"by"`
+	At   int64     `json:"at"`
+	Text string    `json:"text,omitempty"`
+}
+
 // ticketSummary is a ticket in the list: everything but its body and trail.
 type ticketSummary struct {
 	Number int           `json:"number"`
@@ -200,13 +207,15 @@ type ticketSummary struct {
 	Watchers  []ticketWatcher `json:"watchers"`
 	// WakingStopped says it woke agents too often, so it wakes nobody until the
 	// person answers or comments.
-	WakingStopped bool          `json:"waking_stopped,omitempty"`
-	Options       []string      `json:"options,omitempty"`
-	Answer        *ticketAnswer `json:"answer,omitempty"`
-	Files         []ticketFile  `json:"files"`
-	Revision      int           `json:"revision"`
+	WakingStopped bool     `json:"waking_stopped,omitempty"`
+	Options       []string `json:"options,omitempty"`
+	// Review is the review of a task its assignee asked for last.
+	Review   *ticketReview `json:"review,omitempty"`
+	Answer   *ticketAnswer `json:"answer,omitempty"`
+	Files    []ticketFile  `json:"files"`
+	Revision int           `json:"revision"`
 	// Reply is what may be typed into the terminal that asked, while the question
-	// waits for the person.
+	// or the review of a task waits for the person.
 	Reply *ticketReply `json:"reply,omitempty"`
 	// Delivery is how sending the answer, or the new task, is going.
 	Delivery *ticketDelivery `json:"delivery,omitempty"`
@@ -340,8 +349,11 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 		Revision: ticket.Revision, Changes: len(ticket.Trail), WakingStopped: ticket.WakingStopped(),
 		Watchers: make([]ticketWatcher, 0, len(ticket.Watchers)), Files: make([]ticketFile, 0, len(ticket.Files)),
 	}
+	if review := ticket.Review; review != nil {
+		view.Review = &ticketReview{By: v.who(review.By), At: review.At.UnixMilli(), Text: review.Text}
+	}
 	if ticket.State == tickets.ForYou {
-		view.Reply = v.server.shownReply(ticket.AskedBy)
+		view.Reply = v.server.shownReply(ticket.AnswersTo())
 	}
 	view.Delivery = v.delivery(ticket)
 	for _, project := range v.groups.Of(ticket) {
@@ -609,7 +621,7 @@ func (s *Server) nowTyped(ctx context.Context, number int) tickets.Form {
 	}
 	ctx, cancel := context.WithTimeout(ctx, terminalCheckTime)
 	defer cancel()
-	reply, _ := s.freshReply(ctx, ticket.AskedBy)
+	reply, _ := s.freshReply(ctx, ticket.AnswersTo())
 	return reply.Form
 }
 

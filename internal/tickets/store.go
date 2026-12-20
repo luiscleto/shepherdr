@@ -175,6 +175,9 @@ func (t *Ticket) check(number int) error {
 	if t.Assignee != nil {
 		whos = append(whos, t.Assignee.Who, t.Assignee.By)
 	}
+	if t.Review != nil {
+		whos = append(whos, t.Review.By)
+	}
 	for _, file := range t.Files {
 		whos = append(whos, file.By)
 	}

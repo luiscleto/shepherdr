@@ -21,6 +21,7 @@ const (
 	TicketCreated   TicketKind = "created"
 	TicketOpen      TicketKind = "open"
 	TicketStarted   TicketKind = "started"
+	TicketPaused    TicketKind = "paused"
 	TicketFinished  TicketKind = "finished"
 	TicketDropped   TicketKind = "dropped"
 	// TicketStopped is a ticket that stopped waking agents, after too many wakes.
@@ -48,6 +49,8 @@ func (s EventSettings) ticket(kind TicketKind) bool {
 		return s.TicketOpen
 	case TicketStarted:
 		return s.TicketStarted
+	case TicketPaused:
+		return s.TicketPaused
 	case TicketFinished:
 		return s.TicketFinished
 	case TicketDropped:
@@ -91,6 +94,7 @@ func ticketKinds(added []tickets.Entry) []TicketKind {
 		// A new task starts Open, which Created is for.
 		{TicketOpen, func(e tickets.Entry) bool { return e.To == tickets.Open && e.What != tickets.Created }},
 		{TicketStarted, became(tickets.Started)},
+		{TicketPaused, became(tickets.Paused)},
 		{TicketFinished, became(tickets.Finished)},
 		{TicketDropped, became(tickets.Dropped)},
 	} {

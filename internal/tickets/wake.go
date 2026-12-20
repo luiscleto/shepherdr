@@ -84,10 +84,10 @@ func (e Entry) wakes(t *Ticket, source shares.Source) bool {
 	case Answered:
 		// The terminal that asked gets the answer itself. An answer that is only
 		// saved types nothing anywhere.
-		return e.Send && !t.AskedBy.is(watcher)
+		return e.Send && !t.AnswersTo().is(watcher)
 	case Assigned:
 		return e.Whom != nil && e.Whom.is(watcher)
-	case Commented, QuestionChanged, AskedAgain, StartedIt, FinishedIt, DroppedIt:
+	case Commented, QuestionChanged, AskedAgain, ReviewAsked, ReviewWithdrawn, TaskChanged, StartedIt, PausedIt, FinishedIt, DroppedIt:
 		return true
 	}
 	return false
@@ -381,8 +381,8 @@ func (s *Store) WakesSoon(ticket Ticket, to shares.Source) bool {
 // Waker is one try to wake a terminal, for every ticket that changed.
 type Waker struct {
 	// Context ends when the person turns waking off or deletes one of the tickets,
-	// or when To stops watching one or was its assignee until now. The line then
-	// must not be typed any more.
+	// or when To stops watching one, was its assignee until now, or pauses it or
+	// asks for its review. The line then must not be typed any more.
 	Context context.Context
 	To      shares.Source
 	Line    string
@@ -390,6 +390,9 @@ type Waker struct {
 	stop    context.CancelFunc
 	// ended is why the line must not be typed any more, by ticket.
 	ended map[int]Unsent
+	// later says the line was stopped because one of the tickets isn't Started any
+	// more, so that they all wait again.
+	later bool
 }
 
 func (w *Waker) end(number int, why Unsent) {
@@ -400,8 +403,9 @@ func (w *Waker) end(number int, why Unsent) {
 }
 
 // stopWakes stops the tries to wake the terminals that stopped watching this
-// ticket, and the one that was its assignee, which the new entries say. before is
-// the ticket without them.
+// ticket, and the one that was its assignee, which the new entries say. One whose
+// agent just paused it or asked for its review isn't woken while it works any more,
+// so that try waits again. before is the ticket without them.
 func (s *Store) stopWakes(before Ticket, added []Entry) {
 	for _, entry := range added {
 		whom, why := entry.Whom, UnsentUnwatched
@@ -414,6 +418,12 @@ func (s *Store) stopWakes(before Ticket, added []Entry) {
 				continue
 			}
 			whom, why = &before.Assignee.Who, UnsentReassigned
+		case PausedIt, ReviewAsked:
+			if waker := s.wakers[entry.Who.Terminal.Key()]; waker != nil && slices.Contains(waker.numbers, before.Number) {
+				waker.later = true
+				waker.stop()
+			}
+			continue
 		default:
 			continue
 		}
@@ -469,7 +479,7 @@ func (s *Store) EndWake(waker *Waker, what What, why Unsent) {
 	waker.stop()
 	delete(s.wakers, waker.To.Key())
 	// Nothing was typed, because the line was stopped. Its other tickets wait again.
-	stopped := what == NotSent && len(waker.ended) > 0
+	stopped := what == NotSent && (len(waker.ended) > 0 || waker.later)
 	if why == UnsentStopped && !stopped {
 		// Somebody was typing there for too long.
 		what, why = Unconfirmed, ""

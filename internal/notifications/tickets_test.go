@@ -22,13 +22,13 @@ func TestTicketSettingsFromBeforeTicketsReadAsTheDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !saved.TicketForYou || !saved.TicketAssigned || !saved.TicketStopped || saved.TicketCommented || saved.TicketCreated ||
-		saved.TicketOpen || saved.TicketStarted || saved.TicketFinished || saved.TicketDropped {
+		saved.TicketOpen || saved.TicketStarted || saved.TicketPaused || saved.TicketFinished || saved.TicketDropped {
 		t.Fatalf("older settings = %+v", saved)
 	}
-	if err := json.Unmarshal([]byte(`{"ticket_for_you":false,"ticket_assigned":false,"ticket_dropped":true,"ticket_stopped":false}`), &saved); err != nil {
+	if err := json.Unmarshal([]byte(`{"ticket_for_you":false,"ticket_assigned":false,"ticket_dropped":true,"ticket_stopped":false,"ticket_paused":true}`), &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved.TicketForYou || saved.TicketAssigned || saved.TicketStopped || !saved.TicketDropped {
+	if saved.TicketForYou || saved.TicketAssigned || saved.TicketStopped || !saved.TicketDropped || !saved.TicketPaused || DefaultEventSettings().TicketPaused {
 		t.Fatalf("new settings = %+v", saved)
 	}
 }
@@ -41,7 +41,7 @@ func TestTicketNoticesGoOnceToWhoChoseThemWithoutAgentText(t *testing.T) {
 	}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	manager := NewManager(store, quiet)
-	everything := EventSettings{TicketCommented: true, TicketCreated: true, TicketOpen: true, TicketStarted: true, TicketFinished: true, TicketDropped: true}
+	everything := EventSettings{TicketCommented: true, TicketCreated: true, TicketOpen: true, TicketStarted: true, TicketPaused: true, TicketFinished: true, TicketDropped: true}
 	for endpoint, events := range map[string]EventSettings{
 		"https://push.example/defaults": DefaultEventSettings(), "https://push.example/everything": everything,
 	} {
@@ -144,6 +144,21 @@ func TestTicketNoticesGoOnceToWhoChoseThemWithoutAgentText(t *testing.T) {
 	sent("a task for the person", map[string]string{defaults: numbered("4", "assigned"), all: numbered("4", "created")})
 	must(person.New(tickets.NewTask{Title: title, Mine: true}))
 	sent("the person's own task", map[string]string{})
+	// A review of a task is For you, with nothing of its text. Its answer is the
+	// person's own change, and taking it back is Started.
+	must(art.New(task, tickets.ForItself))
+	must(art.Start(6))
+	sender.forget(manager)
+	later()
+	must(art.Pause(6))
+	sent("paused", map[string]string{all: numbered("6", "paused")})
+	later()
+	must(art.Start(6))
+	sender.forget(manager)
+	must(art.AskAgain(6, tickets.Question{Review: true, Body: &text}))
+	sent("a review of a task", map[string]string{defaults: numbered("6", "for_you")})
+	must(person.Answer(6, 2, tickets.Answer{Kind: tickets.Changes, Note: text}, ""))
+	sent("the person's answer to it", map[string]string{})
 	created, _ := ticketStore.Get(3)
 	if kinds := ticketKinds(created.Trail); !reflect.DeepEqual(kinds, []TicketKind{TicketCreated}) {
 		t.Fatalf("a new task matches %v", kinds)
