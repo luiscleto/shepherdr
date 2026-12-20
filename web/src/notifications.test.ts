@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 
 import { Window } from "happy-dom";
@@ -102,6 +102,17 @@ function buttonWithText(root: ParentNode, text: string): HTMLButtonElement {
     .find((candidate) => candidate.textContent === text);
   if (!button) throw new Error(`missing button ${text}`);
   return button;
+}
+
+// presser taps a button, and lets the time pass in which Settings ignores taps.
+function presser(t: TestContext, root: ParentNode): (text: string) => void {
+  const now = Date.now.bind(Date);
+  let passed = 0;
+  t.mock.method(Date, "now", () => now() + passed);
+  return (text) => {
+    buttonWithText(root, text).click();
+    passed += 600;
+  };
 }
 
 function serviceWorkerHarness(homeClientPresent = true) {
@@ -244,9 +255,10 @@ test("explicit enable tap requests permission and saves blocked and done default
   assert.match(root.textContent ?? "", /These settings apply only to this browser or installed app\./);
 });
 
-test("Devices is reached inside Settings only when sign-in is protected", async () => {
+test("Devices is reached inside Settings only when sign-in is protected", async (t) => {
   const { api, controller, root, window } = notificationView();
   api.configValue = { contact: "mailto:operator@example.com", public_key: "public", setup: true };
+  const press = presser(t, root);
   let opened = 0;
   let closed = 0;
   controller.setDeviceSettingsHandler((host) => {
@@ -277,10 +289,10 @@ test("Devices is reached inside Settings only when sign-in is protected", async 
   assert.equal(buttonWithText(root, "Notifications").getAttribute("aria-expanded"), "false");
   assert.equal(buttonWithText(root, "Devices").getAttribute("aria-expanded"), "false");
   assert.equal(root.textContent?.includes("Trusted sign-in controls"), false);
-  buttonWithText(root, "Notifications").click();
+  press("Notifications");
   const scrolledPanel = root.querySelector<HTMLElement>(".notification-panel");
   if (scrolledPanel) scrolledPanel.scrollTop = 240;
-  buttonWithText(root, "Devices").click();
+  press("Devices");
   assert.equal(opened, 1);
   assert.equal(buttonWithText(root, "Notifications").getAttribute("aria-expanded"), "true");
   assert.equal(buttonWithText(root, "Devices").getAttribute("aria-expanded"), "true");
@@ -296,7 +308,7 @@ test("Devices is reached inside Settings only when sign-in is protected", async 
   assert.equal(root.querySelector(".notification-panel") === null, true);
 });
 
-test("only touch devices offer screen reader support in the full terminal, off by default and kept in this browser", async () => {
+test("only touch devices offer screen reader support in the full terminal, off by default and kept in this browser", async (t) => {
   const desktop = notificationView(false);
   await desktop.controller.init();
   desktop.controller.openSettings();
@@ -304,11 +316,12 @@ test("only touch devices offer screen reader support in the full terminal, off b
   assert.equal(desktop.root.querySelector(".settings-terminal") === null, true);
 
   const phone = notificationView(true);
+  const press = presser(t, phone.root);
   await phone.controller.init();
   phone.controller.openSettings();
   await settle();
   assert.equal(phone.root.querySelector(".settings-terminal input") === null, true);
-  buttonWithText(phone.root, "Terminal").click();
+  press("Terminal");
   assert.equal(phone.root.ownerDocument.activeElement?.getAttribute("data-settings-section"), "terminal");
   const label = phone.root.querySelector(".settings-terminal label")?.textContent;
   assert.equal(label, "Screen reader support in the full terminal");
@@ -322,7 +335,7 @@ test("only touch devices offer screen reader support in the full terminal, off b
   buttonWithText(phone.root, "Close").click();
   phone.controller.openSettings();
   await settle();
-  buttonWithText(phone.root, "Terminal").click();
+  press("Terminal");
   assert.equal(input().checked, true);
   input().click();
   assert.equal(phone.storage.getItem("shepherdr.terminal.screen-reader"), null);
@@ -837,8 +850,9 @@ test("ticket choices have their own group, and their defaults apply when missing
   ]);
 });
 
-test("Wake watching agents shows with tickets only, and changes once Shepherdr confirms it", async () => {
+test("Wake watching agents shows with tickets only, and changes once Shepherdr confirms it", async (t) => {
   const { controller, root } = notificationView();
+  const press = presser(t, root);
   await controller.init();
   controller.openSettings();
   await settle();
@@ -846,7 +860,7 @@ test("Wake watching agents shows with tickets only, and changes once Shepherdr c
   assert.equal(root.querySelector(".settings-tickets") === null, true);
   controller.setWaking(false);
   assert.equal(box() === null, true);
-  buttonWithText(root, "Tickets").click();
+  press("Tickets");
   assert.equal(box()?.checked, false);
   assert.equal(root.querySelector("#settings-waking-hint")?.textContent, "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.");
 
@@ -858,8 +872,9 @@ test("Wake watching agents shows with tickets only, and changes once Shepherdr c
   });
   const input = box()!;
   input.click();
-  assert.deepEqual(asked, [true]);
-  assert.equal(input.disabled, true);
+  // A tap while it is saved changes nothing.
+  input.click();
+  assert.deepEqual([asked, input.checked, input.getAttribute("aria-disabled")], [[true], true, "true"]);
   reply({ ok: false, text: "Shepherdr couldn't save it." });
   await settle();
   assert.equal(input.checked, false);
@@ -867,7 +882,7 @@ test("Wake watching agents shows with tickets only, and changes once Shepherdr c
   input.click();
   reply({ ok: true });
   await settle();
-  assert.equal(input.checked, true);
+  assert.deepEqual([input.checked, input.hasAttribute("aria-disabled")], [true, false]);
   // Another device turns it off: only the box changes.
   controller.setWaking(false);
   assert.equal(box() === input, true);
@@ -876,8 +891,9 @@ test("Wake watching agents shows with tickets only, and changes once Shepherdr c
   assert.equal(root.querySelector(".settings-tickets") === null, true);
 });
 
-test("every setting is in a folding section, closed at first and again after Settings closes", async () => {
+test("every setting is in a folding section, closed at first and again after Settings closes", async (t) => {
   const { controller, root, window } = notificationView(true);
+  const press = presser(t, root);
   controller.setDeviceSettingsHandler(() => {}, () => {});
   await controller.init();
   controller.setDeviceSettingsAvailable(true);
@@ -889,17 +905,84 @@ test("every setting is in a folding section, closed at first and again after Set
   assert.deepEqual(sections(), closed);
   assert.equal(root.querySelectorAll("input").length, 0);
   for (const [index, name] of ["Notifications", "Tickets", "Terminal", "Devices", "For your agents"].entries()) {
-    buttonWithText(root, name).click();
+    press(name);
     const toggle = buttonWithText(root, name);
     assert.equal(window.document.activeElement?.textContent, name);
     assert.equal(toggle.getAttribute("aria-expanded"), "true");
     assert.equal(root.querySelectorAll(".settings-section-content").length, index + 1);
     assert.equal(root.querySelector(`#${toggle.getAttribute("aria-controls")}`)?.closest("section") === toggle.closest("section"), true);
   }
-  buttonWithText(root, "Tickets").click();
+  press("Tickets");
   assert.equal(root.querySelector(".settings-waking") === null, true);
   buttonWithText(root, "Close").click();
   controller.openSettings();
   await settle();
   assert.deepEqual(sections(), closed);
+});
+
+test("the box of Wake watching agents keeps the focus while it is saved, so Escape still closes Settings", async (t) => {
+  for (const saved of [false, true]) {
+    const { controller, root, window } = notificationView();
+    const press = presser(t, root);
+    await controller.init();
+    controller.setWaking(true);
+    controller.setWakingHandler(() => saved ? Promise.resolve({ ok: true }) : new Promise(() => {}));
+    controller.openSettings();
+    await settle();
+    press("Tickets");
+    const input = root.querySelector<HTMLInputElement>(".settings-waking input")!;
+    input.focus();
+    input.click();
+    await settle();
+    assert.equal(input.disabled, false);
+    assert.equal(window.document.activeElement === input as unknown, true);
+    window.document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    assert.equal(root.querySelector(".notification-layer") === null, true);
+  }
+});
+
+test("the rest of a double tap on a section of Settings presses nothing that moved under the finger", async (t) => {
+  const { controller, root, storage, window } = notificationView(true);
+  let now = 10_000;
+  t.mock.method(Date, "now", () => now);
+  const saved: boolean[] = [];
+  controller.setWakingHandler(async (on) => {
+    saved.push(on);
+    return { ok: true };
+  });
+  await controller.init();
+  controller.setWaking(true);
+  controller.openSettings();
+  await settle();
+  const open = () => Array.from(root.querySelectorAll(".settings-section-toggle[aria-expanded=true]"), ({ textContent }) => textContent).join(", ");
+  const waking = () => root.querySelector<HTMLInputElement>(".settings-waking input")!;
+  const reader = () => root.querySelector<HTMLInputElement>(".settings-terminal input")!;
+  const label = (input: HTMLInputElement) => input.closest("label")!;
+  // what can be under the finger after a section opens or closes
+  const presses: Array<() => HTMLElement> = [
+    () => label(waking()), () => label(reader()), () => buttonWithText(root, "For your agents"), () => buttonWithText(root, "Close"),
+    () => root.querySelector<HTMLElement>(".notification-layer")!,
+  ];
+  for (const name of ["Tickets", "Terminal"]) {
+    buttonWithText(root, name).click();
+    now += 600;
+  }
+  for (const [name, after] of [["Notifications", "Notifications, Tickets, Terminal"], ["Notifications", "Tickets, Terminal"]] as const) {
+    buttonWithText(root, name).click();
+    for (const press of presses) {
+      now += 599;
+      const down = new window.MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      press().dispatchEvent(down as unknown as Event);
+      press().click();
+      await settle();
+      assert.equal(down.defaultPrevented, true);
+      assert.deepEqual([open(), saved, waking().checked, storage.getItem("shepherdr.terminal.screen-reader")], [after, [], true, null]);
+    }
+    now += 600;
+  }
+  // Then a tap works again.
+  label(waking()).click();
+  label(reader()).click();
+  await settle();
+  assert.deepEqual([saved, storage.getItem("shepherdr.terminal.screen-reader")], [[false], "on"]);
 });

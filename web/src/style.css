@@ -1566,6 +1566,10 @@ button.terminal-row:hover {
   accent-color: var(--accent);
 }
 
+.settings-choice input[aria-disabled="true"] {
+  opacity: 0.46;
+}
+
 .settings-choice-hint {
   margin: 0.25rem 0 0;
   padding: 0 0 0 2rem;

@@ -1,5 +1,5 @@
 import { agentNote } from "./agent-note";
-import { coverPage, escapeCloses, sheetClosing } from "./dom";
+import { coverPage, doubleTap, escapeCloses, sheetClosing } from "./dom";
 import { terminalReaderForDevice } from "./terminal/device";
 import { readTerminalScreenReader, saveTerminalScreenReader } from "./terminal/screen-reader";
 
@@ -212,6 +212,8 @@ export class NotificationsController {
   #openDevices: ((host: HTMLElement, closeSettings: () => void) => void) | undefined;
   #closeDevices: (() => void) | undefined;
   #focusSection: SettingsSection | undefined;
+  // moved is when a section last opened or closed, which moves the others.
+  #moved = -Infinity;
   #returnFocus: HTMLElement | undefined;
   #subscription: BrowserPushSubscription | undefined;
 
@@ -556,6 +558,17 @@ export class NotificationsController {
     panel.append(this.#agentsSection());
 
     layer.append(panel);
+    // A tap right after a section opened or closed was meant for what was there
+    // before, or is the rest of a double tap. It presses nothing and gives nothing
+    // the focus.
+    for (const type of ["mousedown", "click"] as const) {
+      layer.addEventListener(type, (event) => {
+        if (Date.now() - this.#moved >= doubleTap) return;
+        this.#moved = Date.now();
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      }, true);
+    }
     layer.addEventListener("click", (event) => {
       if (event.target === layer) this.#closeSettings();
     });
@@ -658,6 +671,7 @@ export class NotificationsController {
     if (section === "agents") this.#agentNoteCopied = undefined;
     this.#focusSection = section;
     this.#renderSettings();
+    this.#moved = Date.now();
   }
 }
 
@@ -679,6 +693,9 @@ class WakingSetting {
     this.#input = element(document, "input");
     this.#input.type = "checkbox";
     this.#input.setAttribute("aria-describedby", "settings-waking-hint");
+    // While it is saved the box only looks disabled: a disabled one would lose the
+    // focus, and Escape would no longer close Settings.
+    this.#input.addEventListener("click", (event) => { if (this.#saving) event.preventDefault(); });
     this.#input.addEventListener("change", () => void this.#change());
     field.append(this.#input, element(document, "span", undefined, "Wake watching agents"));
     const hint = element(
@@ -707,11 +724,11 @@ class WakingSetting {
   async #change(): Promise<void> {
     const on = this.#input.checked;
     this.#saving = true;
-    this.#input.disabled = true;
+    this.#input.setAttribute("aria-disabled", "true");
     this.#feedback.hidden = true;
     const result = await this.save?.(on);
     this.#saving = false;
-    this.#input.disabled = false;
+    this.#input.removeAttribute("aria-disabled");
     if (result?.ok) this.#on = on;
     this.#input.checked = this.#on === true;
     this.#feedback.hidden = result?.ok === true;
