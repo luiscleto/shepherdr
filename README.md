@@ -2,32 +2,32 @@
 
 <table>
   <tr>
-    <td rowspan="2" width="33%" align="center" valign="top">
+    <td width="33%" align="center" valign="top">
       <a href="docs/images/home.png"><strong>Home</strong><br><img src="docs/images/home.png" width="270" alt="Home in the Herdr Core view with spaces, their tabs, agent statuses, pins, and the working, blocked, for you, and pinned counts"></a>
     </td>
-    <td width="33%" height="1" align="center" valign="top">
+    <td width="33%" align="center" valign="top">
       <a href="docs/images/send-files.png"><strong>Reader and files</strong><br><img src="docs/images/send-files.png" width="270" alt="Reader with terminal output, a message, two selected photos, terminal controls, and Claude Code's own shortcuts"></a>
     </td>
-    <td width="33%" height="1" align="center" valign="top">
+    <td width="33%" align="center" valign="top">
       <a href="docs/images/send-keys.png"><strong>Send keys</strong><br><img src="docs/images/send-keys.png" width="270" alt="Send keys with modifiers, common keys, a shortcut preview, and the row to pin it to, over the terminal"></a>
     </td>
   </tr>
   <tr>
-    <td align="center" valign="top">
+    <td width="33%" align="center" valign="top">
       <a href="docs/images/notifications.png"><strong>Notification settings</strong><br><img src="docs/images/notifications.png" width="270" alt="Notifications in Settings, with the agent statuses, other events, and ticket changes to be notified about"></a>
     </td>
-    <td align="center" valign="top">
+    <td width="33%" align="center" valign="top">
       <a href="docs/images/shared-files.png"><strong>Shared files</strong><br><img src="docs/images/shared-files.png" width="270" alt="Shared files from three agents, grouped by agent, with image previews"></a>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <a href="docs/images/tickets.png"><strong>Tickets</strong><br><img src="docs/images/tickets.png" width="270" alt="All tickets of one project, grouped into for you, open, and started, with the agent each came from"></a>
     </td>
   </tr>
   <tr>
-    <td align="center" valign="top">
-      <a href="docs/images/tickets.png"><strong>Tickets</strong><br><img src="docs/images/tickets.png" width="270" alt="All tickets of one project, grouped into for you, open, and started, with the agent each came from"></a>
-    </td>
-    <td align="center" valign="top">
+    <td width="33%" align="center" valign="top">
       <a href="docs/images/ticket-decision.png"><strong>A decision</strong><br><img src="docs/images/ticket-decision.png" width="270" alt="A ticket with three cover images, one of three options chosen, a note, and what will be sent to the agent that asked"></a>
     </td>
-    <td align="center" valign="top">
+    <td width="33%" align="center" valign="top">
       <a href="docs/images/new-ticket.png"><strong>New ticket</strong><br><img src="docs/images/new-ticket.png" width="270" alt="New ticket with a title, details, the agent it is for, its project, and the line that will be sent"></a>
     </td>
   </tr>
@@ -176,6 +176,14 @@ When I ask to see a file you made, share it with me in Shepherdr:
 run `shepherdr share FILE...` (details: `shepherdr share --help`).
 Share only what I asked to see.
 ```
+
+## Tickets
+
+- **Agents** ask you for a decision or a review with `shepherdr ticket ask`, and add tasks with `shepherdr ticket new`.
+- **You** answer, comment, create tasks, assign tickets to agents, and group them by space into projects.
+- Your answer is typed into the asking agent's Herdr app terminal only after you tap **Send**. Otherwise it is saved for the agent to read.
+- **Wake watching agents** is on by default: when a ticket changes, Shepherdr types a one-line notice to the Herdr app agents watching it. Turn it off in **Settings → Tickets**.
+- See `shepherdr ticket --help` for more, and [Files](#files) for agent setup.
 
 ## Flags
 
