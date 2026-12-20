@@ -45,7 +45,7 @@ test("the subset renders", () => {
     ["one\ntwo\n\nthree", "<p>one\ntwo</><p>three</>"],
     ["- a\n  - b\n    wrapped\n- c\nlazy\n\ntext", "<ul><li><p>a</><ul><li><p>b\nwrapped</></></></><li><p>c\nlazy</></></><p>text</>"],
     ["1. a\n  - b\n2. c\n\n   more", "<ol><li><p>a</><ul><li><p>b</></></></><li><p>c</><p>more</></></>"],
-    ["- [ ] todo\n- [x] done", "<ul><li><p>[ ] todo</></><li><p>[x] done</></></>"],
+    ["- [ ] todo\n- [x] done\n- [X]\tdone\n- [x]\n- [y] no", "<ul><li><p><span></><span>not done </>todo</></><li><p><span></><span>done </>done</></><li><p><span></><span>done </>done</></><li><p>[x]</></><li><p>[y] no</></></>"],
     ["> a\n> > b\nc", "<blockquote><p>a</><blockquote><p>b</></></><p>c</>"],
     ["```js\n<b>*x*\n\n  y\n```\nz", "<pre><code><b>*x*\n\n  y</></><p>z</>"],
     ["a\n\n\tcode\n\n---\n~~~\nopen", "<p>a</><pre><code>code</></><hr></><pre><code>open</></>"],
@@ -169,4 +169,14 @@ test("link-like text is read a few times, whatever its length", () => {
     RegExp.prototype.test = test;
   }
   assert.deepEqual(perCharacter.map((count) => count <= 4), [true, true, true], `checks for each character: ${perCharacter}`);
+});
+
+test("a task's box is a picture with its state in words, not a control", () => {
+  const { host, opened } = render("- [x] done\n- [ ] open\n  - [x] inner\n- [ ] > quoted");
+  const boxes = [...host.querySelectorAll<HTMLElement>(".t-box")];
+  assert.deepEqual(boxes.map((box) => box.className), ["t-box t-done", "t-box", "t-box t-done", "t-box"]);
+  const words = [...host.querySelectorAll<HTMLElement>(".visually-hidden")].map((node) => `${node.dir}:${node.textContent}`);
+  assert.deepEqual(words, ["ltr:done ", "ltr:not done ", "ltr:done ", "ltr:not done "]);
+  for (const box of boxes) box.click();
+  assert.deepEqual([opened.length, host.querySelectorAll("input, [tabindex], [role]").length, boxes.every((box) => box.childNodes.length === 0)], [0, 0, true]);
 });

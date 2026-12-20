@@ -139,9 +139,9 @@ class Renderer {
       const item = isRule(lines[at]!) ? undefined : itemOf(lines[at]!);
       if (!item || (item.number === undefined) !== (number === undefined)) break;
       const row = element(this.#document, "li");
-      // A task's box stays as written, since it can't be ticked here.
-      if (/^\[[ xX]\]\s/.test(item.first)) row.className = "t-task";
-      const inner = [item.first];
+      const task = /^\[([ xX])\]\s/.exec(item.first);
+      if (task) row.className = "t-task";
+      const inner = [task ? item.first.slice(task[0].length) : item.first];
       for (at += 1; at < lines.length;) {
         let next = at;
         while (next < lines.length && blank(lines[next]!)) next += 1;
@@ -158,9 +158,20 @@ class Renderer {
         break;
       }
       this.blocks(row, inner, depth + 1);
+      if (task) this.#box(row, task[1] !== " ");
       list.append(row);
     }
     return at;
+  }
+
+  // #box draws a task's box in place of the dot. It can't be ticked here, so it
+  // is only a picture, and screen readers hear whether the task is done.
+  #box(row: HTMLElement, done: boolean): void {
+    const words = element(this.#document, "span", "visually-hidden", done ? "done " : "not done ");
+    // Words with their own direction don't change the direction of the text.
+    words.dir = "ltr";
+    const first = row.firstElementChild;
+    (first?.tagName === "P" ? first : row).prepend(element(this.#document, "span", done ? "t-box t-done" : "t-box"), words);
   }
 
   #table(host: HTMLElement, lines: readonly string[], at: number, aligns: readonly string[]): number {

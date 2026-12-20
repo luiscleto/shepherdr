@@ -2805,13 +2805,46 @@ li:first-child > .t-row {
   margin: 0.2rem 0;
 }
 
-/* The box in the text takes the place of the dot. */
-.t-md .t-task {
+/* A task's box is a picture, not a control. In a bulleted list it takes the
+   place of the dot; a numbered task keeps its number. */
+.t-md ul > .t-task {
   list-style: none;
+  margin-inline-start: -1.3em;
 }
 
-.t-md ul > .t-task {
-  margin-inline-start: -1.1em;
+/* The text after the box, and what follows it, start where an item's text
+   does, on the side the text starts from. */
+.t-md ul > .t-task > p:first-child {
+  padding-inline-start: 1.3em;
+  text-indent: -1.3em;
+}
+
+.t-md ul > .t-task > :not(:first-child) {
+  margin-inline-start: 1.3em;
+}
+
+.t-md .t-box {
+  display: inline-block;
+  position: relative;
+  box-sizing: border-box;
+  width: 0.9em;
+  height: 0.9em;
+  margin-inline-end: 0.4em;
+  border: 0.1em solid currentColor;
+  border-radius: 0.12em;
+  vertical-align: -0.1em;
+}
+
+.t-md .t-done::after {
+  content: "";
+  position: absolute;
+  left: 0.24em;
+  top: 0.04em;
+  width: 0.22em;
+  height: 0.46em;
+  border: solid currentColor;
+  border-width: 0 0.11em 0.11em 0;
+  transform: rotate(45deg);
 }
 
 .t-md blockquote {
