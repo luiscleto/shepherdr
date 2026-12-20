@@ -288,7 +288,8 @@ func TestSendingFromThePage(t *testing.T) {
 	}
 }
 
-// waitingTyper is a terminal somebody is typing in: core doesn't answer.
+// waitingTyper is a terminal somebody is typing in: core answers only once it is
+// asked to give up.
 type waitingTyper struct{ started chan struct{} }
 
 func (typer waitingTyper) Send(ctx context.Context, _, _ string, _ herdr.Status) (herdr.Status, error) {
@@ -297,7 +298,7 @@ func (typer waitingTyper) Send(ctx context.Context, _, _ string, _ herdr.Status)
 	}
 	close(typer.started)
 	<-ctx.Done()
-	return "", &herdr.MutationError{Err: ctx.Err(), Submitted: true}
+	return "", &herdr.APIError{Code: herdr.SendCancelled}
 }
 
 func TestRemovingTheDeviceStopsItsSend(t *testing.T) {

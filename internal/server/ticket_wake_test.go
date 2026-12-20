@@ -111,9 +111,21 @@ func TestWakingAWatcher(t *testing.T) {
 }
 
 // Somebody types in the terminal. The wake gives up after 15 seconds, or at once
-// when the person turns waking off.
+// when the person turns waking off or removes the watcher.
 func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
-	for _, off := range []bool{false, true} {
+	for _, test := range []struct {
+		name string
+		stop func(*tickets.Store, shares.Source)
+		what tickets.What
+		why  tickets.Unsent
+	}{
+		{name: "time is up", what: tickets.WakeUnconfirmed},
+		{name: "turned off", stop: func(store *tickets.Store, _ shares.Source) { _ = store.Person().SetWaking(false) }, what: tickets.NotWoken, why: tickets.UnsentOff},
+		{name: "removed", stop: func(store *tickets.Store, watcher shares.Source) {
+			_, _ = store.Person().RemoveWatcher(1, watcher.Handle())
+		}, what: tickets.NotWoken, why: tickets.UnsentUnwatched},
+		{name: "stopped watching", stop: func(store *tickets.Store, watcher shares.Source) { _, _ = store.Agent(&watcher).Unwatch(1) }, what: tickets.NotWoken, why: tickets.UnsentUnwatched},
+	} {
 		synctest.Test(t, func(t *testing.T) {
 			store := openTickets(t)
 			watcher := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Start: 7, Place: "lantern", Agent: "claude-code"}
@@ -127,24 +139,24 @@ func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 			_, _ = store.Agent(&watcher).Ask(tickets.Question{Title: &title, Review: true})
 			_ = store.Person().SetWaking(true)
 			_, _ = store.Person().Comment(1, "Hm", "")
-			started := time.Now()
-			go application.wake(t.Context(), herdr.State{Connection: herdr.ConnectionLive}, watcher)
+			started, ended := time.Now(), time.Time{}
+			go func() {
+				application.wake(t.Context(), herdr.State{Connection: herdr.ConnectionLive}, watcher)
+				ended = time.Now()
+			}()
 			<-typer.started
 			want := ticketSendTime
-			if off {
+			if test.stop != nil {
 				want = 2 * time.Second
 				time.Sleep(want)
-				_ = store.Person().SetWaking(false)
+				test.stop(store, watcher)
 			}
-			for {
-				synctest.Wait()
-				if ticket, _ := store.Get(1); ticket.Trail[len(ticket.Trail)-1].What == tickets.WakeUnconfirmed {
-					break
-				}
-				time.Sleep(time.Second)
-			}
-			if took := time.Since(started); took != want {
-				t.Fatalf("off %v: gave up after %s", off, took)
+			time.Sleep(ticketSendTime)
+			synctest.Wait()
+			ticket, _ := store.Get(1)
+			last := ticket.Trail[len(ticket.Trail)-1]
+			if took := ended.Sub(started); took != want || last.What != test.what || last.Text != string(test.why) || ticket.Waking(watcher) {
+				t.Errorf("%s: after %s, %s %s", test.name, took, last.What, last.Text)
 			}
 		})
 	}

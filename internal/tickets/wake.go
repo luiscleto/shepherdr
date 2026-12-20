@@ -32,7 +32,9 @@ type Wake struct {
 	Terminal shares.Source `json:"terminal"`
 	// Since is the first change it is for.
 	Since time.Time `json:"since"`
-	// Tried is set right before the line is typed. It is never typed again.
+	// Tried is set right before the line is typed. It is never typed again, unless
+	// Herdr says that it typed nothing because Shepherdr stopped it for another
+	// ticket.
 	Tried bool `json:"tried,omitempty"`
 }
 
@@ -237,6 +239,11 @@ func (p Person) SetWaking(on bool) error {
 	if on {
 		s.startWaking()
 	} else {
+		for _, waker := range s.wakers {
+			for _, number := range waker.numbers {
+				waker.end(number, UnsentOff)
+			}
+		}
 		s.stopWaking()
 		s.waking = nil
 		s.eachWaking(func(t *Ticket) {
@@ -286,22 +293,51 @@ func (s *Store) DueWakes() []shares.Source {
 
 // Waker is one try to wake a terminal, for every ticket that changed.
 type Waker struct {
-	// Context ends when the person turns waking off.
+	// Context ends when the person turns waking off, or To stops watching one of
+	// the tickets. The line then must not be typed any more.
 	Context context.Context
 	To      shares.Source
 	Line    string
 	numbers []int
+	stop    context.CancelFunc
+	// ended is why the line must not be typed any more, by ticket.
+	ended map[int]Unsent
+}
+
+func (w *Waker) end(number int, why Unsent) {
+	if _, already := w.ended[number]; !already {
+		w.ended[number] = why
+	}
+	w.stop()
+}
+
+// stopWakes stops the tries to wake the terminals that stopped watching this
+// ticket, which the new entries say.
+func (s *Store) stopWakes(number int, added []Entry) {
+	for _, entry := range added {
+		why := UnsentUnwatched
+		switch entry.What {
+		case Unwatched, WatcherRemoved:
+		case WatcherClosed:
+			why = UnsentClosed
+		default:
+			continue
+		}
+		if waker := s.wakers[entry.Whom.Terminal.Key()]; waker != nil && slices.Contains(waker.numbers, number) {
+			waker.end(number, why)
+		}
+	}
 }
 
 // StartWake is called right before the line is typed, or nil when nothing waits
-// for to any more. What it returns is never typed again.
+// for to any more. The caller must end it with EndWake.
 func (s *Store) StartWake(to shares.Source) *Waker {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.waking == nil {
 		return nil
 	}
-	waker := Waker{Context: s.waking, To: to}
+	waker := Waker{To: to, ended: map[int]Unsent{}}
 	for _, number := range slices.Sorted(maps.Keys(s.tickets)) {
 		ticket := s.tickets[number]
 		// More than one show can print wait for the next wake.
@@ -327,6 +363,8 @@ func (s *Store) StartWake(to shares.Source) *Waker {
 		return nil
 	}
 	waker.Line = WakeLine(waker.numbers)
+	waker.Context, waker.stop = context.WithCancel(s.waking)
+	s.wakers[to.Key()] = &waker
 	return &waker
 }
 
@@ -335,17 +373,53 @@ func (s *Store) StartWake(to shares.Source) *Waker {
 func (s *Store) EndWake(waker *Waker, what What, why Unsent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	waker.stop()
+	delete(s.wakers, waker.To.Key())
+	// Nothing was typed, because the line was stopped. Its other tickets wait again.
+	stopped := what == NotSent && len(waker.ended) > 0
+	if why == UnsentStopped && !stopped {
+		// Somebody was typing there for too long.
+		what, why = Unconfirmed, ""
+	}
 	if what != NotSent {
 		s.woken[waker.To.Key()] = now()
 	}
 	what = map[What]What{Sent: Woke, NotSent: NotWoken, Unconfirmed: WakeUnconfirmed}[what]
 	for _, number := range waker.numbers {
+		if stopped {
+			var ended bool
+			if why, ended = waker.ended[number]; !ended {
+				s.waitAgain(number, waker.To)
+				continue
+			}
+		}
 		// The store logs a failed save. A ticket deleted meanwhile needs none.
 		_, _ = s.changeLocked(number, 0, func(t *Ticket) error {
 			t.wakeResult(waker.To, true, what, why)
 			return nil
 		})
 	}
+}
+
+// waitAgain undoes StartWake for one ticket, as nothing was typed.
+func (s *Store) waitAgain(number int, to shares.Source) {
+	ticket, found := s.tickets[number]
+	if !found {
+		return
+	}
+	next := ticket.clone()
+	// A change meanwhile may wait already.
+	next.Wakes = slices.DeleteFunc(next.Wakes, func(w Wake) bool { return w.waitsFor(to) })
+	for index := range next.Wakes {
+		if next.Wakes[index].Terminal.Key() == to.Key() {
+			next.Wakes[index].Tried = false
+		}
+	}
+	if err := s.write(fileName(number), next); err != nil {
+		_ = s.couldntSave(number, err)
+		return
+	}
+	s.tickets[number] = next
 }
 
 // DropWake ends what waits for a terminal that can't be woken any more.

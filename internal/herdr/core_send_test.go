@@ -27,11 +27,11 @@ func TestCoreSendAsksOnceWithoutForceOrCaller(t *testing.T) {
 			t.Fatalf("send while %q = %q, %v", status, typedAt, err)
 		}
 	}
-	want := `hello {"generation":1}
+	want := `hello {"framed":true,"generation":1}
 terminal.send {"if":"idle","terminal":"t1","text":"one\ntwo"}
-hello {"generation":1}
+hello {"framed":true,"generation":1}
 terminal.send {"if":"working","terminal":"t1","text":"one\ntwo"}
-hello {"generation":1}
+hello {"framed":true,"generation":1}
 terminal.send {"terminal":"t1","text":"one\ntwo"}`
 	if got := strings.Join(core.methods(), "\n"); got != want {
 		t.Fatalf("requests = %s", got)
@@ -63,7 +63,7 @@ func TestCoreSendSaysWhetherTheTextMayHaveBeenTyped(t *testing.T) {
 		}
 	}
 	// Somebody is typing there: core doesn't answer, and the wait ends with ctx.
-	core.set(func(core *testCore) { core.send = "waits" })
+	// Core then says that it typed nothing, unless it did already.
 	for name, end := range map[string]func(context.Context) (context.Context, context.CancelFunc){
 		"time is up": func(ctx context.Context) (context.Context, context.CancelFunc) {
 			return context.WithTimeout(ctx, 50*time.Millisecond)
@@ -74,12 +74,16 @@ func TestCoreSendSaysWhetherTheTextMayHaveBeenTyped(t *testing.T) {
 			return ctx, cancel
 		},
 	} {
-		ctx, cancel := end(context.Background())
-		started := time.Now()
-		_, err := client.Send(ctx, "t1", "text", StatusIdle)
-		cancel()
-		if !MutationMayHaveRun(err) || time.Since(started) > 5*time.Second {
-			t.Errorf("%s = %v after %v", name, err, time.Since(started))
+		for send, typed := range map[string]bool{"waits": false, "typed": true} {
+			core.set(func(core *testCore) { core.send = send })
+			ctx, cancel := end(context.Background())
+			started := time.Now()
+			_, err := client.Send(ctx, "t1", "text", StatusIdle)
+			cancel()
+			var refused *APIError
+			if MutationMayHaveRun(err) != typed || !typed && (!errors.As(err, &refused) || refused.Code != SendCancelled) || time.Since(started) > 5*time.Second {
+				t.Errorf("%s, %s = %v after %v", name, send, err, time.Since(started))
+			}
 		}
 	}
 	if _, err := NewCoreClient(path+"-gone", discardLogger()).Send(context.Background(), "t1", "text", StatusIdle); err == nil || MutationMayHaveRun(err) {

@@ -24,7 +24,8 @@ type testCore struct {
 	events   chan string
 	mu       sync.Mutex
 	requests []string
-	// send is the error terminal.send answers with; waits never answers.
+	// send is the error terminal.send answers with. With waits it answers only
+	// once the call is cancelled, and with typed not even then.
 	send string
 }
 
@@ -60,15 +61,34 @@ func newTestCore(t *testing.T) (*testCore, string) {
 
 func (core *testCore) serve(conn net.Conn) {
 	defer conn.Close()
-	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 1<<20), 1<<20)
-	for scanner.Scan() {
+	reader := bufio.NewReader(conn)
+	framed := false
+	next := func() ([]byte, error) {
+		if !framed {
+			return reader.ReadBytes('\n')
+		}
+		frame, err := readCoreFrame(reader)
+		return frame.payload, err
+	}
+	reply := func(message map[string]any) {
+		data, _ := json.Marshal(message)
+		if framed {
+			_, _ = conn.Write(encodeCoreFrame(0, coreFrameData, data))
+			return
+		}
+		_, _ = conn.Write(append(data, '\n'))
+	}
+	for {
+		line, err := next()
+		if err != nil {
+			return
+		}
 		var request struct {
 			ID     uint64          `json:"id"`
 			Method string          `json:"method"`
 			Params json.RawMessage `json:"params"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &request) != nil {
+		if json.Unmarshal(line, &request) != nil {
 			return
 		}
 		core.mu.Lock()
@@ -112,14 +132,26 @@ func (core *testCore) serve(conn net.Conn) {
 			core.mu.Lock()
 			kind := core.send
 			core.mu.Unlock()
-			if kind == "waits" {
+			if kind == "waits" || kind == "typed" {
 				continue
 			}
 			if kind != "" {
-				_ = json.NewEncoder(conn).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32000, "message": kind, "data": map[string]any{"kind": kind}}})
+				reply(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32000, "message": kind, "data": map[string]any{"kind": kind}}})
 				continue
 			}
 			result = map[string]any{"started": true, "status": "working", "turn": 1}
+		case "$/cancelRequest":
+			var params struct {
+				ID uint64 `json:"id"`
+			}
+			_ = json.Unmarshal(request.Params, &params)
+			core.mu.Lock()
+			held := core.send == "waits"
+			core.mu.Unlock()
+			if held {
+				reply(map[string]any{"jsonrpc": "2.0", "id": params.ID, "error": map[string]any{"code": -32000, "message": "send cancelled before typing", "data": map[string]any{"kind": "cancelled"}}})
+			}
+			continue
 		case "terminal.kill":
 			var params struct {
 				Terminal string `json:"terminal"`
@@ -139,7 +171,8 @@ func (core *testCore) serve(conn net.Conn) {
 			_ = json.NewEncoder(conn).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32601, "message": "unknown method", "data": map[string]any{"kind": "unknown_method"}}})
 			continue
 		}
-		_ = json.NewEncoder(conn).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
+		reply(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
+		framed = framed || request.Method == "hello" && strings.Contains(string(request.Params), `"framed":true`)
 		if request.Method == "events.subscribe" {
 			for line := range core.events {
 				if _, err := conn.Write([]byte(line + "\n")); err != nil {

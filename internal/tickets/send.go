@@ -34,8 +34,13 @@ const (
 	UnsentUnsupported Unsent = "unsupported"
 	// UnsentSignedOut is a device that was signed out or removed right after.
 	UnsentSignedOut Unsent = "signed_out"
-	// These are only for wakes: the person turned waking off, the ticket had too
-	// many, or Shepherdr restarted first.
+	// UnsentStopped is a text Herdr was still holding back when Shepherdr stopped
+	// waiting. It is never kept: what is kept says why Shepherdr stopped.
+	UnsentStopped Unsent = "stopped"
+	// These are only for wakes: the terminal stopped watching or was removed, the
+	// person turned waking off, the ticket had too many, or Shepherdr restarted
+	// first.
+	UnsentUnwatched Unsent = "unwatched"
 	UnsentOff       Unsent = "off"
 	UnsentTooMany   Unsent = "too_many"
 	UnsentRestarted Unsent = "restarted"
@@ -66,6 +71,8 @@ func (u Unsent) words() string {
 		return "this Herdr can't do that"
 	case UnsentSignedOut:
 		return "the person's device was signed out just then"
+	case UnsentUnwatched:
+		return "it no longer watches this ticket"
 	case UnsentOff:
 		return "waking was turned off"
 	case UnsentTooMany:

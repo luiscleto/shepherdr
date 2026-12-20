@@ -134,27 +134,32 @@ func (c *CoreClient) Attach(ctx context.Context, address string, cols, rows int,
 	return attachment, nil
 }
 
-func (a *CoreAttachment) open(c *CoreClient, address string, cols, rows int, observe, follow bool, history int) error {
+// hello starts the framed protocol.
+func (a *CoreAttachment) hello(c *CoreClient) (coreHello, error) {
+	var hello coreHello
 	request, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 0, "method": "hello", "params": map[string]any{"generation": coreGeneration, "framed": true}})
 	if _, err := a.conn.Write(append(request, '\n')); err != nil {
-		return fmt.Errorf("write Herdr Core hello: %w", err)
+		return hello, fmt.Errorf("write Herdr Core hello: %w", err)
 	}
 	line, err := a.reader.ReadBytes('\n')
 	if err != nil {
-		return fmt.Errorf("read Herdr Core hello: %w", err)
+		return hello, fmt.Errorf("read Herdr Core hello: %w", err)
 	}
 	var response coreResponse
-	var hello coreHello
 	if err := json.Unmarshal(line, &response); err != nil {
-		return fmt.Errorf("decode Herdr Core hello: %w", err)
+		return hello, fmt.Errorf("decode Herdr Core hello: %w", err)
 	}
 	if response.Error != nil {
-		return &APIError{Code: response.Error.Data.Kind, Message: response.Error.Message}
+		return hello, &APIError{Code: response.Error.Data.Kind, Message: response.Error.Message}
 	}
 	if err := json.Unmarshal(response.Result, &hello); err != nil {
-		return fmt.Errorf("decode Herdr Core hello: %w", err)
+		return hello, fmt.Errorf("decode Herdr Core hello: %w", err)
 	}
-	if err := c.checkHello(hello); err != nil {
+	return hello, c.checkHello(hello)
+}
+
+func (a *CoreAttachment) open(c *CoreClient, address string, cols, rows int, observe, follow bool, history int) error {
+	if _, err := a.hello(c); err != nil {
 		return err
 	}
 	if follow {
@@ -199,6 +204,10 @@ func (a *CoreAttachment) setupCall(method string, params, result any) error {
 	if err := a.writeCall(id, method, params); err != nil {
 		return err
 	}
+	return a.setupReply(id, method, result)
+}
+
+func (a *CoreAttachment) setupReply(id uint64, method string, result any) error {
 	for {
 		frame, err := readCoreFrame(a.reader)
 		if err != nil {

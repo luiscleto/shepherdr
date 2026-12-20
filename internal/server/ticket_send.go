@@ -194,10 +194,15 @@ func (s *Server) typeOnce(ctx context.Context, d delivery) (tickets.What, ticket
 	if reply.Form == tickets.Notice {
 		onlyIf = "" // Core has no condition for done
 	}
-	return s.typeNow(ctx, d.to, d.text, onlyIf)
+	what, why := s.typeNow(ctx, d.to, d.text, onlyIf)
+	if why == tickets.UnsentStopped {
+		return tickets.Unconfirmed, ""
+	}
+	return what, why
 }
 
-// typeNow types one text into a terminal that was just read.
+// typeNow types one text into a terminal that was just read. When ctx ends while
+// Herdr holds the text back, the reason is UnsentStopped.
 func (s *Server) typeNow(ctx context.Context, to shares.Source, text string, onlyIf herdr.Status) (tickets.What, tickets.Unsent) {
 	typedAt, err := s.ticketTyper.Send(ctx, to.PaneID, text, onlyIf)
 	var refused *herdr.APIError
@@ -210,6 +215,8 @@ func (s *Server) typeNow(ctx context.Context, to shares.Source, text string, onl
 		return tickets.NotSent, tickets.UnsentUnsupported
 	case errors.As(err, &refused):
 		switch refused.Code {
+		case herdr.SendCancelled:
+			return tickets.NotSent, tickets.UnsentStopped
 		case "blocked":
 			return tickets.NotSent, tickets.UnsentBlocked
 		case "not_found", "finished":

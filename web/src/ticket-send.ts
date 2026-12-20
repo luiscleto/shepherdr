@@ -128,6 +128,7 @@ const reasons: Record<TicketUnsent, string> = {
   unknown: "its agent's status was unknown",
   unreachable: "Shepherdr couldn't reach its Herdr",
   unsupported: "this Herdr can't do that",
+  unwatched: "it no longer watches this ticket",
 };
 
 // unconfirmedWhy is the end of a sentence about a text that may not have arrived.

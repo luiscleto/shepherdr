@@ -267,9 +267,9 @@ func TestTurningWakingOffDropsWhatWaitsAndIsOffAtFirst(t *testing.T) {
 		if waker.Context.Err() == nil {
 			t.Fatal("the line Herdr holds back isn't stopped")
 		}
-		store.EndWake(waker, Unconfirmed, "")
+		store.EndWake(waker, NotSent, UnsentStopped)
 		ticket, _ := store.Get(1)
-		if got := lastReasons(ticket); got != "art not_woken off, engine wake_unconfirmed " || len(ticket.Wakes) != 0 {
+		if got := lastReasons(ticket); got != "art not_woken off, engine not_woken off" || len(ticket.Wakes) != 0 {
 			t.Fatalf("trail = %s", got)
 		}
 		must(t)(store.Person().Comment(1, "Hm", ""))
@@ -298,6 +298,59 @@ func TestTurningWakingOffDropsWhatWaitsAndIsOffAtFirst(t *testing.T) {
 	})
 }
 
+// Herdr holds the line back while somebody types. Once its terminal stops watching
+// a ticket in it, it must not be typed. The other tickets in it then wait again.
+func TestAWatcherThatLeavesStopsTheLineHerdrHoldsBack(t *testing.T) {
+	for name, leave := range map[string]func(*Store){
+		"removed":          func(s *Store) { _, _ = s.Person().RemoveWatcher(1, terminal("music").Handle()) },
+		"stopped watching": func(s *Store) { _, _ = s.Agent(terminal("music")).Unwatch(1) },
+		"removed and added again": func(s *Store) {
+			_, _ = s.Person().RemoveWatcher(1, terminal("music").Handle())
+			_, _ = s.Person().AddWatcher(1, *terminal("music"))
+		},
+	} {
+		for _, typed := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				store := wakingStore(t)
+				must(t)(store.Agent(terminal("music")).Ask(decision("Second")))
+				must(t)(store.Person().Comment(1, "Hm", ""))
+				must(t)(store.Person().Comment(2, "Hm", ""))
+				time.Sleep(gatherTime)
+				waker := store.StartWake(*terminal("music"))
+				// Another watcher that leaves doesn't stop it.
+				must(t)(store.Agent(terminal("engine")).Unwatch(1))
+				if waker.Line != WakeLine([]int{1, 2}) || waker.Context.Err() != nil {
+					t.Fatalf("%s: %q, %v", name, waker.Line, waker.Context.Err())
+				}
+				leave(store)
+				if waker.Context.Err() == nil {
+					t.Fatalf("%s: the line Herdr holds back isn't stopped", name)
+				}
+				want := "music not_woken unwatched; ; music"
+				if typed {
+					// It was typed just before.
+					store.EndWake(waker, Sent, "")
+					want = "music woke ; music woke ; "
+				} else {
+					store.EndWake(waker, NotSent, UnsentStopped)
+				}
+				first, _ := store.Get(1)
+				second, _ := store.Get(2)
+				if got := lastReasons(first) + "; " + lastReasons(second) + "; " + waiting(store, 2); got != want {
+					t.Fatalf("%s: %q, want %q", name, got, want)
+				}
+				if typed {
+					return
+				}
+				// Nothing was typed, so it doesn't have to wait for a minute.
+				if got := wakeAll(store, Sent); !slices.Contains(got, "music "+WakeLine([]int{2})) {
+					t.Fatalf("%s: then woke %q", name, got)
+				}
+			})
+		}
+	}
+}
+
 func TestARestartDropsWhatWaitsAndSaysSo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := wakingStore(t)
@@ -324,6 +377,14 @@ func TestAClosedWatcherIsntWoken(t *testing.T) {
 	ticket, _ := store.Get(1)
 	if got := whats(ticket); !strings.HasSuffix(got, "commented not_woken watcher_closed") || waiting(store, 1) != "art engine" {
 		t.Fatalf("trail = %s, waiting %s", got, waiting(store, 1))
+	}
+	// Nor while Herdr holds the line back.
+	waker := store.StartWake(*terminal("art"))
+	store.dropClosed(func(source shares.Source) bool { return source.Tab == "art" })
+	store.EndWake(waker, NotSent, UnsentStopped)
+	ticket, _ = store.Get(1)
+	if got := lastReasons(ticket); got != "art not_woken closed, music not_woken closed" || waker.Context.Err() == nil {
+		t.Fatalf("trail = %s", got)
 	}
 }
 
