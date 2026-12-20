@@ -1,5 +1,5 @@
 import { assignedRows } from "./assigned-filter";
-import { button, doubleTap, element, escapeCloses, icon, openSheet, sheetJustClosed } from "./dom";
+import { button, doubleTap, element, escapeCloses, icon, ignoreRest, ignoreTaps, openSheet, sheetJustClosed, tapsIgnored } from "./dom";
 import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import type { Herdr } from "./home-model";
 import { SharedViewer } from "./shared-viewer";
@@ -106,12 +106,15 @@ interface TicketRow {
 }
 
 export interface TicketsPageActions {
+  // back returns to the page the person came from. A ticket opened directly goes to
+  // the list, and a list opened directly goes Home.
+  back(): void;
   change(change: TicketChange, body: Record<string, unknown>): Promise<TicketResult>;
   editProjects(): void;
   home(): void;
   load(number: number): Promise<TicketResult>;
   // navigate opens a place in Tickets; replace leaves the current one out of
-  // the browser's history.
+  // the browser's history, so Back still goes where it did.
   navigate(route: TicketRoute, replace?: boolean): void;
   newTicket(): void;
   openTerminal(terminal: LiveTerminal): void;
@@ -119,6 +122,8 @@ export interface TicketsPageActions {
 }
 
 export interface TicketsPageModel {
+  // back says this page was opened from another one than Home.
+  back: boolean;
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
   groups: TicketGroups;
@@ -128,6 +133,8 @@ export interface TicketsPageModel {
   // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
   oldCore: boolean;
   route: TicketRoute;
+  // scroll is how far down the list was when the person left it.
+  scroll: number;
   terminals: Terminals;
   // tickets is undefined until the first list arrives.
   tickets: readonly TicketSummary[] | undefined;
@@ -190,8 +197,6 @@ export class TicketsPage {
   #entered = 0;
   // moved is when what is on the open ticket last moved.
   #moved = -Infinity;
-  // listScroll is how far down the list was when a ticket opened.
-  #listScroll = 0;
   #shownFilter: TicketFilter | undefined;
   #sheet: (() => void) | undefined;
   #clock: number | undefined;
@@ -214,7 +219,7 @@ export class TicketsPage {
 
     const side = element(document, "section", "tickets-side");
     side.setAttribute("aria-label", "Ticket list");
-    this.#homeButton = button(document, "Home", () => this.#actions.home(), "terminal-home");
+    this.#homeButton = button(document, "Home", () => this.#model?.route.number === undefined ? this.#back() : this.#actions.home(), "terminal-home");
     const listTitle = element(document, "div", "terminal-title");
     this.#listSubtitle = element(document, "span", "terminal-connection");
     listTitle.append(element(document, "h1", "shared-title", "Tickets"), this.#listSubtitle);
@@ -241,9 +246,7 @@ export class TicketsPage {
 
     const open = element(document, "section", "tickets-open");
     open.setAttribute("aria-label", "Ticket");
-    this.#backButton = button(document, "", () => this.#go({}), "terminal-home");
-    this.#backButton.setAttribute("aria-label", "Back to tickets");
-    this.#backButton.append(element(document, "span", "narrow-only", "Back"), element(document, "span", "wide-only", "Close"));
+    this.#backButton = button(document, "Back", () => this.#back(), "terminal-home");
     const ticketTitle = element(document, "div", "terminal-title");
     this.#ticketTitle = element(document, "h1", "shared-title");
     this.#ticketSubtitle = element(document, "span", "terminal-connection");
@@ -308,7 +311,6 @@ export class TicketsPage {
     this.#model = undefined;
     this.#shown = undefined;
     this.#saved = undefined;
-    this.#listScroll = 0;
     if (this.#clock !== undefined) this.#document.defaultView?.clearInterval(this.#clock);
     this.#document.removeEventListener("keydown", this.#keydown);
     this.#document.removeEventListener("click", this.#documentClick, true);
@@ -324,7 +326,6 @@ export class TicketsPage {
     const place = model.route.number ?? "list";
     const moved = place !== this.#shown;
     if (moved) {
-      if (this.#shown === "list") this.#listScroll = this.#document.defaultView?.scrollY ?? 0;
       this.#shown = place;
       this.#leaveTicket();
       this.#closeSheet();
@@ -336,16 +337,24 @@ export class TicketsPage {
     if (moved) {
       // Back on the list, the person is where they left it, unless it has
       // something to say at the top.
-      this.#document.defaultView?.scrollTo(0, place === "list" && !this.#saved && sameFilter(filter, this.#shownFilter) ? this.#listScroll : 0);
+      this.#document.defaultView?.scrollTo(0, place === "list" && !this.#saved ? model.scroll : 0);
       for (const scroll of Array.from(this.#page.querySelectorAll(".tickets-open .tickets-scroll"))) scroll.scrollTop = 0;
       this.#list.querySelector(".t-row.here")?.scrollIntoView({ block: "nearest" });
       // After a sheet, such as Delete, the person may still be holding Enter. On
       // these buttons that would go Home and into a terminal.
       if (!sheetJustClosed(this.#document)) (model.route.number === undefined ? this.#homeButton : this.#backButton).focus({ preventScroll: true });
     } else if (!sameFilter(filter, this.#shownFilter) && place === "list") {
-      this.#document.defaultView?.scrollTo(0, 0);
+      this.#document.defaultView?.scrollTo(0, model.scroll);
     }
     this.#shownFilter = filter;
+  }
+
+  // #back leaves the page. The rest of a double tap on Back, or of holding Enter on
+  // it, must not press what is there on the page it returns to.
+  #back(): void {
+    ignoreTaps(this.#document);
+    ignoreRest(this.#document, tapsIgnored);
+    this.#actions.back();
   }
 
   // #go opens a place in Tickets with the filter that is on now.
@@ -535,6 +544,8 @@ export class TicketsPage {
     const number = model.route.number;
     const tickets = model.tickets;
     const { filter } = model.route;
+    // Beside an open ticket, whose own button is Back, this one goes Home.
+    this.#homeButton.textContent = number === undefined && model.back ? "Back" : "Home";
     const visible = this.#filtered();
     const list = ticketsForYou(visible);
     const summary = tickets?.find((ticket) => ticket.number === number);
@@ -750,7 +761,7 @@ export class TicketsPage {
   #closeViewer(): void {
     this.#viewer.remove();
     const number = this.#model?.route.number;
-    if (this.#model?.route.file && number !== undefined) this.#go({ number });
+    if (this.#model?.route.file && number !== undefined) this.#go({ number }, true);
   }
 
   #openMenu(): void {
