@@ -36,13 +36,13 @@
 Shepherdr lets you check and control your local Herdr workspaces, terminals, and agents from your phone. It runs on your machine alongside Herdr TUI or the Herdr app over your own private HTTPS address.
 
 - **Agent status** — See working, blocked, idle, done, unknown, or error (Herdr app), and spot agents that need you.
-- **Direct terminal control** — Read output, send text or shortcuts, and attach files as local paths while an agent runs.
+- **Direct terminal control** — Read output, send text or shortcuts, and give a running agent files as local paths.
 - **Agent shortcuts** — Keys and slash commands for Claude Code, Codex, Gemini, Antigravity, Grok, oh-my-pi, and opencode, plus your own pins.
 - **Herdr TUI and Herdr app** — Follow both, switch on Home, and browse Herdr Core spaces and tabs.
 - **Shared files** — Agents run `shepherdr share` to send files you can preview, download, or delete.
 - **Two-way tickets** — Answer agent questions, give agents tasks, and group tickets into projects (`shepherdr ticket --help`).
 - **Workspace actions** — Create workspaces, add worktrees, close finished ones, and delete clean checkouts through Herdr.
-- **Notifications** — Alerts for blocked or done agents, tickets for you, and trusted sign-in changes that open the terminal or ticket.
+- **Notifications** — Alerts open a blocked or done agent's terminal, a ticket, or shared files; workspace and trusted sign-in changes open Home.
 - **Passkeys, not accounts** — Trust your phone once, then sign in with a passkey—no email or password.
 - **Private by default** — Listens on loopback behind your tailnet; reaching Shepherdr never trusts a new device.
 
@@ -133,7 +133,7 @@ Anyone who can reach Shepherdr has operator authority, including other accounts 
 
 Keep Shepherdr on a network of people and devices you trust with this machine.
 
-- Dedicate one private HTTPS address to Shepherdr. When sign-in is on, open only that address—never loopback, IP, `localhost`, another name, or another port.
+- Use one private HTTPS hostname only for Shepherdr, with no other service on any port of it. When sign-in is on, open only Shepherdr's own address—never loopback, IP, `localhost`, another name, or another port.
 - Never expose Shepherdr publicly or via Tailscale Funnel. Passkeys are an extra lock, not permission to publish.
 
 ## Devices
@@ -167,7 +167,7 @@ shepherdr -reset-notifications
 
 ## Files
 
-For agents to share files back, keep `shepherdr` on `PATH` (for example in `~/.local/bin`). An agent in a sandbox that blocks local sockets must run `shepherdr share` outside the sandbox.
+For agents to share files and use tickets, keep `shepherdr` on `PATH` (for example in `~/.local/bin`). An agent in a sandbox that blocks local sockets must run `shepherdr share` and `shepherdr ticket` outside it.
 
 Paste this into your agents' global instructions, such as `~/.claude/CLAUDE.md` (full note in **Settings → For your agents** and `shepherdr --skill`):
 
