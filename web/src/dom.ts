@@ -39,6 +39,11 @@ export function sheetJustClosed(document: Document): boolean {
   return Date.now() - (sheetClosed.get(document) ?? -Infinity) < doubleTap;
 }
 
+// sheetClosedSince says a sheet closed at time or after it.
+export function sheetClosedSince(document: Document, time: number): boolean {
+  return (sheetClosed.get(document) ?? -Infinity) >= time;
+}
+
 // coverPage makes the page inert while a sheet outside it is open. A sheet can
 // stay over a page opened after it, and that page, such as a terminal, must not
 // take the focus and the keys. Call it whenever such a sheet opens or closes.
@@ -57,8 +62,49 @@ export function focusSheet(host: HTMLElement, target?: HTMLElement): void {
   (target ?? panel).focus({ preventScroll: true });
 }
 
+// FailedSheets brings back the sheets that the person closed while their change
+// was on its way, because that failed. Over another sheet one would take away what
+// the person is writing there, so it waits, unless replace says that the open one
+// has nothing to lose. The person may be typing in the page by now, such as in a
+// terminal, so a sheet that comes back must not return the focus when it closes.
+export class FailedSheets {
+  // forgotten counts how often they were forgotten, such as on signing out. A
+  // change from before that says nothing.
+  forgotten = 0;
+  #waiting: Array<() => void> = [];
+  readonly #covered: MutationObserver;
+  readonly #page: Element | null;
+  readonly #replace: () => boolean;
+
+  constructor(document: Document, replace: () => boolean = () => false) {
+    this.#replace = replace;
+    this.#page = document.querySelector("#app");
+    this.#covered = new (document.defaultView as unknown as typeof globalThis).MutationObserver(() => this.#show());
+    if (this.#page) this.#covered.observe(this.#page, { attributeFilter: ["inert"] });
+  }
+
+  add(show: () => void): void {
+    this.#waiting.push(show);
+    this.#show();
+  }
+
+  forget(): void {
+    this.forgotten += 1;
+    this.#waiting = [];
+  }
+
+  destroy(): void {
+    this.#covered.disconnect();
+  }
+
+  #show(): void {
+    if (this.#waiting.length === 0 || this.#page?.hasAttribute("inert") && !this.#replace()) return;
+    this.#waiting.shift()!();
+  }
+}
+
 // openSheet shows a dialog over the page, in host, and returns what closes
-// it. A tap outside it calls dismiss.
+// it, and gives the focus to returnFocus. A tap outside it calls dismiss.
 export function openSheet(host: HTMLElement, title: string, content: readonly HTMLElement[], dismiss: () => void, returnFocus: HTMLElement | null): () => void {
   const document = host.ownerDocument;
   const layer = element(document, "div", "home-action-layer shared-sheet");

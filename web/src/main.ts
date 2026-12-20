@@ -163,6 +163,8 @@ let publishedStateSignature = "";
 let renderedTerminalPane: string | undefined;
 let renderedTerminalHerdr: TerminalRoute["herdr"] | undefined;
 let terminalPage: TerminalPage | undefined;
+// pageSince is when the person came to this page.
+let pageSince = Date.now();
 type AppAccessMode = HomeAccessMode;
 let trustRoute = hasInvitationFragment(window.location.hash);
 let trustToken = invitationToken(window.location.hash);
@@ -981,6 +983,7 @@ function renderTerminal(route: TerminalRoute): void {
     onShared: () => openSharedFiles(exact),
     onFilteredTickets: openFilteredTickets,
     onNewTicket: newTicketFromTerminal,
+    since: pageSince,
     ...(sharedFiles ? { shared: sharedFiles } : {}),
     ...(draft ? { draft } : {}),
     ...(asking ? { message: askForFileMessage } : {}),
@@ -1030,6 +1033,7 @@ window.addEventListener("hashchange", () => {
     projectSheets.close();
     return;
   }
+  pageSince = Date.now();
   projectSheets.leavePage();
   newTicket.leavePage();
   render();

@@ -1,4 +1,4 @@
-import { button, doubleTap, element, focusSheet, openSheet } from "./dom";
+import { button, doubleTap, element, FailedSheets, focusSheet, openSheet } from "./dom";
 import { findSpace, noGroups, openSpace, type PlaceWord } from "./projects-model";
 import { followLabel } from "./projects-view";
 import { agentName, bold, nameNode, type Terminals } from "./ticket-names";
@@ -104,8 +104,9 @@ export class NewTicketSheet {
   #update: (() => void) | undefined;
   // #escape closes an open list and says whether there was one.
   #escape: (() => boolean) | undefined;
+  readonly #failed: FailedSheets;
   #keydown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape" && this.#close && !this.#escape?.()) this.close();
+    if (event.key === "Escape" && this.#close && !this.#escape?.()) this.#dismiss();
   };
 
   constructor(host: HTMLElement, actions: NewTicketActions) {
@@ -113,10 +114,12 @@ export class NewTicketSheet {
     this.#actions = actions;
     this.#document = host.ownerDocument;
     this.#document.addEventListener("keydown", this.#keydown);
+    this.#failed = new FailedSheets(this.#document);
   }
 
   destroy(): void {
     this.close();
+    this.#failed.destroy();
     this.#document.removeEventListener("keydown", this.#keydown);
   }
 
@@ -125,7 +128,14 @@ export class NewTicketSheet {
     this.#update?.();
   }
 
+  // close also forgets a ticket on its way, and what the person wrote.
   close(): void {
+    this.#failed.forget();
+    this.#dismiss();
+  }
+
+  // #dismiss closes the sheet. A ticket on its way still says if it fails.
+  #dismiss(): void {
     const close = this.#close;
     this.#close = undefined;
     this.#update = undefined;
@@ -185,7 +195,7 @@ export class NewTicketSheet {
     const create = button(document, "Create ticket", () => undefined, "home-action-primary");
     create.type = "submit";
     const buttons = element(document, "div", "home-action-buttons");
-    buttons.append(button(document, "Cancel", () => { if (!justPicked()) this.close(); }), create);
+    buttons.append(button(document, "Cancel", () => { if (!justPicked()) this.#dismiss(); }), create);
     form.append(field("Title", title), field("Details (optional)", details), assign.element, projects.element, feedback, buttons);
 
     // space is where the ticket will belong: its agent's space first.
@@ -273,32 +283,42 @@ export class NewTicketSheet {
       say(undefined);
       create.disabled = true;
       focusSheet(this.#host);
+      const { forgotten } = this.#failed;
       void this.#actions.create({ ...body, key }).then((result) => {
         saving = false;
         create.disabled = false;
         unsure = result.unsure ? { asks, key, project: put } : undefined;
-        if (!form.isConnected) return;
+        const closed = !form.isConnected;
         if (result.ok && result.ticket) {
-          this.close();
+          if (closed) return;
+          this.#dismiss();
           this.#actions.created(result.ticket);
           return;
         }
+        if (forgotten !== this.#failed.forgotten) return;
         say(result.text ?? "That didn't work. Try again.");
-        focusSheet(this.#host, create);
+        if (closed) this.#failed.add(() => show(null));
+        else focusSheet(this.#host, create);
       });
     });
-    this.#escape = () => {
+    const escape = () => {
       const list = [assign, projects].find(({ open }) => open);
       if (!list) return false;
       list.open = false;
       list.focus();
       return true;
     };
-    this.#update = render;
     render();
     // A tap beside the sheet doesn't throw away what the person changed.
     const first = filled() + project;
-    this.#close = openSheet(this.#host, "New ticket", [form], () => { if (filled() + project === first) this.close(); }, document.activeElement as HTMLElement | null);
+    const show = (returnFocus: HTMLElement | null) => {
+      this.#close = openSheet(this.#host, "New ticket", [form], () => { if (filled() + project === first) this.#dismiss(); }, returnFocus);
+      this.#escape = escape;
+      this.#update = render;
+      render();
+      focusSheet(this.#host);
+    };
+    show(document.activeElement as HTMLElement | null);
     title.focus({ preventScroll: true });
   }
 }

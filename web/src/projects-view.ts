@@ -1,4 +1,4 @@
-import { button, element, focusSheet, openSheet } from "./dom";
+import { button, element, FailedSheets, focusSheet, openSheet } from "./dom";
 import { bold, nameNode } from "./ticket-names";
 import { fullName } from "./shared-model";
 import { filterTickets, findSpace, noGroups, projectsWith, spaceHint, type PlaceWord, type SpaceTicketsItem } from "./projects-model";
@@ -62,13 +62,10 @@ export class ProjectSheets {
   #page = 0;
   // listed says the open sheet is the list.
   #listed = false;
-  // failed show the sheets that the person closed while their change was on its
-  // way, and that have to say it failed once no other sheet is over the page.
-  #failed: Array<() => void> = [];
-  // forgotten counts how often everything here was forgotten, such as on signing
-  // out. A change from before that says nothing.
-  #forgotten = 0;
-  readonly #covered: MutationObserver;
+  // returned says the open sheet came back because its change failed.
+  #returned = false;
+  // The list has nothing to lose when a failed sheet takes its place.
+  readonly #failed: FailedSheets;
   #keydown = (event: KeyboardEvent): void => {
     if (event.key === "Escape" && this.#close) this.#dismiss();
   };
@@ -78,14 +75,12 @@ export class ProjectSheets {
     this.#actions = actions;
     this.#document = host.ownerDocument;
     this.#document.addEventListener("keydown", this.#keydown);
-    const page = this.#document.querySelector("#app");
-    this.#covered = new (this.#document.defaultView as unknown as typeof globalThis).MutationObserver(() => this.#sayFailed());
-    if (page) this.#covered.observe(page, { attributeFilter: ["inert"] });
+    this.#failed = new FailedSheets(this.#document, () => this.#close !== undefined && this.#listed);
   }
 
   destroy(): void {
     this.close();
-    this.#covered.disconnect();
+    this.#failed.destroy();
     this.#document.removeEventListener("keydown", this.#keydown);
   }
 
@@ -96,8 +91,7 @@ export class ProjectSheets {
 
   // close also forgets a change on its way, and what the person wrote.
   close(): void {
-    this.#forgotten += 1;
-    this.#failed = [];
+    this.#failed.forget();
     this.#dismiss();
   }
 
@@ -112,26 +106,22 @@ export class ProjectSheets {
 
   // leavePage closes the sheet when the person goes to another page. With a
   // change on its way it stays, with the focus in it, until that is saved,
-  // because if it fails the sheet has what they wrote, and says why.
+  // because if it fails the sheet has what they wrote, and says why. One that
+  // came back with that stays until the person closes it or it is saved.
   leavePage(): void {
     this.#page += 1;
-    if (this.#saving) focusSheet(this.#host);
+    if (this.#saving || this.#returned) focusSheet(this.#host);
     else this.#dismiss();
   }
 
   // #sayLater brings back a sheet that was closed while its change was on its
-  // way, because that failed. Over another sheet it would take away what the
-  // person is writing there, so it waits. The list has nothing to lose.
+  // way, because that failed.
   #sayLater(show: () => void): void {
-    this.#failed.push(show);
-    this.#sayFailed();
-  }
-
-  #sayFailed(): void {
-    const free = !this.#document.querySelector("#app")?.hasAttribute("inert");
-    if (this.#failed.length === 0 || !free && !(this.#close && this.#listed)) return;
-    if (free) this.#returnFocus = this.#document.activeElement as HTMLElement | null;
-    this.#failed.shift()!();
+    this.#failed.add(() => {
+      this.#returnFocus = null;
+      show();
+      this.#returned = true;
+    });
   }
 
   // openList shows every project, and New project.
@@ -149,6 +139,7 @@ export class ProjectSheets {
   #open(title: string, content: readonly HTMLElement[], update: (() => void) | undefined, dismiss: () => void): void {
     this.#saving = false;
     this.#listed = false;
+    this.#returned = false;
     this.#close = openSheet(this.#host, title, content, dismiss, this.#returnFocus);
     this.#update = update;
     update?.();
@@ -301,7 +292,7 @@ export class ProjectSheets {
       say(undefined);
       save.disabled = true;
       focusSheet(this.#host);
-      const forgotten = this.#forgotten;
+      const { forgotten } = this.#failed;
       void this.#actions.save({ name: input.value, spaces: [...ticked], ...(seen ? { id: seen.id, revision: seen.revision } : {}) }).then((result) => {
         saving = false;
         save.disabled = false;
@@ -311,7 +302,7 @@ export class ProjectSheets {
           if (!closed) leave();
           return;
         }
-        if (forgotten !== this.#forgotten) return;
+        if (forgotten !== this.#failed.forgotten) return;
         // Another device's change is told above the form, with how it is now.
         if (result.reason !== "stale") say(result.text ?? "That didn't work. Try again.");
         else say("Nothing was saved, because this project has changed since you opened it.");
@@ -353,7 +344,7 @@ export class ProjectSheets {
       remove.disabled = true;
       focusSheet(this.#host);
       this.#saving = true;
-      const forgotten = this.#forgotten;
+      const { forgotten } = this.#failed;
       void this.#actions.remove({ id: project.id, revision: project.revision }).then((result) => {
         remove.disabled = false;
         const closed = !copy.isConnected;
@@ -362,7 +353,7 @@ export class ProjectSheets {
           if (!closed) done();
           return;
         }
-        if (forgotten !== this.#forgotten) return;
+        if (forgotten !== this.#failed.forgotten) return;
         feedback.hidden = false;
         feedback.textContent = result.reason !== "stale" ? result.text ?? "That didn't work. Try again."
           : `This project has changed since you opened it, so it wasn't deleted.${page === this.#page ? " Cancel to look at it again." : ""}`;

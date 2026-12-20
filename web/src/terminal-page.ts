@@ -3,6 +3,7 @@ import { isCommand, keyPurpose, knownAgent, readAgentRow, rowKeyLabel, type Know
 import { coreCanSend, keyLabel, spokenKeyLabel, type KeySelection } from "./terminal/keys";
 import { KeysSheet } from "./terminal/keys-sheet";
 import { LinkSheet } from "./terminal/link-sheet";
+import { sheetClosedSince } from "./dom";
 import { settingsAction } from "./settings-action";
 import { personInputFilter, type TerminalDimensions } from "./terminal/adapter";
 import { terminalReaderForDevice } from "./terminal/device";
@@ -47,6 +48,8 @@ interface TerminalPageOptions {
   // message goes into the composer, unsent, once the page can take it,
   // after any draft.
   message?: string;
+  // since is when the person came to this page, if that was earlier than now.
+  since?: number;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -154,6 +157,10 @@ export class TerminalPage {
   #sharedKnown: Set<string> | undefined;
   #sharedDismissed = new Set<string>();
   #pendingMessage: string | undefined;
+  // focusFrom is when the person came here or asked for control. If a sheet has
+  // closed since, they may still be typing what was for it, so a terminal that
+  // connects then leaves the focus to them.
+  #focusFrom: number;
   #visibilityChanged = (): void => {
     this.#session?.inView(document.visibilityState === "visible");
     this.#fitAgain();
@@ -168,6 +175,7 @@ export class TerminalPage {
 
   constructor(host: HTMLElement, target: TerminalPageTarget, options: TerminalPageOptions) {
     this.#host = host;
+    this.#focusFrom = options.since ?? Date.now();
     this.#agentStatus = target.agentStatus;
     this.#agent = knownAgent(target.agentKey);
     this.paneID = target.paneID;
@@ -732,7 +740,7 @@ export class TerminalPage {
           else if (this.#ownership !== "occupied") this.#ownership = "observing";
           this.#render();
           if (!this.#mobile && mode !== "observe") {
-            this.#xterm.focus();
+            if (!sheetClosedSince(document, this.#focusFrom)) this.#xterm.focus();
             const message = this.#pendingMessage;
             this.#pendingMessage = undefined;
             if (message && this.#canType()) this.#xterm.paste(message);
@@ -797,6 +805,7 @@ export class TerminalPage {
 
   #acquire(takeover: boolean): Promise<boolean> {
     this.#desiredControl = true;
+    this.#focusFrom = Date.now();
     return this.#connect(takeover ? "takeover" : "control");
   }
 

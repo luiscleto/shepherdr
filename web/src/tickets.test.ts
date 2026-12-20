@@ -1083,6 +1083,8 @@ test("a task has no answer, names who created it, and the person's own is marked
 // engine (in no project), and one outside every space.
 function sheet(from: NewTicketFrom, more: Partial<NewTicketModel> = {}) {
   const window = new Window({ url: "http://localhost/" });
+  window.document.body.innerHTML = '<main id="app"><textarea></textarea></main>';
+  const page = window.document.querySelector("#app") as unknown as HTMLElement;
   const host = window.document.createElement("div") as unknown as HTMLElement;
   window.document.body.append(host as never);
   const sent: Array<Record<string, unknown>> = [];
@@ -1114,7 +1116,7 @@ function sheet(from: NewTicketFrom, more: Partial<NewTicketModel> = {}) {
     press(host, "Create ticket");
     await settle();
   };
-  return { agents, choices, created, host, pick, replies, sent, submit, type, update: (next: Partial<NewTicketModel>) => view.update(model = { ...model, ...next }), window };
+  return { agents, choices, created, host, page, pick, replies, sent, submit, type, update: (next: Partial<NewTicketModel>) => view.update(model = { ...model, ...next }), view, window };
 }
 
 test("New ticket starts with who and what it was opened from", () => {
@@ -1654,14 +1656,26 @@ test("a sheet over another page keeps the focus, and Cancel only closes it", asy
     assert.deepEqual([page.hasAttribute("inert"), inSheet()], [true, true]);
     press(host, "Cancel");
     assert.deepEqual([host.childElementCount, page.hasAttribute("inert"), document.activeElement === under], [0, false, true]);
-    // It failed, so the sheet is back with what was written and why, and its
-    // Cancel only closes it too.
+    // It failed, so the sheet is back with what was written and why. Its Cancel
+    // only closes it too, and the focus doesn't go back to the page, where the
+    // rest of the typing could reach an agent.
     await wait(40);
     const said = () => host.querySelector(".home-action-help:not([hidden])")?.textContent;
     assert.deepEqual([said(), page.hasAttribute("inert"), inSheet()], [noReply.text, true, true]);
     if (!removing) assert.equal(name().value, "Songs");
     press(host, "Cancel");
-    assert.deepEqual([host.childElementCount, document.activeElement === under], [0, true]);
+    assert.deepEqual([host.childElementCount, document.activeElement === document.body], [0, true]);
+
+    // Nor does it when the sheet that came back closes because it was saved.
+    under.focus();
+    send(noReply);
+    press(host, "Cancel");
+    under.focus();
+    await wait(40);
+    if (removing) press(host, "Delete project");
+    else submit();
+    await settle();
+    assert.deepEqual([host.childElementCount, document.activeElement === document.body], [0, true]);
 
     // One that was saved has nothing to say, nor has anything once forgotten.
     send({ ok: true });
@@ -1695,6 +1709,51 @@ test("a closed sheet whose save failed waits until no other sheet is open", asyn
   press(host, "Cancel");
   await settle();
   assert.deepEqual([open(), name().value, page.hasAttribute("inert")], ["Edit project", "Songs", true]);
+  // It stays over the next page too, such as a ticket just created.
+  view.leavePage();
+  assert.deepEqual([open(), name().value], ["Edit project", "Songs"]);
+  press(host, "Cancel");
+  assert.equal(open(), undefined);
+});
+
+test("New ticket closed while it is created comes back if that fails, and never gives the focus back to the page", async () => {
+  for (const closes of ["Cancel", "Escape", "created"]) {
+    const { created, host, page, replies, sent, submit, type, view, window } = sheet({});
+    const document = host.ownerDocument;
+    const under = page.querySelector("textarea")!;
+    const close = (how: string) => {
+      if (how === "Cancel") press(host, "Cancel");
+      else window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+    };
+    type("Fix the lamp");
+    replies.push(after(20, noReply));
+    await submit();
+    close(closes);
+    under.focus();
+    assert.deepEqual([host.childElementCount, page.hasAttribute("inert")], [0, false]);
+    await wait(40);
+    const said = () => host.querySelector("[role=status]:not([hidden])")?.textContent;
+    const inSheet = () => host.querySelector(".home-action-panel")?.contains(document.activeElement) === true;
+    assert.deepEqual([said(), host.querySelector("input")?.value, page.hasAttribute("inert"), inSheet()], [noReply.text, "Fix the lamp", true, true]);
+    if (closes === "created") {
+      await submit();
+      // Sent again without a reply to the first, it is the same ticket.
+      assert.deepEqual([created, sent[0]?.key === sent[1]?.key], [[7], true]);
+    } else close(closes);
+    assert.deepEqual([host.childElementCount, document.activeElement === document.body], [0, true]);
+
+    // One that was created has nothing to say, nor has anything once forgotten.
+    for (const reply of [{ ok: true, ticket: ticket(8, { kind: "task" }) }, noReply]) {
+      view.open({});
+      type("Another");
+      replies.push(after(20, reply));
+      await submit();
+      press(host, "Cancel");
+      if (!reply.ok) view.close();
+      await wait(40);
+      assert.equal(host.childElementCount, 0);
+    }
+  }
 });
 
 test("a project that changed on another device says so, keeps what was typed, and Save replaces only what is shown", async () => {

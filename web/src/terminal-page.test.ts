@@ -9,10 +9,10 @@ import type { TerminalAdapterEvents } from "./terminal/adapter";
 // Browsers have no Node Buffer. The grapheme addon decodes its tables through
 // Buffer when it exists and misreads Node's pooled bytes, which can loop forever.
 const bundle = await build({
-  stdin: { contents: 'export { closeTerminalWhileCached, TerminalPage } from "./terminal-page"; export { XTermAdapter } from "./terminal/xterm-adapter"; export { saveTerminalScreenReader } from "./terminal/screen-reader"; export { Terminal } from "@xterm/xterm";', resolveDir: `${process.cwd()}/src` },
+  stdin: { contents: 'export { closeTerminalWhileCached, TerminalPage } from "./terminal-page"; export { openSheet } from "./dom"; export { XTermAdapter } from "./terminal/xterm-adapter"; export { saveTerminalScreenReader } from "./terminal/screen-reader"; export { Terminal } from "@xterm/xterm";', resolveDir: `${process.cwd()}/src` },
   bundle: true, format: "esm", write: false, define: { Buffer: "undefined" },
 });
-const { closeTerminalWhileCached, saveTerminalScreenReader, Terminal, TerminalPage, XTermAdapter } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { closeTerminalWhileCached, openSheet, saveTerminalScreenReader, Terminal, TerminalPage, XTermAdapter } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 // Node's own async work, such as reading a file or a reply's body, can take
@@ -431,6 +431,23 @@ test("a Herdr Core terminal opens controlling, releases to observing without Tak
   assert.equal(control.textContent, "Control");
   assert.equal(host.textContent?.includes("Take over"), false);
 });
+
+for (const closed of [true, false]) {
+  test(`a terminal that connects ${closed ? "after a sheet closed over it leaves the focus alone until the person asks for control" : "takes the focus"}`, async t => {
+    const { host, browser, sockets } = pageBrowser(t, false, undefined, "core", { since: Date.now() });
+    const focused = () => (XTermAdapter.prototype.focus as unknown as test.Mock<() => void>).mock.callCount();
+    if (closed) openSheet(browser.document.body, "Edit project", [], () => undefined, null)();
+    await tick(); sockets[0].frame();
+    assert.equal(focused(), closed ? 0 : 1);
+    const control = host.querySelector<HTMLButtonElement>(".terminal-control-action")!;
+    control.click();
+    await tick(); sockets[1].frame();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    control.click();
+    await tick(); sockets[2].frame();
+    assert.equal(focused(), closed ? 1 : 2);
+  });
+}
 
 test("a Herdr Core page keeps its size while in view, lets it go out of view, and Release says so", async t => {
   const { host, browser, sockets } = pageBrowser(t, false, undefined, "core");

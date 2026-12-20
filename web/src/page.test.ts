@@ -142,6 +142,31 @@ for (const sheet of ["Edit project", "New ticket"]) {
   });
 }
 
+test("a project that couldn't be saved says so after a New ticket is created meanwhile", async (t) => {
+  const { button, document, go, saves } = await openPage(t);
+  const shown = () => document.querySelector(".home-action-title")?.textContent;
+  const name = () => document.querySelector<HTMLInputElement>(".home-action-form input")!;
+  await until(() => button("New ticket")?.hidden === false);
+  document.querySelector<HTMLButtonElement>(".t-filter")!.click();
+  button("Edit projects")!.click();
+  button("GameNo spaces")!.click();
+  name().value = "Not saved yet";
+  button("Save")!.click();
+  await until(() => saves.length === 1);
+  await go("#tickets", () => document.querySelector(".t-comment") === null);
+  button("Cancel")!.click();
+  button("New ticket")!.click();
+  name().value = "Fix the lamp";
+  saves[0]!(Response.json({ reason: "invalid", text: "that name is too long" }, { status: 400 }));
+  button("Create ticket")!.click();
+  await until(() => saves.length === 2);
+  assert.equal(shown(), "New ticket");
+  saves[1]!(await fetch("/api/tickets/1"));
+  await until(() => document.querySelector(".t-comment") !== null);
+  assert.deepEqual([shown(), name()?.value], ["Edit project", "Not saved yet"]);
+  assert.equal(document.querySelector(".home-action-form > [role=status].home-action-help:not([hidden])")?.textContent, "That name is too long.");
+});
+
 test("Settings keeps the focus from the page under it, and signing out gives the page back", async (t) => {
   const { button, document, go, signOut } = await openPage(t);
   const main = document.querySelector("#app")!;
