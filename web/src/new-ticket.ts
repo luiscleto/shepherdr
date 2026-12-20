@@ -137,7 +137,8 @@ export class NewTicketSheet {
     const document = this.#document;
     const agent = from.agent === undefined ? undefined : this.#model.terminals.get(from.agent);
     let to: Assigned = agent?.status !== undefined ? { key: from.agent!, live: agent } : "nobody";
-    // project is the ID of the one to put it in, or empty to follow its space.
+    // project is the ID of the one to put it in, or empty to follow its space,
+    // which it also does when that project is deleted.
     let project = "";
     // chosen says the person chose the project, so no default replaces it.
     let chosen = false;
@@ -146,7 +147,7 @@ export class NewTicketSheet {
     // lands on what moved up into its place.
     let picked = -Infinity;
     // unsure is what was sent without a reply, and its key.
-    let unsure: { asks: string; key: string } | undefined;
+    let unsure: { asks: string; key: string; project: string } | undefined;
 
     const form = element(document, "form", "home-action-form");
     const title = element(document, "input");
@@ -186,9 +187,11 @@ export class NewTicketSheet {
       const { groups } = this.#model;
       return (typeof to === "object" ? openSpace(groups, to.live.herdr, to.live.workspaceID) : undefined) ?? findSpace(groups, from.space);
     };
+    // there is a project's ID, or empty once it is deleted.
+    const there = (id: string) => this.#model.groups.projects.some((one) => one.id === id) ? id : "";
     const toKey = () => typeof to === "object" ? to.key : to;
-    // filled is everything the person entered.
-    const filled = () => JSON.stringify([title.value, details.value, toKey(), project]);
+    // filled is what the person entered, besides the project.
+    const filled = () => JSON.stringify([title.value, details.value, toKey()]);
     const setDefault = () => {
       if (!chosen) project = (typeof to === "object" ? this.#model.latest.get(to.key) : from.project) ?? "";
     };
@@ -199,7 +202,6 @@ export class NewTicketSheet {
       const { groups, terminals, word } = this.#model;
       // The agent keeps its place here if it closes; creating then says so.
       if (typeof to === "object") to = { key: to.key, live: terminals.get(to.key) ?? to.live };
-      if (!groups.projects.some(({ id }) => id === project)) project = "";
       const agents = Array.from(terminals).filter(([, live]) => live.status !== undefined);
       const place = space();
       const key = JSON.stringify([groups, word, agents, to, project]);
@@ -251,22 +253,23 @@ export class NewTicketSheet {
       }
       const menu = findSpace(this.#model.groups, from.space)?.key;
       const body = {
-        project, text: details.value, title: title.value, ...(menu ? { space: menu } : {}),
+        project: there(project), text: details.value, title: title.value, ...(menu ? { space: menu } : {}),
         ...(typeof to === "object"
           ? { terminal: { herdr: to.live.herdr, pane_id: to.live.paneID, terminal_id: to.live.terminalID }, to: "terminal" }
           : { to }),
       };
       // Sent again because no reply came, the same ticket keeps its key, so it is
-      // created only once.
+      // created only once. It is the same one if only its project was deleted.
       const asks = filled();
-      const key = unsure?.asks === asks ? unsure.key : requestKey();
+      const put = project;
+      const key = unsure?.asks === asks && there(unsure.project) === there(put) ? unsure.key : requestKey();
       saving = true;
       say(undefined);
       create.disabled = true;
       void this.#actions.create({ ...body, key }).then((result) => {
         saving = false;
         create.disabled = false;
-        unsure = result.unsure ? { asks, key } : undefined;
+        unsure = result.unsure ? { asks, key, project: put } : undefined;
         if (!form.isConnected) return;
         if (result.ok && result.ticket) {
           this.close();
@@ -286,8 +289,8 @@ export class NewTicketSheet {
     this.#update = render;
     render();
     // A tap beside the sheet doesn't throw away what the person changed.
-    const first = filled();
-    this.#close = openSheet(this.#host, "New ticket", [form], () => { if (filled() === first) this.close(); }, document.activeElement as HTMLElement | null);
+    const first = filled() + project;
+    this.#close = openSheet(this.#host, "New ticket", [form], () => { if (filled() + project === first) this.close(); }, document.activeElement as HTMLElement | null);
     title.focus({ preventScroll: true });
   }
 }

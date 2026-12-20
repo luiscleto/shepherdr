@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/luiscleto/shepherdr/internal/shares"
 )
@@ -212,6 +213,38 @@ func TestNoProjectHasOneOfShepherdrsOwnNames(t *testing.T) {
 	}
 	for _, name := range []string{"No projects", "Project", "Spaces", "Closed", "Follow", "\u041f\u0440\u043e\u0435\u043a\u0442", "\u00c9lan"} {
 		project(t)(person.SaveProject("", 0, name, nil))
+	}
+}
+
+func TestEveryListedLookalikeIsRefused(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	for letter, others := range lookalikes {
+		// An i in a name is listed under l.
+		letters := string(letter)
+		if letter == 'l' {
+			letters = "il"
+		}
+		at, own := -1, ""
+		for _, name := range ownNames {
+			if at = strings.IndexAny(strings.ToLower(name), letters); at >= 0 {
+				own = name
+				break
+			}
+		}
+		if at < 0 {
+			t.Errorf("no name has %q", letter)
+			continue
+		}
+		for _, other := range others {
+			for _, form := range []rune{other, unicode.ToUpper(other), unicode.ToLower(other)} {
+				name := own[:at] + string(form) + own[at+1:]
+				if _, err := store.Person().SaveProject("", 0, name, nil); err == nil {
+					t.Errorf("%q with %U for %q was accepted", name, form, letter)
+				} else {
+					because(t, Invalid, err)
+				}
+			}
+		}
 	}
 }
 

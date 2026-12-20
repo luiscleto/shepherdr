@@ -848,6 +848,104 @@ test("someone who left while a save stalled is told when they are back, with wha
   }
 });
 
+// leave goes to Home or to ticket 2, and returns the way back to ticket 1.
+const places = ["Home", "another ticket"] as const;
+function leave({ update, view }: ReturnType<typeof page>, place: (typeof places)[number]): () => Promise<void> {
+  if (place === "Home") view.hide();
+  else update({ route: { number: 2 } });
+  return async () => {
+    view.show();
+    update({ route: { number: 1 } });
+    await settle();
+  };
+}
+
+const commented = (text: string) => ticket(1, { changes: 2, trail: [...ticket(1).trail, { at: 5, text, what: "commented", who: { kind: "person" } }] });
+
+for (const place of places) {
+  test(`a comment that was saved after leaving for ${place} is gone from the box, and nothing else is`, async () => {
+    // They are back after the reply, or before it, and then may have written more.
+    for (const [back, more, left] of [["after", "", ""], ["before", "", ""], ["before", " And when?", "Which one? And when?"]] as const) {
+      const shown = page([ticket(1), ticket(2)], { route: { number: 1 } });
+      const { host, replies, sent, server } = shown;
+      await settle();
+      const comment = () => host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!;
+      const note = () => host.querySelector<HTMLTextAreaElement>(".t-answer textarea")!;
+      comment().value = "Which one?";
+      note().value = "My note";
+      replies.push(after(20, { ok: true, ticket: commented("Which one?") }));
+      press(host, "Add comment");
+      const goBack = leave(shown, place);
+      if (back === "before") {
+        await goBack();
+        comment().value += more;
+      }
+      server.set(1, commented("Which one?"));
+      await wait(40);
+      if (back === "after") await goBack();
+      assert.deepEqual([comment().value, note().value, unsaved(host)], [left, "My note", []]);
+      if (left === "") {
+        press(host, "Add comment");
+        await settle();
+        assert.equal(host.querySelector(".t-comment .t-feedback")?.textContent, "Write a comment first.");
+        assert.equal(sent.length, 1);
+      }
+      // It stays gone.
+      await leave(shown, place)();
+      assert.equal(comment().value, left);
+    }
+  });
+
+  test(`an answer that was saved after leaving for ${place} leaves no choice or note, and keeps a comment`, async () => {
+    const shown = page([ticket(1), ticket(2)], { route: { number: 1 } });
+    const { host, replies, server, update } = shown;
+    await settle();
+    host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+    host.querySelector<HTMLTextAreaElement>(".t-answer textarea")!.value = "My note";
+    host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value = "Later";
+    replies.push(after(20, { ok: true, ticket: ticket(1, answered) }));
+    press(host, "Save answer");
+    const goBack = leave(shown, place);
+    await wait(40);
+    // The agent has asked the same again meanwhile.
+    server.set(1, ticket(1, { changes: 3 }));
+    update({ tickets: [server.get(1)!, ticket(2)] });
+    await goBack();
+    assert.equal(host.querySelectorAll(".t-opts input:checked").length, 0);
+    assert.deepEqual([...host.querySelectorAll<HTMLTextAreaElement>("textarea")].map(({ value }) => value), ["", "Later"]);
+    assert.deepEqual(unsaved(host), []);
+  });
+
+  test(`a save that fails after leaving for ${place} keeps what was written, and is said once`, async () => {
+    const refused: TicketResult = { ok: false, text: "Shepherdr couldn't save the ticket, so nothing changed." };
+    for (const [taps, reply, text] of [
+      [["Add comment"], noReply, commentLost],
+      [["Add comment"], refused, `Your comment wasn't saved. ${refused.text}`],
+      [["Save answer"], noReply, "Your answer may not have been saved. Check it, then save it again."],
+      [["Assign", "You"], noReply, "Your last change may not have been saved. Check this ticket, and try again if nothing changed."],
+      [["Remove"], refused, `Your last change wasn't saved. ${refused.text}`],
+    ] as const) {
+      const shown = page([ticket(1), ticket(2)], { route: { number: 1 } });
+      const { host, replies } = shown;
+      await settle();
+      const written = () => [...host.querySelectorAll<HTMLTextAreaElement>("textarea")].map(({ value }) => value);
+      host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+      host.querySelector<HTMLTextAreaElement>(".t-answer textarea")!.value = "My note";
+      host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!.value = "Which one?";
+      replies.push(after(20, reply));
+      for (const tap of taps) press(host, tap);
+      const goBack = leave(shown, place);
+      await wait(40);
+      await goBack();
+      assert.deepEqual([written(), unsaved(host)], [["My note", "Which one?"], [text]]);
+      for (const next of [place, ...places]) {
+        await leave(shown, next)();
+        assert.deepEqual([written(), unsaved(host)], [["My note", "Which one?"], []]);
+      }
+    }
+  });
+}
+
 test("an answer or another change that stalled says so once, and a refused one says it wasn't saved", async () => {
   const assigned = ticket(1, { assignee: { at: 1, by: { kind: "person" }, who: { kind: "person" } }, options: [], state: "started" });
   for (const [value, tap, reply, text] of [
@@ -989,7 +1087,7 @@ function sheet(from: NewTicketFrom, more: Partial<NewTicketModel> = {}) {
   window.document.body.append(host as never);
   const sent: Array<Record<string, unknown>> = [];
   const created: number[] = [];
-  const replies: TicketResult[] = [];
+  const replies: Array<TicketResult | Promise<TicketResult>> = [];
   const live = (pane: string, spaceName: string, tab: string, status?: "idle" | "working"): [string, LiveTerminal] => [`core\ncore:${pane}\n${pane}`, {
     from: { agent: "claude-code", herdr: "core", place: spaceName, source: "", tab }, herdr: "core", paneID: pane, terminalID: `core:${pane}`,
     workspaceID: `sp-${spaceName}`, ...(status ? { status } : {}),
@@ -1162,6 +1260,39 @@ test("a new ticket without a reply is the same one when its space and agent have
   update({ groups: { ...grouped, spaces: grouped.spaces.slice(1) }, terminals: new Map(agents.slice(0, 2)) });
   await submit();
   assert.deepEqual([sent.length, sent[0]?.key === sent[1]?.key], [2, true]);
+});
+
+test("a new ticket without a reply is the same one when its project has been deleted", async () => {
+  const without = { ...grouped, projects: grouped.projects.slice(0, 1) };
+  // The project goes before the first try ends, or after it.
+  for (const goes of ["before", "after"]) {
+    const { choices, created, pick, replies, sent, submit, type, update } = sheet({ project: id("b") });
+    type("Fix the lamp");
+    let end = (_result: TicketResult): void => {};
+    replies.push(new Promise((resolve) => { end = resolve; }), noReply);
+    await submit();
+    if (goes === "before") update({ groups: without });
+    end(noReply);
+    await settle();
+    if (goes === "after") update({ groups: without });
+    assert.deepEqual(choices(), ["Nobody yet", "No project"]);
+    await submit();
+    // Picking what it shows already changes nothing.
+    pick(1, "No project");
+    await wait(600);
+    await submit();
+    assert.deepEqual(sent.map(({ project }) => project), [id("b"), "", ""]);
+    assert.deepEqual([new Set(sent.map(({ key }) => key)).size, created], [1, [7]]);
+  }
+  // Another project is another ticket.
+  const other = sheet({ project: id("b") });
+  other.type("Fix the lamp");
+  other.replies.push(noReply);
+  await other.submit();
+  other.pick(1, "Game");
+  await wait(600);
+  await other.submit();
+  assert.equal(new Set(other.sent.map(({ key }) => key)).size, 2);
 });
 
 test("New ticket stays as it is when the lists change, and offers what is there now", () => {
@@ -1413,7 +1544,7 @@ function sheets(groups: TicketGroups = grouped) {
   const host = window.document.createElement("div") as unknown as HTMLElement;
   window.document.body.append(host as never);
   const sent: Array<[string, Record<string, unknown>]> = [];
-  const replies: TicketResult[] = [];
+  const replies: Array<TicketResult | Promise<TicketResult>> = [];
   const send = (what: string) => async (body: Record<string, unknown>) => {
     sent.push([what, body]);
     return replies.shift() ?? { ok: true };
@@ -1464,6 +1595,39 @@ test("Edit projects creates, renames, links and deletes in one form", async () =
   await settle();
   assert.deepEqual(sent[2], ["save", { name: "New", spaces: [id("2")] }]);
   assert.equal(host.childElementCount, 0);
+});
+
+test("leaving the page while a project is saved keeps its sheet until the save is made, and what was typed if it fails", async () => {
+  const { host, name, replies, submit, view } = sheets();
+  const said = () => host.querySelector(".home-action-form > .home-action-help:not([hidden])")?.textContent;
+  view.openList();
+  press(host, "MusicNo spaces");
+  name().value = "Songs";
+  replies.push(after(20, noReply), after(20, { ok: true }));
+  submit();
+  view.leavePage();
+  await wait(40);
+  assert.deepEqual([name().value, said()], ["Songs", noReply.text]);
+  submit();
+  await wait(40);
+  assert.equal(host.childElementCount, 0);
+  // With nothing on its way, the sheet closes with its page.
+  view.openList();
+  press(host, "MusicNo spaces");
+  view.leavePage();
+  assert.equal(host.childElementCount, 0);
+  // Deleting one is the same.
+  for (const [reply, left] of [[{ ok: true }, 0], [noReply, 1]] as const) {
+    view.openList();
+    press(host, "MusicNo spaces");
+    press(host, "Delete project");
+    replies.push(after(20, reply));
+    press(host, "Delete project");
+    view.leavePage();
+    await wait(40);
+    assert.equal(host.childElementCount, left);
+  }
+  assert.equal(host.querySelector(".home-action-help:not([hidden])")?.textContent, noReply.text);
 });
 
 test("a project that changed on another device says so, keeps what was typed, and Save replaces only what is shown", async () => {

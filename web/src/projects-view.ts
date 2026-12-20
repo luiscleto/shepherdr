@@ -55,6 +55,10 @@ export class ProjectSheets {
   #returnFocus: HTMLElement | null = null;
   #close: (() => void) | undefined;
   #update: (() => void) | undefined;
+  // saving says the open sheet's change is on its way, and left that the person
+  // has gone to another page meanwhile.
+  #saving = false;
+  #left = false;
   #keydown = (event: KeyboardEvent): void => {
     if (event.key === "Escape" && this.#close) this.close();
   };
@@ -80,7 +84,16 @@ export class ProjectSheets {
     const close = this.#close;
     this.#close = undefined;
     this.#update = undefined;
+    this.#saving = false;
     close?.();
+  }
+
+  // leavePage closes the sheet when the person goes to another page. With a
+  // change on its way it stays until that is saved, because if it fails the sheet
+  // has what they wrote, and says why.
+  leavePage(): void {
+    if (this.#saving) this.#left = true;
+    else this.close();
   }
 
   // openList shows every project, and New project.
@@ -96,6 +109,8 @@ export class ProjectSheets {
   }
 
   #open(title: string, content: readonly HTMLElement[], update: (() => void) | undefined, dismiss: () => void): void {
+    this.#saving = false;
+    this.#left = false;
     this.#close = openSheet(this.#host, title, content, dismiss, this.#returnFocus);
     this.#update = update;
     update?.();
@@ -235,14 +250,17 @@ export class ProjectSheets {
         return;
       }
       saving = true;
+      this.#saving = true;
       say(undefined);
       save.disabled = true;
       void this.#actions.save({ name: input.value, spaces: [...ticked], ...(seen ? { id: seen.id, revision: seen.revision } : {}) }).then((result) => {
         saving = false;
         save.disabled = false;
         if (!form.isConnected) return;
+        this.#saving = false;
         if (result.ok) {
-          leave();
+          if (this.#left) this.close();
+          else leave();
           return;
         }
         // Another device's change is told above the form, with how it is now.
@@ -272,11 +290,14 @@ export class ProjectSheets {
     const cancel = button(document, "Cancel", back);
     const remove = button(document, "Delete project", () => {
       remove.disabled = true;
+      this.#saving = true;
       void this.#actions.remove({ id: project.id, revision: project.revision }).then((result) => {
         remove.disabled = false;
         if (!copy.isConnected) return;
+        this.#saving = false;
         if (result.ok || result.reason === "not_found") {
-          this.#showList();
+          if (this.#left) this.close();
+          else this.#showList();
           return;
         }
         feedback.hidden = false;

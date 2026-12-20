@@ -1024,8 +1024,12 @@ function leaveTerminal(): void {
 }
 
 window.addEventListener("hashchange", () => {
-  projectSheets.close();
-  if (!enterInvitationFromHash()) render();
+  if (enterInvitationFromHash()) {
+    projectSheets.close();
+    return;
+  }
+  projectSheets.leavePage();
+  render();
 });
 const resumeHome = () => {
   const replacement = homeResumeTracker.resumeReplacement();

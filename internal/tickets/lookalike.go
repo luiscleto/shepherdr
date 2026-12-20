@@ -15,7 +15,7 @@ var ownNames = []string{
 }
 
 // lookalikes are other characters that look like a letter in ownNames.
-// Compatibility forms, accents and case are handled before them. An i and an l
+// Compatibility forms, accents and case are handled too. An i and an l
 // count as one letter, because a capital I looks like an l.
 var lookalikes = map[rune]string{
 	'a': "аαɑᴀꓮᎪ",
@@ -45,19 +45,25 @@ var plainLetter = func() map[rune]rune {
 	return plain
 }()
 
+func plain(r rune) rune {
+	r = unicode.ToLower(r)
+	if letter, found := plainLetter[r]; found {
+		return letter
+	}
+	return r
+}
+
 // looksLike reports a name that can't be told from one of Shepherdr's own.
 func looksLike(name, own string) bool { return skeleton(name) == skeleton(own) }
 
+// skeleton reads look-alikes both before and after NFKD, which turns some of
+// them, such as ϲ, into a letter that isn't one.
 func skeleton(name string) string {
 	name = strings.Map(func(r rune) rune {
 		if unseen(r) || unicode.In(r, unicode.Mn, unicode.Variation_Selector) {
 			return -1
 		}
-		r = unicode.ToLower(r)
-		if plain, found := plainLetter[r]; found {
-			return plain
-		}
-		return r
-	}, norm.NFKD.String(name))
+		return plain(r)
+	}, norm.NFKD.String(strings.Map(plain, name)))
 	return strings.Join(strings.Fields(name), " ")
 }

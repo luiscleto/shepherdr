@@ -299,8 +299,6 @@ export class TicketsPage {
     if (moved) {
       if (this.#shown === "list") this.#listScroll = this.#document.defaultView?.scrollY ?? 0;
       this.#shown = place;
-      // What they were told on the ticket they leave isn't said again.
-      if (this.#view && this.#detail) this.#unsaved.delete(this.#view.number);
       this.#leaveTicket();
       this.#closeSheet();
       this.#closeMenu(false);
@@ -360,6 +358,8 @@ export class TicketsPage {
   #leaveTicket(): void {
     const view = this.#view;
     if (!view) return;
+    // What they were told on the ticket they leave isn't said again.
+    if (this.#detail) this.#unsaved.delete(view.number);
     const draft = view.draft();
     if (draft) this.#drafts.set(view.number, draft);
     view.destroy();
@@ -431,9 +431,20 @@ export class TicketsPage {
     const result = await this.#send(number, change, body);
     this.#saving.delete(number);
     if (result.ticket) this.#take(result.ticket, result.ok ? change : undefined);
-    if (this.#view !== view) this.#tellLater(number, change, result);
+    if (this.#view !== view) {
+      if (result.ok && change === "comment") this.#forgetComment(number, String(body.text));
+      this.#tellLater(number, change, result);
+    }
     if (this.#model) this.#render(this.#model);
     return result;
+  }
+
+  // #forgetComment clears a comment that was saved after the person left its
+  // ticket, also if they are back on it. Anything else they wrote stays.
+  #forgetComment(number: number, text: string): void {
+    const draft = this.#drafts.get(number);
+    if (draft?.comment === text) this.#drafts.set(number, { ...draft, comment: "" });
+    if (this.#view?.number === number) this.#view.saved("comment", text);
   }
 
   // #tellLater keeps a failure for when the person is on the ticket. A changed or

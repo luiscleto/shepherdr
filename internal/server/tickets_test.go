@@ -359,6 +359,32 @@ func TestANewTicketSentAgainIsThereWhenItsAgentHasClosed(t *testing.T) {
 	}
 }
 
+func TestANewTicketSentAgainIsThereWhenItsProjectWasDeleted(t *testing.T) {
+	store := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	application.SetTickets(store, nil)
+	post := postTicket(t, signInOffServer(t, application))
+	game, err := store.Person().SaveProject("", 0, "Game", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The page may have heard that the project was deleted, or not yet.
+	for _, project := range []string{game.ID, game.ID, ""} {
+		body := `{"title":"Once","to":"nobody","project":"` + project + `","key":"` + strings.Repeat("a", 32) + `"}`
+		if status, number, _ := post("new", body); status != http.StatusOK || number != 1 {
+			t.Errorf("new in %q = %d, #%d", project, status, number)
+		}
+		if len(store.Groups().Projects) > 0 {
+			if err := store.Person().DeleteProject(game.ID, game.Revision); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := len(store.List()); got != 1 {
+		t.Errorf("%d tickets, want 1", got)
+	}
+}
+
 func TestAChangeSentAgainAfterARestartIsMadeOnce(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tickets")
 	title := "Which?"
