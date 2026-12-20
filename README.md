@@ -33,28 +33,26 @@
   </tr>
 </table>
 
-**herdr, from your phone.**
+Shepherdr lets you check and control your local Herdr workspaces, terminals, and agents from your phone. It runs on your machine alongside Herdr TUI or the Herdr app over your own private HTTPS address.
 
-- **never hunt for the stuck one** — every terminal is marked working, blocked, idle, done, or unknown. when an agent needs you, shepherdr says so.
-- **open the exact terminal** — read it, send text or shortcuts, and attach files while an agent is there. shepherdr never substitutes another pane.
-- **shortcuts for your agent** — with claude code, codex, gemini, antigravity, grok, oh-my-pi, or opencode running, a second row has its own keys and slash commands. pin your own. a command waits for you to send it.
-- **herdr tui or the herdr app** — works with both. when both run, a switch on home picks one. with the app, spaces are the rows and their tabs nest underneath.
-- **files from your agents** — an agent runs `shepherdr share` and the file shows up on your phone to preview, download, or delete. a number marks what's new.
-- **tickets, both ways** — an agent asks, you pick an answer, and **send** can type it into its herdr app terminal. give agents tasks too, and group tickets into projects. a setting, off by default, wakes agents when a ticket they watch changes. agents: `shepherdr ticket --help`.
-- **workspaces from the phone** — create a workspace, add a worktree, close what's done, delete a clean checkout. herdr still does the work.
-- **notifications that mean something** — blocked, done, a ticket for you, or a trusted sign-in change. tap through to the terminal or ticket.
-- **passkeys, not accounts** — trust this phone once. later visits are sign in with a passkey. no email, no password. a new browser cannot trust itself.
-- **private by default** — loopback, then your tailnet. reaching shepherdr is never enough to trust a new device.
+- **Agent status** — See working, blocked, idle, done, unknown, or error (Herdr app), and spot agents that need you.
+- **Direct terminal control** — Read output, send text or shortcuts, and attach files as local paths while an agent runs.
+- **Agent shortcuts** — Keys and slash commands for Claude Code, Codex, Gemini, Antigravity, Grok, oh-my-pi, and opencode, plus your own pins.
+- **Herdr TUI and Herdr app** — Follow both, switch on Home, and browse Herdr Core spaces and tabs.
+- **Shared files** — Agents run `shepherdr share` to send files you can preview, download, or delete.
+- **Two-way tickets** — Answer agent questions, give agents tasks, and group tickets into projects (`shepherdr ticket --help`).
+- **Workspace actions** — Create workspaces, add worktrees, close finished ones, and delete clean checkouts through Herdr.
+- **Notifications** — Alerts for blocked or done agents, tickets for you, and trusted sign-in changes that open the terminal or ticket.
+- **Passkeys, not accounts** — Trust your phone once, then sign in with a passkey—no email or password.
+- **Private by default** — Listens on loopback behind your tailnet; reaching Shepherdr never trusts a new device.
 
 ---
 
 ## Install
 
-Shepherdr needs [Herdr](https://github.com/herdrdev/herdr) 0.9.0 or later, or the Herdr desktop app, running locally under the same OS account, with `herdr` (or `herdr-app`) on `PATH`. Herdr 0.9.0–0.9.5, and the Herdr app 0.1.10–0.1.21 with herdr-core 0.1.15–0.1.23, are validated; newer versions run best effort with a warning.
+Shepherdr requires [Herdr](https://github.com/herdrdev/herdr) 0.9.0 or later, or the Herdr app, running locally under the same OS account with `herdr` (or `herdr-app`) on `PATH`. Use matching Herdr CLI and server versions for terminal reads and control. Tested with Herdr 0.9.0–0.9.5 and the Herdr app 0.1.10–0.1.21 with Herdr Core 0.1.15–0.1.23; newer versions run best effort with a warning.
 
-Use matching Herdr CLI and server versions for terminal reads and control.
-
-Download the archive for this machine from the [latest release](https://github.com/luiscleto/shepherdr/releases/latest), plus its matching checksum file. The examples below use v0.9.0.
+Download the archive and checksum file from the [latest release](https://github.com/luiscleto/shepherdr/releases/latest) (examples use v0.9.0):
 
 | System | Archive |
 | --- | --- |
@@ -63,7 +61,7 @@ Download the archive for this machine from the [latest release](https://github.c
 | macOS Intel | `shepherdr_0.9.0_darwin_amd64.tar.gz` |
 | macOS Apple silicon | `shepherdr_0.9.0_darwin_arm64.tar.gz` |
 
-macOS builds are unsigned. Expect a system warning on first run.
+macOS builds are unsigned; expect a system warning on first run.
 
 ```sh
 archive=shepherdr_0.9.0_linux_amd64.tar.gz
@@ -74,18 +72,18 @@ install -m 0755 "${archive%.tar.gz}/shepherdr" "$HOME/.local/bin/shepherdr"
 shepherdr --version
 ```
 
-On macOS, use `shasum -a 256 -c -` instead of `sha256sum -c -`. Put the binary on `PATH` if `$HOME/.local/bin` is not already there.
+On macOS, use `shasum -a 256 -c -` instead of `sha256sum -c -`. Add `$HOME/.local/bin` to `PATH` if needed.
 
-To check that Shepherdr's release workflow built the archive, run `gh attestation verify "$archive" --repo luiscleto/shepherdr --signer-workflow luiscleto/shepherdr/.github/workflows/release.yml`.
+Verify the release build (optional): `gh attestation verify "$archive" --repo luiscleto/shepherdr --signer-workflow luiscleto/shepherdr/.github/workflows/release.yml`.
 
-**Go** (embeds the browser app; release archives are still the usual path):
+**Go:**
 
 ```sh
 go install github.com/luiscleto/shepherdr@latest
 # or pin a version: go install github.com/luiscleto/shepherdr@v0.9.0
 ```
 
-**From source** — Go 1.27+, Node.js 26+, npm:
+**From source** (Go 1.27+, Node.js 26+, npm):
 
 ```sh
 npm ci --prefix web
@@ -93,17 +91,17 @@ npm run build --prefix web
 go build -o bin/shepherdr .
 ```
 
-To upgrade, stop Shepherdr, replace the binary with the verified download, check `shepherdr --version`, then restart it. State and configuration are kept.
+To upgrade, stop Shepherdr, replace the binary, check `shepherdr --version`, and restart. Your state and configuration stay intact.
 
 ## Start
 
-Start Herdr first. Shepherdr needs a stable private HTTPS address. Tailscale Serve is the usual way:
+Start Herdr first, then give Shepherdr a stable private HTTPS address (such as Tailscale Serve):
 
 ```sh
 tailscale serve --bg 8787
 ```
 
-Copy the printed address with no trailing slash, then:
+Copy the printed address without a trailing slash, then start Shepherdr:
 
 ```sh
 shepherdr \
@@ -111,9 +109,9 @@ shepherdr \
   -vapid-contact mailto:you@example.com
 ```
 
-`-public-origin` is `https://` plus a lowercase DNS name, optional nondefault port. No path, no trailing slash, no `:443`. That address is saved and cannot be changed later.
+`-public-origin` takes `https://` and a lowercase DNS name (plus an optional nondefault port)—no path, trailing slash, or `:443`. Shepherdr saves this address and you cannot change it later.
 
-First start prints a setup link and QR code. They expire in ten minutes and are not reprinted on restart. Miss them? Stop Shepherdr and run `shepherdr access invite`. Open the link, name the device, choose **Trust this device**.
+The first start prints a one-time setup link and QR code (valid for ten minutes). Open the link, name your device, and choose **Trust this device**. If you miss them, stop Shepherdr and run `shepherdr access invite`.
 
 ### Later starts
 
@@ -121,7 +119,7 @@ First start prints a setup link and QR code. They expire in ten minutes and are 
 shepherdr
 ```
 
-Open the same private address. Sign in with a passkey. `http://127.0.0.1:8787` is only the local listen address.
+Open your private HTTPS address and sign in with a passkey. `http://127.0.0.1:8787` is only the local listen address.
 
 ### Sign-in off (not recommended)
 
@@ -129,23 +127,18 @@ Open the same private address. Sign in with a passkey. `http://127.0.0.1:8787` i
 shepherdr -no-sign-in -no-sign-in-origin PRIVATE_HTTPS_ADDRESS
 ```
 
-Anyone who can reach Shepherdr has operator authority, including other accounts on this machine. Leave out `-no-sign-in-origin` to allow only loopback. The flags are not saved. Do not combine them with `-public-origin` or `-session-lifetime`.
+Anyone who can reach Shepherdr has operator authority, including other accounts on this machine. Omit `-no-sign-in-origin` to allow only loopback. Shepherdr does not save these flags; do not combine them with `-public-origin` or `-session-lifetime`.
 
 ## Keep it private
 
-Keep Shepherdr inside a network of people and devices you trust with the machine running Herdr.
+Keep Shepherdr on a network of people and devices you trust with this machine.
 
-- One private HTTPS hostname, only for Shepherdr. Open only that exact address.
-- Passkeys are an extra lock, not permission to publish.
-- No Tailscale Funnel, no public exposure.
-
-When sign-in is on, do not open Shepherdr by loopback, IP, `localhost`, another name, or another port.
+- Dedicate one private HTTPS address to Shepherdr. When sign-in is on, open only that address—never loopback, IP, `localhost`, another name, or another port.
+- Never expose Shepherdr publicly or via Tailscale Funnel. Passkeys are an extra lock, not permission to publish.
 
 ## Devices
 
-**Settings → Devices** lists trusted sign-ins, invites another device, revokes one while another remains, or signs this browser out. A passkey can sync; copies share one entry and are revoked together.
-
-Stop Shepherdr first for local commands:
+Manage trusted sign-ins in **Settings → Devices**, or stop Shepherdr to run local commands:
 
 ```sh
 shepherdr access invite          # ten-minute link + QR
@@ -154,39 +147,29 @@ shepherdr access revoke <id>     # refuses to remove the last passkey
 shepherdr access reset           # wipe passkeys, sign-ins, invitations, notification subscriptions
 ```
 
-Reset keeps the private address and notification contact. The next protected start prints a new setup invitation.
+Reset keeps your private HTTPS address and notification contact; the next protected start prints a new setup link.
 
 ## Notifications
 
-Set a contact once. Each browser then chooses its own events under **Settings**.
+Set a contact once (`mailto:` or an HTTPS website), then pick events per browser in **Settings**:
 
 ```sh
 shepherdr -vapid-contact mailto:you@example.com
 ```
 
-An HTTPS website is also accepted.
+On iPhone or iPad, add Shepherdr to the Home Screen and open it there before turning on notifications. Notifications are best effort, with no history or delivery guarantee.
 
-| On by default | Off by default |
-| --- | --- |
-| `blocked`, `error` (Herdr app), `done`, trusted sign-in added/removed, ticket for you or assigned to you, waking agents too often | `working`, `idle`, `unknown`, workspace opened/closed, file shared, other ticket changes |
-
-iPhone or iPad: add Shepherdr to the Home Screen and open it there before enabling. Android Chrome does not need that.
-
-Reset (Shepherdr stopped):
+To reset notifications, stop Shepherdr and run:
 
 ```sh
 shepherdr -reset-notifications
 ```
 
-Best effort. No history, no delivery guarantee.
-
 ## Files
 
-While an agent is in a terminal, you can attach photos and files. Shepherdr saves them on this machine, in its own folder per workspace under the system temp directory (or `-upload-parent`), and gives the agent their paths.
+For agents to share files back, keep `shepherdr` on `PATH` (for example in `~/.local/bin`). An agent in a sandbox that blocks local sockets must run `shepherdr share` outside the sandbox.
 
-After the workspace is closed, Shepherdr deletes that folder. Cleanup is best effort.
-
-Agents share files back with `shepherdr share FILE...`; Shepherdr keeps a copy in `-share-dir` until someone deletes it in **Shared files**. Keep `shepherdr` on `PATH` for agents, for example in `~/.local/bin`. An agent in a sandbox that blocks local sockets must run `shepherdr share` outside it. Paste this into your agents' global instructions, such as `~/.claude/CLAUDE.md` (the full note is in **Settings → For your agents** and `shepherdr --skill`):
+Paste this into your agents' global instructions, such as `~/.claude/CLAUDE.md` (full note in **Settings → For your agents** and `shepherdr --skill`):
 
 ```text
 When I ask to see a file you made, share it with me in Shepherdr:
@@ -196,21 +179,23 @@ Share only what I asked to see.
 
 ## Flags
 
+Upload and share size flags accept bytes, `KiB`/`MiB`/`GiB`, or `none`.
+
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `-listen` | `127.0.0.1:8787` | Loopback only. Match this port with `tailscale serve --bg`. |
-| `-session-lifetime` | `30d` | `1d`–`365d`, or `none`. Saved. Using Shepherdr does not extend it. |
-| `-herdr-socket` | `~/.config/herdr/herdr.sock` | Uses `$XDG_CONFIG_HOME/herdr/herdr.sock` when nonempty, including on macOS. Pass an absolute path to override. |
-| `-herdr-core-socket` | `$XDG_RUNTIME_DIR/herdr-core/default.sock` | herdr-core, behind the Herdr desktop app. Absolute path. Without it, when `XDG_RUNTIME_DIR` is unset, Shepherdr follows only the Herdr TUI. |
-| `-log-level` | `info` | Runtime logging: `debug`, `info`, `warn`, or `error`. |
-| `-upload-parent` | system temp | Staging directory for selected files. System temp may be in RAM. |
-| `-upload-limit` | `1GiB` | Per send. Bytes, `KiB`/`MiB`/`GiB`, or `none`. |
-| `-upload-min-rate` | `8KiB` | Per second, after a send's first 30 seconds. Bytes, `KiB`/`MiB`/`GiB`, or `none`. |
-| `-request-body-time` | `30s` | For every other request body. At least `1s`. |
+| `-session-lifetime` | `30d` | `1d`–`365d`, or `none`. Saved; activity does not extend it. |
+| `-herdr-socket` | `~/.config/herdr/herdr.sock` | Uses `$XDG_CONFIG_HOME/herdr/herdr.sock` when nonempty (including on macOS). Must be an absolute path. |
+| `-herdr-core-socket` | `$XDG_RUNTIME_DIR/herdr-core/default.sock` | Herdr Core, behind the Herdr app. Absolute path. When unset along with `XDG_RUNTIME_DIR`, Shepherdr follows only Herdr TUI. |
+| `-log-level` | `info` | `debug`, `info`, `warn`, or `error`. |
+| `-upload-parent` | system temp | Folder for attached files (sent as local paths). System temp may be in RAM. |
+| `-upload-limit` | `1GiB` | Per send. |
+| `-upload-min-rate` | `8KiB` | Per second, after a send's first 30 seconds. |
+| `-request-body-time` | `30s` | Timeout for every other request body. At least `1s`. |
 | `-herdr-reply-limit` | `64MiB` | Largest reply read from Herdr. At least `1MiB`. |
-| `-share-dir` | `$XDG_DATA_HOME/shepherdr/shared` | Shared files, kept until deleted. Else `~/.local/share/shepherdr/shared`; on macOS without `XDG_DATA_HOME`, the user config folder. Agents' tickets are kept in its `tickets` folder. |
-| `-share-limit` | `1GiB` | Largest shared file. Bytes, `KiB`/`MiB`/`GiB`, or `none`. |
-| `-share-total` | `10GiB` | Most kept in all; new shares are refused past it. Bytes, `KiB`/`MiB`/`GiB`, or `none`. |
-| `-share-socket` | `$XDG_RUNTIME_DIR/shepherdr/share.sock` | Owner-only socket `shepherdr share` and `shepherdr ticket` use (`-socket` to match). Without `XDG_RUNTIME_DIR`, beside Shepherdr's state. |
+| `-share-dir` | `$XDG_DATA_HOME/shepherdr/shared` | Shared files (kept until deleted) and tickets (in `tickets`). Falls back to `~/.local/share/shepherdr/shared`, or the user config folder on macOS without `XDG_DATA_HOME`. |
+| `-share-limit` | `1GiB` | Largest shared file. |
+| `-share-total` | `10GiB` | Total cap for shared files; refuses new shares past it. |
+| `-share-socket` | `$XDG_RUNTIME_DIR/shepherdr/share.sock` | Owner-only socket for `shepherdr share` and `shepherdr ticket` (`-socket` to match). Without `XDG_RUNTIME_DIR`, sits beside Shepherdr's state. |
 
 Apache License 2.0.
