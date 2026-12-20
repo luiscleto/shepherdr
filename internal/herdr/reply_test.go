@@ -13,14 +13,14 @@ import (
 
 // withReplyLimit sets a small reply limit for one test.
 func withReplyLimit(t *testing.T, limit int64) {
-	previous := replyLimit
+	previous := replyLimit.Load()
 	SetReplyLimit(limit)
 	t.Cleanup(func() { SetReplyLimit(previous) })
 }
 
 // oversizedReply is one JSON reply just past the reply limit.
 func oversizedReply() string {
-	return `{"id":"x","result":{"name":"` + strings.Repeat("x", int(replyLimit)) + `"}}` + "\n"
+	return `{"id":"x","result":{"name":"` + strings.Repeat("x", int(replyLimit.Load())) + `"}}` + "\n"
 }
 
 func TestReplyDecoderBoundsEachReplyNotTheConnection(t *testing.T) {
@@ -86,8 +86,8 @@ func TestOversizedHerdrAppReplyFailsClearly(t *testing.T) {
 }
 
 func TestReplyLimitDefaultAndMessage(t *testing.T) {
-	if DefaultReplyLimit != 64<<20 || replyLimit != DefaultReplyLimit {
-		t.Fatalf("default reply limit = %d, current %d", DefaultReplyLimit, replyLimit)
+	if current := replyLimit.Load(); DefaultReplyLimit != 64<<20 || current != DefaultReplyLimit {
+		t.Fatalf("default reply limit = %d, current %d", DefaultReplyLimit, current)
 	}
 	for size, want := range map[int64]string{64 << 20: "64 MiB", 2 << 30: "2 GiB", 1536 << 10: "1536 KiB", 1<<20 + 1: "1048577 bytes"} {
 		if got := (replyTooLarge{size}).Error(); got != "Herdr sent a reply larger than "+want {

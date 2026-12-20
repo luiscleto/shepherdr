@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 )
 
 // DefaultReplyLimit bounds one reply or event from a Herdr socket or
@@ -14,11 +15,14 @@ import (
 // limit.
 const DefaultReplyLimit = 64 << 20
 
-// replyLimit is set once at startup, before any Herdr connection opens.
-var replyLimit int64 = DefaultReplyLimit
+// replyLimit is set once at startup, before any Herdr connection opens. It is
+// atomic only for tests, where a connection of an earlier one can still be ending.
+var replyLimit atomic.Int64
+
+func init() { replyLimit.Store(DefaultReplyLimit) }
 
 // SetReplyLimit sets the reply bound. Call it before any client starts.
-func SetReplyLimit(limit int64) { replyLimit = limit }
+func SetReplyLimit(limit int64) { replyLimit.Store(limit) }
 
 // ErrReplyTooLarge is a Herdr reply over the reply limit. Shepherdr refuses
 // it rather than reading part of it.
@@ -59,7 +63,7 @@ type replyBound struct {
 
 func (limit *replyBound) Read(buffer []byte) (int, error) {
 	if limit.left <= 0 {
-		return 0, replyTooLarge{replyLimit}
+		return 0, replyTooLarge{replyLimit.Load()}
 	}
 	if int64(len(buffer)) > limit.left {
 		buffer = buffer[:limit.left]
@@ -77,10 +81,10 @@ func newReplyDecoder(reader io.Reader) *replyDecoder {
 // Decode reads the next value. After ErrReplyTooLarge the connection is
 // unusable, and every caller closes it.
 func (d *replyDecoder) Decode(value any) error {
-	d.limit.left = replyLimit
+	d.limit.left = replyLimit.Load()
 	err := d.decoder.Decode(value)
 	if errors.Is(err, ErrReplyTooLarge) {
-		return replyTooLarge{replyLimit}
+		return replyTooLarge{replyLimit.Load()}
 	}
 	return err
 }
@@ -94,7 +98,7 @@ type boundedOutput struct {
 }
 
 func (output *boundedOutput) Write(data []byte) (int, error) {
-	if output.tooLarge || int64(len(output.data)+len(data)) > replyLimit {
+	if output.tooLarge || int64(len(output.data)+len(data)) > replyLimit.Load() {
 		output.tooLarge = true
 		output.data = nil
 	} else {
