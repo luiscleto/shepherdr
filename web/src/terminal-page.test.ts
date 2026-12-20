@@ -1297,8 +1297,8 @@ test("More opens the header's other buttons in a strip, and an outside tap, Esca
   const more = host.querySelector<HTMLButtonElement>(".terminal-more")!;
   const strip = host.querySelector<HTMLElement>(`#${more.getAttribute("aria-controls")}`)!;
   const named = (name: string) => strip.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
-  // choose opens the strip and takes the button that name is on, once it can be.
-  const choose = (name: string) => { more.click(); pass(600); named(name).click(); };
+  // choose opens the strip and at once takes the button that name is on.
+  const choose = (name: string) => { pass(600); more.click(); named(name).click(); };
   const open = () => more.getAttribute("aria-expanded") === "true";
   const focused = () => browser.document.activeElement?.className;
   const press = (target: unknown) => (target as { dispatchEvent(event: unknown): void }).dispatchEvent(new browser.Event("pointerdown", { bubbles: true }));
@@ -1338,7 +1338,7 @@ test("More opens the header's other buttons in a strip, and an outside tap, Esca
   assert.equal(`${popover.hidden} ${did.at(-1)}`, "true tickets");
 });
 
-test("the rest of a double tap on the header strip or the Tickets menu presses nothing that just came there", async t => {
+test("the rest of a double tap in the header strip presses nothing in the Tickets menu that just came there", async t => {
   const pass = passing(t);
   const did: string[] = [];
   const { host, page } = pageBrowser(t, true, undefined, "core", {
@@ -1359,12 +1359,16 @@ test("the rest of a double tap on the header strip or the Tickets menu presses n
     pass(300);
     named(host, name).click();
   };
+  // The strip works at once, and a double tap on More only closes it again.
+  named(host, "More").click();
+  named(host, "More").click();
+  assert.equal(open(), "false false ");
   pass(600);
   named(host, "More").click();
-  early("Settings", "true false ");
+  named(host, "Settings").click();
   assert.equal(open(), "false false settings");
-  named(host, "More").click();
   pass(600);
+  named(host, "More").click();
   named(host, "Tickets").click();
   early("New ticket", "false true settings");
   assert.equal(open(), "false false settings,new ticket");

@@ -142,9 +142,10 @@ export class TerminalPage {
   #more: HTMLButtonElement;
   #moreDot = element("span", "terminal-more-dot");
   #strip = element("div", "terminal-header-strip");
-  // When the strip opened, or the Tickets menu opened in its place or got other
-  // items, so that they are now where something else was.
-  #stripChangedAt = -Infinity;
+  // When the Tickets menu opened in the strip's place or got other items, so that
+  // they are now where something else was. The strip itself opens where nothing was,
+  // and a double tap on More lands on More again.
+  #ticketsChangedAt = -Infinity;
   #headerKeydown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape" || !this.#stripOpen() && this.#ticketsPopover?.hidden !== false) return;
     event.preventDefault();
@@ -305,7 +306,7 @@ export class TerminalPage {
   // be meant for what was there before. The notices stay at the top of the
   // terminal when its end moves.
   #justMoved(event: Event): boolean {
-    if (Date.now() - this.#stripChangedAt < doubleTap && this.#strip.contains(event.target as Node)) return true;
+    if (Date.now() - this.#ticketsChangedAt < doubleTap && this.#strip.contains(event.target as Node)) return true;
     this.#notePlaces();
     for (let node = event.target as Node | null; node && node !== this.#notices; node = node.parentNode) {
       const known = this.#places.get(node);
@@ -362,7 +363,6 @@ export class TerminalPage {
     const more = action("⋮", () => {
       if (this.#stripOpen()) return this.#closeStrip(false);
       more.setAttribute("aria-expanded", "true");
-      this.#stripChangedAt = Date.now();
     }, "terminal-more");
     more.title = "More";
     more.setAttribute("aria-expanded", "false");
@@ -409,7 +409,7 @@ export class TerminalPage {
       const popover = this.#ticketsPopover!;
       if (!popover.hidden) return this.#closeTickets(false);
       this.#ticketsReturn = document.activeElement === this.#more ? this.#more : trigger;
-      if (this.#ticketsReturn === this.#more) this.#stripChangedAt = Date.now();
+      if (this.#ticketsReturn === this.#more) this.#ticketsChangedAt = Date.now();
       popover.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
       popover.querySelector("button")?.focus({ preventScroll: true });
@@ -450,7 +450,7 @@ export class TerminalPage {
     if (!this.#ticketsMenu || key === this.#ticketsItems) return;
     this.#ticketsItems = key;
     this.#ticketsMenu.hidden = items === undefined;
-    if (!this.#ticketsPopover!.hidden) this.#stripChangedAt = Date.now();
+    if (!this.#ticketsPopover!.hidden) this.#ticketsChangedAt = Date.now();
     const focused = this.#ticketsPopover!.contains(document.activeElement);
     const item = (label: Array<Node | string>, restoreFocus: boolean, run: () => void) => {
       const node = action("", () => {
