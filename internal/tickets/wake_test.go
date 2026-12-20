@@ -213,8 +213,7 @@ func TestTwoAgentsThatAnswerEachOtherStopAfterTenWakes(t *testing.T) {
 		if woken := loop(); woken != 10 || stopped != 1 {
 			t.Fatalf("woke %d times, and stopped %d times", woken, stopped)
 		}
-		// Comments of agents, other changes of the person's and a restart don't
-		// start it again.
+		// Comments of agents, a move and a restart don't start it again.
 		must(t)(store.Agent(terminal("art")).Comment(1, "Anyone?"))
 		must(t)(store.Person().Move(1, ""))
 		if woken := loop(); woken != 0 || stopped != 1 {
@@ -232,6 +231,70 @@ func TestTwoAgentsThatAnswerEachOtherStopAfterTenWakes(t *testing.T) {
 			t.Fatalf("woke %d times after the person's comment, and stopped %d times", woken, stopped)
 		}
 	})
+}
+
+// Once a ticket stopped waking agents, only an answer or a comment of the person's
+// starts it again.
+func TestWhatStartsWakingAgain(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		task   bool
+		change func(*Store) (Ticket, error)
+		again  bool
+	}{
+		{"their comment", true, func(s *Store) (Ticket, error) { return s.Person().Comment(1, "Go on", "") }, true},
+		{"their answer", false, func(s *Store) (Ticket, error) {
+			return s.Person().Answer(1, 1, Answer{Kind: Choice, Option: "A. Day"}, "")
+		}, true},
+		{"their assignment to an agent", true, func(s *Store) (Ticket, error) { return s.Person().Assign(1, *terminal("music")) }, false},
+		{"their assignment to themselves", true, func(s *Store) (Ticket, error) { return s.Person().AssignToMe(1) }, false},
+		{"finishing it", true, func(s *Store) (Ticket, error) { return s.Person().Finish(1) }, false},
+		{"dropping it", true, func(s *Store) (Ticket, error) { return s.Person().Drop(1) }, false},
+		{"dropping the question", false, func(s *Store) (Ticket, error) { return s.Person().Drop(1) }, false},
+		{"an agent's comment", true, func(s *Store) (Ticket, error) { return s.Agent(terminal("engine")).Comment(1, "Hm") }, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+			if err := store.Person().SetWaking(true); err != nil {
+				t.Fatal(err)
+			}
+			if test.task {
+				must(t)(store.Person().New(NewTask{Title: "Fix"}))
+				must(t)(store.Agent(terminal("art")).Watch(1))
+			} else {
+				must(t)(store.Agent(terminal("art")).Ask(decision("Which?")))
+			}
+			must(t)(store.Agent(terminal("music")).Watch(1))
+			loop := func() (woken int) {
+				for range 100 {
+					time.Sleep(10 * time.Second)
+					for _, line := range wakeAll(store, Sent) {
+						woken++
+						name, _, _ := strings.Cut(line, " ")
+						must(t)(store.Agent(terminal(name)).Comment(1, "Thanks!"))
+					}
+				}
+				return woken
+			}
+			must(t)(store.Agent(terminal("art")).Comment(1, "Hello"))
+			loop()
+			if ticket, _ := store.Get(1); !ticket.WakingStopped() {
+				t.Fatalf("%s: it didn't stop", test.name)
+			}
+			ticket := must(t)(test.change(store))
+			if ticket.WakingStopped() == test.again {
+				t.Errorf("%s: it still says stopped: %v", test.name, !test.again)
+			}
+			must(t)(store.Agent(terminal("art")).Comment(1, "And now?"))
+			want := 0
+			if test.again {
+				want = 10
+			}
+			if woken := loop(); woken != want {
+				t.Errorf("%s: woke %d times more, want %d", test.name, woken, want)
+			}
+		})
+	}
 }
 
 func lastReasons(ticket Ticket) string {

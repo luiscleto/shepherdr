@@ -22,8 +22,8 @@ const (
 	// wakeEvery how often it is woken at most.
 	gatherTime = 10 * time.Second
 	wakeEvery  = time.Minute
-	// maxWakes is how many wakes one ticket gets since the person last acted on
-	// it. Two agents answering each other would go on forever.
+	// maxWakes is how many wakes one ticket gets since the person last answered or
+	// commented. Two agents answering each other would go on forever.
 	maxWakes = 10
 )
 
@@ -109,11 +109,11 @@ func (t Ticket) Waking(source shares.Source) bool {
 	return slices.ContainsFunc(t.Wakes, func(w Wake) bool { return w.Terminal.Key() == source.Key() })
 }
 
-// sinceThePerson is the trail since the person last did something that wakes
-// agents, such as a comment, or answered.
+// sinceThePerson is the trail since the person last answered or commented. Nothing
+// else they do, such as dropping a ticket, starts waking again.
 func (t *Ticket) sinceThePerson() []Entry {
 	for index, entry := range slices.Backward(t.Trail) {
-		if entry.Who.Kind == ThePerson && slices.Contains([]What{Answered, Commented, Assigned, FinishedIt, DroppedIt}, entry.What) {
+		if entry.Who.Kind == ThePerson && (entry.What == Answered || entry.What == Commented) {
 			return t.Trail[index+1:]
 		}
 	}
@@ -121,7 +121,7 @@ func (t *Ticket) sinceThePerson() []Entry {
 }
 
 // tooMany reports a ticket that woke agents as often as it may, until the person
-// acts on it again. A wake that couldn't be confirmed counts.
+// answers or comments. A wake that couldn't be confirmed counts.
 func (t *Ticket) tooMany() bool {
 	count := 0
 	for _, entry := range t.sinceThePerson() {
@@ -148,7 +148,8 @@ func (t *Ticket) saidTooMany(source shares.Source) bool {
 	})
 }
 
-// WakingStopped reports a ticket that wakes nobody until the person acts on it.
+// WakingStopped reports a ticket that wakes nobody until the person answers or
+// comments.
 func (t Ticket) WakingStopped() bool { return slices.ContainsFunc(t.sinceThePerson(), isTooMany) }
 
 // StoppedWaking reports the change with which a ticket stopped waking agents.

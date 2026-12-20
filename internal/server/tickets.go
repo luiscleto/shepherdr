@@ -199,7 +199,7 @@ type ticketSummary struct {
 	Assignee  *ticketAssignee `json:"assignee,omitempty"`
 	Watchers  []ticketWatcher `json:"watchers"`
 	// WakingStopped says it woke agents too often, so it wakes nobody until the
-	// person acts on it.
+	// person answers or comments.
 	WakingStopped bool          `json:"waking_stopped,omitempty"`
 	Options       []string      `json:"options,omitempty"`
 	Answer        *ticketAnswer `json:"answer,omitempty"`
