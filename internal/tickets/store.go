@@ -61,7 +61,7 @@ type Store struct {
 	// wakers are the tries now, by the key of their terminal.
 	wakers map[string]*Waker
 	// sends are the texts on their way to a terminal.
-	sends map[*sending]bool
+	sends map[*Sending]bool
 }
 
 // Change is one change to one ticket, just saved, with the entries it added
@@ -92,7 +92,7 @@ func OpenStore(dir string, logger *slog.Logger) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{dir: dir, root: root, lock: lock, logger: logger,
-		tickets: map[int]Ticket{}, unreadable: map[int]bool{}, connections: map[string]uint64{}, changed: make(chan struct{}), woken: map[string]time.Time{}, wakers: map[string]*Waker{}, sends: map[*sending]bool{}}
+		tickets: map[int]Ticket{}, unreadable: map[int]bool{}, connections: map[string]uint64{}, changed: make(chan struct{}), woken: map[string]time.Time{}, wakers: map[string]*Waker{}, sends: map[*Sending]bool{}}
 	if err := store.load(); err != nil {
 		store.Close()
 		return nil, err
@@ -320,6 +320,7 @@ func (s *Store) changeLocked(number, limit int, apply func(*Ticket) error) (Tick
 		return Ticket{}, s.couldntSave(number, err)
 	}
 	s.stopWakes(number, next.Trail[len(current.Trail):])
+	s.stopSends(&next, next.Trail[len(current.Trail):])
 	s.keep(next, len(current.Trail))
 	return next, nil
 }

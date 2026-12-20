@@ -425,6 +425,112 @@ func TestDeletingTheTicketStopsItsSend(t *testing.T) {
 	}
 }
 
+// Dropping a ticket, or assigning it to anyone else, ends the line about a new
+// task that Herdr holds back, and the trail says why. An answer stays.
+func TestDroppingOrReassigningEndsAHeldNewTicketLine(t *testing.T) {
+	picked := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Start: 7, Place: "lantern", Agent: "claude-code"}
+	other := picked
+	other.PaneID, other.TerminalID = "t6", "core:t6"
+	type change = func(*tickets.Store) (tickets.Ticket, error)
+	drop := func(store *tickets.Store) (tickets.Ticket, error) { return store.Person().Drop(1) }
+	toMe := func(store *tickets.Store) (tickets.Ticket, error) { return store.Person().AssignToMe(1) }
+	again := func(store *tickets.Store) (tickets.Ticket, error) { return store.Person().Assign(1, picked) }
+	for _, test := range []struct {
+		name   string
+		answer bool
+		change change
+		why    tickets.Unsent // empty when the text stays held
+	}{
+		{name: "dropped", change: drop, why: tickets.UnsentDropped},
+		{name: "assigned to nobody", change: func(store *tickets.Store) (tickets.Ticket, error) { return store.Person().AssignNobody(1) }, why: tickets.UnsentReassigned},
+		{name: "assigned to the person", change: toMe, why: tickets.UnsentReassigned},
+		{name: "assigned to another agent", change: func(store *tickets.Store) (tickets.Ticket, error) { return store.Person().Assign(1, other) }, why: tickets.UnsentReassigned},
+		{name: "given up by its agent", change: func(store *tickets.Store) (tickets.Ticket, error) { return store.Agent(&picked).GiveUp(1) }, why: tickets.UnsentReassigned},
+		{name: "assigned away and back", change: func(store *tickets.Store) (tickets.Ticket, error) {
+			if ticket, err := toMe(store); err != nil {
+				return ticket, err
+			}
+			return again(store)
+		}, why: tickets.UnsentReassigned},
+		{name: "assigned to the same agent", change: again},
+		{name: "commented on", change: func(store *tickets.Store) (tickets.Ticket, error) { return store.Person().Comment(1, "Hello", "") }},
+		{name: "another ticket dropped", change: func(store *tickets.Store) (tickets.Ticket, error) { return store.Person().Drop(2) }},
+		{name: "an answer, dropped", answer: true, change: drop},
+		{name: "an answer, assigned to the person", answer: true, change: toMe},
+	} {
+		for _, before := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				store := openTickets(t)
+				application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+				application.SetTickets(store, func(context.Context, string, string) (shares.LiveAgent, error) {
+					return shares.LiveAgent{Source: picked, Status: "idle"}, nil
+				})
+				typer := heldTyper{make(chan time.Duration, 2)}
+				application.SetTicketTyper(typer)
+				var of int
+				var err error
+				if test.answer {
+					title := "Good?"
+					_, err = store.Agent(&picked).Ask(tickets.Question{Title: &title, Review: true})
+					if err == nil {
+						_, err = store.Person().Assign(1, other) // so it is still open once answered
+					}
+					if err == nil {
+						answer := tickets.Answer{Kind: tickets.Approved}
+						_, of, err = store.Person().AnswerAndSend(1, 1, answer, "", tickets.Reply{Source: picked.Handle(), Text: tickets.AnswerText(1, answer), Now: tickets.Whole})
+					}
+				} else {
+					_, of, err = store.Person().NewAndSend(tickets.NewTask{Title: "Do it", Terminal: &picked}, "")
+				}
+				if err != nil || of == 0 {
+					t.Fatalf("%s: %d, %v", test.name, of, err)
+				}
+				if _, err := store.Person().New(tickets.NewTask{Title: "Another", Terminal: &other}); err != nil {
+					t.Fatal(err)
+				}
+				apply := func() {
+					if _, err := test.change(store); err != nil {
+						t.Fatalf("%s: %v", test.name, err)
+					}
+				}
+				if before {
+					apply()
+				}
+				application.startSend(ticketRequest{}, delivery{number: 1, of: of, to: picked, text: "x", form: tickets.Notice})
+				if !before {
+					time.Sleep(3 * time.Second)
+					apply()
+				}
+				time.Sleep(2 * ticketSendTime)
+				var held []time.Duration
+				for len(typer.held) > 0 {
+					held = append(held, <-typer.held)
+				}
+				want, what := []time.Duration{ticketSendTime}, tickets.Unconfirmed
+				if test.why != "" {
+					want, what = []time.Duration{3 * time.Second}, tickets.NotSent
+					if before {
+						want = nil
+					}
+				}
+				if !slices.Equal(held, want) {
+					t.Errorf("%s, before it started %v: held for %v, want %v", test.name, before, held, want)
+				}
+				ticket, _ := store.Get(1)
+				var results []tickets.Entry
+				for _, entry := range ticket.Trail {
+					if entry.Of == of {
+						results = append(results, entry)
+					}
+				}
+				if len(results) != 1 || results[0].What != what || results[0].Text != string(test.why) || *results[0].Whom.Terminal != picked {
+					t.Errorf("%s, before it started %v: the trail says %+v", test.name, before, results)
+				}
+			})
+		}
+	}
+}
+
 // heldTyper is waitingTyper that says how long each text was held back.
 type heldTyper struct{ held chan time.Duration }
 

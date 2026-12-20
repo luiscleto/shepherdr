@@ -40,6 +40,10 @@ const (
 	// UnsentStopped is a text Herdr was still holding back when Shepherdr stopped
 	// waiting. It is never kept: what is kept says why Shepherdr stopped.
 	UnsentStopped Unsent = "stopped"
+	// These are only for the line about a new task: while Herdr held it back, the
+	// ticket was dropped, or assigned to somebody else or nobody.
+	UnsentDropped    Unsent = "dropped"
+	UnsentReassigned Unsent = "reassigned"
 	// These are only for wakes: the terminal stopped watching or was removed, the
 	// person turned waking off, the ticket had too many, or Shepherdr restarted
 	// first.
@@ -76,6 +80,10 @@ func (u Unsent) words() string {
 		return "its Herdr Core was older than 0.1.20"
 	case UnsentSignedOut:
 		return "the person's device was signed out just then"
+	case UnsentDropped:
+		return "the ticket was dropped"
+	case UnsentReassigned:
+		return "the ticket was no longer assigned to it"
 	case UnsentUnwatched:
 		return "it no longer watches this ticket"
 	case UnsentOff:
@@ -182,31 +190,90 @@ func (r Reply) check(t *Ticket, answer Answer) error {
 	return nil
 }
 
-// sending is one text of a ticket that is on its way to a terminal.
-type sending struct {
-	number int
-	stop   context.CancelFunc
+// Sending is one text of a ticket on its way to a terminal.
+type Sending struct {
+	// Context also ends when the ticket is deleted and, for the line about a new
+	// task, when it is dropped or assigned to somebody else. The text then must not
+	// be typed any more.
+	Context    context.Context
+	number, of int
+	stop       context.CancelFunc
+	// ended is why the text must not be typed any more, if the trail can say so.
+	ended Unsent
 }
 
-// StartSend is called before a ticket's text is typed. The context it returns
-// also ends when the ticket is deleted, and the text then must not be typed any
-// more. It is false for a ticket that is deleted already. The caller must call
-// done.
-func (s *Store) StartSend(ctx context.Context, number int) (sendCtx context.Context, done func(), ok bool) {
+// endsSend is why the text of the entry at of must not be typed any more after
+// these later entries, or empty. An answer stays true whatever happens to the
+// ticket; the line about a new task says whose it is.
+func (t *Ticket) endsSend(of int, later []Entry) Unsent {
+	if t.Trail[of].What != Assigned {
+		return ""
+	}
+	for _, entry := range later {
+		switch entry.What {
+		case DroppedIt:
+			return UnsentDropped
+		case Assigned: // to the same terminal again adds no entry
+			return UnsentReassigned
+		}
+	}
+	return ""
+}
+
+// stopSends stops the texts that the new entries of a ticket end.
+func (s *Store) stopSends(t *Ticket, added []Entry) {
+	for send := range s.sends {
+		if send.number != t.Number || send.ended != "" {
+			continue
+		}
+		if send.ended = t.endsSend(send.of, added); send.ended != "" {
+			send.stop()
+		}
+	}
+}
+
+// StartSend is called before the text of the entry at of is typed. It is nil when
+// the text must not be typed any more: the ticket is deleted, or the trail now
+// says why. The caller must end it with EndSend.
+func (s *Store) StartSend(ctx context.Context, number, of int) *Sending {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.get(number); err != nil {
-		return nil, nil, false
+	ticket, err := s.get(number)
+	if err != nil {
+		return nil
+	}
+	if why := ticket.endsSend(of, ticket.Trail[of+1:]); why != "" {
+		// The store logs a failed save.
+		_, _ = s.changeLocked(number, 0, func(t *Ticket) error {
+			t.sendResult(of, NotSent, why)
+			return nil
+		})
+		return nil
 	}
 	ctx, stop := context.WithCancel(ctx)
-	send := &sending{number, stop}
+	send := &Sending{Context: ctx, number: number, of: of, stop: stop}
 	s.sends[send] = true
-	return ctx, func() {
-		stop()
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		delete(s.sends, send)
-	}, true
+	return send
+}
+
+// EndSend adds how typing the text went to the trail. what is Sent, NotSent or
+// Unconfirmed.
+func (s *Store) EndSend(send *Sending, what What, why Unsent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	send.stop()
+	delete(s.sends, send)
+	if what == NotSent && send.ended != "" {
+		why = send.ended
+	} else if why == UnsentStopped {
+		// Somebody was typing there for too long, or the sign-in ended.
+		what, why = Unconfirmed, ""
+	}
+	// The store logs a failed save. A ticket deleted meanwhile needs none.
+	_, _ = s.changeLocked(send.number, 0, func(t *Ticket) error {
+		t.sendResult(send.of, what, why)
+		return nil
+	})
 }
 
 // SendResult adds how sending the entry at of went to the trail, once.

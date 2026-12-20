@@ -28,7 +28,7 @@ func (p Person) Answer(number, revision int, answer Answer, key string) (Ticket,
 }
 
 // AnswerAndSend is Answer when the person also tapped to send it to the terminal
-// that asked. of is the place in the trail that SendResult needs, or 0 when there
+// that asked. of is the place in the trail that StartSend needs, or 0 when there
 // is nothing to send, also because this answer was made before.
 func (p Person) AnswerAndSend(number, revision int, answer Answer, key string, reply Reply) (ticket Ticket, of int, err error) {
 	return p.answer(number, revision, answer, key, &reply)

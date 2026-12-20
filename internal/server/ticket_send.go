@@ -165,7 +165,7 @@ func (s *Server) createTicket(r ticketRequest) (tickets.Ticket, error) {
 
 // startSend sends in the background, as it can take up to ticketSendTime. The
 // trail says how it went. It doesn't end with the request, but with the sign-in
-// that asked for it or when the ticket is deleted, and then types nothing more.
+// that asked for it or as tickets.Sending says, and then types nothing more.
 func (s *Server) startSend(r ticketRequest, d delivery) {
 	go func() {
 		ctx := context.Background()
@@ -179,21 +179,20 @@ func (s *Server) startSend(r ticketRequest, d delivery) {
 			defer lease.Close()
 			ctx = lease.Context()
 		}
-		ctx, done, ok := s.tickets.StartSend(ctx, d.number)
-		if !ok {
+		send := s.tickets.StartSend(ctx, d.number, d.of)
+		if send == nil {
 			return
 		}
-		defer done()
-		ctx, cancel := context.WithTimeout(ctx, ticketSendTime)
+		ctx, cancel := context.WithTimeout(send.Context, ticketSendTime)
 		defer cancel()
 		what, why := s.typeOnce(ctx, d)
-		// The store logs a failed save. A ticket deleted meanwhile needs none.
-		_ = s.tickets.SendResult(d.number, d.of, what, why)
+		s.tickets.EndSend(send, what, why)
 	}()
 }
 
 // typeOnce reads the terminal once more and types the text into it, if that is
-// still the same agent at a status that allows it. It never tries again.
+// still the same agent at a status that allows it. It never tries again. When ctx
+// ends while Herdr holds the text back, the reason is UnsentStopped.
 func (s *Server) typeOnce(ctx context.Context, d delivery) (tickets.What, tickets.Unsent) {
 	reply, status := s.freshReply(ctx, tickets.Who{Kind: tickets.Terminal, Terminal: &d.to})
 	if reply.Form == tickets.Nothing {
@@ -207,11 +206,7 @@ func (s *Server) typeOnce(ctx context.Context, d delivery) (tickets.What, ticket
 	if reply.Form == tickets.Notice {
 		onlyIf = "" // Core has no condition for done
 	}
-	what, why := s.typeNow(ctx, d.to, d.text, onlyIf)
-	if why == tickets.UnsentStopped {
-		return tickets.Unconfirmed, ""
-	}
-	return what, why
+	return s.typeNow(ctx, d.to, d.text, onlyIf)
 }
 
 // typeNow types one text into a terminal that was just read. When ctx ends while

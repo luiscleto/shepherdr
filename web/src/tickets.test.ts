@@ -2434,6 +2434,7 @@ test("how sending went follows the answer, on the notice, the ticket and its tra
     [{ result: "unconfirmed", to, why: "no_agent" }, "Couldn't confirm that this reached lantern / art: its agent had ended. Check that terminal."],
     [{ result: "not_sent", to, why: "blocked" }, "Not sent to lantern / art: its agent was blocked."],
     [{ result: "not_sent", to, why: "old_core" }, "Not sent to lantern / art: its Herdr Core was older than 0.1.20."],
+    [{ result: "not_sent", to, why: "reassigned" }, "Not sent to lantern / art: the ticket was no longer assigned to it."],
   ] as const) {
     update({ tickets: [ticket(1, { ...answered, changes: 3, delivery })] });
     assert.equal(said(), `Your answer to #1 is saved. ${text}`);
@@ -2445,6 +2446,9 @@ test("how sending went follows the answer, on the notice, the ticket and its tra
   const gone = page([ticket(1, { ...answered, trail: [{ ...trail[2]!, text: "error" }] })], { route: { number: 1 }, ...twoTabs });
   await settle();
   assert.match(texts(gone.host, ".t-trail li").join(), /Couldn't confirm that this reached lantern \/ art · claude-code: its agent was in error/);
+  const dropped = page([ticket(1, { kind: "task", state: "dropped", trail: [{ ...trail[1]!, text: "dropped" }] })], { route: { number: 1 }, ...twoTabs });
+  await settle();
+  assert.match(texts(dropped.host, ".t-trail li").join(), /Not sent to lantern \/ art: the ticket was dropped/);
   const lines = texts(other.host, ".t-trail li");
   assert.match(lines.join("\n"), /Not sent to lantern \/ art: its terminal had closed/);
   assert.match(lines.join("\n"), /Couldn't confirm that this reached lantern \/ art · claude-code/);
