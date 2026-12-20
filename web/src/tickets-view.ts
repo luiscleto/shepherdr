@@ -312,7 +312,9 @@ export class TicketsPage {
       this.#document.defaultView?.scrollTo(0, place === "list" && !this.#saved && sameFilter(filter, this.#shownFilter) ? this.#listScroll : 0);
       for (const scroll of Array.from(this.#page.querySelectorAll(".tickets-open .tickets-scroll"))) scroll.scrollTop = 0;
       this.#list.querySelector(".t-row.here")?.scrollIntoView({ block: "nearest" });
-      (model.route.number === undefined ? this.#homeButton : this.#backButton).focus({ preventScroll: true });
+      // After a sheet, such as New ticket, the person may still be typing or
+      // holding Enter. On these buttons that would go Home and into a terminal.
+      if (!sheetJustClosed(this.#document)) (model.route.number === undefined ? this.#homeButton : this.#backButton).focus({ preventScroll: true });
     } else if (!sameFilter(filter, this.#shownFilter) && place === "list") {
       this.#document.defaultView?.scrollTo(0, 0);
     }

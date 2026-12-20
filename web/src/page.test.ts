@@ -167,6 +167,24 @@ test("a project that couldn't be saved says so after a New ticket is created mea
   assert.equal(document.querySelector(".home-action-form > [role=status].home-action-help:not([hidden])")?.textContent, "That name is too long.");
 });
 
+test("the page of a ticket just created leaves the focus alone, so a held Enter presses nothing on it", async (t) => {
+  const { button, document, go, saves } = await openPage(t);
+  const focused = () => document.activeElement === document.body ? "body" : document.activeElement?.className;
+  await until(() => button("New ticket")?.hidden === false);
+  await go("", () => document.querySelector(".t-comment") === null);
+  await go("#ticket=1", () => document.querySelector(".t-comment") !== null);
+  assert.equal(focused(), "terminal-home");
+  await go("#tickets", () => document.querySelector(".t-comment") === null);
+  button("New ticket")!.focus();
+  button("New ticket")!.click();
+  document.querySelector<HTMLInputElement>(".home-action-form input")!.value = "Fix the lamp";
+  button("Create ticket")!.click();
+  await until(() => saves.length === 1);
+  saves[0]!(await fetch("/api/tickets/1"));
+  await until(() => document.querySelector(".t-comment") !== null);
+  assert.equal(focused()?.includes("terminal-home"), false);
+});
+
 test("Settings keeps the focus from the page under it, and signing out gives the page back", async (t) => {
   const { button, document, go, signOut } = await openPage(t);
   const main = document.querySelector("#app")!;
