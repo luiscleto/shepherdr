@@ -150,11 +150,11 @@ Options:
 Prints each ticket: the question, its options and files, the answer, who
 watches it, and its trail, for at most 20 tickets at once.
 
-In what it prints, "you" is this terminal. Another terminal has its plain name,
-such as harbor / qa, or harbor / qa (codex) when two would read the same. A name
-that could pass for something Shepherdr says is marked: terminal "the person".
-Projects, spaces and file names are in quotes; the person, Outside Herdr and
-Shepherdr never are. A quotation mark inside the quotes is shown as an
+The terminal you run it in is shown as this terminal. Another terminal has its
+plain name, such as harbor / qa, or harbor / qa (codex) when two would read the
+same. A name that could pass for something Shepherdr says is marked: terminal
+"the person". Projects, spaces and file names are in quotes; the person, Outside
+Herdr and Shepherdr never are. A quotation mark inside the quotes is shown as an
 apostrophe. The chosen option has its own line, after a |, exactly as it was
 offered. A file marked as deleted was deleted from Shared files by the person.
 `,
@@ -564,7 +564,7 @@ func print(out io.Writer, request Request, response Response) {
 	case "assign":
 		switch request.To {
 		case "me":
-			fmt.Fprintf(out, "%s is assigned to you.\n", name)
+			fmt.Fprintf(out, "%s is assigned to this terminal.\n", name)
 		case "you":
 			fmt.Fprintf(out, "%s is assigned to the person.\n", name)
 		default:
@@ -749,9 +749,6 @@ func printTicket(out io.Writer, t TicketView, names names) {
 		fmt.Fprintln(out, "\nWatchers:")
 		for _, watcher := range t.Watchers {
 			why := map[Why]string{WhyAsked: first, WhyAssigned: "was assigned", WhyItself: "chose to watch", WhyPerson: "added by the person"}[watcher.Why]
-			if watcher.Me && watcher.Why == WhyAssigned {
-				why = "were assigned"
-			}
 			fmt.Fprintf(out, "  %s, %s\n", names.of(watcher.WhoView), why)
 		}
 	}
@@ -764,9 +761,6 @@ func printTrail(out io.Writer, trail []EntryView, names names) {
 		whom, unsent := "", Unsent(entry.Text).words()
 		if entry.Whom != nil {
 			whom = names.of(*entry.Whom)
-			if entry.Whom.Me {
-				unsent = toYou.Replace(unsent)
-			}
 		}
 		did, text := "", ""
 		switch entry.What {
@@ -799,13 +793,9 @@ func printTrail(out io.Writer, trail []EntryView, names names) {
 		case DroppedIt:
 			did = "dropped the ticket"
 		case Watched:
-			switch {
-			case entry.Who.ID == "" || entry.Who.ID != entry.Whom.ID:
+			did = "watches"
+			if entry.Who.ID == "" || entry.Who.ID != entry.Whom.ID {
 				did = "added " + whom + " as a watcher"
-			case entry.Who.Me:
-				did = "watch"
-			default:
-				did = "watches"
 			}
 		case Unwatched:
 			did = "stopped watching"

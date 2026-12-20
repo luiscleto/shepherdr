@@ -96,9 +96,6 @@ func (u Unsent) words() string {
 	return "Shepherdr couldn't reach its Herdr"
 }
 
-// toYou turns words about the terminal that reads them into words to it.
-var toYou = strings.NewReplacer("its ", "your ", "it no longer watches", "you no longer watch", "assigned to it", "assigned to you")
-
 // Form is what may be typed into a terminal with an answer.
 type Form string
 
