@@ -21,7 +21,7 @@ import (
 )
 
 func changeRoutes() []string {
-	return append(slices.AppendSeq(slices.Collect(maps.Keys(ticketRoutes)), maps.Keys(projectRoutes)), "waking")
+	return append(slices.AppendSeq(slices.Collect(maps.Keys(ticketRoutes)), maps.Keys(projectRoutes)), "waking", "assigning")
 }
 
 func TestTicketRoutesAreInTheProtectedInventory(t *testing.T) {
@@ -142,7 +142,7 @@ func TestThePersonsChangesToATicket(t *testing.T) {
 	}
 
 	// The list has no body or trail, and only for a page that asks for it.
-	connection := signInOffDial(t, server.URL, "/api/home?tickets=1")
+	connection := signInOffDial(t, server.URL, "/api/home?tickets=2")
 	defer connection.Close()
 	older := signInOffDial(t, server.URL, "/api/home")
 	defer older.Close()

@@ -149,7 +149,8 @@ func (s *Server) Handler() http.Handler {
 		for name := range projectRoutes {
 			mux.HandleFunc("POST "+ticketsPath+name, s.projectChange(name))
 		}
-		mux.HandleFunc("POST "+wakingPath, s.wakingChange())
+		mux.HandleFunc("POST "+wakingPath, s.settingChange(tickets.Person.SetWaking))
+		mux.HandleFunc("POST "+assigningPath, s.settingChange(tickets.Person.SetAssigning))
 	}
 	if s.notifications != nil {
 		mux.HandleFunc("POST /api/notifications/config", s.notificationConfig)
@@ -405,9 +406,9 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 		defer unsubscribe()
 		sharedChanges = changes
 	}
-	// A page from before tickets would take their list for a broken connection,
-	// so only a page that asks gets it.
-	showTickets := s.tickets != nil && request.URL.Query().Get("tickets") == "1"
+	// A page from before tickets, or from before this form of their list, would
+	// take it for a broken connection, so only a page that asks for it gets it.
+	showTickets := s.tickets != nil && request.URL.Query().Get("tickets") == "2"
 	var ticketChanges <-chan struct{}
 	var lastShared, lastTickets []byte
 	writeList := func(list any, last *[]byte) error {

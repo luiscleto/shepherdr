@@ -207,7 +207,7 @@ func TestTaskCommands(t *testing.T) {
 	}
 	run("", "Created task #1, assigned to nobody.", 0, "new", "--title", "Fix the lamp", "--body", "It \"flickers\".\nBadly.")
 	run("", "assigned to the person", 0, "new", "--title", "Look", "--for", "you")
-	run("", "only the person can assign another terminal", 2, "new", "--title", "Look", "--for", "engine")
+	run("", "can't tell which terminal this is", 1, "new", "--title", "Look", "--for", "engine")
 	run("", "can't tell which terminal this is", 1, "new", "--title", "Look", "--for", "me")
 	run("", "can't choose a project", 1, "new", "--title", "Look", "--project", "Game")
 	run("", "--title", 2, "new")

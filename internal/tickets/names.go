@@ -35,12 +35,16 @@ func (n names) of(who WhoView) string {
 	if !n[short] || who.Agent == "" {
 		return short
 	}
-	// A terminal can report any agent, so only one Shepherdr knows has no quotes.
-	agent := who.Agent
-	if !herdr.KnownAgent(agent) {
-		agent = escaped(agent)
+	return short + " (" + agentName(who.Agent) + ")"
+}
+
+// agentName is an agent's name. A terminal can report any agent, so only one
+// Shepherdr knows has no quotes.
+func agentName(agent string) string {
+	if herdr.KnownAgent(agent) {
+		return agent
 	}
-	return short + " (" + agent + ")"
+	return escaped(agent)
 }
 
 // again is who in a sentence that already names other.

@@ -13,21 +13,23 @@ import (
 
 const (
 	wakingPath = ticketsPath + "waking"
+	// assigningPath is Let agents assign tickets to each other.
+	assigningPath = ticketsPath + "assigning"
 	// wakeCheck is how often the terminals with a wake that waits are looked at.
 	wakeCheck = time.Second
 )
 
-// wakingRequest is Wake watching agents, for every device.
-type wakingRequest struct {
+// settingRequest is a ticket setting, for every device.
+type settingRequest struct {
 	On *bool `json:"on"`
 }
 
-// wakingChange is the only way to change the setting. Every open page hears of it
-// on the Home connection.
-func (s *Server) wakingChange() http.HandlerFunc {
-	return personChange(s, func(body wakingRequest) bool { return body.On != nil }, func(writer http.ResponseWriter, request *http.Request, body wakingRequest) error {
+// settingChange is the only way to change such a setting. Every open page hears
+// of it on the Home connection.
+func (s *Server) settingChange(set func(tickets.Person, bool) error) http.HandlerFunc {
+	return personChange(s, func(body settingRequest) bool { return body.On != nil }, func(writer http.ResponseWriter, request *http.Request, body settingRequest) error {
 		return withCommitAuthority(request, func() error {
-			writeOutcome(writer, s.tickets.Person().SetWaking(*body.On))
+			writeOutcome(writer, set(s.tickets.Person(), *body.On))
 			return nil
 		})
 	})

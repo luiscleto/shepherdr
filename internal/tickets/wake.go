@@ -45,6 +45,9 @@ type Wake struct {
 	// WasStarted says one of the changes ended the terminal's work on a ticket
 	// that was Started, such as dropping it.
 	WasStarted bool `json:"was_started,omitempty"`
+	// ByAssigning says it is only for another agent assigning the ticket, so it
+	// ends when the person turns that off.
+	ByAssigning bool `json:"by_assigning,omitempty"`
 }
 
 func (w Wake) waitsFor(source shares.Source) bool {
@@ -89,6 +92,8 @@ func (e Entry) wakes(t *Ticket, source shares.Source) bool {
 		return e.Whom != nil && e.Whom.is(watcher)
 	case Commented, QuestionChanged, AskedAgain, StartedIt, FinishedIt, DroppedIt:
 		return true
+	case Unblocked:
+		return t.assignedTo(source)
 	}
 	return false
 }
@@ -107,20 +112,22 @@ func (t *Ticket) queueWakes(added []Entry) {
 		if source.Herdr != "core" {
 			continue
 		}
-		byAgent, byPerson, wasStarted := false, false, false
+		byAgent, byPerson, wasStarted, byAssigning := false, false, false, true
 		for _, entry := range added {
 			if entry.wakes(t, source) {
 				byPerson = byPerson || entry.Who.Kind == ThePerson
 				byAgent = byAgent || entry.Who.Kind != ThePerson
 				// A new assignee hasn't started.
 				wasStarted = wasStarted || entry.From == Started && entry.What != Assigned && t.assignedTo(source)
+				byAssigning = byAssigning && entry.What == Assigned && entry.Who.Kind == Terminal
 			}
 		}
 		if index := slices.IndexFunc(t.Wakes, func(w Wake) bool { return w.waitsFor(source) }); index >= 0 {
 			t.Wakes[index].ByPerson = t.Wakes[index].ByPerson || byPerson
 			t.Wakes[index].WasStarted = t.Wakes[index].WasStarted || wasStarted
+			t.Wakes[index].ByAssigning = t.Wakes[index].ByAssigning && byAssigning
 		} else if byPerson || byAgent && !t.saidTooMany(source) {
-			t.Wakes = append(t.Wakes, Wake{Terminal: source, Since: now(), ByPerson: byPerson, WasStarted: wasStarted})
+			t.Wakes = append(t.Wakes, Wake{Terminal: source, Since: now(), ByPerson: byPerson, WasStarted: wasStarted, ByAssigning: byAssigning})
 		}
 	}
 }
@@ -498,7 +505,7 @@ func (s *Store) waitAgain(number int, to shares.Source) {
 	}
 	next := ticket.clone()
 	// A change meanwhile may wait already.
-	var later Wake
+	later := Wake{ByAssigning: true}
 	if index := slices.IndexFunc(next.Wakes, func(w Wake) bool { return w.waitsFor(to) }); index >= 0 {
 		later = next.Wakes[index]
 	}
@@ -506,6 +513,7 @@ func (s *Store) waitAgain(number int, to shares.Source) {
 	for index := range next.Wakes {
 		if wake := &next.Wakes[index]; wake.Terminal.Key() == to.Key() {
 			wake.Tried, wake.ByPerson, wake.WasStarted = false, wake.ByPerson || later.ByPerson, wake.WasStarted || later.WasStarted
+			wake.ByAssigning = wake.ByAssigning && later.ByAssigning
 		}
 	}
 	if err := s.write(fileName(number), next); err != nil {

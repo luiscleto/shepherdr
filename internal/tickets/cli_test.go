@@ -40,7 +40,7 @@ func serve(t *testing.T) served {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := &shares.Service{Store: files, Logger: quiet(), Tickets: Service{Store: store, Kept: files.Has},
+	service := &shares.Service{Store: files, Logger: quiet(), Tickets: Service{Store: store, Kept: files.Has, File: files.Get, Terminal: liveTerminal, Terminals: liveTerminals},
 		Attribute: func(_ context.Context, _ int, claim shares.Claim) (*shares.Source, *shares.Space) {
 			if claim.Core == nil {
 				return nil, nil
@@ -53,6 +53,26 @@ func serve(t *testing.T) served {
 	t.Cleanup(func() { cancel(); <-done; files.Close() })
 	return served{socket: socket, store: store, files: files}
 }
+
+// live are the terminals with an agent, and gone those without one.
+var live = []shares.LiveAgent{
+	{Source: *terminal("art"), Status: "working"}, {Source: *terminal("engine"), Status: "idle"},
+	{Source: shares.Source{Herdr: "tui", PaneID: "w5:p2", TerminalID: "x", PID: 100, Start: 7, Place: "the person\"\u202e\x1b[2J", Agent: "codex, idle"}, Status: "done"},
+}
+
+func liveTerminal(_ context.Context, id string) (shares.LiveAgent, error) {
+	for _, agent := range live {
+		if agent.Source.PaneID == id {
+			return agent, nil
+		}
+	}
+	if id == "shell" {
+		return shares.LiveAgent{}, shares.ErrNoAgent
+	}
+	return shares.LiveAgent{}, shares.ErrNoTerminal
+}
+
+func liveTerminals() ([]shares.LiveAgent, bool) { return live, true }
 
 func (s served) environment(from string) func(string) string {
 	return func(name string) string {
@@ -182,7 +202,7 @@ func TestShareLinksFilesAndADeletedOneStaysByName(t *testing.T) {
 	if strings.Count(stdout, "\"harbour-a.png\" (image, 96 KB), from \"lantern / engine\".") != 2 || strings.Count(stdout, "Deleted from Shared files.") != 1 {
 		t.Fatalf("show = %s", stdout)
 	}
-	if asJSON, _, _ := server.ticket("art", "show", "1", "--json"); strings.Contains(asJSON, list[0].ID) || strings.Contains(asJSON, list[1].ID) || !strings.Contains(asJSON, `"deleted":true`) {
+	if asJSON, _, _ := server.ticket("art", "show", "1", "--json"); !strings.Contains(asJSON, `"id":"`+list[1].ID+`"`) || !strings.Contains(asJSON, `"deleted":true`) {
 		t.Fatalf("show --json = %s", asJSON)
 	}
 	// Filling the ticket refuses the next file without keeping it.
@@ -246,8 +266,8 @@ func TestAgentsHaveNoWayToAnswerOrActForOthers(t *testing.T) {
 			t.Fatalf("%q = %s %v", op, line, err)
 		}
 	}
-	if line, err := shares.SendTicket(server.socket, server.environment("art"), Request{Op: "assign", Number: 1, To: "c:engine"}); err != nil || !strings.Contains(string(line), "me, you or none") {
-		t.Fatalf("assign another = %s %v", line, err)
+	if line, err := shares.SendTicket(server.socket, server.environment("art"), Request{Op: "assign", Number: 1, To: "lantern / engine"}); err != nil || !strings.Contains(string(line), "A name isn't accepted") {
+		t.Fatalf("assign a name = %s %v", line, err)
 	}
 	ticket := must(t)(server.store.Get(1))
 	if whats(ticket) != "asked watched" || ticket.State != ForYou {
@@ -422,7 +442,7 @@ func TestCommandLineIsReadInAnyOrderAndHasHelp(t *testing.T) {
 		}
 	}
 	server := serve(t)
-	for _, wrong := range [][]string{{"nope"}, {"show"}, {"show", "x"}, {"show", "0"}, {"drop"}, {"drop", "1", "2"}, {"comment", "1"}, {"assign", "1"}, {"assign", "1", "engine"}, {"list", "x"}, {"watch", "1", "--nope"}, {"ask", "--title", "Q", "--option", "only"}} {
+	for _, wrong := range [][]string{{"nope"}, {"show"}, {"show", "x"}, {"show", "0"}, {"drop"}, {"drop", "1", "2"}, {"comment", "1"}, {"assign", "1"}, {"assign", "1", "lantern / engine"}, {"waits-on", "1"}, {"waits-on", "1", "x"}, {"link", "1"}, {"list", "x"}, {"list", "--state", "new"}, {"list", "--kind", "bug"}, {"list", "--assignee", "lantern / art"}, {"watch", "1", "--nope"}, {"ask", "--title", "Q", "--option", "only"}} {
 		if _, stderr, code := server.ticket("art", wrong...); code != 2 || stderr == "" {
 			t.Errorf("%v = %d %q", wrong, code, stderr)
 		}
@@ -432,7 +452,7 @@ func TestCommandLineIsReadInAnyOrderAndHasHelp(t *testing.T) {
 	if stdout, _, code := server.ticket("art", "list", "--project", "boats", "--watching"); code != 0 || !strings.HasPrefix(stdout, "#1  For you  \"Q\"\n") {
 		t.Fatalf("list = %d %q", code, stdout)
 	}
-	if stdout, _, _ := server.ticket("engine", "list", "--watching", "--json"); stdout != `{"tickets":[]}`+"\n" {
+	if stdout, _, _ := server.ticket("engine", "list", "--watching", "--json"); stdout != `{"tickets":[],"hidden":0}`+"\n" {
 		t.Fatalf("empty list = %q", stdout)
 	}
 	if stdout, _, code := server.ticket("", "watch", "1", "--json"); code != 1 || !strings.HasPrefix(stdout, `{"error":"Shepherdr can't tell which terminal this is`) {
@@ -487,7 +507,7 @@ func TestOneShowTakesFewTicketsOnceEach(t *testing.T) {
 		t.Fatalf("show of all = %d %q", code, stderr)
 	}
 	// A list has no bodies or trails.
-	if stdout, _, _ := server.ticket("", "list", "--json"); strings.Contains(stdout, `"trail"`) || strings.Count(stdout, `"number"`) != maxShow+1 {
+	if stdout, _, _ := server.ticket("", "list", "--all", "--json"); strings.Contains(stdout, `"trail"`) || strings.Count(stdout, `"number"`) != maxShow+1 {
 		t.Fatalf("list = %s", stdout)
 	}
 }

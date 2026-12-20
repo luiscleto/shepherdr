@@ -20,7 +20,8 @@ const (
 	maxFiles      = 20
 	maxWatchers   = 20
 	maxUnanswered = 20
-	maxUnfinished = 20 // tasks one terminal created
+	maxUnfinished = 50 // tasks one terminal created
+	maxWaits      = 20 // tickets one task waits on
 	maxShow       = 20 // tickets in one show
 	// maxSize is how large agents can make a ticket with its trail, as it is
 	// kept on disk. What the person and Shepherdr add is never refused for it.

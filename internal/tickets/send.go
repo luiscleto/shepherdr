@@ -92,6 +92,8 @@ func (u Unsent) words() string {
 		return "waking stopped after too many wakes"
 	case UnsentRestarted:
 		return "Shepherdr restarted"
+	case UnsentAssigningOff:
+		return "assigning tickets to other agents was turned off"
 	}
 	return "Shepherdr couldn't reach its Herdr"
 }
