@@ -1,6 +1,7 @@
 package tickets
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -409,12 +410,29 @@ func TestWakingIsOnAtFirstAndKeepsWhatThePersonChose(t *testing.T) {
 			}
 		}
 	}
-	for _, broken := range []string{"", "{", "null", `{"version":1}`, `{"version":2,"on":true}`, `{"version":1,"on":true,"who":"me"}`} {
+	for _, broken := range []string{
+		"", "{", "null", "true", `{"version":1}`, `{"on":true}`, `{"version":2,"on":true}`, `{"version":1,"on":"true"}`, `{"version":1,"on":true,"who":"me"}`,
+		`{"version":1,"on":true}garbage`, `{"version":1,"on":true}{"version":1,"on":false}`, `{"version":1,"on":false,"on":true}`, `{"version":1,"ON":true}`,
+	} {
 		if err := os.WriteFile(filepath.Join(dir, wakingName), []byte(broken), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if restart(); store.Waking() {
 			t.Fatalf("%q reads as on", broken)
+		}
+	}
+	// So do links, to nothing or to a good file.
+	path := filepath.Join(dir, wakingName)
+	good := filepath.Join(t.TempDir(), "good")
+	if err := os.WriteFile(good, []byte(`{"version":1,"on":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{filepath.Join(dir, "nothing"), "nothing", good} {
+		if err := errors.Join(os.Remove(path), os.Symlink(target, path)); err != nil {
+			t.Fatal(err)
+		}
+		if restart(); store.Waking() {
+			t.Fatalf("a link to %s reads as on", target)
 		}
 	}
 	// The person can turn it on again over a broken file.

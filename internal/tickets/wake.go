@@ -1,7 +1,9 @@
 package tickets
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -189,17 +191,43 @@ type wakingSetting struct {
 }
 
 // loadWaking reads the setting. It is on until the person turns it off, and off
-// when it can't be read, as they may have.
+// when anything but a setting Shepherdr saved is there, as they may have.
 func (s *Store) loadWaking() {
-	var setting wakingSetting
-	switch err := s.read(wakingName, &setting); {
-	case errors.Is(err, os.ErrNotExist):
+	// A link to nothing is there too, but opening it says that it isn't.
+	if _, err := s.root.Lstat(wakingName); errors.Is(err, os.ErrNotExist) {
 		s.startWaking()
-	case err != nil || setting.Version != version:
+		return
+	}
+	on, err := s.readWaking()
+	if err != nil {
 		s.logger.Error("Wake watching agents can't be read, so it is off", "error", err)
-	case setting.On:
+	}
+	if on {
 		s.startWaking()
 	}
+}
+
+// readWaking takes only what SetWaking writes, however it is spaced. Decoding it
+// would let more pass, such as a setting given twice.
+func (s *Store) readWaking() (bool, error) {
+	data, err := s.readData(wakingName)
+	if err != nil {
+		return false, err
+	}
+	var saved bytes.Buffer
+	if err := json.Compact(&saved, data); err != nil {
+		return false, err
+	}
+	for _, on := range []bool{true, false} {
+		setting, err := json.Marshal(wakingSetting{Version: version, On: on})
+		if err != nil {
+			return false, err
+		}
+		if bytes.Equal(saved.Bytes(), setting) {
+			return on, nil
+		}
+	}
+	return false, errors.New("the file isn't a setting this Shepherdr can read")
 }
 
 func (s *Store) startWaking() { s.waking, s.stopWaking = context.WithCancel(context.Background()) }

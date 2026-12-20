@@ -191,13 +191,17 @@ func (t *Ticket) check(number int) error {
 	return nil
 }
 
-func (s *Store) read(name string, value any) error {
+func (s *Store) readData(name string) ([]byte, error) {
 	file, err := uploads.OpenPrivateRegularAt(s.root, name, "ticket file")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(file)
+	return io.ReadAll(file)
+}
+
+func (s *Store) read(name string, value any) error {
+	data, err := s.readData(name)
 	if err != nil {
 		return err
 	}
