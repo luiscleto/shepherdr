@@ -31,7 +31,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - While **Settings** or another sheet is open over a terminal, what you type stays out of the terminal. On a computer, going back to a terminal with Settings still open sent your typing to the program running there.
 - Tapping twice on a button that closes **Settings**, **Send keys** or another sheet over a terminal no longer presses the key under it. Nor does tapping a terminal twice on Home.
 - Holding Escape or Enter to close **Open link?**, or Enter to open a terminal from Home, no longer sends that key to the terminal.
-- In Terminal, a tap just as an agent's row of shortcuts comes or goes no longer presses the button that moved into its place, such as **Release** or **Message**, or clicks in the terminal. Nor does tapping the × of **Shared from here** twice.
+- In Terminal, a tap just as an agent's row of shortcuts, 📎 or another button comes or goes no longer presses the button that moved into its place, such as **Release** or **Message**, or clicks in the terminal. Nor does tapping the × of **Shared from here** twice.
 
 ## [0.9.0] - 2026-12-19
 

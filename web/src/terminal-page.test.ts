@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
 import { Window } from "happy-dom";
+import type { SharedFile } from "./shared-model";
 import type { TerminalAdapterEvents } from "./terminal/adapter";
 
 // Bundle the real page and adapter as the browser does: xterm's published UMD
@@ -107,6 +108,7 @@ test("logical keys leave the Reader draft alone and require deliberate recovery 
 
 test("fixed Enter keeps saved shortcut order and survives an empty list and Restore defaults", async t => {
   const saved = '[{"base":"tab"},{"base":"esc"}]';
+  const pass = passing(t);
   const { host, browser, sockets } = pageBrowser(t, true, saved);
   await tick(); sockets[0].frame();
   const labels = () => Array.from(host.querySelectorAll(".terminal-command-bar button"), button => button.getAttribute("aria-label") ?? button.textContent).join("|");
@@ -122,6 +124,7 @@ test("fixed Enter keeps saved shortcut order and survives an empty list and Rest
   assert.equal(labels(), "Message|Send keys|Release|Esc|Enter|↑|↓|Backspace|Ctrl + c");
   assert.equal(host.querySelectorAll('.terminal-command-bar [aria-label="Enter"]').length, 1);
   assert.equal(sockets[0].commands.length, 0);
+  pass(600);
   host.querySelector<HTMLButtonElement>('.terminal-command-bar [aria-label="Backspace"]')!.click();
   assert.equal(JSON.stringify(sockets[0].commands[0]), JSON.stringify({ type: "terminal.send-key", key: { base: "backspace" }, request_id: 1 }));
 });
@@ -384,11 +387,30 @@ function pageBrowser(t: test.TestContext, mobile: boolean, savedShortcuts?: stri
       this.message({ type: "terminal.frame", encoding: "ansi", full: true, seq: 1, width: cols, height: rows, bytes: btoa("output") });
     }
   }
-  class Observer { observe() {} disconnect() {} }
+  // happy-dom draws nothing. This puts the buttons of a row side by side, and the
+  // agent row under the one with the keys; drawn says that the browser drew it.
+  const resized: Array<() => void> = [];
+  class Observer {
+    constructor(callback: () => void) { resized.push(callback); }
+    observe() {} unobserve() {} disconnect() {}
+  }
+  const shown = (node: Element) => !node.closest("[hidden]");
+  const size = 45;
+  const layout: Record<string, (node: Element) => number> = {
+    offsetWidth: node => shown(node) ? size : 0,
+    offsetHeight: node => shown(node) ? node.matches(".terminal-production-surface") ? 600 - rowsHeight() : size : 0,
+    offsetLeft: node => size * Array.from(node.closest("nav, header")?.querySelectorAll("button") ?? []).filter(shown).indexOf(node as HTMLButtonElement),
+    offsetTop: node => node.closest("nav") ? 600 - (node.closest(".terminal-agent-bar") ? size : rowsHeight()) : 0,
+  };
+  const rowsHeight = () => size * Array.from(host.querySelectorAll("nav")).filter(row => shown(row as unknown as Element)).length;
+  for (const [name, get] of Object.entries(layout)) {
+    Object.defineProperty(browser.HTMLElement.prototype, name, { configurable: true, get() { return get(this as Element); } });
+  }
+  const drawn = () => { for (const callback of resized) callback(); };
   let historyIntersection!: () => void;
-  class HistoryObserver extends Observer {
+  class HistoryObserver {
+    observe() {} disconnect() {}
     constructor(callback: IntersectionObserverCallback) {
-      super();
       historyIntersection = () => callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
     }
   }
@@ -418,7 +440,7 @@ function pageBrowser(t: test.TestContext, mobile: boolean, savedShortcuts?: stri
     for (const [key, value] of originals) (globalThis as Record<string, unknown>)[key] = value;
     browser.close();
   });
-  return { host, browser, sockets, events: () => events, page, historyIntersection: () => historyIntersection() };
+  return { host, browser, sockets, events: () => events, page, drawn, historyIntersection: () => historyIntersection() };
 }
 
 test("a Herdr Core terminal opens controlling, releases to observing without Take over, and hides keys core can't send", async t => {
@@ -486,8 +508,7 @@ const closes: Array<[string, (page: ReturnType<typeof pageBrowser>) => void | ((
     named(host, "More").click();
     return () => named(host, "Settings").click();
   }],
-  ["the Tickets menu", ({ host, page }) => {
-    page.setTickets([{ filter: { space: "1" }, own: "Tickets for this space" }]);
+  ["the Tickets menu", ({ host }) => {
     named(host, "Tickets").click();
     return () => named(host, "New ticket").click();
   }],
@@ -502,6 +523,7 @@ for (const reader of [true, false]) {
     const { host, browser, page, sockets } = opened;
     await tick(); sockets[0].frame();
     page.updateTarget("Trial", "idle", "claude");
+    page.setTickets([{ filter: { space: "1" }, own: "Tickets for this space" }]);
     if (!reader) named(host, "Full terminal").click();
     pass(600);
     const composer = host.querySelector<HTMLElement>(".reader-composer")!;
@@ -1018,8 +1040,9 @@ const agentRow = (host: HTMLElement) => {
 
 test("the agent row follows the known agent, and a row that just changed ignores taps", async t => {
   const pass = passing(t);
-  const { host, page, sockets } = pageBrowser(t, true);
+  const { drawn, host, page, sockets } = pageBrowser(t, true);
   await tick(); sockets[0].frame();
+  drawn();
   const keys = () => sockets[0].commands.filter(command => command.type === "terminal.send-key").map(command => JSON.stringify(command.key)).join();
   const tap = (selector: string) => {
     host.querySelector<HTMLButtonElement>(selector)!.click();
@@ -1027,6 +1050,7 @@ test("the agent row follows the known agent, and a row that just changed ignores
   };
   assert.equal(agentRow(host), "hidden");
   page.updateTarget("Trial", "idle", "claude");
+  drawn();
   assert.equal(agentRow(host), "Claude Code shortcuts: Shift + Tab, mode | Left arrow, tab | Right arrow, tab | Tab, accept | Ctrl + O, transcript | Ctrl + B, background | Alt + P, model | /compact | /context | /usage | /rewind | /resume | /clear");
   const first = host.querySelector<HTMLButtonElement>(".terminal-agent-bar button")!;
   assert.equal(first.querySelector("small")!.textContent, "mode");
@@ -1041,6 +1065,7 @@ test("the agent row follows the known agent, and a row that just changed ignores
   tap(".terminal-agent-bar button");
   assert.equal(keys(), '{"base":"tab","shift":true}');
   page.updateTarget("Trial", "working", "codex");
+  drawn();
   assert.equal(agentRow(host).startsWith("Codex shortcuts: Shift + Left arrow, question | "), true);
   tap(".terminal-agent-bar button");
   assert.equal(keys(), '{"base":"tab","shift":true}');
@@ -1054,10 +1079,13 @@ test("the agent row follows the known agent, and a row that just changed ignores
   assert.equal(keys(), '{"base":"tab","shift":true},{"base":"enter"}');
 });
 
+const sharedHere: SharedFile = { id: "a".repeat(32), kind: "image", name: "a.png", seen: false, shared_at: 1_000, size: 10, tag: "PNG",
+  from: { herdr: "core", place: "trial", source: "a".repeat(24), current: { pane_id: "trial:p1", terminal_id: "term-trial", workspace_id: "trial" } } };
+
 for (const view of ["Reader", "phone's full terminal", "desktop terminal"]) {
   test(`a tap just after the agent row or a notice over the ${view} came or went presses nothing there`, async t => {
     const pass = passing(t);
-    const { host, browser, page, sockets } = pageBrowser(t, view !== "desktop terminal", undefined, "core", { onShared() {} });
+    const { drawn, host, browser, page, sockets } = pageBrowser(t, view !== "desktop terminal", undefined, "core", { onShared() {} });
     await tick(); sockets[0].frame();
     if (view === "phone's full terminal") named(host, "Full terminal").click();
     const screen = browser.document.createElement("div") as unknown as HTMLElement;
@@ -1076,16 +1104,15 @@ for (const view of ["Reader", "phone's full terminal", "desktop terminal"]) {
       if (!reader) for (const type of ["mousemove", "mousedown"]) screen.dispatchEvent(new browser.MouseEvent(type, { bubbles: true, cancelable: true }) as never);
       return `${sockets[0].commands.filter(command => command.type === "terminal.send-key" || String(command.type).includes("input")).length} ${host.querySelector<HTMLDialogElement>(".keys-sheet")!.open} ${sockets.length} ${got.join()}`;
     };
-    const shared = { id: "a".repeat(32), kind: "image", name: "a.png", seen: false, shared_at: 1_000, size: 10, tag: "PNG",
-      from: { herdr: "core", place: "trial", source: "a".repeat(24), current: { pane_id: "trial:p1", terminal_id: "term-trial", workspace_id: "trial" } } };
     page.setShared([]);
-    page.setShared([shared]);
+    page.setShared([sharedHere]);
     const changes: Array<[string, () => void]> = [
       ["the row came", () => page.updateTarget("Trial", "idle", "claude")],
       ["the row went", () => page.updateTarget("Trial", "idle", undefined)],
       ["the notice went", () => named(host, "Dismiss").click()],
     ];
     for (const [what, change] of changes) {
+      drawn();
       pass(600);
       change();
       for (const ms of [0, 80, 220, 250]) {
@@ -1101,6 +1128,81 @@ for (const view of ["Reader", "phone's full terminal", "desktop terminal"]) {
     assert.equal(`${sockets[0].commands.filter(command => command.type === "terminal.send-key").length} ${got.join()}`, reader ? "1 " : "1 mousedown");
   });
 }
+
+for (const late of [false, true]) {
+  test(`in a phone's full terminal, a tap just after 📎 moved the keys${late ? ", later than the agent row came," : ""} presses nothing`, async t => {
+    const pass = passing(t);
+    const { drawn, host, page, sockets } = pageBrowser(t, true, undefined, "core");
+    await tick(); sockets[0].frame();
+    named(host, "Full terminal").click();
+    const did = () => {
+      for (const row of ["Attach files", "Send keys", "Release", "Esc", "Enter", "↑"]) named(host, row).click();
+      return `${sockets[0].commands.filter(command => command.type === "terminal.send-key").length} ${host.querySelector<HTMLDialogElement>(".keys-sheet")!.open} ${host.querySelector<HTMLElement>(".reader-composer")!.hidden} ${sockets.length}`;
+    };
+    const agent = late ? "codex" : "pi";
+    page.updateTarget("Trial", undefined, late ? agent : undefined);
+    drawn();
+    for (const status of ["idle", undefined]) {
+      pass(600);
+      page.updateTarget("Trial", status, status || late ? agent : undefined);
+      // The tap can come before the browser draws the change.
+      for (const ms of [0, 80, 220, 250]) {
+        pass(ms);
+        assert.equal(did(), "0 false true 1", `${status ? "agent" : "no agent"}, ${ms} ms later`);
+      }
+    }
+    pass(50);
+    page.updateTarget("Trial", undefined, late ? agent : undefined);
+    named(host, "Enter").click();
+    assert.equal(sockets[0].commands.filter(command => command.type === "terminal.send-key").length, 1);
+  });
+}
+
+test("a tap just after a header button came presses nothing on those it moved, and elsewhere works at once", async t => {
+  const pass = passing(t);
+  const went: string[] = [];
+  const { drawn, host, page, sockets } = pageBrowser(t, false, undefined, "core",
+    { onFilteredTickets() {}, onHome: () => went.push("home"), onNotifications: () => went.push("settings"), onShared: () => went.push("shared") });
+  await tick(); sockets[0].frame();
+  drawn();
+  pass(600);
+  page.setTickets([{ filter: { space: "1" }, own: "Tickets for this space" }]);
+  const tap = () => { for (const name of ["Home", "Shared files from this terminal", "Settings"]) named(host, name).click(); };
+  tap();
+  assert.equal(went.join(), "home");
+  named(host, "Enter").click();
+  assert.equal(sockets[0].commands.filter(command => command.type === "terminal.send-key").length, 1);
+  pass(600);
+  tap();
+  assert.equal(went.join(), "home,home,shared,settings");
+  // The notices stay where they are as the agent row comes.
+  page.setShared([]);
+  page.setShared([sharedHere]);
+  page.updateTarget("Trial", "idle", "claude");
+  named(host, "Show files").click();
+  assert.equal(went.join(), "home,home,shared,settings,shared");
+});
+
+test("a drag in the desktop terminal goes on while the agent row comes, and one begun just after does not", async t => {
+  const pass = passing(t);
+  const { browser, drawn, host, page, sockets } = pageBrowser(t, false, undefined, "core");
+  await tick(); sockets[0].frame();
+  drawn();
+  pass(600);
+  const screen = browser.document.createElement("div") as unknown as HTMLElement;
+  host.querySelector(".terminal-full-mount")!.append(screen);
+  const got: string[] = [];
+  for (const type of ["mousemove", "mousedown"]) screen.addEventListener(type, () => got.push(type));
+  const mouse = (type: string, buttons: number) => screen.dispatchEvent(new browser.MouseEvent(type, { bubbles: true, buttons, cancelable: true }) as never);
+  mouse("mousedown", 1);
+  page.updateTarget("Trial", "idle", "claude");
+  mouse("mousemove", 1);
+  assert.equal(got.join(), "mousedown,mousemove");
+  mouse("mousemove", 0);
+  mouse("mousedown", 1);
+  mouse("mousemove", 1);
+  assert.equal(got.join(), "mousedown,mousemove");
+});
 
 test("an agent command fills an empty Message, leaves a draft alone, and is never sent", async t => {
   const pass = passing(t);

@@ -69,6 +69,7 @@ async function openPage(t: TestContext) {
     history: browser.history,
     HTMLElement: browser.HTMLElement,
     navigator: browser.navigator,
+    ResizeObserver: browser.ResizeObserver,
     WebSocket: Socket,
     window: browser,
   };
