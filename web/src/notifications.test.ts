@@ -862,7 +862,7 @@ test("Wake watching agents shows with tickets only, and changes once Shepherdr c
   assert.equal(box() === null, true);
   press("Tickets");
   assert.equal(box()?.checked, false);
-  assert.equal(root.querySelector("#settings-waking-hint")?.textContent, "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done, or right away for the agent working on it. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.");
+  assert.equal(root.querySelector("#settings-waking-hint")?.textContent, "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done, or right away for the agent assigned to it. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.");
 
   const asked: boolean[] = [];
   let reply: (result: { ok: boolean; text?: string }) => void = () => {};

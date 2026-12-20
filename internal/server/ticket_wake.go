@@ -79,9 +79,10 @@ func (s *Server) waitsToWake(ticket tickets.Ticket, watcher shares.Source) bool 
 	return !live(state) || shownStatus(state, watcher) != herdr.StatusWorking || !s.canWake(watcher) || !s.tickets.WakesSoon(ticket, watcher)
 }
 
-// wake types the notice if the watcher's agent is idle or done, or working on a
-// ticket it started. It ends the wake of one that is gone or that Herdr Core is
-// too old for, and leaves any other to wait. state is Herdr Core's Home.
+// wake types the notice if the watcher's agent is idle or done, or working and the
+// ticket is Open or Started and assigned to it. It ends the wake of one that is
+// gone or that Herdr Core is too old for, and leaves any other to wait. state is
+// Herdr Core's Home.
 func (s *Server) wake(ctx context.Context, state herdr.State, to shares.Source) {
 	if coreTooOld(state) {
 		s.tickets.DropWake(to, tickets.UnsentOldCore)

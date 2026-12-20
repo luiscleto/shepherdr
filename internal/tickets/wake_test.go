@@ -164,11 +164,12 @@ func TestWakesAreGatheredAndComeOnceAMinute(t *testing.T) {
 	})
 }
 
-// While its agent works, a terminal is woken only for the Started tickets that are
-// assigned to it. Its other tickets wait until it is idle or done.
-func TestOnlyStartedTicketsWakeTheirWorkingAssignee(t *testing.T) {
+// While its agent works, a terminal is woken only for the Open and Started tickets
+// that are assigned to it. Its other tickets wait until it is idle or done.
+func TestOnlyOpenAndStartedTicketsWakeTheirWorkingAssignee(t *testing.T) {
 	music := func(s *Store) Agent { return s.Agent(terminal("music")) }
-	started := func(s *Store) { _, _ = music(s).Take(1); _, _ = music(s).Start(1) }
+	open := func(s *Store) { _, _ = music(s).Take(1) }
+	started := func(s *Store) { open(s); _, _ = music(s).Start(1) }
 	comment := func(s *Store) (Ticket, error) { return s.Person().Comment(1, "Hm", "") }
 	for _, test := range []struct {
 		name   string
@@ -183,11 +184,20 @@ func TestOnlyStartedTicketsWakeTheirWorkingAssignee(t *testing.T) {
 		{"its own comment", started, func(s *Store) (Ticket, error) { return music(s).Comment(1, "Hm") }, false},
 		{"it finishes it", started, func(s *Store) (Ticket, error) { return music(s).Finish(1) }, false},
 		{"a comment after it finished", func(s *Store) { started(s); _, _ = music(s).Finish(1) }, comment, false},
-		{"a comment while it is Open", func(s *Store) { _, _ = music(s).Take(1) }, comment, false},
-		{"a comment, then it starts", func(s *Store) { _, _ = music(s).Take(1); _, _ = comment(s) }, func(s *Store) (Ticket, error) { return music(s).Start(1) }, true},
+		{"a comment while it is Open", open, comment, true},
+		{"the person finishes it while it is Open", open, func(s *Store) (Ticket, error) { return s.Person().Finish(1) }, true},
+		{"the person drops it while it is Open", open, func(s *Store) (Ticket, error) { return s.Person().Drop(1) }, true},
+		{"its own comment while it is Open", open, func(s *Store) (Ticket, error) { return music(s).Comment(1, "Hm") }, false},
+		{"a comment while nobody has it", func(*Store) {}, comment, false},
+		{"a comment, then it starts", func(s *Store) { open(s); _, _ = comment(s) }, func(s *Store) (Ticket, error) { return music(s).Start(1) }, true},
 		{"a comment on somebody else's", func(s *Store) { _, _ = s.Agent(terminal("art")).Take(1); _, _ = s.Agent(terminal("art")).Start(1) }, comment, false},
 		{"a comment, then somebody else has it", func(s *Store) { started(s); _, _ = comment(s) }, func(s *Store) (Ticket, error) { return s.Person().Assign(1, *terminal("art")) }, false},
-		{"a Started ticket assigned to it", func(s *Store) { _, _ = s.Agent(terminal("art")).Take(1); _, _ = s.Agent(terminal("art")).Start(1) }, func(s *Store) (Ticket, error) { return s.Person().Assign(1, *terminal("music")) }, false},
+		{"a Started ticket assigned to it", func(s *Store) { _, _ = s.Agent(terminal("art")).Take(1); _, _ = s.Agent(terminal("art")).Start(1) }, func(s *Store) (Ticket, error) { return s.Person().Assign(1, *terminal("music")) }, true},
+		{"a Started ticket assigned to it, then it finished", func(s *Store) {
+			_, _ = s.Agent(terminal("art")).Take(1)
+			_, _ = s.Agent(terminal("art")).Start(1)
+			_, _ = s.Person().Assign(1, *terminal("music"))
+		}, func(s *Store) (Ticket, error) { return music(s).Finish(1) }, false},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
@@ -209,9 +219,9 @@ func TestOnlyStartedTicketsWakeTheirWorkingAssignee(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
-		must(t)(store.Person().New(NewTask{Title: "One", Terminal: terminal("music")}))
+		must(t)(store.Person().New(NewTask{Title: "One"}))
+		must(t)(music(store).Watch(1))
 		must(t)(store.Person().New(NewTask{Title: "Two", Terminal: terminal("music")}))
-		must(t)(music(store).Start(2))
 		must(t)(store.Person().Comment(1, "Hm", ""))
 		time.Sleep(gatherTime)
 		// Only ticket 1 is gathered, and it doesn't interrupt.

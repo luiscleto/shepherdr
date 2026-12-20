@@ -146,12 +146,12 @@ export function wokenBy(watchers: readonly TicketWatcher[], except?: SharedFrom)
 }
 
 // whenWoken ends a sentence about waking one agent or several, with when. The
-// assignee of a Started ticket is woken while it works too.
+// assignee of an Open or Started ticket is woken while it works too.
 export function whenWoken(ticket: TicketSummary, woken: readonly SharedFrom[], one: boolean): string {
-  const assignee = ticket.state === "started" ? ticket.assignee?.who.from?.source : undefined;
-  const started = assignee !== undefined && woken.some(({ source }) => source === assignee);
-  if (one) return started ? "once it is working, idle or done." : "once it is idle or done.";
-  return `once they are idle or done${started ? ", or right away for the agent working on it" : ""}.`;
+  const assignee = ticket.state === "open" || ticket.state === "started" ? ticket.assignee?.who.from?.source : undefined;
+  const working = assignee !== undefined && woken.some(({ source }) => source === assignee);
+  if (one) return working ? "once it is working, idle or done." : "once it is idle or done.";
+  return `once they are idle or done${working ? ", or right away for the agent assigned to it" : ""}.`;
 }
 
 // wokenText names terminals in a sentence.
