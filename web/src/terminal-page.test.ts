@@ -498,14 +498,11 @@ const named = (host: HTMLElement, name: string) => Array.from(host.querySelector
 for (const reader of [true, false]) {
   test(`a double tap that closes something over the ${reader ? "Reader" : "full terminal"} presses nothing under it`, async t => {
     const pass = passing(t);
-    let clock = 10_000;
-    t.mock.method(performance, "now", () => clock);
     const opened = pageBrowser(t, true, undefined, "core", { onFilteredTickets() {}, onNewTicket() {}, onNotifications() {} });
     const { host, browser, page, sockets } = opened;
     await tick(); sockets[0].frame();
     page.updateTarget("Trial", "idle", "claude");
     if (!reader) named(host, "Full terminal").click();
-    clock += 500;
     pass(600);
     const composer = host.querySelector<HTMLElement>(".reader-composer")!;
     const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -1020,8 +1017,7 @@ const agentRow = (host: HTMLElement) => {
 };
 
 test("the agent row follows the known agent, and a row that just changed ignores taps", async t => {
-  let clock = 10_000;
-  t.mock.method(performance, "now", () => clock);
+  const pass = passing(t);
   const { host, page, sockets } = pageBrowser(t, true);
   await tick(); sockets[0].frame();
   const keys = () => sockets[0].commands.filter(command => command.type === "terminal.send-key").map(command => JSON.stringify(command.key)).join();
@@ -1034,14 +1030,14 @@ test("the agent row follows the known agent, and a row that just changed ignores
   assert.equal(agentRow(host), "Claude Code shortcuts: Shift + Tab, mode | Left arrow, tab | Right arrow, tab | Tab, accept | Ctrl + O, transcript | Ctrl + B, background | Alt + P, model | /compact | /context | /usage | /rewind | /resume | /clear");
   const first = host.querySelector<HTMLButtonElement>(".terminal-agent-bar button")!;
   assert.equal(first.querySelector("small")!.textContent, "mode");
-  clock += 499;
+  pass(580);
   // The row above moved up as this one appeared, so it waits too.
   tap(".terminal-agent-bar button"); tap(".terminal-agent-bar .agent-command"); tap('.terminal-command-bar [aria-label="Enter"]');
   assert.equal(`${keys()} ${host.querySelector("textarea")!.value}`, " ");
   // An update that changes nothing keeps the buttons and does not wait again.
   page.updateTarget("Trial", "working", "claude");
   assert.equal(host.querySelector(".terminal-agent-bar button") === first, true);
-  clock += 1;
+  pass(20);
   tap(".terminal-agent-bar button");
   assert.equal(keys(), '{"base":"tab","shift":true}');
   page.updateTarget("Trial", "working", "codex");
@@ -1058,13 +1054,60 @@ test("the agent row follows the known agent, and a row that just changed ignores
   assert.equal(keys(), '{"base":"tab","shift":true},{"base":"enter"}');
 });
 
+for (const view of ["Reader", "phone's full terminal", "desktop terminal"]) {
+  test(`a tap just after the agent row or a notice over the ${view} came or went presses nothing there`, async t => {
+    const pass = passing(t);
+    const { host, browser, page, sockets } = pageBrowser(t, view !== "desktop terminal", undefined, "core", { onShared() {} });
+    await tick(); sockets[0].frame();
+    if (view === "phone's full terminal") named(host, "Full terminal").click();
+    const screen = browser.document.createElement("div") as unknown as HTMLElement;
+    host.querySelector(".terminal-full-mount")!.append(screen);
+    const got: string[] = [];
+    for (const type of ["mousemove", "mousedown"]) screen.addEventListener(type, () => got.push(type));
+    const reader = view === "Reader";
+    if (reader) {
+      named(host, "Message").click();
+      const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+      editor.value = "draft"; editor.dispatchEvent(new browser.Event("input") as never);
+    }
+    const rows = ["Esc", "Enter", "Send keys", "Release", ...reader ? ["Send text"] : view === "desktop terminal" ? [] : ["Attach files"]];
+    const did = () => {
+      for (const row of rows) named(host, row).click();
+      if (!reader) for (const type of ["mousemove", "mousedown"]) screen.dispatchEvent(new browser.MouseEvent(type, { bubbles: true, cancelable: true }) as never);
+      return `${sockets[0].commands.filter(command => command.type === "terminal.send-key" || String(command.type).includes("input")).length} ${host.querySelector<HTMLDialogElement>(".keys-sheet")!.open} ${sockets.length} ${got.join()}`;
+    };
+    const shared = { id: "a".repeat(32), kind: "image", name: "a.png", seen: false, shared_at: 1_000, size: 10, tag: "PNG",
+      from: { herdr: "core", place: "trial", source: "a".repeat(24), current: { pane_id: "trial:p1", terminal_id: "term-trial", workspace_id: "trial" } } };
+    page.setShared([]);
+    page.setShared([shared]);
+    const changes: Array<[string, () => void]> = [
+      ["the row came", () => page.updateTarget("Trial", "idle", "claude")],
+      ["the row went", () => page.updateTarget("Trial", "idle", undefined)],
+      ["the notice went", () => named(host, "Dismiss").click()],
+    ];
+    for (const [what, change] of changes) {
+      pass(600);
+      change();
+      for (const ms of [0, 80, 220, 250]) {
+        pass(ms);
+        assert.equal(did(), "0 false 1 ", `${what}, ${ms} ms later`);
+      }
+    }
+    // After that, a single tap works at once, also while the agent's state changes.
+    pass(50);
+    page.updateTarget("Trial", "working", undefined);
+    named(host, "Enter").click();
+    if (!reader) screen.dispatchEvent(new browser.MouseEvent("mousedown", { bubbles: true, cancelable: true }) as never);
+    assert.equal(`${sockets[0].commands.filter(command => command.type === "terminal.send-key").length} ${got.join()}`, reader ? "1 " : "1 mousedown");
+  });
+}
+
 test("an agent command fills an empty Message, leaves a draft alone, and is never sent", async t => {
-  let clock = 10_000;
-  t.mock.method(performance, "now", () => clock);
+  const pass = passing(t);
   const { host, browser, page, sockets } = pageBrowser(t, true);
   await tick(); sockets[0].frame();
   page.updateTarget("Trial", "idle", "codex");
-  clock += 500;
+  pass(600);
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
   const composer = host.querySelector<HTMLElement>(".reader-composer")!;
   const notice = () => host.querySelector(".reader-draft-notice")!.textContent;
@@ -1097,12 +1140,11 @@ test("an agent command fills an empty Message, leaves a draft alone, and is neve
 
 for (const mobile of [true, false]) {
   test(`an agent command is typed without Enter in the ${mobile ? "phone's full" : "desktop"} terminal`, async t => {
-    let clock = 10_000;
-    t.mock.method(performance, "now", () => clock);
+    const pass = passing(t);
     const { host, page, sockets } = pageBrowser(t, mobile);
     await tick(); sockets[0].frame();
     page.updateTarget("Trial", "idle", "claude");
-    clock += 500;
+    pass(600);
     if (mobile) {
       host.querySelector<HTMLTextAreaElement>("textarea")!.value = "draft";
       host.querySelector<HTMLButtonElement>(".terminal-view-toggle")!.click();

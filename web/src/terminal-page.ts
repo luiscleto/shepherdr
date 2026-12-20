@@ -72,9 +72,6 @@ function action(text: string, run: () => void, className?: string): HTMLButtonEl
 // docs/herdr-core-plan.md).
 const coreSizeNote = "While you control here, the Herdr app window shows this screen's size. Release gives it back.";
 
-// A row that just appeared or changed ignores taps meant for what was there.
-const rowSettleMilliseconds = 500;
-
 // A page the browser keeps for Back must not hold its terminal open. Leaving
 // closes the terminal page as any leave does, and returning opens it again.
 export function closeTerminalWhileCached(target: Window, close: () => void, reopen: () => void): void {
@@ -107,7 +104,9 @@ export class TerminalPage {
   // What the agent row shows, empty while it is hidden.
   #agentRow = "";
   #agentRowChangedAt = -Infinity;
-  #rowsMovedAt = -Infinity;
+  // When the agent row or a notice last came or went, so that other controls, or
+  // the terminal, are now where it was.
+  #movedAt = -Infinity;
   #mobile: boolean;
   #readerVisible: boolean;
   #reader: ReaderView | undefined;
@@ -268,11 +267,18 @@ export class TerminalPage {
     this.#terminalMount.addEventListener("focusout", () => pressed.clear());
   }
 
-  // #guardTaps ignores the second half of a double tap that opened this page, at
-  // opened, or closed a sheet or menu over it. It would press a key, or send
-  // Message, where the first half was.
+  // #moved notes that the agent row or a notice comes or goes now.
+  #moved(): void {
+    this.#movedAt = Date.now();
+    ignoreTaps(document);
+  }
+
+  // #guardTaps ignores a tap meant for what was here before: the second half of a
+  // double tap that opened this page, at opened, or closed a sheet or menu over
+  // it, and a tap just after #moved. It would press a key, or send Message.
   #guardTaps(opened: number): void {
     const justOpened = () => Date.now() - opened < doubleTap;
+    const justMoved = () => Date.now() - this.#movedAt < doubleTap;
     for (const part of [this.#commandBar, this.#agentBar, this.#surface]) {
       part.addEventListener("click", event => {
         if (!justOpened() && !tapsIgnored(document)) return;
@@ -280,12 +286,12 @@ export class TerminalPage {
         event.preventDefault();
       }, true);
     }
-    // A program can ask for taps on the terminal itself. On a desktop, a click
-    // after a sheet or on a new page still gives the terminal the focus, and
-    // nothing else, and one that closes a menu is an ordinary click.
+    // A program can ask for taps on the terminal itself. On a desktop, such a
+    // click still gives the terminal the focus, and nothing else, and one that
+    // closes a menu is an ordinary click.
     for (const type of ["mousemove", "mousedown"] as const) {
       this.#terminalMount.addEventListener(type, event => {
-        if (!justOpened() && !(this.#mobile ? tapsIgnored(document) : sheetJustClosed(document))) return;
+        if (!justOpened() && !(this.#mobile ? tapsIgnored(document) : sheetJustClosed(document) || justMoved())) return;
         event.stopImmediatePropagation();
         if (type === "mousemove") return;
         event.preventDefault();
@@ -427,6 +433,7 @@ export class TerminalPage {
     dismiss.addEventListener("click", () => {
       for (const id of this.#sharedArrivals) this.#sharedDismissed.add(id);
       notice.hidden = true;
+      this.#moved();
     });
     notice.append(text, show, dismiss);
     this.#sharedNotice = notice;
@@ -579,15 +586,13 @@ export class TerminalPage {
     controls.setAttribute("aria-label", "Terminal commands");
     if (this.#message) controls.append(this.#message);
     const sendKeys = action("Send keys", () => this.#keysSheet?.open(), "terminal-send-keys");
-    const enter = action("Enter", () => this.#tapKey({ base: "enter" }));
+    const enter = action("Enter", () => this.#sendKey({ base: "enter" }));
     enter.setAttribute("aria-label", "Enter");
     this.#shortcuts.push(enter);
     controls.append(sendKeys, this.#controlAction, this.#savedShortcuts);
     this.#agentBar.hidden = true;
     this.#host.append(controls, this.#agentBar);
     this.#renderAgentRow();
-    // The page opened with the row in place, so nothing moved.
-    this.#rowsMovedAt = -Infinity;
     this.#keysSheet = new KeysSheet(this.#host, {
       send: key => this.#sendKey(key),
       changed: keys => {
@@ -596,7 +601,7 @@ export class TerminalPage {
         for (const key of keys) {
           if (this.herdr === "core" && !coreCanSend(key)) continue;
           const label = keyLabel(key);
-          const shortcut = action(key.base === "backspace" ? label.replace("Backspace", "⌫") : label, () => this.#tapKey(key));
+          const shortcut = action(key.base === "backspace" ? label.replace("Backspace", "⌫") : label, () => this.#sendKey(key));
           if (key.base === "backspace") shortcut.setAttribute("aria-label", label);
           this.#shortcuts.push(shortcut);
           this.#savedShortcuts.append(shortcut);
@@ -618,9 +623,10 @@ export class TerminalPage {
     const items = agent ? readAgentRow(agent).filter(item => isCommand(item) || this.herdr !== "core" || coreCanSend(item)) : [];
     const row = agent && items.length ? JSON.stringify([agent.key, items]) : "";
     if (row === this.#agentRow) return;
-    this.#agentRowChangedAt = performance.now();
-    // Showing or hiding the row moves the one above it.
-    if ((row === "") !== (this.#agentRow === "")) this.#rowsMovedAt = this.#agentRowChangedAt;
+    this.#agentRowChangedAt = Date.now();
+    // Showing or hiding the row moves what is above it. While the page is being
+    // built, before its Send keys sheet, nothing moves.
+    if (this.#keysSheet && (row === "") !== (this.#agentRow === "")) this.#moved();
     this.#agentRow = row;
     this.#agentKeys = [];
     this.#agentCommands = [];
@@ -641,7 +647,7 @@ export class TerminalPage {
       const label = rowKeyLabel(item);
       const purpose = keyPurpose(agent.key, item);
       const shortcut = action(item.base === "backspace" ? label.replace("Backspace", "⌫") : label, () => {
-        if (performance.now() - this.#agentRowChangedAt >= rowSettleMilliseconds) this.#sendKey(item);
+        if (!this.#agentRowJustChanged()) this.#sendKey(item);
       });
       shortcut.setAttribute("aria-label", [spokenKeyLabel(label), purpose].filter(Boolean).join(", "));
       if (purpose) shortcut.append(element("small", undefined, purpose));
@@ -655,7 +661,7 @@ export class TerminalPage {
   // A command is never sent. Reader fills an empty Message; the full terminal
   // gets it at the cursor, as Insert files does, without Enter.
   #tapCommand(command: string): void {
-    if (performance.now() - this.#agentRowChangedAt < rowSettleMilliseconds) return;
+    if (this.#agentRowJustChanged()) return;
     if (this.#readerVisible) { this.#reader?.fillCommand(command); return; }
     if (!this.#canSendKey()) return;
     this.#fitAgain();
@@ -663,8 +669,9 @@ export class TerminalPage {
     if (!this.#mobile) this.#xterm.focus();
   }
 
-  #tapKey(key: KeySelection): void {
-    if (performance.now() - this.#rowsMovedAt >= rowSettleMilliseconds) this.#sendKey(key);
+  // A tap on a row whose keys just changed may be meant for the key before.
+  #agentRowJustChanged(): boolean {
+    return Date.now() - this.#agentRowChangedAt < doubleTap;
   }
 
   #canSendKey(): boolean {
