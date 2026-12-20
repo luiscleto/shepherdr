@@ -587,6 +587,7 @@ export class HomeView {
     const focusAnchor = model.herdr === "core" && this.#lastRender?.herdr === "core" ? this.#focusAnchor() : undefined;
     if (this.#lastRender && this.#lastRender.herdr !== model.herdr) this.#forgetShownHerdr();
     this.#lastRender = model.restore ? { ...model, restore: undefined } : model;
+    const returning = !this.#app.contains(this.#picker.layer);
     this.#renderedSpaceTabs = new Set();
     this.#renderedPinnedSpaces = new Set();
     this.#renderedTabRows = new Set();
@@ -728,6 +729,10 @@ export class HomeView {
     const active = this.#document.activeElement;
     if (focusAnchor && (!active || active === this.#document.body)) this.#restoreFocus(focusAnchor);
     if (automaticallyClosedPicker) this.#restoreAutomaticallyClosedPicker(automaticallyClosedPicker);
+    // Back on Home with the picker still open, its keys work only with focus in it.
+    if (returning && this.#pickerWorkspaceID && !this.#picker.layer.contains(this.#document.activeElement) && this.#actionLayer.hidden) {
+      this.#picker.close.focus({ preventScroll: true });
+    }
   }
 
   #renderAttention(model: HomeViewRender): void {

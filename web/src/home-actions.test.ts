@@ -771,6 +771,29 @@ test("the rest of a double tap on a terminal's menu button in the phone's picker
   window.close();
 });
 
+test("Escape closes a picker that is still open when the person comes back to Home", () => {
+  const window = new Window({ url: "http://localhost/" });
+  const { app, view } = makeView(window, {}, terminalHome());
+  const render = () => view.render({ actionsAvailable: true, herdr: "tui", mode: "all", reachability: "current", state: state(terminalHome()), suggestedFolders: [] });
+  const trigger = requiredElement<HTMLButtonElement>(app, ".workspace-terminal-trigger");
+  trigger.click();
+  // Another page takes Home's place, and focus with it.
+  app.replaceChildren();
+  (window.document.activeElement as HTMLElement | null)?.blur();
+  render();
+  const layer = requiredElement(app, ".terminal-picker-layer");
+  assert.equal(layer.hidden, false);
+  assert.equal(window.document.activeElement === requiredElement(app, ".terminal-picker-close"), true);
+  window.document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+  assert.equal(layer.hidden, true);
+  // An update while Home stays leaves focus where the person put it.
+  trigger.click();
+  (window.document.activeElement as HTMLElement | null)?.blur();
+  render();
+  assert.equal(window.document.activeElement === window.document.body, true);
+  window.close();
+});
+
 test("Home filters by a tab name only when its heading is displayed", () => {
   const window = new Window({ url: "http://localhost/" });
   const home = terminalHome();
