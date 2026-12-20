@@ -702,7 +702,7 @@ class WakingSetting {
       document,
       "p",
       "notification-scope settings-choice-hint",
-      "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.",
+      "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done, or right away for the agent working on it. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.",
     );
     hint.id = "settings-waking-hint";
     this.#feedback = element(document, "p", "notification-feedback");

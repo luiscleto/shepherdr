@@ -55,7 +55,7 @@ func waiting(store *Store, number int) string {
 func wakeAll(store *Store, what What) []string {
 	var lines []string
 	for _, to := range store.DueWakes() {
-		if waker := store.StartWake(to); waker != nil {
+		if waker := store.StartWake(to, false); waker != nil {
 			lines = append(lines, to.Tab+" "+waker.Line)
 			store.EndWake(waker, what, "")
 		}
@@ -164,14 +164,91 @@ func TestWakesAreGatheredAndComeOnceAMinute(t *testing.T) {
 	})
 }
 
+// While its agent works, a terminal is woken only for the Started tickets that are
+// assigned to it. Its other tickets wait until it is idle or done.
+func TestOnlyStartedTicketsWakeTheirWorkingAssignee(t *testing.T) {
+	music := func(s *Store) Agent { return s.Agent(terminal("music")) }
+	started := func(s *Store) { _, _ = music(s).Take(1); _, _ = music(s).Start(1) }
+	comment := func(s *Store) (Ticket, error) { return s.Person().Comment(1, "Hm", "") }
+	for _, test := range []struct {
+		name   string
+		before func(*Store)
+		change func(*Store) (Ticket, error)
+		wakes  bool
+	}{
+		{"a comment", started, comment, true},
+		{"another agent's comment", started, func(s *Store) (Ticket, error) { return s.Agent(terminal("art")).Comment(1, "Hm") }, true},
+		{"the person finishes it", started, func(s *Store) (Ticket, error) { return s.Person().Finish(1) }, true},
+		{"the person drops it", started, func(s *Store) (Ticket, error) { return s.Person().Drop(1) }, true},
+		{"its own comment", started, func(s *Store) (Ticket, error) { return music(s).Comment(1, "Hm") }, false},
+		{"it finishes it", started, func(s *Store) (Ticket, error) { return music(s).Finish(1) }, false},
+		{"a comment after it finished", func(s *Store) { started(s); _, _ = music(s).Finish(1) }, comment, false},
+		{"a comment while it is Open", func(s *Store) { _, _ = music(s).Take(1) }, comment, false},
+		{"a comment, then it starts", func(s *Store) { _, _ = music(s).Take(1); _, _ = comment(s) }, func(s *Store) (Ticket, error) { return music(s).Start(1) }, true},
+		{"a comment on somebody else's", func(s *Store) { _, _ = s.Agent(terminal("art")).Take(1); _, _ = s.Agent(terminal("art")).Start(1) }, comment, false},
+		{"a comment, then somebody else has it", func(s *Store) { started(s); _, _ = comment(s) }, func(s *Store) (Ticket, error) { return s.Person().Assign(1, *terminal("art")) }, false},
+		{"a Started ticket assigned to it", func(s *Store) { _, _ = s.Agent(terminal("art")).Take(1); _, _ = s.Agent(terminal("art")).Start(1) }, func(s *Store) (Ticket, error) { return s.Person().Assign(1, *terminal("music")) }, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+			must(t)(store.Person().New(NewTask{Title: "Fix"}))
+			must(t)(store.Agent(terminal("art")).Watch(1))
+			must(t)(music(store).Watch(1))
+			test.before(store)
+			must(t)(test.change(store))
+			if store.WakesWorking(*terminal("music")) {
+				t.Errorf("%s: it isn't gathered yet", test.name)
+			}
+			time.Sleep(gatherTime)
+			waker := store.StartWake(*terminal("music"), true)
+			if got := waker != nil; got != test.wakes || store.WakesWorking(*terminal("music")) {
+				t.Errorf("%s wakes it while it works: %v, want %v", test.name, got, test.wakes)
+			}
+		})
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+		must(t)(store.Person().New(NewTask{Title: "One", Terminal: terminal("music")}))
+		must(t)(store.Person().New(NewTask{Title: "Two", Terminal: terminal("music")}))
+		must(t)(music(store).Start(2))
+		must(t)(store.Person().Comment(1, "Hm", ""))
+		time.Sleep(gatherTime)
+		// Only ticket 1 is gathered, and it doesn't interrupt.
+		must(t)(store.Person().Comment(2, "Hm", ""))
+		if store.WakesWorking(*terminal("music")) {
+			t.Fatal("ticket 2 is gathered for ticket 1")
+		}
+		soon := func() bool { ticket, _ := store.Get(2); return store.WakesSoon(ticket, *terminal("music")) }
+		if !soon() {
+			t.Fatal("ticket 2 doesn't say that it comes soon")
+		}
+		time.Sleep(gatherTime)
+		waker := store.StartWake(*terminal("music"), true)
+		if waker == nil || waker.Line != WakeLine([]int{2}) || !soon() {
+			t.Fatalf("typed %+v", waker)
+		}
+		store.EndWake(waker, Sent, "")
+		must(t)(store.Person().Comment(2, "Hm", ""))
+		time.Sleep(gatherTime)
+		if waiting(store, 1) != "music" || soon() || len(store.DueWakes()) != 0 {
+			t.Fatal("the rest doesn't wait for the minute after the last wake")
+		}
+		time.Sleep(wakeEvery)
+		if got := wakeAll(store, Sent); !slices.Equal(got, []string{"music " + WakeLine([]int{1, 2})}) {
+			t.Fatalf("once idle, typed %q", got)
+		}
+	})
+}
+
 // A change while the line is being typed needs another wake.
 func TestAChangeDuringAWakeWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := wakingStore(t)
 		must(t)(store.Agent(terminal("art")).Comment(1, "One"))
 		time.Sleep(gatherTime)
-		waker := store.StartWake(*terminal("music"))
-		if store.StartWake(*terminal("music")) != nil {
+		waker := store.StartWake(*terminal("music"), false)
+		if store.StartWake(*terminal("music"), false) != nil {
 			t.Fatal("the same wake started twice")
 		}
 		must(t)(store.Agent(terminal("art")).Comment(1, "Two"))
@@ -363,7 +440,7 @@ func TestTurningWakingOffDropsWhatWaits(t *testing.T) {
 		must(t)(store.Agent(terminal("engine")).Watch(1))
 		must(t)(store.Person().Comment(1, "Hm", ""))
 		time.Sleep(gatherTime)
-		waker := store.StartWake(*terminal("engine"))
+		waker := store.StartWake(*terminal("engine"), false)
 		if err := store.Person().SetWaking(false); err != nil {
 			t.Fatal(err)
 		}
@@ -376,7 +453,7 @@ func TestTurningWakingOffDropsWhatWaits(t *testing.T) {
 			t.Fatalf("trail = %s", got)
 		}
 		must(t)(store.Person().Comment(1, "Hm", ""))
-		if store.DueWakes() != nil || store.StartWake(*terminal("art")) != nil || waiting(store, 1) != "" {
+		if store.DueWakes() != nil || store.StartWake(*terminal("art"), false) != nil || waiting(store, 1) != "" {
 			t.Fatal("it wakes while off")
 		}
 	})
@@ -462,7 +539,7 @@ func TestAWatcherThatLeavesStopsTheLineHerdrHoldsBack(t *testing.T) {
 				must(t)(store.Person().Comment(1, "Hm", ""))
 				must(t)(store.Person().Comment(2, "Hm", ""))
 				time.Sleep(gatherTime)
-				waker := store.StartWake(*terminal("music"))
+				waker := store.StartWake(*terminal("music"), false)
 				// Another watcher that leaves doesn't stop it.
 				must(t)(store.Agent(terminal("engine")).Unwatch(1))
 				if waker.Line != WakeLine([]int{1, 2}) || waker.Context.Err() != nil {
@@ -497,6 +574,60 @@ func TestAWatcherThatLeavesStopsTheLineHerdrHoldsBack(t *testing.T) {
 	}
 }
 
+// Nor may its former assignee get it once the ticket is somebody else's, or
+// nobody's. The lines to its other watchers go on.
+func TestReassigningATicketStopsTheLineHerdrHoldsBack(t *testing.T) {
+	music := func(s *Store) Agent { return s.Agent(terminal("music")) }
+	for name, reassign := range map[string]func(*Store) (Ticket, error){
+		"to the person":    func(s *Store) (Ticket, error) { return s.Person().AssignToMe(1) },
+		"to another agent": func(s *Store) (Ticket, error) { return s.Person().Assign(1, *terminal("art")) },
+		"to nobody":        func(s *Store) (Ticket, error) { return s.Person().AssignNobody(1) },
+		"given up by it":   func(s *Store) (Ticket, error) { return music(s).GiveUp(1) },
+		"away and back": func(s *Store) (Ticket, error) {
+			_, _ = s.Person().AssignToMe(1)
+			return s.Person().Assign(1, *terminal("music"))
+		},
+		"given to a person": func(s *Store) (Ticket, error) { return music(s).GiveToPerson(1) },
+	} {
+		for _, typed := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+				for number := 1; number <= 2; number++ {
+					must(t)(store.Person().New(NewTask{Title: "Fix", Terminal: terminal("music")}))
+					must(t)(music(store).Start(number))
+					must(t)(store.Person().AddWatcher(number, *terminal("engine")))
+					must(t)(store.Person().Comment(number, "Hm", ""))
+				}
+				time.Sleep(gatherTime)
+				waker, other := store.StartWake(*terminal("music"), true), store.StartWake(*terminal("engine"), false)
+				if waker.Line != WakeLine([]int{1, 2}) || waker.Context.Err() != nil {
+					t.Fatalf("%s: %q, %v", name, waker.Line, waker.Context.Err())
+				}
+				must(t)(reassign(store))
+				if waker.Context.Err() == nil {
+					t.Fatalf("%s: the line Herdr holds back isn't stopped", name)
+				}
+				if other.Context.Err() != nil {
+					t.Fatalf("%s: another watcher's line is stopped", name)
+				}
+				want := "music not_woken reassigned; ; music"
+				if typed {
+					// It was typed just before.
+					store.EndWake(waker, Sent, "")
+					want = "music woke ; music woke ; "
+				} else {
+					store.EndWake(waker, NotSent, UnsentStopped)
+				}
+				first, _ := store.Get(1)
+				second, _ := store.Get(2)
+				if got := lastReasons(first) + "; " + lastReasons(second) + "; " + waiting(store, 2); got != want {
+					t.Fatalf("%s: %q, want %q", name, got, want)
+				}
+			})
+		}
+	}
+}
+
 // Nor may it be typed once one of its tickets is deleted.
 func TestDeletingATicketStopsTheLineHerdrHoldsBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -506,7 +637,7 @@ func TestDeletingATicketStopsTheLineHerdrHoldsBack(t *testing.T) {
 		must(t)(store.Person().Comment(1, "Hm", ""))
 		must(t)(store.Person().Comment(2, "Hm", ""))
 		time.Sleep(gatherTime)
-		music, engine := store.StartWake(*terminal("music")), store.StartWake(*terminal("engine"))
+		music, engine := store.StartWake(*terminal("music"), false), store.StartWake(*terminal("engine"), false)
 		if err := store.Person().Delete(3); err != nil {
 			t.Fatal(err)
 		}
@@ -540,7 +671,7 @@ func TestARestartDropsWhatWaitsAndSaysSo(t *testing.T) {
 		must(t)(store.Person().Comment(1, "Hm", ""))
 		time.Sleep(gatherTime)
 		// Shepherdr stops while the line to music may have been typed.
-		store.StartWake(*terminal("music"))
+		store.StartWake(*terminal("music"), false)
 		store.Close()
 		for range 2 {
 			store = openStore(t, store.dir)
@@ -562,7 +693,7 @@ func TestAClosedWatcherIsntWoken(t *testing.T) {
 		t.Fatalf("trail = %s, waiting %s", got, waiting(store, 1))
 	}
 	// Nor while Herdr holds the line back.
-	waker := store.StartWake(*terminal("art"))
+	waker := store.StartWake(*terminal("art"), false)
 	store.dropClosed(func(source shares.Source) bool { return source.Tab == "art" })
 	store.EndWake(waker, NotSent, UnsentStopped)
 	ticket, _ = store.Get(1)

@@ -556,17 +556,7 @@ func TestThePageOffersNothingWithAnOldCore(t *testing.T) {
 		"0.1.19": {Form: tickets.Nothing, Why: tickets.UnsentOldCore},
 		"0.1.20": {Form: tickets.Whole},
 	} {
-		core := herdr.NewCoreProjector(herdr.NewCoreClient(idleCore(t, version), nil), "/home/user")
-		updates, unsubscribe := core.Subscribe()
-		defer unsubscribe()
-		go core.Run(t.Context())
-		for deadline := time.After(5 * time.Second); core.Current().Connection != herdr.ConnectionLive; {
-			select {
-			case <-updates:
-			case <-deadline:
-				t.Fatalf("%s isn't live: %+v", version, core.Current())
-			}
-		}
+		core := liveCore(t, version, "idle")
 		store := openTickets(t)
 		application := New(nil, herdr.NewProjector(nil), core, nil)
 		application.SetTickets(store, nil)
@@ -586,8 +576,26 @@ func TestThePageOffersNothingWithAnOldCore(t *testing.T) {
 	}
 }
 
-// idleCore is the socket of a Herdr Core of this version, with one idle agent.
-func idleCore(t *testing.T, version string) string {
+// liveCore follows a oneAgentCore.
+func liveCore(t *testing.T, version, status string) *herdr.Projector {
+	t.Helper()
+	core := herdr.NewCoreProjector(herdr.NewCoreClient(oneAgentCore(t, version, status), nil), "/home/user")
+	updates, unsubscribe := core.Subscribe()
+	defer unsubscribe()
+	go core.Run(t.Context())
+	for deadline := time.After(5 * time.Second); core.Current().Connection != herdr.ConnectionLive; {
+		select {
+		case <-updates:
+		case <-deadline:
+			t.Fatalf("%s isn't live: %+v", version, core.Current())
+		}
+	}
+	return core
+}
+
+// oneAgentCore is the socket of a Herdr Core of this version, with one agent at this
+// status.
+func oneAgentCore(t *testing.T, version, status string) string {
 	t.Helper()
 	path := shortSocketPath(t)
 	listener, err := net.Listen("unix", path)
@@ -598,7 +606,7 @@ func idleCore(t *testing.T, version string) string {
 	results := map[string]any{
 		"hello": map[string]any{"core": map[string]any{"id": "core"}, "generation": 1, "version": version, "features": []string{"events", "framed", "attach"},
 			"methods": []string{"hello", "events.subscribe", "terminal.list", "doc.get", "terminal.attach", "terminal.keys", "terminal.kill", "terminal.run", "terminal.send"}},
-		"terminal.list":    map[string]any{"terminals": []any{map[string]any{"address": "t5", "argv": []string{"agent"}, "cwd": "/", "status": map[string]any{"app": "claude-code", "state": "idle"}}}},
+		"terminal.list":    map[string]any{"terminals": []any{map[string]any{"address": "t5", "argv": []string{"agent"}, "cwd": "/", "status": map[string]any{"app": "claude-code", "state": status}}}},
 		"doc.get":          map[string]any{"value": nil},
 		"events.subscribe": map[string]any{"seq": 1},
 	}

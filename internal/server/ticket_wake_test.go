@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,21 +32,33 @@ func TestWakingAWatcher(t *testing.T) {
 	ended, changed := herdr.Status(""), herdr.StatusWorking
 	waits := tickets.What("")
 	for _, test := range []struct {
-		name  string
-		home  herdr.State
-		live  func(*shares.LiveAgent) // by the fresh read, which says idle
-		gone  error
-		err   error
-		at    *herdr.Status
-		typed string // the condition, or "none" when nothing may be typed
-		what  tickets.What
-		why   tickets.Unsent
+		name string
+		// started says the ticket is Started and assigned to the watcher.
+		started bool
+		home    herdr.State
+		live    func(*shares.LiveAgent) // by the fresh read, which says idle
+		gone    error
+		err     error
+		at      *herdr.Status
+		typed   string // the condition, or "none" when nothing may be typed
+		what    tickets.What
+		why     tickets.Unsent
 	}{
 		{name: "idle", home: home("idle"), typed: "idle", what: tickets.Woke},
 		{name: "done", home: home("done"), live: func(l *shares.LiveAgent) { l.Status = "done" }, typed: "", what: tickets.Woke},
 		{name: "done, then ended", home: home("done"), live: func(l *shares.LiveAgent) { l.Status = "done" }, at: &ended, typed: "", what: tickets.WakeUnconfirmed, why: tickets.UnsentNoAgent},
 		{name: "idle, then working", home: home("idle"), at: &changed, typed: "idle", what: tickets.Woke},
 		{name: "working", home: home("working"), typed: "none", what: waits},
+		{name: "working on it", started: true, home: home("working"), live: func(l *shares.LiveAgent) { l.Status = "working" }, typed: "working", what: tickets.Woke},
+		{name: "working on it by the fresh read", started: true, home: home("idle"), live: func(l *shares.LiveAgent) { l.Status = "working" }, typed: "working", what: tickets.Woke},
+		{name: "done with it", started: true, home: home("done"), live: func(l *shares.LiveAgent) { l.Status = "done" }, typed: "", what: tickets.Woke},
+		{name: "blocked on it", started: true, home: home("blocked"), typed: "none", what: waits},
+		{name: "blocked on it by the fresh read", started: true, home: home("working"), live: func(l *shares.LiveAgent) { l.Status = "blocked" }, typed: "none", what: waits},
+		{name: "in error on it", started: true, home: home("error"), typed: "none", what: waits},
+		{name: "unknown on it", started: true, home: home("unknown"), typed: "none", what: waits},
+		{name: "working on it in an old core", started: true, home: oldWorking, typed: "none", what: tickets.NotWoken, why: tickets.UnsentOldCore},
+		{name: "working on it, then ended", started: true, home: home("working"), gone: shares.ErrNoAgent, typed: "none", what: tickets.NotWoken, why: tickets.UnsentNoAgent},
+		{name: "working on it as another agent", started: true, home: home("working"), live: func(l *shares.LiveAgent) { l.Source.Agent = "codex"; l.Status = "working" }, typed: "none", what: tickets.NotWoken, why: tickets.UnsentOtherAgent},
 		{name: "blocked", home: home("blocked"), typed: "none", what: waits},
 		{name: "error", home: home("error"), typed: "none", what: waits},
 		{name: "unknown", home: home("unknown"), typed: "none", what: waits},
@@ -86,6 +99,13 @@ func TestWakingAWatcher(t *testing.T) {
 				if err := store.Person().SetWaking(true); err != nil {
 					t.Fatal(err)
 				}
+				if test.started {
+					_, _ = store.Person().Answer(1, 1, tickets.Answer{Kind: tickets.Changes, Note: "Hm"}, "")
+					_, _ = store.Agent(&watcher).Take(1)
+					if _, err := store.Agent(&watcher).Start(1); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if _, err := store.Person().Comment(1, "`touch Y`", ""); err != nil {
 					t.Fatal(err)
 				}
@@ -117,8 +137,56 @@ func TestWakingAWatcher(t *testing.T) {
 	}
 }
 
+// The page says that a wake waits, unless it is about to be typed into an agent
+// that works on the ticket.
+func TestTheRowOfAWatcherThatIsAboutToBeWoken(t *testing.T) {
+	// Its process must be running, so it is this one.
+	herdrs := shares.Herdrs{Core: func(context.Context, string) (shares.Terminal, bool, error) {
+		return shares.Terminal{PID: os.Getpid(), PaneID: "t5", TerminalID: "core:t5", Place: "lantern", Agent: "claude-code"}, true, nil
+	}}
+	agent, err := herdrs.AgentTerminal(t.Context(), "core", "t5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		status          string
+		started, recent bool
+		waits           bool
+	}{
+		{status: "working", started: true},
+		{status: "working", started: true, recent: true, waits: true},
+		{status: "working", waits: true},
+		{status: "blocked", started: true, waits: true},
+	} {
+		store := openTickets(t)
+		application := New(nil, herdr.NewProjector(nil), liveCore(t, "0.1.20", test.status), nil)
+		application.SetTickets(store, nil)
+		application.SetTicketTyper(&testTyper{})
+		if _, err := store.Person().New(tickets.NewTask{Title: "Fix", Terminal: &agent.Source}); err != nil {
+			t.Fatal(err)
+		}
+		if test.started {
+			if _, err := store.Agent(&agent.Source).Start(1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range map[bool]int{false: 1, true: 2}[test.recent] {
+			if waker := store.StartWake(agent.Source, true); waker != nil {
+				store.EndWake(waker, tickets.Sent, "")
+			}
+			if _, err := store.Person().Comment(1, "Hm", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if watchers := application.ticketList().Tickets[0].Watchers; len(watchers) != 1 || watchers[0].Waiting != test.waits || !watchers[0].Wakes {
+			t.Errorf("%+v: watchers %+v", test, watchers)
+		}
+	}
+}
+
 // Somebody types in the terminal. The wake gives up after 15 seconds, or at once
-// when the person turns waking off, removes the watcher or deletes the ticket.
+// when the person turns waking off, removes the watcher, assigns its ticket to
+// someone else or deletes it.
 func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -132,6 +200,10 @@ func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 			_, _ = store.Person().RemoveWatcher(1, watcher.Handle())
 		}, what: tickets.NotWoken, why: tickets.UnsentUnwatched},
 		{name: "deleted", stop: func(store *tickets.Store, _ shares.Source) { _ = store.Person().Delete(1) }},
+		{name: "assigned to someone else", stop: func(store *tickets.Store, watcher shares.Source) {
+			_, _ = store.Agent(&watcher).Take(1)
+			_, _ = store.Person().AssignToMe(1)
+		}, what: tickets.NotWoken, why: tickets.UnsentReassigned},
 		{name: "stopped watching", stop: func(store *tickets.Store, watcher shares.Source) { _, _ = store.Agent(&watcher).Unwatch(1) }, what: tickets.NotWoken, why: tickets.UnsentUnwatched},
 	} {
 		synctest.Test(t, func(t *testing.T) {

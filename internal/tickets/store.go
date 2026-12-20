@@ -323,7 +323,7 @@ func (s *Store) changeLocked(number, limit int, apply func(*Ticket) error) (Tick
 	if err := s.writeData(fileName(number), data); err != nil {
 		return Ticket{}, s.couldntSave(number, err)
 	}
-	s.stopWakes(number, next.Trail[len(current.Trail):])
+	s.stopWakes(current, next.Trail[len(current.Trail):])
 	s.stopSends(&next, next.Trail[len(current.Trail):])
 	s.keep(next, len(current.Trail))
 	return next, nil
