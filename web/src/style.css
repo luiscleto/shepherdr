@@ -3098,12 +3098,6 @@ li:first-child > .t-row {
   background: var(--paper-raised);
 }
 
-/* What will be sent is brought into view below the page's header. */
-.t-what,
-.t-what > h3 {
-  scroll-margin-top: 5rem;
-}
-
 .t-sending .t-to {
   border-bottom: 1px solid var(--line);
   font-size: 0.92rem;
@@ -3956,10 +3950,5 @@ body:has(> .created-notice:not(.gone)) .notification-invitation {
     background: var(--paper-raised);
     margin: 0;
     padding: 0.65rem 0.75rem 0.85rem;
-  }
-
-  .tickets-page.in-list .t-what,
-  .tickets-page.in-list .t-what > h3 {
-    scroll-margin-top: 0.5rem;
   }
 }
