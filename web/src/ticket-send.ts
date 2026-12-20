@@ -162,6 +162,18 @@ export function deliveryText(document: Document, { result, to, why }: TicketDeli
   }
 }
 
+// createdText says that a ticket was created and, once known, how telling its
+// agent went.
+export function createdText(document: Document, number: number, delivery: TicketDelivery | undefined, terminals: Terminals): Array<Node | string> {
+  const created = `Ticket #${number} created`;
+  switch (delivery?.result) {
+    case "sent": return [`${created} and sent to `, delivery.to ? placeNode(document, delivery.to, terminals) : "the agent you picked"];
+    case "not_sent": return [`${created}. Not sent: ${reasons[delivery.why ?? "unreachable"]}`];
+    case "unconfirmed": return [`${created}. Couldn't confirm it was sent`];
+    default: return [created];
+  }
+}
+
 // placeNode is a terminal's space and tab, as Home names it now.
 export function placeNode(document: Document, from: SharedFrom, terminals: Terminals): HTMLElement {
   return bold(document, placeText(liveFrom(from, terminals).from));

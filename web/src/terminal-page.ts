@@ -155,7 +155,8 @@ export class TerminalPage {
   // #notices are over the top of the terminal, one below the other, so the terminal
   // keeps its size. The header's strip and menus open over them.
   #notices = element("div", "terminal-notices");
-  #createdNotice: CreatedNotice;
+  // createdNotice is for tickets created from here.
+  readonly createdNotice: CreatedNotice;
   #sharedNotice: HTMLDivElement | undefined;
   #sharedNoticeText: HTMLSpanElement | undefined;
   #sharedShow: HTMLButtonElement | undefined;
@@ -230,7 +231,7 @@ export class TerminalPage {
     this.#guardTaps(options.since ?? -Infinity);
     this.#surface.append(this.#terminalMount);
     if (options.onShared) this.#notices.append(this.#mountSharedNotice(options.onShared));
-    this.#createdNotice = new CreatedNotice(this.#notices, (number) => options.onOpenTicket?.(number));
+    this.createdNotice = new CreatedNotice(this.#notices, (number) => options.onOpenTicket?.(number));
     this.#surface.append(this.#notices);
     host.className = `terminal-screen ${this.#mobile ? "terminal-reader-page terminal-shared-page" : "terminal-desktop-page"}`;
     host.replaceChildren(header, this.#surface);
@@ -413,11 +414,6 @@ export class TerminalPage {
     return { herdr: this.herdr, paneID: this.paneID, terminalID: this.terminalID };
   }
 
-  // ticketCreated says that a ticket was created from here.
-  ticketCreated(number: number): void {
-    this.#createdNotice.show(number);
-  }
-
   // The notice for files this terminal shares while the page is open.
   #mountSharedNotice(openShared: () => void): HTMLDivElement {
     const notice = element("div", "reader-history-banner shared-here-banner");
@@ -491,7 +487,7 @@ export class TerminalPage {
   destroy(): void {
     this.#destroyed = true;
     this.#generation++;
-    this.#createdNotice.hide();
+    this.createdNotice.hide();
     document.removeEventListener("keydown", this.#headerKeydown, true);
     document.removeEventListener("pointerdown", this.#headerPointerdown, true);
     if (this.#retry !== undefined) window.clearTimeout(this.#retry);

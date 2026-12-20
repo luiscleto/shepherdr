@@ -31,7 +31,7 @@ async function openPage(t: TestContext) {
   const saves: Array<(reply: Response) => void> = [];
   let signedIn = true;
   const sockets: Socket[] = [];
-  const list = (spaces: unknown[]) => new MessageEvent("message", { data: JSON.stringify({ epoch, latest: [], projects: [project], spaces, tickets: [summary], type: "tickets" }) });
+  const list = (spaces: unknown[], more: object = {}) => new MessageEvent("message", { data: JSON.stringify({ epoch, latest: [], projects: [project], spaces, tickets: [{ ...summary, ...more }], type: "tickets" }) });
   class Socket extends EventTarget {
     readyState = 1;
     constructor() {
@@ -112,7 +112,9 @@ async function openPage(t: TestContext) {
   };
   // inSpace puts that terminal in a space, so its page has a Tickets button.
   const inSpace = () => sockets.at(-1)!.dispatchEvent(list([{ herdr: "core", id: "w1", key: "b".repeat(16), name: "Work" }]));
-  return { button, document, escape, go, home, inSpace, save, saves, signedIn: () => signedIn, signOut };
+  // told sends the list with how telling the ticket's agent went.
+  const told = (delivery: object) => sockets.at(-1)!.dispatchEvent(list([], { delivery }));
+  return { button, document, escape, go, home, inSpace, save, saves, signedIn: () => signedIn, signOut, told };
 }
 
 test("signing out forgets what was written on a ticket and not sent", async (t) => {
@@ -189,7 +191,7 @@ test("a project that couldn't be saved says so after a New ticket is created mea
 });
 
 test("creating a ticket stays on the page, says so without taking the focus, and Open goes to it", async (t) => {
-  const { button, document, go, home, saves } = await openPage(t);
+  const { button, document, go, home, saves, told } = await openPage(t);
   const notice = document.querySelector<HTMLElement>(".created-notice")!;
   const said = () => notice.classList.contains("gone") ? undefined : notice.querySelector("span")!.textContent;
   const create = async () => {
@@ -208,12 +210,16 @@ test("creating a ticket stays on the page, says so without taking the focus, and
   await go("#tickets", () => document.querySelector(".t-comment") === null);
   const opener = await create();
   assert.deepEqual([said(), window.location.hash, document.activeElement === opener], ["Ticket #1 created", "#tickets", true]);
+  // The live list then says how telling its agent went.
+  told({ result: "not_sent", why: "blocked" });
+  assert.deepEqual([said(), document.activeElement === opener], ["Ticket #1 created. Not sent: its agent was blocked", true]);
   // It doesn't follow to another page.
   home();
   await go("", () => document.querySelector(".tickets-page") === null);
   assert.equal(said(), undefined);
   await go("#tickets", () => document.querySelector(".tickets-page") !== null);
   await new Promise((resolve) => setTimeout(resolve, 600));
+  told({ result: "sending" });
   await create();
   // The rest of a double tap on Create ticket, or a tap meant for what was there,
   // doesn't press Open.
@@ -226,7 +232,7 @@ test("creating a ticket stays on the page, says so without taking the focus, and
 });
 
 test("on Terminal the notice of a new ticket is with the terminal's other notices, under the header and its menus", async (t) => {
-  const { button, document, go, home, inSpace, saves } = await openPage(t);
+  const { button, document, go, home, inSpace, saves, told } = await openPage(t);
   Object.defineProperty(document, "fonts", { value: { load: () => new Promise(() => undefined) } });
   await until(() => button("New ticket")?.hidden === false);
   inSpace();
@@ -242,6 +248,8 @@ test("on Terminal the notice of a new ticket is with the terminal's other notice
   await until(() => shown().length > 0);
   assert.deepEqual(shown().map((node) => [node.parentElement?.className, node.querySelector("span")?.textContent]), [["terminal-notices", "Ticket #1 created"]]);
   assert.deepEqual([shown()[0]!.contains(document.activeElement), window.location.hash], [false, address]);
+  told({ result: "unconfirmed" });
+  assert.equal(shown()[0]!.querySelector("span")?.textContent, "Ticket #1 created. Couldn't confirm it was sent");
   await new Promise((resolve) => setTimeout(resolve, 600));
   document.querySelector<HTMLButtonElement>('.terminal-notices [aria-label="Open ticket #1"]')!.click();
   await until(() => document.querySelector(".t-comment") !== null);

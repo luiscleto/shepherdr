@@ -232,9 +232,8 @@ const newTicket = new NewTicketSheet(projectLayer, {
   created: (ticket) => {
     // The live list can come after the reply.
     if (tickets && !tickets.some(({ number }) => number === ticket.number)) tickets = [...tickets, ticket];
+    (terminalPage?.createdNotice ?? createdNotice).show(ticket.number);
     renderTickets();
-    if (terminalPage) terminalPage.ticketCreated(ticket.number);
-    else createdNotice.show(ticket.number);
   },
 });
 // createdNotice is for every page but Terminal, which has its own.
@@ -581,6 +580,7 @@ function renderTickets(): void {
   const terminals = liveTerminals(sides);
   projectSheets.update({ groups: ticketGroups, tickets: tickets ?? [], word: placeWord() });
   newTicket.update({ groups: ticketGroups, latest: latestProjects, terminals, word: placeWord() });
+  (terminalPage?.createdNotice ?? createdNotice).update(tickets ?? [], terminals);
   const route = parseTicketRoute(window.location.hash);
   if (ticketsPage && route) {
     const filter = withSource(tickets ?? [], route.filter);

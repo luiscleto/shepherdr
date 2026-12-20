@@ -3442,6 +3442,16 @@ li:first-child > .t-row {
   flex: 1;
 }
 
+/* A long name stays on one line, so the notice grows little when it says who got it. */
+.created-notice strong {
+  display: inline-block;
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
 .created-notice button {
   min-height: 44px;
   border-color: var(--line-strong);
