@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { Window } from "happy-dom";
 
+import type { TicketFilter } from "./tickets-model.ts";
 import { HomeView } from "./home-view.ts";
 import { emptyHomeState, suggestedFolders, type Herdr, type Home, type HomeState } from "./home-model.ts";
 import type {
@@ -129,6 +130,8 @@ function state(home = actionHome()): HomeState {
 interface ViewOverrides {
   herdr?: Herdr;
   isHomeActive?: () => boolean;
+  onFilteredTickets?: (filter: TicketFilter) => void;
+  onNewProject?: (space: string) => void;
   onOpenCreated?: (target: TerminalActionTarget) => void;
   prepare?: (request: PrepareWorkspaceActionRequest) => Promise<PreparedWorkspaceActionResponse>;
   prepareTerminal?: (request: PrepareTerminalCloseRequest) => Promise<PreparedTerminalActionResponse>;
@@ -143,6 +146,8 @@ function makeView(window: Window, overrides: ViewOverrides = {}, home = actionHo
   const view = new HomeView(app, {
     isHomeActive: overrides.isHomeActive ?? (() => true),
     onFocusPane: () => undefined,
+    onFilteredTickets: overrides.onFilteredTickets,
+    onNewProject: overrides.onNewProject,
     onOpen: () => undefined,
     onOpenCreated: overrides.onOpenCreated ?? (() => undefined),
     onShowAll: () => undefined,
@@ -1893,5 +1898,48 @@ test("Herdr Core doesn't reopen a split tab's menu by itself when Rename tab com
   render(coreRenameTabHome());
   assert.equal(menuTrigger(app, label).getAttribute("aria-expanded"), "false");
   assert.equal(app.querySelectorAll('.workspace-menu-popover:not([hidden])').length, 0);
+  window.close();
+});
+
+test("a space's menu offers New project and its tickets before Close space", () => {
+  const window = new Window({ url: "http://localhost/" });
+  const chosen: unknown[] = [];
+  const { app, view } = makeView(window, {
+    herdr: "core", onFilteredTickets: (filter) => { chosen.push(filter); }, onNewProject: (space) => { chosen.push(space); },
+  }, coreHome());
+  const label = "Core <img src=x>";
+  const key = "1".repeat(16);
+  const project = { by: { kind: "person" as const }, id: "a".repeat(16), name: "<b>Game</b>", revision: 1, spaces: [key] };
+  const groups = { projects: [project], spaces: [{ closed: false, herdr: "core" as const, id: "sp-core", key, name: label }], unreadable: false };
+  const trigger = () => menuTrigger(app, `Actions for ${label}`);
+  assert.deepEqual(menuItemTexts(trigger()), ["Close space"]);
+  view.setTicketGroups(groups);
+  assert.deepEqual(menuItemTexts(trigger()), ["New project", "Tickets for this space", "Tickets in <b>Game</b>", "Close space"]);
+  const choose = (index: number) => {
+    trigger().click();
+    trigger().parentElement!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[index]!.click();
+  };
+  choose(0);
+  choose(1);
+  choose(2);
+  assert.deepEqual(chosen, [key, { space: key }, { project: project.id }]);
+  view.setTicketGroups({ ...groups, projects: [{ ...project, name: "Boats" }] });
+  assert.deepEqual(menuItemTexts(trigger())[2], "Tickets in Boats");
+  view.setTicketGroups({ ...groups, unreadable: true });
+  assert.deepEqual(menuItemTexts(trigger()), ["Close space"]);
+  window.close();
+});
+
+test("a Herdr TUI workspace's items say workspace, also on a row that stands for it", () => {
+  const window = new Window({ url: "http://localhost/" });
+  const home = actionHome();
+  const { app, view } = makeView(window, {}, home);
+  const id = home.workspaces[0]!.id;
+  view.setTicketGroups({ projects: [], spaces: [{ closed: false, herdr: "tui", id, key: "1".repeat(16), name: "Parent" }], unreadable: false });
+  const menus = Array.from(app.querySelectorAll<HTMLButtonElement>(".workspace-menu-trigger"), menuItemTexts).filter((items) => items.includes("New project"));
+  assert.equal(menus.length, 1);
+  const at = menus[0]!.indexOf("New project");
+  assert.equal(menus[0]![at + 1], "Tickets for this workspace");
+  assert.equal(menus[0]!.slice(at).some((item) => item.startsWith("Close")), true);
   window.close();
 });

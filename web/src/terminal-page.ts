@@ -16,6 +16,10 @@ import { readTerminalView, saveTerminalView } from "./terminal/view-preference";
 import { XTermAdapter } from "./terminal/xterm-adapter";
 import { currentlyFrom, sortFiles, unseenCount, type SharedFile, type SharedTerminal } from "./shared-model";
 import { SharedFilesAction } from "./shared-view";
+import type { SpaceTicketsItem } from "./projects-model";
+import { itemLabel } from "./projects-view";
+import type { TicketFilter } from "./tickets-model";
+import { ticketsIcon } from "./tickets-view";
 
 export interface TerminalPageTarget {
   // The server's short key for the agent running here, for its shortcut row.
@@ -32,6 +36,7 @@ interface TerminalPageOptions {
   onHome(): void;
   onNotifications?(): void;
   onShared?(): void;
+  onFilteredTickets?(filter: TicketFilter): void;
   // shared is the shared files list when the page opens, if one has
   // arrived: files already here bring no notice. Without it, the first list
   // the page is given counts as already here.
@@ -122,6 +127,18 @@ export class TerminalPage {
   #uploadState: ReaderInputState = "ready";
   #uploadIntent: "insert" | "submit" = "submit";
   #sharedAction: SharedFilesAction | undefined;
+  #ticketsMenu: HTMLElement | undefined;
+  #ticketsButton: HTMLButtonElement | undefined;
+  #ticketsPopover: HTMLElement | undefined;
+  #ticketsItems = "";
+  #ticketsKeydown = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || this.#ticketsPopover?.hidden !== false) return;
+    event.preventDefault();
+    this.#closeTickets(true);
+  };
+  #ticketsClick = (event: MouseEvent): void => {
+    if (!this.#ticketsMenu?.contains(event.target as Node | null)) this.#closeTickets(false);
+  };
   #sharedNotice: HTMLDivElement | undefined;
   #sharedNoticeText: HTMLSpanElement | undefined;
   #sharedShow: HTMLButtonElement | undefined;
@@ -166,6 +183,7 @@ export class TerminalPage {
     this.#controlAction.hidden = true;
     const settings = settingsAction(document, () => options.onNotifications?.(), "terminal-notifications");
     header.append(action("Home", options.onHome, "terminal-home"), title);
+    if (options.onFilteredTickets) header.append(this.#mountTickets(options.onFilteredTickets));
     if (options.onShared) {
       const openShared = options.onShared;
       this.#sharedAction = new SharedFilesAction(document, openShared, "terminal-shared", "Shared files from this terminal");
@@ -213,6 +231,66 @@ export class TerminalPage {
     if (this.#uploadState === "requesting") return undefined;
     const draft = this.#reader?.draft();
     return draft?.text || draft?.files.length ? draft : undefined;
+  }
+
+  // #mountTickets is the button whose menu opens the tickets of this terminal's
+  // space. It shows once setTickets has given it some items.
+  #mountTickets(open: (filter: TicketFilter) => void): HTMLElement {
+    const menu = element("div", "workspace-menu terminal-tickets");
+    menu.hidden = true;
+    const trigger = action("", () => {
+      const popover = this.#ticketsPopover!;
+      if (!popover.hidden) return this.#closeTickets(false);
+      popover.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+      popover.querySelector("button")?.focus({ preventScroll: true });
+    }, "shared-files-action terminal-tickets-button");
+    trigger.title = "Tickets";
+    trigger.setAttribute("aria-label", "Tickets");
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.append(ticketsIcon(document));
+    const popover = element("div", "workspace-menu-popover");
+    popover.setAttribute("role", "menu");
+    popover.hidden = true;
+    menu.append(trigger, popover);
+    this.#ticketsMenu = menu;
+    this.#ticketsButton = trigger;
+    this.#ticketsPopover = popover;
+    this.#openTickets = open;
+    document.addEventListener("keydown", this.#ticketsKeydown, true);
+    document.addEventListener("click", this.#ticketsClick, true);
+    return menu;
+  }
+
+  #openTickets: ((filter: TicketFilter) => void) | undefined;
+
+  #closeTickets(restoreFocus: boolean): void {
+    if (!this.#ticketsPopover || this.#ticketsPopover.hidden) return;
+    this.#ticketsPopover.hidden = true;
+    this.#ticketsButton?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) this.#ticketsButton?.focus({ preventScroll: true });
+  }
+
+  // setTickets gives the Tickets button its items. A terminal outside every
+  // space has none, and no button.
+  setTickets(items: readonly SpaceTicketsItem[]): void {
+    const key = JSON.stringify(items);
+    if (!this.#ticketsMenu || key === this.#ticketsItems) return;
+    this.#ticketsItems = key;
+    this.#ticketsMenu.hidden = items.length === 0;
+    const focused = this.#ticketsPopover!.contains(document.activeElement);
+    this.#ticketsPopover!.replaceChildren(...items.map((item) => {
+      const node = action("", () => {
+        this.#closeTickets(false);
+        this.#openTickets?.(item.filter);
+      });
+      node.setAttribute("role", "menuitem");
+      node.append(...itemLabel(document, item));
+      return node;
+    }));
+    if (items.length === 0) this.#closeTickets(false);
+    else if (focused) this.#ticketsPopover!.querySelector("button")?.focus({ preventScroll: true });
   }
 
   #sharedTerminal(): SharedTerminal {
@@ -292,6 +370,8 @@ export class TerminalPage {
   destroy(): void {
     this.#destroyed = true;
     this.#generation++;
+    document.removeEventListener("keydown", this.#ticketsKeydown, true);
+    document.removeEventListener("click", this.#ticketsClick, true);
     if (this.#retry !== undefined) window.clearTimeout(this.#retry);
     this.#retry = undefined;
     void this.#session?.disconnect();
@@ -747,6 +827,8 @@ export class TerminalPage {
     const sending = this.#uploadState === "requesting";
     if (this.#toggle) this.#toggle.disabled = sending;
     if (this.#sharedAction) this.#sharedAction.element.disabled = sending;
+    if (this.#ticketsButton) this.#ticketsButton.disabled = sending;
+    if (sending) this.#closeTickets(false);
     if (this.#sharedShow) this.#sharedShow.disabled = sending;
     const control = terminalOwnershipAction(this.#ownership);
     this.#controlAction.hidden = control === undefined;

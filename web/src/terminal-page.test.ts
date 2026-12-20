@@ -915,3 +915,25 @@ for (const mobile of [true, false]) {
     if (mobile) assert.equal(host.querySelector<HTMLTextAreaElement>("textarea")!.value, "draft");
   });
 }
+
+test("Tickets opens the tickets of the terminal's space, and shows only when it has one", async t => {
+  const opened: unknown[] = [];
+  const { host, page } = pageBrowser(t, true, undefined, "tui", { onFilteredTickets: (filter: unknown) => opened.push(filter), onShared() {} });
+  await tick();
+  const menu = host.querySelector<HTMLElement>(".terminal-tickets")!;
+  assert.equal(menu.hidden, true);
+  const items = [{ filter: { space: "1" }, own: "Tickets for this workspace" }, { filter: { project: "a" }, own: "Tickets in", project: "<b>Game</b>" }];
+  page.setTickets(items);
+  assert.equal(menu.hidden, false);
+  const popover = menu.querySelector<HTMLElement>(".workspace-menu-popover")!;
+  const trigger = menu.querySelector<HTMLButtonElement>("button")!;
+  assert.equal(popover.hidden, true);
+  trigger.click();
+  assert.equal(popover.hidden, false);
+  assert.deepEqual([...popover.querySelectorAll("button")].map((item) => item.textContent), ["Tickets for this workspace", "Tickets in <b>Game</b>"]);
+  popover.querySelectorAll("button")[1]!.click();
+  assert.equal(popover.hidden, true);
+  assert.deepEqual(opened, [{ project: "a" }]);
+  page.setTickets([]);
+  assert.equal(menu.hidden, true);
+});

@@ -9,9 +9,12 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Audio files in Shared files now play in your browser's own player: MP3, M4A, AAC, WAV, OGG, Opus and FLAC. If your browser can't play one, the page says so and you can download it.
 - Tickets. An agent that needs you can open a ticket with `shepherdr ticket`, to ask for a decision or a review, and link shared files to it. Home shows how many are **for you**, and the new Tickets button opens them, with a switch to **All tickets**, grouped by state. A ticket has the question, its images, audio and text, and your answer: pick an option, approve, or ask for changes, with a note. The next ticket opens when you save. Only you can answer. The agent gets your answer when it waits for it or checks the ticket; Shepherdr doesn't type anything into its terminal.
 - On a ticket you can also say who acts on it, add or remove agents that watch it, comment, see everything that happened to it, and finish, drop or delete it. Shepherdr keeps tickets on this machine until you delete them.
+- Projects, to filter tickets. A project is a name and a list of spaces, from the Herdr app, the Herdr TUI or both, and it shows the tickets of those spaces together. The button above the ticket lists picks a project or a space, and **Edit projects** there creates, renames and deletes projects and picks their spaces. A space that closes stays in its projects, marked **Closed**, until you take it out. You can also put a ticket in one project yourself. Deleting a project keeps its tickets. Home still counts every ticket that is **for you**, whatever the filter.
+- A space's "⋮" menu on Home has **New project**, **Tickets for this space** and **Tickets in** each of its projects. Terminal has a Tickets button with the same tickets.
+- Agents can see projects with `shepherdr ticket projects`, filter with `shepherdr ticket list --project` and `--space`, and put a new ticket in one of their own space's projects. `shepherdr ticket new-project` creates one with only their own space in it. Only you can add other spaces, rename or delete a project, or move a ticket.
 - Notifications for tickets, chosen separately in each browser under **Settings → Notifications**. **For you** and **Assigned to you** start on, also in browsers that already get notifications. The others start off. They say which ticket, and never what an agent wrote in it.
 - Deleting a shared file that tickets link to says which tickets.
-- The note in **Settings → For your agents** now covers tickets, so paste it into your agents' instructions again.
+- The note in **Settings → For your agents** now covers tickets and projects, so paste it into your agents' instructions again.
 
 ## [0.9.0] - 2026-12-19
 

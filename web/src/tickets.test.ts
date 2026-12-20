@@ -19,9 +19,14 @@ import {
   ticketsForYou,
   ticketsLinking,
   type TicketDetail,
+  type TicketGroups,
+  type TicketProject,
   type TicketResult,
+  type TicketSpace,
   type TicketSummary,
 } from "./tickets-model.ts";
+import { filterTickets, noGroups, spaceHint, spaceTicketsItems } from "./projects-model.ts";
+import { ProjectSheets } from "./projects-view.ts";
 import { TicketsPage, type TicketsPageModel } from "./tickets-view.ts";
 
 const epoch = "0123456789abcdef0123456789abcdef";
@@ -34,15 +39,36 @@ const hostile = "<img src=x onerror=alert(1)> **bold** [x](javascript:alert(1))"
 function ticket(number: number, overrides: Partial<TicketDetail> = {}): TicketDetail {
   return {
     asked_at: number * 1000, asked_by: { from: art, kind: "terminal" }, body: "", changed_at: number * 1000, changes: 1, files: [], full: false,
-    kind: "decision", number, options: ["A. Day", "B. Night"], project: "", revision: 1, state: "for_you", title: `Question ${number}`,
+    kind: "decision", number, options: ["A. Day", "B. Night"], projects: [], revision: 1, space: "", state: "for_you", title: `Question ${number}`,
     trail: [{ at: number * 1000, text: "", what: "asked", who: { from: art, kind: "terminal" } }],
     watchers: [{ from: art, since: number * 1000, why: "asked" }], ...overrides,
   };
 }
 
 function wire(value: TicketDetail): Record<string, unknown> {
-  const { body: _body, full: _full, trail: _trail, ...summary } = value;
-  return summary;
+  const { body: _body, full: _full, space, trail: _trail, ...summary } = value;
+  return { ...summary, ...(space ? { space } : {}) };
+}
+
+const id = (digit: string) => digit.repeat(16);
+
+function space(key: string, name: string, more: Partial<TicketSpace> = {}): TicketSpace {
+  return { closed: false, herdr: "core", id: `sp-${name}`, key: id(key), name, ...more };
+}
+
+function project(key: string, name: string, spaces: string[], revision = 1): TicketProject {
+  return { by: { kind: "person" }, id: id(key), name, revision, spaces: spaces.map(id) };
+}
+
+// Lantern and the closed harbour are in Game; nothing is in Music.
+const grouped: TicketGroups = {
+  projects: [project("a", "Game", ["1", "3"]), project("b", "Music", [])],
+  spaces: [space("1", "lantern"), space("2", "engine"), { closed: true, herdr: "core", key: id("3"), name: "harbour" }],
+  unreadable: false,
+};
+
+function message(tickets: unknown[], groups: TicketGroups = grouped): Record<string, unknown> {
+  return { epoch, projects: groups.projects, spaces: groups.spaces, tickets, type: "tickets" };
 }
 
 // home has one space whose tabs each hold the named terminals.
@@ -82,12 +108,13 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
   const sent: Array<[string, Record<string, unknown>]> = [];
   const moves: string[] = [];
   const replies: Array<TicketResult | Promise<TicketResult>> = [];
-  let current: TicketsPageModel = { files: [], list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, ...model };
+  let current: TicketsPageModel = { files: [], groups: noGroups, list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), tickets, word: "space", ...model };
   const view = new TicketsPage(host, {
     change: async (change, body) => {
       sent.push([change, body]);
       return replies.shift() ?? { ok: true, ticket: server.get(body.number as number)! };
     },
+    editProjects: () => moves.push("edit projects"),
     home: () => moves.push("home"),
     load: async (number) => {
       const found = server.get(number);
@@ -121,11 +148,17 @@ function press(root: ParentNode, text: string): void {
 
 test("the ticket list and a ticket parse strictly, with names cleaned for display", () => {
   const value = ticket(14, { files: [{ id: "b".repeat(32), kind: "audio", name: "a\u202eb\u0007.wav", size: 3, tag: "WAV" }] });
-  const list = parseTicketsMessage({ type: "tickets", epoch, tickets: [wire(value)] });
-  assert.equal(list?.[0]?.files[0]?.name, "ab .wav");
-  assert.equal(parseTicketsMessage({ type: "tickets", epoch, tickets: [{ ...wire(value), state: "ready" }] }), undefined);
-  assert.equal(parseTicketsMessage({ type: "tickets", epoch, tickets: [{ ...wire(value), files: [{ id: "../x" }] }] }), undefined);
-  assert.equal(parseTicketsMessage({ type: "tickets", epoch, tickets: [{ ...wire(value), extra: 1 }] }), undefined);
+  const list = parseTicketsMessage(message([wire(value)]));
+  assert.equal(list?.tickets[0]?.files[0]?.name, "ab .wav");
+  assert.deepEqual(list?.groups, grouped);
+  for (const wrong of [{ state: "ready" }, { files: [{ id: "../x" }] }, { extra: 1 }, { projects: ["x"] }, { space: "lantern" }]) {
+    assert.equal(parseTicketsMessage(message([{ ...wire(value), ...wrong }])), undefined);
+  }
+  const names = parseTicketsMessage(message([], { ...grouped, projects: [project("a", "a\u202eb\nc", [])], spaces: [space("1", "\u3164")] }));
+  assert.deepEqual([names?.groups.projects[0]?.name, names?.groups.spaces[0]?.name], ["ab c", "Space"]);
+  for (const wrong of [{ projects: [{ ...grouped.projects[0], spaces: ["sp1"] }] }, { projects: [{ ...grouped.projects[0], id: "a&b" }] }, { spaces: [{ ...grouped.spaces[0], herdr: "x" }] }, { spaces: undefined }]) {
+    assert.equal(parseTicketsMessage({ ...message([]), ...wrong }), undefined);
+  }
   assert.equal(parseTicketDetail({ ...wire(value), trail: value.trail })?.trail.length, 1);
   assert.equal(parseTicketDetail(wire(value)), undefined);
   assert.equal(plainLine("a\u2028b\u200d\u2066c\u0000"), "a b\u200dc");
@@ -166,6 +199,10 @@ test("ticket links open one ticket, one of its files, or the list", () => {
   assert.deepEqual(parseTicketRoute("#ticket=x"), {});
   assert.deepEqual(parseTicketRoute("#tickets"), {});
   assert.equal(parseTicketRoute("#terminal=t1"), undefined);
+  for (const route of [{ filter: { project: id("a") } }, { filter: { project: "none" } }, { filter: { space: id("1") }, number: 14 }, { file, filter: { space: "closed" }, number: 14 }]) {
+    assert.deepEqual(parseTicketRoute(ticketHash(route)), route);
+  }
+  assert.deepEqual(parseTicketRoute("#tickets&project=../x"), {});
 });
 
 test("terminals that show the same name each say where they are", () => {
@@ -207,11 +244,15 @@ test("the switch shows every ticket in its state, live, and beside an open ticke
 
 test("agents' words are only text", async () => {
   const value = ticket(14, {
-    body: hostile, options: [hostile, "B"], project: hostile, title: hostile,
+    body: hostile, options: [hostile, "B"], projects: [id("a")], space: id("1"), title: hostile,
     trail: [{ at: 1, text: hostile, what: "commented", who: { from: { ...art, tab: hostile }, kind: "terminal" } }],
   });
-  const { host, update } = page([value]);
+  const { host, update } = page([value], { groups: { projects: [project("a", hostile, ["1"])], spaces: [space("1", hostile)], unreadable: false }, word: "space" });
   assert.equal(host.querySelector(".t-name")?.textContent, hostile);
+  assert.equal(host.querySelector(".t-sub")?.textContent, `#14 · Decision · ${hostile}`);
+  host.querySelector<HTMLButtonElement>(".t-filter")!.click();
+  assert.equal(texts(host, ".t-filters strong").filter((name) => name === hostile).length, 2);
+  press(host, "Cancel");
   update({ route: { number: 14 } });
   await settle();
   assert.equal(host.querySelector(".t-page h2")?.textContent, hostile);
@@ -432,7 +473,7 @@ for (const word of ["You", "you", "Shepherdr", "Outside Herdr"]) {
       assert.deepEqual(texts(host, ".t-trail strong"), [full, full, full, full, full]);
       assert.deepEqual(texts(host, ".t-trail .t-own"), ["You", "You"]);
       assert.deepEqual(texts(host, ".t-page .t-by strong"), [full]);
-      assert.deepEqual(texts(host, ".t-people .who"), [full, full]);
+      assert.deepEqual(texts(host, ".t-people .who"), [full, "No project", full]);
       assert.deepEqual(texts(host, ".t-people .why strong"), [full]);
       assert.deepEqual(texts(host, ".t-line strong"), [full]);
       assert.deepEqual(texts(host, ".t-file .shared-from strong"), [full]);
@@ -454,7 +495,7 @@ test("You, Shepherdr and Outside Herdr are Shepherdr's own words wherever they s
   })], { route: { number: 1 } });
   await settle();
   assert.deepEqual(texts(host, ".t-trail .t-own"), ["Shepherdr", "Outside Herdr", "you", "Outside Herdr"]);
-  assert.deepEqual(texts(host, ".t-people .t-own"), ["You", "you"]);
+  assert.deepEqual(texts(host, ".t-people .t-own"), ["You", "you", "No project"]);
   assert.deepEqual(texts(host, ".t-page .t-by .t-own"), ["Outside Herdr"]);
   assert.deepEqual(texts(host, ".t-line .t-own"), ["Outside Herdr"]);
   assert.equal(host.querySelectorAll(".t-trail strong, .t-line strong").length, 0);
@@ -701,12 +742,13 @@ for (const [name, blank] of [
     const file = { id: "f".repeat(32), kind: "pdf" as const, name: `a${blank.repeat(60)}.pdf`, size: 1, tag: "PDF" };
     const asked = { from, kind: "terminal" as const };
     const value = ticket(1, {
-      asked_by: asked, assignee: { at: 2, by: { kind: "person" }, who: asked }, files: [file], project: `You${blank.repeat(60)}`,
+      asked_by: asked, assignee: { at: 2, by: { kind: "person" }, who: asked }, files: [file], projects: [id("a")],
       trail: [{ at: 1, text: "", what: "asked", who: asked }, { at: 2, text: file.name, what: "file_linked", who: asked }],
       watchers: [{ from, since: 1, why: "asked" }],
     });
     const parsed = parseTicketDetail({ ...wire(value), trail: value.trail })!;
-    const { host } = page([parsed], { files: [{ ...file, from, seen: true, shared_at: 1 }], route: { file: file.id, number: 1 } });
+    const { groups } = parseTicketsMessage(message([], { ...grouped, projects: [project("a", `You${blank.repeat(60)}`, [])] }))!;
+    const { host } = page([parsed], { groups, files: [{ ...file, from, seen: true, shared_at: 1 }], route: { file: file.id, number: 1 } });
     await settle();
     const name = blank === "\u034f" || blank === "\u200b" || blank === "\u{e0100}" ? "a.pdf" : "a .pdf";
     for (const where of [".t-file .shared-from", ".t-trail strong", ".t-people .who", ".t-line strong", ".t-page .t-by strong", ".viewer-info strong"]) {
@@ -722,4 +764,222 @@ for (const [name, blank] of [
 test("names keep the joiners that emoji and spellings need, beside something visible", () => {
   assert.equal(plainLine("\u{1f469}\u200d\u{1f4bb} \u2764\ufe0f"), "\u{1f469}\u200d\u{1f4bb} \u2764\ufe0f");
   assert.equal(plainLine("\u200d\ufe0f \u3164"), "");
+});
+
+// Tickets 1 and 4 follow lantern into Game, 2 was put in Music, 3 has no space,
+// and 5 is from the closed harbour.
+function groupedTickets(): TicketDetail[] {
+  return [
+    ticket(1, { projects: [id("a")], space: id("1") }), ticket(2, { projects: [id("b")], put_by: { kind: "person" }, space: id("2") }), ticket(3),
+    ticket(4, { projects: [id("a")], space: id("1"), state: "open" }), ticket(5, { projects: [id("a")], space: id("3"), state: "finished" }),
+  ];
+}
+
+test("a filter shows one project's or space's tickets on both lists, stays in the address, and offers Show all", async () => {
+  const { host, moves, update } = page(groupedTickets(), { groups: grouped });
+  const filter = () => host.querySelector(".t-filter")?.textContent;
+  const names = () => texts(host, ".t-name");
+  assert.equal(filter(), "All projects and spaces");
+  assert.deepEqual(texts(host, ".t-sub"), ["#1 · Decision · Game", "#2 · Decision · Music", "#3 · Decision"]);
+
+  press(host, "All projects and spaces");
+  assert.deepEqual(texts(host, ".t-filters > *"), ["All projects and spaces3 for you", "Projects", "Game1 for you", "Music1 for you", "No project1 for you",
+    "Spaces", "lantern1 for you", "engine1 for you", "Closed spaces"]);
+  assert.equal(host.querySelector(".t-filters [aria-current]")?.textContent, "All projects and spaces3 for you");
+  press(host, "Game1 for you");
+  assert.deepEqual(moves, [`#tickets&project=${id("a")}`]);
+  assert.equal(host.querySelector(".shared-sheet") === null, true);
+  assert.equal(filter(), "Project Game");
+  assert.deepEqual(names(), ["Question 1"]);
+  assert.equal(host.querySelector(".tickets-side .terminal-connection")?.textContent, "1 for you · 2 not finished");
+  press(host, "All tickets");
+  assert.deepEqual(names(), ["Question 1", "Question 4", "Question 5"]);
+
+  // It stays on while a ticket opens and closes.
+  host.querySelector<HTMLButtonElement>(".t-row")!.click();
+  await settle();
+  host.querySelector<HTMLButtonElement>('[aria-label="Back to tickets"]')!.click();
+  assert.deepEqual(moves.slice(1), [`#ticket=1&project=${id("a")}`, `#tickets&project=${id("a")}`]);
+
+  update({ route: { filter: { space: "closed" } } });
+  assert.equal(filter(), "Closed spaces");
+  assert.deepEqual(names(), ["Question 5"]);
+  // Nothing here is for the person, but other tickets are.
+  assert.equal(host.querySelector(".t-saved p")?.textContent, "3 other tickets are for you.");
+  press(host, "For you · 0");
+  assert.equal(host.querySelector(".shared-empty")?.textContent, "Nothing for you here3 other tickets are for you.Show all");
+  press(host, "Show all");
+  assert.equal(moves.at(-1), "#tickets");
+  assert.deepEqual(names(), ["Question 1", "Question 2", "Question 3"]);
+
+  // A project that was deleted filters nothing.
+  update({ route: { filter: { project: id("c") } } });
+  assert.equal(filter(), "All projects and spaces");
+  update({ word: "workspace" });
+  assert.equal(filter(), "All projects and workspaces");
+  press(host, "All projects and workspaces");
+  press(host, "Edit projects");
+  assert.equal(moves.at(-1), "edit projects");
+});
+
+test("after an answer the next ticket is one the filter shows", async () => {
+  const tickets = [ticket(1, { projects: [id("a")] }), ticket(2, { projects: [id("b")] }), ticket(3, { projects: [id("a")] })];
+  const { host, moves } = page(tickets, { groups: grouped, route: { filter: { project: id("a") }, number: 1 } });
+  await settle();
+  assert.equal(host.querySelector(".tickets-open .terminal-connection")?.textContent, "1 of 2 for you");
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  press(host, "Save answer");
+  await settle();
+  assert.deepEqual(moves, [`replace #ticket=3&project=${id("a")}`]);
+});
+
+test("a ticket says which projects it is in and why, and moves", async () => {
+  const tickets = groupedTickets();
+  const { host, moves, sent, update } = page(tickets, { groups: grouped, route: { number: 1 } });
+  const row = () => [...host.querySelectorAll(".t-side section")].find((node) => node.querySelector("h3")?.textContent?.startsWith("Project"))!;
+  const words = () => [row().querySelector(".who")?.textContent, row().querySelector(".why")?.textContent];
+  await settle();
+  assert.deepEqual(words(), ["Game", "From its space, lantern."]);
+  row().querySelector("button")!.click();
+  assert.deepEqual(texts(host, ".t-pick button"), ["Game", "Music"]);
+  press(host, "Music");
+  await settle();
+  assert.deepEqual(sent, [["move", { number: 1, project: id("b") }]]);
+
+  update({ route: { number: 2 } });
+  await settle();
+  assert.deepEqual(words(), ["Music", "Put here by you."]);
+  row().querySelector("button")!.click();
+  assert.deepEqual(texts(host, ".t-pick button"), ["Follow its spaceengine has no project", "Game"]);
+  press(host, "Follow its spaceengine has no project");
+  await settle();
+  assert.deepEqual(sent[1], ["move", { number: 2, project: "" }]);
+
+  // The list says so when the project is deleted, though the ticket is the same.
+  update({ tickets: tickets.map((value) => value.number === 2 ? { ...value, projects: [], put_by: undefined } : value) });
+  assert.deepEqual(words(), ["No project", "Its space, engine, has no project."]);
+  update({ route: { number: 3 } });
+  await settle();
+  assert.deepEqual(words(), ["No project", "It has no space."]);
+
+  update({ route: { number: 5 } });
+  await settle();
+  assert.deepEqual(words(), ["Game", "From its space, harbour, which is closed."]);
+  host.querySelector<HTMLButtonElement>(".workspace-menu-trigger")!.click();
+  assert.deepEqual(texts(host, "[role=menuitem]"), ["Tickets for this space", "Tickets in Game", "Delete"]);
+  press(host, "Tickets in Game");
+  assert.equal(moves.at(-1), `#tickets&project=${id("a")}`);
+});
+
+test("the trail says who moved a ticket, and an agent that chose a project is named", async () => {
+  const value = ticket(1, {
+    projects: [id("b")], put_by: { from: art, kind: "terminal" }, space: id("1"),
+    trail: [{ at: 1, text: "Music", what: "moved", who: { kind: "person" } }, { at: 2, text: "", what: "moved", who: { kind: "person" } }],
+  });
+  const { host } = page([value], { groups: grouped, route: { number: 1 } });
+  await settle();
+  assert.deepEqual([...host.querySelectorAll(".t-trail li")].map((line) => line.textContent?.replace(line.querySelector("time")!.textContent!, "")),
+    ["You made this follow its space again", "You moved this to the project Music"]);
+  assert.deepEqual(texts(host, ".why").filter((why) => why.startsWith("Put here")), ["Put here by lantern · claude-code."]);
+});
+
+test("when projects can't be read, tickets keep their space's name and nothing offers to change them", async () => {
+  const { host } = page([ticket(1, { space: id("9") })], { groups: { ...noGroups, unreadable: true }, route: { number: 1 } });
+  await settle();
+  assert.equal(host.querySelector(".t-sub")?.textContent, "#1 · Decision · lantern");
+  assert.equal(host.querySelector('[aria-label="Change the project"]') === null, true);
+  assert.deepEqual(spaceTicketsItems({ ...grouped, unreadable: true }, grouped.spaces[0], "space"), []);
+});
+
+test("spaces with the same name are told apart, and a worktree is in its workspace's projects", () => {
+  const shop = space("4", "shop", { herdr: "tui" });
+  const tree = space("5", "shop-fix", { herdr: "tui", parent: id("4") });
+  const groups: TicketGroups = { projects: [project("a", "Shop", ["4"])], spaces: [shop, tree, space("6", "shop"), space("7", "shop")], unreadable: false };
+  assert.deepEqual(groups.spaces.map((one) => spaceHint(groups, one)),
+    ["Herdr TUI", "Worktree of shop", "Herdr Core · 1 of 2 in Home's order", "Herdr Core · 2 of 2 in Home's order"]);
+  assert.deepEqual(spaceTicketsItems(groups, tree, "workspace").map(({ own, project }) => [own, project]), [["Tickets for this workspace", undefined], ["Tickets in", "Shop"]]);
+  assert.equal(filterTickets([ticket(1, { space: id("5") })], groups, { space: id("4") }).length, 0);
+});
+
+function sheets(groups: TicketGroups = grouped) {
+  const window = new Window({ url: "http://localhost/" });
+  const host = window.document.createElement("div") as unknown as HTMLElement;
+  window.document.body.append(host as never);
+  const sent: Array<[string, Record<string, unknown>]> = [];
+  const replies: TicketResult[] = [];
+  const send = (what: string) => async (body: Record<string, unknown>) => {
+    sent.push([what, body]);
+    return replies.shift() ?? { ok: true };
+  };
+  const view = new ProjectSheets(host, { remove: send("delete"), save: send("save") });
+  const update = (next: TicketGroups) => view.update({ groups: next, tickets: groupedTickets(), word: "space" });
+  update(groups);
+  opened.push(() => { view.destroy(); window.close(); });
+  const name = () => host.querySelector<HTMLInputElement>("input[type=text]")!;
+  const ticks = () => [...host.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+  const submit = () => host.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as never);
+  return { host, name, replies, sent, submit, ticks, update, view };
+}
+
+test("Edit projects creates, renames, links and deletes in one form", async () => {
+  const { host, name, sent, submit, ticks, view } = sheets();
+  view.openList();
+  assert.deepEqual(texts(host, ".t-pick button"), ["Gamelantern, harbour (closed)", "MusicNo spaces"]);
+  press(host, "Gamelantern, harbour (closed)");
+  assert.equal(name().value, "Game");
+  assert.deepEqual(texts(host, ".t-ticks label"), ["lantern", "engine", "harbourClosed"]);
+  assert.deepEqual(ticks().map(({ checked }) => checked), [true, false, true]);
+  ticks()[2]!.click();
+  ticks()[1]!.click();
+  name().value = "Lantern game";
+  submit();
+  await settle();
+  assert.deepEqual(sent, [["save", { id: id("a"), name: "Lantern game", revision: 1, spaces: [id("1"), id("2")] }]]);
+  assert.equal(host.querySelector("h2")?.textContent, "Edit projects");
+
+  press(host, "Gamelantern, harbour (closed)");
+  name().value = "Half typed";
+  press(host, "Delete project");
+  assert.equal(host.querySelector(".home-action-copy")?.textContent, "Delete Game? It shows 3 tickets, and they all stay. They follow their spaces again, or have no project.");
+  press(host, "Cancel");
+  assert.equal(name().value, "Half typed");
+  press(host, "Delete project");
+  press(host, "Delete project");
+  await settle();
+  assert.deepEqual(sent[1], ["delete", { id: id("a"), revision: 1 }]);
+
+  view.openNew(id("2"));
+  assert.deepEqual(ticks().map(({ checked }) => checked), [false, true, false]);
+  submit();
+  assert.equal(host.querySelector(".home-action-help:not([hidden])")?.textContent, "Give it a name.");
+  name().value = "New";
+  submit();
+  await settle();
+  assert.deepEqual(sent[2], ["save", { name: "New", spaces: [id("2")] }]);
+  assert.equal(host.childElementCount, 0);
+});
+
+test("a project that changed on another device says so, keeps what was typed, and Save replaces only what is shown", async () => {
+  const { host, name, replies, sent, submit, ticks, update, view } = sheets();
+  view.openList();
+  press(host, "MusicNo spaces");
+  name().value = "Songs";
+  ticks()[0]!.click();
+  replies.push({ ok: false, reason: "stale", text: "This project has changed." });
+  submit();
+  await settle();
+  const warning = () => host.querySelector<HTMLElement>(".home-action-warning")!;
+  assert.equal(warning().hidden, true);
+  assert.equal(host.querySelector(".home-action-form > .home-action-help")?.textContent, "Nothing was saved, because this project has changed since you opened it.");
+  update({ ...grouped, projects: [grouped.projects[0]!, project("b", "Sounds", ["2"], 2)] });
+  assert.equal(warning().textContent, "This project was changed in another window or on another device. It is now Sounds, with engine. Your changes are still here. Save replaces what it is now; Cancel keeps it.");
+  assert.equal(name().value, "Songs");
+  assert.equal(ticks()[0]!.checked, true);
+  submit();
+  await settle();
+  assert.deepEqual(sent.map(([, body]) => body.revision), [1, 2]);
+
+  press(host, "Soundsengine");
+  update({ ...grouped, projects: [grouped.projects[0]!] });
+  assert.equal(warning().textContent, "This project was deleted in another window or on another device.");
 });

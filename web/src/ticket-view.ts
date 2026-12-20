@@ -1,7 +1,8 @@
 import { button, element } from "./dom";
 import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
-import { liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
+import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
+import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   clockTime,
   over,
@@ -11,6 +12,7 @@ import {
   type TicketDetail,
   type TicketEntry,
   type TicketFile,
+  type TicketGroups,
   type TicketResult,
   type TicketState,
   type TicketSummary,
@@ -34,12 +36,14 @@ export interface TicketViewActions {
   // change is undefined when it was ignored, because another one is on its way
   // or the ticket has only just opened by itself.
   change(change: TicketChange, body?: Record<string, unknown>): Promise<TicketResult | undefined>;
+  move(): void;
   openFile(id: string): void;
 }
 
 export interface TicketViewModel {
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
+  groups: TicketGroups;
   // saving is the person's change that is on its way.
   saving: TicketChange | undefined;
   // summary is the ticket in the live list, which knows which terminals are
@@ -58,8 +62,11 @@ export function stateTag(document: Document, state: TicketState): HTMLElement {
   return element(document, "span", look, ticketStateLabels[state]);
 }
 
-export function aboutText(ticket: TicketSummary): string {
-  return [ticketKindLabels[ticket.kind], ...(ticket.project ? [ticket.project] : [])].join(" · ");
+// aboutText is what a ticket is and where it belongs: its projects, or its space
+// when it is in none.
+export function aboutText(ticket: TicketSummary, groups: TicketGroups): string {
+  const where = ticketProjects(ticket, groups).map(({ name }) => name).join(", ") || ticketSpace(ticket, groups);
+  return [ticketKindLabels[ticket.kind], ...(where ? [where] : [])].join(" · ");
 }
 
 // Painter rebuilds a part of the page only when what it shows changes, so a
@@ -105,6 +112,7 @@ export class TicketView {
   readonly #save: HTMLButtonElement;
   readonly #decided: HTMLElement;
   readonly #assigned: HTMLElement;
+  readonly #project: HTMLElement;
   readonly #watchers: HTMLElement;
   readonly #watcherFeedback: HTMLElement;
   readonly #trail: HTMLElement;
@@ -156,6 +164,7 @@ export class TicketView {
 
     this.#decided = element(document, "section");
     this.#assigned = element(document, "section");
+    this.#project = element(document, "section");
     this.#watchers = element(document, "section");
     this.#watcherFeedback = this.#feedback();
     this.#trail = element(document, "section");
@@ -177,7 +186,7 @@ export class TicketView {
     comment.append(commentHeading, this.#comment, hint, this.#commentFoot);
 
     this.#main.append(this.#notice, this.#head, this.#decided, this.#images, this.#files, this.#answer);
-    this.#side.append(this.#assigned, this.#watchers, this.#watcherFeedback, this.#trail);
+    this.#side.append(this.#assigned, this.#project, this.#watchers, this.#watcherFeedback, this.#trail);
     this.element.append(this.#main, this.#side, comment);
   }
 
@@ -237,6 +246,7 @@ export class TicketView {
     if (forYou) this.#renderChoices(ticket);
     this.#renderDecided(ticket);
     this.#renderAssigned(model);
+    this.#renderProject(model);
     this.#renderWatchers(model);
     this.#renderTrail(model);
     // The ticket's main action stays at the bottom of the screen: the answer
@@ -282,15 +292,16 @@ export class TicketView {
     return node;
   }
 
-  #renderHead({ summary, terminals, ticket }: TicketViewModel): void {
+  #renderHead({ groups, summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
+    const kind = aboutText(this.#latest(summary, ticket), groups);
     const asked = summary?.asked_by ?? ticket.asked_by;
     const from = whoName(asked, terminals);
     const when = formatShared(ticket.asked_at, new Date());
     const full = ticket.full && !over(ticket);
-    this.#paint.paint(this.#head, [ticket.state, ticket.kind, ticket.project, ticket.title, ticket.body, from, when, full], () => {
+    this.#paint.paint(this.#head, [ticket.state, kind, ticket.title, ticket.body, from, when, full], () => {
       const about = element(document, "div", "t-by");
-      about.append(stateTag(document, ticket.state), element(document, "bdi", undefined, aboutText(ticket)));
+      about.append(stateTag(document, ticket.state), element(document, "bdi", undefined, kind));
       const by = element(document, "div", "t-by");
       const line = element(document, "span");
       line.append("From ", nameNode(document, from), ` · ${when}`);
@@ -470,9 +481,49 @@ export class TicketView {
     });
   }
 
+  // #latest is the ticket in the live list while it is the same one. It also
+  // knows what changes without the ticket changing.
+  #latest(summary: TicketSummary | undefined, ticket: TicketDetail): TicketSummary {
+    return summary?.changes === ticket.changes ? summary : ticket;
+  }
+
+  // #renderProject shows which projects the ticket is in, and why.
+  #renderProject({ groups, summary, terminals, ticket }: TicketViewModel): void {
+    const document = this.#document;
+    const latest = this.#latest(summary, ticket);
+    const projects = ticketProjects(latest, groups).map(({ name }) => name);
+    const putBy = projects.length > 0 ? latest.put_by && (latest.put_by.kind === "person" ? you : whoName(latest.put_by, terminals)) : undefined;
+    const space = findSpace(groups, latest.space);
+    const place = ticketSpace(latest, groups);
+    this.#paint.paint(this.#project, [projects, putBy, place, space?.closed, groups.unreadable], () => {
+      const why = element(document, "span", "why");
+      if (putBy) why.append("Put here by ", nameNode(document, putBy), ".");
+      else if (groups.unreadable) why.append("Shepherdr can't read its projects.", ...(place ? [" Its space is ", bold(document, place), "."] : []));
+      else if (!place) why.append("It has no space.");
+      else if (projects.length > 0) why.append("From its space, ", bold(document, place), space?.closed ? ", which is closed." : ".");
+      else why.append("Its space, ", bold(document, place), space?.closed ? ", which is closed, has no project." : ", has no project.");
+      const name = element(document, "span", "who");
+      if (projects.length === 0) name.append(nameNode(document, { own: true, text: "No project" }));
+      projects.forEach((project) => name.append(bold(document, project)));
+      const words = element(document, "span");
+      words.append(name, why);
+      const row = element(document, "li");
+      row.append(words);
+      if (!groups.unreadable) {
+        const change = button(document, "Change", () => this.#actions.move());
+        change.dataset.keep = "move";
+        change.setAttribute("aria-label", "Change the project");
+        row.append(change);
+      }
+      const list = element(document, "ul", "t-people");
+      list.append(row);
+      return [element(document, "h3", undefined, projects.length > 1 ? "Projects" : "Project"), list];
+    });
+  }
+
   #renderAssigned({ summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
-    const assignee = (summary?.changes === ticket.changes ? summary : ticket).assignee;
+    const assignee = this.#latest(summary, ticket).assignee;
     const done = over(ticket);
     this.#assigned.hidden = done && !assignee;
     const terminal = assignee?.who.from && liveFrom(assignee.who.from, terminals);
@@ -516,7 +567,7 @@ export class TicketView {
 
   #renderWatchers({ summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
-    const watchers = (summary?.changes === ticket.changes ? summary : ticket).watchers.map((watcher) => ({ watcher, ...liveFrom(watcher.from, terminals) }));
+    const watchers = this.#latest(summary, ticket).watchers.map((watcher) => ({ watcher, ...liveFrom(watcher.from, terminals) }));
     const now = new Date();
     const reason = { asked: () => "Asked this", assigned: () => "Assigned", itself: (since: number) => `Watching since ${clockTime(since, now)}`, person: () => "Added by you" };
     const rows = watchers.map(({ from, live, watcher }) => ({
@@ -587,6 +638,9 @@ export class TicketView {
         if (!whom) return [name(entry.who), mine ? " assigned this to nobody" : " gave this up"];
         if (same) return [name(entry.who), " took this"];
         return [name(entry.who), " assigned this to ", whom.kind === "person" ? nameNode(document, you) : name(whom)];
+      case "moved":
+        if (entry.text) return [name(entry.who), " moved this to the project ", bold(document, entry.text)];
+        return [name(entry.who), ticket.space ? " made this follow its space again" : " took this out of its project"];
       case "started": return [name(entry.who), " started this"];
       case "finished": return [name(entry.who), " finished this"];
       case "dropped": return [name(entry.who), " dropped this"];

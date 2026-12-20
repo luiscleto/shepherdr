@@ -1,7 +1,19 @@
 import { button, element, icon, openSheet } from "./dom";
 import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import { SharedViewer } from "./shared-viewer";
-import { listName, nameNode, sharedBy, whoName, type Terminals, type WhoName } from "./ticket-names";
+import {
+  filterName,
+  filterTickets,
+  findSpace,
+  knownFilter,
+  projectsWith,
+  sameFilter,
+  spaceHint,
+  spaceTicketsItems,
+  type PlaceWord,
+} from "./projects-model";
+import { itemLabel } from "./projects-view";
+import { bold, listName, nameNode, sharedBy, whoName, type Terminals, type WhoName } from "./ticket-names";
 import { aboutText, Painter, stateTag, TicketView, type TicketDraft } from "./ticket-view";
 import {
   assignedToPerson,
@@ -15,6 +27,8 @@ import {
   type LiveTerminal,
   type TicketChange,
   type TicketDetail,
+  type TicketFilter,
+  type TicketGroups,
   type TicketList,
   type TicketResult,
   type TicketRoute,
@@ -28,6 +42,14 @@ const openedByItself = 600;
 
 const ticketPaths = ["M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4z", "M14 6v2m0 3v2m0 3v2"];
 
+function elsewhereText(count: number): string {
+  return count === 1 ? "1 other ticket is for you." : `${count} other tickets are for you.`;
+}
+
+export function ticketsIcon(document: Document): SVGSVGElement {
+  return icon(document, ticketPaths);
+}
+
 // TicketsAction is Home's button that opens Tickets.
 export class TicketsAction {
   readonly element: HTMLButtonElement;
@@ -35,7 +57,7 @@ export class TicketsAction {
   constructor(document: Document, run: () => void) {
     this.element = button(document, "", run, "home-tickets");
     this.element.title = "Tickets";
-    this.element.append(icon(document, ticketPaths));
+    this.element.append(ticketsIcon(document));
     this.setCount(0);
   }
 
@@ -62,6 +84,7 @@ interface TicketRow {
 
 export interface TicketsPageActions {
   change(change: TicketChange, body: Record<string, unknown>): Promise<TicketResult>;
+  editProjects(): void;
   home(): void;
   load(number: number): Promise<TicketResult>;
   // navigate opens a place in Tickets; replace leaves the current one out of
@@ -73,11 +96,13 @@ export interface TicketsPageActions {
 export interface TicketsPageModel {
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
+  groups: TicketGroups;
   list: TicketList;
   route: TicketRoute;
   terminals: Terminals;
   // tickets is undefined until the first list arrives.
   tickets: readonly TicketSummary[] | undefined;
+  word: PlaceWord;
 }
 
 // TicketsPage is the For you list and one open ticket: beside each other on a
@@ -91,6 +116,8 @@ export class TicketsPage {
   readonly #paint = new Painter();
   readonly #homeButton: HTMLButtonElement;
   readonly #listSubtitle: HTMLElement;
+  readonly #filterButton: HTMLButtonElement;
+  readonly #elsewhere: HTMLElement;
   readonly #forYouButton: HTMLButtonElement;
   readonly #allButton: HTMLButtonElement;
   readonly #list: HTMLElement;
@@ -122,6 +149,7 @@ export class TicketsPage {
   #appeared: number | undefined;
   // listScroll is how far down the list was when a ticket opened.
   #listScroll = 0;
+  #shownFilter: TicketFilter | undefined;
   #sheet: (() => void) | undefined;
   #clock: number | undefined;
   #keydown = (event: KeyboardEvent): void => {
@@ -149,6 +177,10 @@ export class TicketsPage {
     listTitle.append(element(document, "h1", "shared-title", "Tickets"), this.#listSubtitle);
     const listHeader = element(document, "header", "terminal-header shared-header");
     listHeader.append(this.#homeButton, listTitle);
+    this.#filterButton = button(document, "", () => this.#pickFilter(), "t-filter");
+    this.#filterButton.setAttribute("aria-haspopup", "dialog");
+    this.#filterButton.hidden = true;
+    this.#elsewhere = element(document, "div");
     const lists = element(document, "div", "t-switch");
     lists.setAttribute("role", "group");
     lists.setAttribute("aria-label", "Tickets to show");
@@ -158,12 +190,12 @@ export class TicketsPage {
     this.#listSaved = element(document, "div");
     this.#list = element(document, "div");
     const listBody = element(document, "div", "tickets-scroll");
-    listBody.append(lists, this.#listSaved, this.#list);
+    listBody.append(this.#filterButton, lists, this.#listSaved, this.#elsewhere, this.#list);
     side.append(listHeader, listBody);
 
     const open = element(document, "section", "tickets-open");
     open.setAttribute("aria-label", "Ticket");
-    this.#backButton = button(document, "", () => this.#actions.navigate({}), "terminal-home");
+    this.#backButton = button(document, "", () => this.#go({}), "terminal-home");
     this.#backButton.setAttribute("aria-label", "Back to tickets");
     this.#backButton.append(element(document, "span", "narrow-only", "Back"), element(document, "span", "wide-only", "Close"));
     const ticketTitle = element(document, "div", "terminal-title");
@@ -211,7 +243,9 @@ export class TicketsPage {
   }
 
   update(model: TicketsPageModel): void {
-    this.#model = { ...model, files: model.files?.map((file) => ({ ...file, name: plainFileName(file.name) })) };
+    const { filter: asked, ...at } = model.route;
+    const filter = model.tickets ? knownFilter(model.groups, asked) : asked;
+    this.#model = { ...model, files: model.files?.map((file) => ({ ...file, name: plainFileName(file.name) })), route: { ...at, ...(filter ? { filter } : {}) } };
     const place = model.route.number ?? "list";
     const moved = place !== this.#shown;
     if (moved) {
@@ -227,11 +261,25 @@ export class TicketsPage {
     if (moved) {
       // Back on the list, the person is where they left it, unless it has
       // something to say at the top.
-      this.#document.defaultView?.scrollTo(0, place === "list" && !this.#saved ? this.#listScroll : 0);
+      this.#document.defaultView?.scrollTo(0, place === "list" && !this.#saved && sameFilter(filter, this.#shownFilter) ? this.#listScroll : 0);
       for (const scroll of Array.from(this.#page.querySelectorAll(".tickets-open .tickets-scroll"))) scroll.scrollTop = 0;
       this.#list.querySelector(".t-row.here")?.scrollIntoView({ block: "nearest" });
       (model.route.number === undefined ? this.#homeButton : this.#backButton).focus({ preventScroll: true });
+    } else if (!sameFilter(filter, this.#shownFilter) && place === "list") {
+      this.#document.defaultView?.scrollTo(0, 0);
     }
+    this.#shownFilter = filter;
+  }
+
+  // #go opens a place in Tickets with the filter that is on now.
+  #go(route: TicketRoute, replace?: boolean): void {
+    const filter = this.#model?.route.filter;
+    this.#actions.navigate({ ...route, ...(filter ? { filter } : {}) }, replace);
+  }
+
+  // #filtered are the tickets the filter shows.
+  #filtered(filter = this.#model?.route.filter): TicketSummary[] {
+    return this.#model ? filterTickets(this.#model.tickets ?? [], this.#model.groups, filter) : [];
   }
 
   // #showList switches the list. A ticket that isn't on For you closes, so that
@@ -239,8 +287,8 @@ export class TicketsPage {
   #showList(list: TicketList): void {
     const number = this.#model?.route.number;
     this.#actions.showList(list);
-    if (list === "for_you" && number !== undefined && !ticketsForYou(this.#model?.tickets ?? []).some((ticket) => ticket.number === number)) {
-      this.#actions.navigate({});
+    if (list === "for_you" && number !== undefined && !ticketsForYou(this.#filtered()).some((ticket) => ticket.number === number)) {
+      this.#go({});
     }
   }
 
@@ -250,7 +298,8 @@ export class TicketsPage {
       answered: () => this.#answered(number),
       assign: () => this.#pickAssignee(),
       change: (change, body) => this.#change(number, change, body),
-      openFile: (id) => this.#actions.navigate({ file: id, number }),
+      move: () => this.#pickProject(),
+      openFile: (id) => this.#go({ file: id, number }),
     }, this.#drafts.get(number));
     this.#detail = undefined;
     this.#appeared = undefined;
@@ -337,7 +386,7 @@ export class TicketsPage {
     if (draft?.comment.trim()) this.#drafts.set(number, { comment: draft.comment, note: "", revision: draft.revision });
     else this.#drafts.delete(number);
     if (!view) return;
-    const next = nextForYou(this.#model?.tickets ?? [], number);
+    const next = nextForYou(this.#filtered(), number);
     this.#saved = { number, on: next };
     // The next ticket has nothing chosen, even from an earlier visit, so only a
     // choice made now can be saved.
@@ -348,24 +397,29 @@ export class TicketsPage {
     }
     view.destroy();
     this.#view = undefined;
-    this.#actions.navigate(next === undefined ? {} : { number: next }, true);
+    this.#go(next === undefined ? {} : { number: next }, true);
   }
 
   #render(model: TicketsPageModel): void {
     const number = model.route.number;
     const tickets = model.tickets;
-    const list = ticketsForYou(tickets ?? []);
+    const { filter } = model.route;
+    const visible = this.#filtered();
+    const list = ticketsForYou(visible);
     const summary = tickets?.find((ticket) => ticket.number === number);
     this.#page.classList.toggle("has-ticket", number !== undefined);
     // A ticket that isn't on the list in view opens on its own. One whose answer
     // is on its way may have left it already.
     const all = model.list === "all";
-    this.#page.classList.toggle("in-list", all || number === undefined || this.#held(number) || list.some((ticket) => ticket.number === number));
-    this.#listSubtitle.textContent = tickets ? `${list.length} for you · ${tickets.filter((ticket) => !over(ticket)).length} not finished` : "";
+    this.#page.classList.toggle("in-list", number === undefined || this.#held(number) || (all ? visible : list).some((ticket) => ticket.number === number));
+    this.#listSubtitle.textContent = tickets ? `${list.length} for you · ${visible.filter((ticket) => !over(ticket)).length} not finished` : "";
     this.#forYouButton.textContent = tickets ? `For you · ${list.length}` : "For you";
     this.#forYouButton.setAttribute("aria-pressed", String(!all));
     this.#allButton.setAttribute("aria-pressed", String(all));
-    this.#renderList(model, all ? ticketsByState(tickets ?? []) : [{ tickets: list }]);
+    this.#renderFilter(model);
+    const elsewhere = filter && list.length === 0 ? ticketsForYou(tickets ?? []).length : 0;
+    this.#renderElsewhere(model, all ? elsewhere : 0);
+    this.#renderList(model, all ? ticketsByState(visible) : [{ tickets: list }], elsewhere);
     this.#renderSaved(number === undefined ? this.#listSaved : this.#ticketSaved);
     if (number === undefined) {
       this.#viewer.remove();
@@ -380,12 +434,12 @@ export class TicketsPage {
     const shown = ticket ?? summary;
     const at = list.findIndex((candidate) => candidate.number === number);
     this.#ticketTitle.textContent = `Ticket #${number}`;
-    this.#ticketSubtitle.textContent = !shown ? "" : at >= 0 ? `${at + 1} of ${list.length} for you` : aboutText(shown);
+    this.#ticketSubtitle.textContent = !shown ? "" : at >= 0 ? `${at + 1} of ${list.length} for you` : aboutText(shown, model.groups);
     this.#menu.hidden = !shown;
     this.#renderMissing(number, gone);
     if (this.#view) {
       this.#view.element.hidden = !ticket;
-      if (ticket) this.#view.update({ files: model.files, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket });
+      if (ticket) this.#view.update({ files: model.files, groups: model.groups, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket });
     }
     this.#renderViewer(model, ticket);
   }
@@ -410,16 +464,45 @@ export class TicketsPage {
       box.setAttribute("role", "status");
       const text = element(this.#document, "p");
       text.append(element(this.#document, "strong", undefined, `Your answer to #${saved.number} is saved.`), " The agent sees it when it checks the ticket.");
-      const show = button(this.#document, "Show", () => this.#actions.navigate({ number: saved.number }));
+      const show = button(this.#document, "Show", () => this.#go({ number: saved.number }));
       show.setAttribute("aria-label", `Show ticket #${saved.number}`);
       box.append(text, show);
       return [box];
     });
   }
 
+  // #renderFilter names the filter on its button.
+  #renderFilter(model: TicketsPageModel): void {
+    const { name, own } = filterName(model.groups, model.route.filter, model.word);
+    this.#filterButton.hidden = model.tickets === undefined;
+    this.#filterButton.classList.toggle("on", model.route.filter !== undefined);
+    this.#paint.paint(this.#filterButton, [name, own], () => {
+      const text = element(this.#document, "span");
+      text.append(...(name === undefined ? [own] : [element(this.#document, "small", undefined, `${own} `), bold(this.#document, name)]));
+      return [text];
+    });
+    this.#filterButton.setAttribute("aria-label", `Show: ${name === undefined ? own : `${own} ${name}`}`);
+  }
+
+  #showAll(): HTMLButtonElement {
+    return button(this.#document, "Show all", () => this.#actions.navigate({}));
+  }
+
+  // #renderElsewhere says over All tickets that the filter leaves out every
+  // ticket for the person.
+  #renderElsewhere(model: TicketsPageModel, count: number): void {
+    this.#paint.paint(this.#elsewhere, [count, model.word], () => {
+      if (count === 0) return [];
+      const box = element(this.#document, "div", "t-saved");
+      box.append(element(this.#document, "p", undefined, elsewhereText(count)), this.#showAll());
+      return [box];
+    });
+  }
+
   // #renderList shows groups of tickets. Those with a state have a heading, and
-  // their tickets carry the state too.
-  #renderList(model: TicketsPageModel, groups: ReadonlyArray<{ state?: TicketState; tickets: readonly TicketSummary[] }>): void {
+  // their tickets carry the state too. elsewhere is how many tickets are for the
+  // person when the filter shows none of them.
+  #renderList(model: TicketsPageModel, groups: ReadonlyArray<{ state?: TicketState; tickets: readonly TicketSummary[] }>, elsewhere: number): void {
     const document = this.#document;
     const now = new Date();
     const rowFor = (ticket: TicketSummary, grouped: boolean): TicketRow => {
@@ -435,7 +518,7 @@ export class TicketsPage {
         picture: picture?.id,
         small: picture && sharedThumbnailURL(picture),
         state: grouped || mine ? ticket.state : undefined,
-        sub: `#${ticket.number} · ${aboutText(ticket)}`,
+        sub: `#${ticket.number} · ${aboutText(ticket, model.groups)}`,
         tag: ticket.files[0]?.tag,
         title: ticket.title,
         when: `${when.charAt(0).toLowerCase()}${when.slice(1)}`,
@@ -443,8 +526,17 @@ export class TicketsPage {
     };
     const lists = groups.filter((group) => group.tickets.length > 0)
       .map(({ state, tickets }) => ({ rows: tickets.map((ticket) => rowFor(ticket, state !== undefined)), state }));
-    this.#paint.paint(this.#list, model.tickets && [model.list, lists], () => {
+    const filtered = model.route.filter !== undefined;
+    this.#paint.paint(this.#list, model.tickets && [model.list, lists, filtered, elsewhere], () => {
       if (model.tickets === undefined) return [];
+      if (lists.length === 0 && filtered) {
+        const empty = element(document, "section", "shared-empty");
+        empty.append(element(document, "h2", undefined, model.list === "all" ? "No tickets here" : "Nothing for you here"));
+        if (model.list !== "all" && elsewhere > 0) empty.append(element(document, "p", undefined, elsewhereText(elsewhere)));
+        // Over All tickets, that is said above.
+        if (model.list !== "all" || elsewhere === 0) empty.append(this.#showAll());
+        return [empty];
+      }
       if (lists.length === 0) {
         const empty = element(document, "section", "shared-empty");
         empty.append(
@@ -466,7 +558,7 @@ export class TicketsPage {
 
   #row(row: TicketRow): HTMLElement {
     const document = this.#document;
-    const open = button(document, "", () => this.#actions.navigate({ number: row.number }), row.tag ? "t-row" : "t-row plain");
+    const open = button(document, "", () => this.#go({ number: row.number }), row.tag ? "t-row" : "t-row plain");
     if (row.here) {
       open.classList.add("here");
       open.setAttribute("aria-current", "true");
@@ -519,21 +611,26 @@ export class TicketsPage {
   #closeViewer(): void {
     this.#viewer.remove();
     const number = this.#model?.route.number;
-    if (this.#model?.route.file && number !== undefined) this.#actions.navigate({ number });
+    if (this.#model?.route.file && number !== undefined) this.#go({ number });
   }
 
   #openMenu(): void {
     const ticket = this.#detail;
     if (!ticket) return;
-    const item = (text: string, run: () => void) => {
-      const node = button(this.#document, text, () => {
+    const item = (text: string | Array<Node | string>, run: () => void) => {
+      const node = button(this.#document, "", () => {
         this.#closeMenu(false);
         run();
       });
+      node.append(...[text].flat());
       node.setAttribute("role", "menuitem");
       return node;
     };
+    const { groups, word } = this.#model!;
+    const space = findSpace(groups, this.#current()?.space);
     this.#menuPopover.replaceChildren(
+      ...spaceTicketsItems(groups, space, word).map((entry) =>
+        item(itemLabel(this.#document, entry), () => this.#actions.navigate({ filter: entry.filter }))),
       ...(over(ticket) ? [] : [item("Drop", () => this.#confirm(`Drop #${ticket.number}?`,
         ticket.state === "for_you"
           ? "Use this when you won't answer. Agents see that it's dropped when they check. It can't be opened again."
@@ -601,7 +698,7 @@ export class TicketsPage {
     this.#openSheet(title, copy, (run) => {
       const buttons = element(this.#document, "div", "home-action-buttons");
       buttons.append(button(this.#document, action, () => run(change, undefined, () => {
-        if (change === "delete") this.#actions.navigate({}, true);
+        if (change === "delete") this.#go({}, true);
       }), "home-action-primary"), cancel);
       return [buttons];
     });
@@ -632,6 +729,98 @@ export class TicketsPage {
       const buttons = element(document, "div", "home-action-buttons");
       buttons.append(cancel);
       return [...(list.childElementCount > 0 ? [list] : [element(document, "p", "home-action-help", "No other agents are running now.")]), buttons];
+    });
+    cancel.focus();
+  }
+
+  // #pickFilter lists what the tickets can be filtered by, with how many are for
+  // the person in each, and Edit projects.
+  #pickFilter(): void {
+    const model = this.#model;
+    if (!model) return;
+    const document = this.#document;
+    const { groups, word } = model;
+    const rows: Array<{ filter?: TicketFilter; heading?: string; hint?: string }> = [{}];
+    if (!groups.unreadable) {
+      groups.projects.forEach(({ id }, index) => rows.push({ filter: { project: id }, ...(index === 0 ? { heading: "Projects" } : {}) }));
+      rows.push({ filter: { project: "none" } });
+      groups.spaces.filter((space) => !space.closed).forEach((space, index) => {
+        const hint = spaceHint(groups, space);
+        rows.push({ filter: { space: space.key }, ...(hint ? { hint } : {}), ...(index === 0 ? { heading: word === "space" ? "Spaces" : "Workspaces" } : {}) });
+      });
+      if (this.#filtered({ space: "closed" }).length > 0) rows.push({ filter: { space: "closed" } });
+    }
+    const list = element(document, "div", "t-pick t-filters");
+    for (const { filter, heading, hint } of rows) {
+      if (heading) list.append(element(document, "h3", undefined, heading));
+      const { name, own } = filterName(groups, filter, word);
+      const row = button(document, "", () => {
+        this.#closeSheet();
+        // A ticket the filter leaves out closes, so the list shows.
+        const number = model.route.number;
+        const stays = number !== undefined && this.#filtered(filter).some((ticket) => ticket.number === number);
+        this.#actions.navigate({ ...(filter ? { filter } : {}), ...(stays ? { number } : {}) });
+      });
+      if (sameFilter(filter, model.route.filter)) row.setAttribute("aria-current", "true");
+      const text = element(document, "span");
+      text.append(name === undefined ? nameNode(document, { own: true, text: own }) : bold(document, name));
+      if (hint) text.append(element(document, "small", undefined, hint));
+      row.append(text);
+      const count = ticketsForYou(filterTickets(model.tickets ?? [], groups, filter)).length;
+      if (count > 0) row.append(element(document, "span", "t-count", `${count} for you`));
+      list.append(row);
+    }
+    const buttons = element(document, "div", "home-action-buttons");
+    const edit = button(document, "Edit projects", () => {
+      this.#closeSheet();
+      this.#actions.editProjects();
+    });
+    const cancel = this.#cancel();
+    buttons.append(edit, cancel);
+    this.#sheet = openSheet(this.#layer, "Show tickets in", [list, buttons], () => this.#closeSheet(), this.#filterButton);
+    (list.querySelector<HTMLButtonElement>("[aria-current]") ?? cancel).focus({ preventScroll: true });
+  }
+
+  // #pickProject moves the open ticket to one project, or lets it follow its
+  // space again.
+  #pickProject(): void {
+    const ticket = this.#current();
+    const model = this.#model;
+    if (!ticket || !model) return;
+    const document = this.#document;
+    const { groups, word } = model;
+    const space = findSpace(groups, ticket.space);
+    const cancel = this.#cancel();
+    this.#openSheet("Project", `A ticket follows its ${word} into every project with that ${word}, unless you put it in one.`, (run) => {
+      const list = element(document, "div", "t-pick");
+      if (ticket.put_by) {
+        const row = button(document, "", () => run("move", { project: "" }));
+        const name = element(document, "span");
+        name.append(nameNode(document, { own: true, text: space ? `Follow its ${word}` : "No project" }));
+        if (space) {
+          const projects = projectsWith(groups, space);
+          const small = element(document, "small");
+          small.append(bold(document, space.name), projects.length > 0 ? " is in " : " has no project");
+          projects.forEach((project, index) => small.append(index > 0 ? ", " : "", bold(document, project.name)));
+          name.append(small);
+        }
+        row.append(name);
+        list.append(row);
+      }
+      for (const project of groups.projects) {
+        if (ticket.put_by && ticket.projects.includes(project.id)) continue;
+        const row = button(document, "", () => run("move", { project: project.id }));
+        const name = element(document, "span");
+        name.append(bold(document, project.name));
+        row.append(name);
+        list.append(row);
+      }
+      const buttons = element(document, "div", "home-action-buttons");
+      buttons.append(button(document, "Edit projects", () => {
+        this.#closeSheet();
+        this.#actions.editProjects();
+      }), cancel);
+      return [...(list.childElementCount > 0 ? [list] : [element(document, "p", "home-action-help", "There are no projects yet.")]), buttons];
     });
     cancel.focus();
   }

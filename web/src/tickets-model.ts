@@ -72,16 +72,54 @@ export interface TicketSummary {
   kind: TicketKind;
   number: number;
   options: string[];
-  project: string;
+  // projects are the IDs of the projects it is in, as the server works out.
+  projects: string[];
+  // put_by is who put it in its project, unless it follows its space.
+  put_by?: TicketWho;
   // revision goes up whenever the question, its options or files change.
   revision: number;
+  // space is the key of its space, or empty for none.
+  space: string;
   state: TicketState;
   title: string;
   watchers: TicketWatcher[];
 }
 
+// TicketProject is a name and the spaces linked to it. Its name is untrusted.
+export interface TicketProject {
+  by: TicketWho;
+  id: string;
+  name: string;
+  // revision goes up with every edit.
+  revision: number;
+  // spaces are the keys of the linked spaces.
+  spaces: string[];
+}
+
+// TicketSpace is an open space or workspace, or a closed one that a ticket or a
+// project uses.
+export interface TicketSpace {
+  closed: boolean;
+  herdr: Herdr;
+  // id is the space as Home lists it. A closed one has none.
+  id?: string;
+  key: string;
+  name: string;
+  // parent is the key of the workspace Home groups this worktree under.
+  parent?: string;
+}
+
+// TicketGroups are what tickets can be filtered by: projects by name, and
+// spaces in Home's order with the closed ones last, the last closed first.
+export interface TicketGroups {
+  projects: TicketProject[];
+  spaces: TicketSpace[];
+  // unreadable says Shepherdr can't read its projects, so they can't change.
+  unreadable: boolean;
+}
+
 export type TicketEntryKind = "asked" | "question_changed" | "asked_again" | "answered" | "commented" | "file_linked" | "assigned" |
-  "started" | "finished" | "dropped" | "watched" | "unwatched" | "watcher_removed" | "watcher_closed";
+  "started" | "finished" | "dropped" | "watched" | "unwatched" | "watcher_removed" | "watcher_closed" | "moved";
 
 export interface TicketEntry {
   answer?: TicketAnswer;
@@ -111,7 +149,7 @@ export const ticketStateLabels: Record<TicketState, string> = {
 export const ticketKindLabels: Record<TicketKind, string> = { decision: "Decision", review: "Review" };
 
 const entryKinds = new Set<TicketEntryKind>(["asked", "question_changed", "asked_again", "answered", "commented", "file_linked", "assigned",
-  "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed"]);
+  "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed", "moved"]);
 
 // Characters that take up room but draw nothing: the Hangul fillers, the empty
 // braille pattern and the null notehead. Enough of them push the rest of a name
@@ -204,8 +242,15 @@ function parseAll<T>(value: unknown, parse: (item: unknown) => T | undefined): T
   return items;
 }
 
-const summaryKeys = ["asked_at", "asked_by", "changed_at", "changes", "files", "kind", "number", "revision", "state", "title", "watchers"] as const;
-const optionalSummaryKeys = ["answer", "assignee", "options", "project"] as const;
+// The server's own ID for a project or key for a space.
+const keyPattern = /^[0-9a-f]{16}$/;
+
+function parseKey(value: unknown): string | undefined {
+  return typeof value === "string" && keyPattern.test(value) ? value : undefined;
+}
+
+const summaryKeys = ["asked_at", "asked_by", "changed_at", "changes", "files", "kind", "number", "projects", "revision", "state", "title", "watchers"] as const;
+const optionalSummaryKeys = ["answer", "assignee", "options", "put_by", "space"] as const;
 
 function parseSummary(value: unknown, required: readonly string[] = [], optional: readonly string[] = []): TicketSummary | undefined {
   const ticket = record(value);
@@ -219,23 +264,56 @@ function parseSummary(value: unknown, required: readonly string[] = [], optional
   const options = parseAll(ticket.options ?? [], (option) => boundedString(option) ? option : undefined);
   const answer = Object.hasOwn(ticket, "answer") ? parseAnswer(ticket.answer) : undefined;
   const assignee = Object.hasOwn(ticket, "assignee") ? parseAssignee(ticket.assignee) : undefined;
-  const project = ticket.project ?? "";
-  if (!askedBy || !files || !watchers || !options || !boundedString(project) ||
+  const projects = parseAll(ticket.projects, parseKey);
+  const putBy = Object.hasOwn(ticket, "put_by") ? parseWho(ticket.put_by) : undefined;
+  const space = Object.hasOwn(ticket, "space") ? parseKey(ticket.space) : "";
+  if (!askedBy || !files || !watchers || !options || !projects || space === undefined || Object.hasOwn(ticket, "put_by") && !putBy ||
     Object.hasOwn(ticket, "answer") && !answer || Object.hasOwn(ticket, "assignee") && !assignee) return undefined;
   return {
     asked_at: ticket.asked_at, asked_by: askedBy, changed_at: ticket.changed_at, changes: ticket.changes, files, kind: ticket.kind, number: ticket.number,
-    options, project: plainLine(project), revision: ticket.revision, state: ticket.state as TicketState, title: ticket.title, watchers,
-    ...(answer ? { answer } : {}), ...(assignee ? { assignee } : {}),
+    options, projects, revision: ticket.revision, space, state: ticket.state as TicketState, title: ticket.title, watchers,
+    ...(answer ? { answer } : {}), ...(assignee ? { assignee } : {}), ...(putBy ? { put_by: putBy } : {}),
   };
+}
+
+function parseProject(value: unknown): TicketProject | undefined {
+  const project = record(value);
+  if (!project || !exactKeys(project, ["by", "id", "name", "revision", "spaces"]) || !boundedString(project.name) || !whole(project.revision)) return undefined;
+  const id = parseKey(project.id);
+  const by = parseWho(project.by);
+  const spaces = parseAll(project.spaces, parseKey);
+  if (!id || !by || !spaces) return undefined;
+  return { by, id, name: plainLine(project.name) || "Project", revision: project.revision, spaces };
+}
+
+function parseSpace(value: unknown): TicketSpace | undefined {
+  const space = record(value);
+  if (!space || !exactKeys(space, ["herdr", "key", "name"], ["closed", "id", "parent"]) || space.herdr !== "core" && space.herdr !== "tui" ||
+    !boundedString(space.name) || Object.hasOwn(space, "id") && !boundedString(space.id)) return undefined;
+  const key = parseKey(space.key);
+  const parent = Object.hasOwn(space, "parent") ? parseKey(space.parent) : "";
+  if (!key || parent === undefined) return undefined;
+  return {
+    closed: space.closed === true, herdr: space.herdr, key, name: plainLine(space.name) || "Space",
+    ...(space.id ? { id: space.id as string } : {}), ...(parent ? { parent } : {}),
+  };
+}
+
+export interface TicketsMessage {
+  groups: TicketGroups;
+  tickets: TicketSummary[];
 }
 
 // parseTicketsMessage reads the complete ticket list the Home connection
 // sends, or undefined for any other or malformed message.
-export function parseTicketsMessage(value: unknown): TicketSummary[] | undefined {
+export function parseTicketsMessage(value: unknown): TicketsMessage | undefined {
   const message = record(value);
-  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "tickets", "type"]) ||
+  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "projects", "spaces", "tickets", "type"], ["projects_unreadable"]) ||
     typeof message.epoch !== "string" || !serverEpochPattern.test(message.epoch)) return undefined;
-  return parseAll(message.tickets, (ticket) => parseSummary(ticket));
+  const tickets = parseAll(message.tickets, (ticket) => parseSummary(ticket));
+  const projects = parseAll(message.projects, parseProject);
+  const spaces = parseAll(message.spaces, parseSpace);
+  return tickets && projects && spaces && { groups: { projects, spaces, unreadable: message.projects_unreadable === true }, tickets };
 }
 
 function parseEntry(value: unknown): TicketEntry | undefined {
@@ -247,8 +325,8 @@ function parseEntry(value: unknown): TicketEntry | undefined {
   const answer = Object.hasOwn(entry, "answer") ? parseAnswer(entry.answer) : undefined;
   const text = entry.text ?? "";
   if (!who || !boundedString(text, 16384) || Object.hasOwn(entry, "whom") && !whom || Object.hasOwn(entry, "answer") && !answer) return undefined;
-  // A linked file's entry has the file's name.
-  return { at: entry.at, text: entry.what === "file_linked" ? plainFileName(text) : text, what: entry.what as TicketEntryKind, who, ...(whom ? { whom } : {}), ...(answer ? { answer } : {}) };
+  // A linked file's entry has the file's name, and a move the project's.
+  return { at: entry.at, text: entry.what === "file_linked" ? plainFileName(text) : entry.what === "moved" ? plainLine(text) : text, what: entry.what as TicketEntryKind, who, ...(whom ? { whom } : {}), ...(answer ? { answer } : {}) };
 }
 
 export function parseTicketDetail(value: unknown): TicketDetail | undefined {
@@ -407,26 +485,36 @@ export function clockTime(at: number, now: Date): string {
   return `${months[date.getMonth()]} ${date.getDate()}${year}, ${clock(date)}`;
 }
 
+// TicketFilter is the one project or space whose tickets are shown: its ID or
+// key, or "none" for no project and "closed" for every closed space.
+export type TicketFilter = { project: string } | { space: string };
+
 // TicketRoute is the Tickets page's place in the address: the list, or one
-// ticket, with one of its files open.
+// ticket, with one of its files open, and the filter on the list.
 export interface TicketRoute {
   file?: string;
+  filter?: TicketFilter;
   number?: number;
 }
 
 export function parseTicketRoute(hash: string): TicketRoute | undefined {
-  if (hash === "#tickets") return {};
-  if (!hash.startsWith("#ticket=")) return undefined;
+  if (hash !== "#tickets" && !hash.startsWith("#tickets&") && !hash.startsWith("#ticket=")) return undefined;
   const parameters = new URLSearchParams(hash.slice(1));
+  const project = parameters.get("project") ?? "";
+  const space = parameters.get("space") ?? "";
+  const filter: TicketFilter | undefined = project === "none" || keyPattern.test(project) ? { project }
+    : space === "closed" || keyPattern.test(space) ? { space } : undefined;
   const number = parameters.get("ticket") ?? "";
   const file = parameters.get("file") ?? "";
-  if (!/^[1-9][0-9]{0,8}$/.test(number)) return {};
-  return { number: Number(number), ...(sharedIDPattern.test(file) ? { file } : {}) };
+  return {
+    ...(filter ? { filter } : {}),
+    ...(/^[1-9][0-9]{0,8}$/.test(number) ? { number: Number(number), ...(sharedIDPattern.test(file) ? { file } : {}) } : {}),
+  };
 }
 
-export function ticketHash(route: TicketRoute): string {
-  if (route.number === undefined) return "#tickets";
-  return `#ticket=${route.number}${route.file ? `&file=${route.file}` : ""}`;
+export function ticketHash({ file, filter, number }: TicketRoute): string {
+  const shown = !filter ? "" : "project" in filter ? `&project=${filter.project}` : `&space=${filter.space}`;
+  return (number === undefined ? "#tickets" : `#ticket=${number}${file ? `&file=${file}` : ""}`) + shown;
 }
 
 // TicketResult is what a ticket request came back with: the ticket as it is
@@ -439,7 +527,7 @@ export interface TicketResult {
 }
 
 // TicketChange is one of the person's changes, by its route.
-export type TicketChange = "answer" | "assign" | "watchers/add" | "watchers/remove" | "comment" | "finish" | "drop" | "delete";
+export type TicketChange = "answer" | "assign" | "watchers/add" | "watchers/remove" | "comment" | "finish" | "drop" | "delete" | "move";
 
 export async function ticketRequest(path: string, body?: Record<string, unknown>): Promise<TicketResult> {
   try {

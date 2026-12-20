@@ -27,6 +27,9 @@ import {
 } from "./home-model";
 import { settingsAction } from "./settings-action";
 import { SharedFilesAction } from "./shared-view";
+import { noGroups, openSpace, spaceTicketsItems, type SpaceTicketsItem } from "./projects-model";
+import { itemLabel } from "./projects-view";
+import type { TicketFilter, TicketGroups } from "./tickets-model";
 import { TicketsAction } from "./tickets-view";
 import type { HomeReachability } from "./home-connection";
 import {
@@ -65,6 +68,9 @@ interface HomeViewActions {
   onNotifications?: () => void;
   onShared?: () => void;
   onTickets?: () => void;
+  // onNewProject opens New project with a space ticked, by its key.
+  onNewProject?: (space: string) => void;
+  onFilteredTickets?: (filter: TicketFilter) => void;
   onShowAll: () => void;
   onShowBlocked: () => void;
   onShowError?: () => void;
@@ -297,6 +303,8 @@ export class HomeView {
   readonly #ticketsAction: TicketsAction;
   readonly #attentionTickets: HTMLButtonElement;
   #ticketsForYou = 0;
+  #ticketGroups: TicketGroups = noGroups;
+  #ticketGroupsKey = "";
   readonly #homeTools: HTMLElement;
   readonly #loading: HTMLElement;
   readonly #loadingHeading: HTMLElement;
@@ -551,6 +559,15 @@ export class HomeView {
     if (this.#ticketsForYou === (count ?? 0)) return;
     this.#ticketsForYou = count ?? 0;
     if (this.#attention.isConnected && this.#lastRender) this.#renderAttention(this.#lastRender);
+  }
+
+  // setTicketGroups gives the menus of the spaces in groups their ticket items.
+  setTicketGroups(groups: TicketGroups): void {
+    const key = JSON.stringify(groups);
+    if (key === this.#ticketGroupsKey) return;
+    this.#ticketGroupsKey = key;
+    this.#ticketGroups = groups;
+    if (this.#lastRender && this.#actions.isHomeActive()) this.render(this.#lastRender);
   }
 
   // setSharedCount shows how many shared files nobody has listed yet.
@@ -1223,11 +1240,11 @@ export class HomeView {
     if (fullTerminalCount === 0) {
       setClass(
         nodes.section,
-        workspaceManagementAvailable && workspace.actions.length > 0 ? "workspace workspace-heading-menu" : "workspace",
+        workspaceManagementAvailable && this.#hasMenu(workspace) ? "workspace workspace-heading-menu" : "workspace",
       );
       setClass(nodes.heading, hideTitle ? "visually-hidden" : "workspace-title");
       setText(nodes.heading, workspace.label);
-      if (workspaceManagementAvailable && workspace.actions.length > 0) {
+      if (workspaceManagementAvailable && this.#hasMenu(workspace)) {
         const menu = this.#workspaceMenu(workspace.id);
         this.#updateWorkspaceMenu(menu, workspace);
         setClass(menu.menuRoot, "workspace-menu workspace-menu-heading");
@@ -1550,8 +1567,53 @@ export class HomeView {
     reconcileChildren(nodes.group, tabsShown ? [nodes.heading, nodes.list] : [nodes.list]);
   }
 
+  // #ticketItems are a space's menu items for its tickets. Other terminals isn't
+  // a space, so it has none.
+  #ticketItems(workspace: Workspace): SpaceTicketsItem[] {
+    const herdr = this.#shownHerdr();
+    return spaceTicketsItems(this.#ticketGroups, openSpace(this.#ticketGroups, herdr, workspace.id), spaceWord(herdr));
+  }
+
+  #hasMenu(workspace: Workspace): boolean {
+    return workspace.actions.length > 0 || this.#ticketItems(workspace).length > 0;
+  }
+
+  // #spaceMenuItems are a space's actions, with New project and its tickets
+  // before what closes it.
+  #spaceMenuItems(nodes: WorkspaceMenuNodes, workspace: Workspace): Node[] {
+    const labels = workspaceActionLabels(this.#shownHerdr());
+    const actions = (order: SpaceMenuAction[]) => order.filter((action) => workspace.actions.includes(action)).map((action) =>
+      this.#menuItem(nodes, `workspace:${action}`, () => this.#chooseWorkspaceAction(workspace.id, action, nodes.trigger), [labels[action]]));
+    const tickets = this.#ticketItems(workspace);
+    const space = openSpace(this.#ticketGroups, this.#shownHerdr(), workspace.id)?.key;
+    return [
+      ...actions(["new_tab", "rename_space", "create_worktree"]),
+      ...(tickets.length > 0 && space ? [this.#menuItem(nodes, `new-project:${space}`, () => {
+        this.#closeMenu(true);
+        this.#actions.onNewProject?.(space);
+      }, ["New project"])] : []),
+      ...tickets.map((item) => this.#menuItem(nodes, `tickets:${JSON.stringify(item.filter)}`, () => {
+        this.#closeMenu();
+        this.#actions.onFilteredTickets?.(item.filter);
+      }, itemLabel(this.#document, item))),
+      ...actions(["close_workspace", "close_group", "delete_checkout"]),
+    ];
+  }
+
+  #menuItem(nodes: WorkspaceMenuNodes, key: string, run: () => void, label: Array<Node | string>): HTMLButtonElement {
+    let item = nodes.items.get(key);
+    if (!item) {
+      item = this.#button("", run);
+      item.setAttribute("role", "menuitem");
+      nodes.items.set(key, item);
+    }
+    const text = label.map((part) => typeof part === "string" ? part : part.textContent).join("");
+    if (item.textContent !== text) item.replaceChildren(...label);
+    return item;
+  }
+
   #workspaceActionRow(workspace: Workspace, primary: HTMLElement, managementAvailable: boolean): HTMLElement {
-    if (!managementAvailable || workspace.actions.length === 0) return primary;
+    if (!managementAvailable || !this.#hasMenu(workspace)) return primary;
     const nodes = this.#workspaceMenu(workspace.id);
     this.#updateWorkspaceMenu(nodes, workspace);
     setClass(nodes.menuRoot, "workspace-menu");
@@ -1577,7 +1639,7 @@ export class HomeView {
   ): HTMLElement {
     const renamesTab = tabRow && entry.workspace.actions.includes("rename_tab");
     if (!managementAvailable ||
-      (entry.terminal.actions.length === 0 && !renamesTab && (!includeWorkspace || entry.workspace.actions.length === 0))) return primary;
+      (entry.terminal.actions.length === 0 && !renamesTab && (!includeWorkspace || !this.#hasMenu(entry.workspace)))) return primary;
     const nodes = this.#terminalMenu(entry.terminal.pane_id);
     this.#updateTerminalMenu(nodes, entry, includeWorkspace, menuName, renamesTab);
     setClass(nodes.menuRoot, "workspace-menu terminal-menu");
@@ -1611,20 +1673,7 @@ export class HomeView {
 
   #updateWorkspaceMenu(nodes: WorkspaceMenuNodes, workspace: Workspace): void {
     setAttribute(nodes.trigger, "aria-label", `Actions for ${workspace.label}`);
-    const order: SpaceMenuAction[] = ["new_tab", "rename_space", "create_worktree", "close_workspace", "close_group", "delete_checkout"];
-    const labels = workspaceActionLabels(this.#shownHerdr());
-    const items: Node[] = [];
-    for (const action of order) {
-      if (!workspace.actions.includes(action)) continue;
-      let item = nodes.items.get(action);
-      if (!item) {
-        item = this.#button(labels[action], () => this.#chooseWorkspaceAction(workspace.id, action, nodes.trigger));
-        item.setAttribute("role", "menuitem");
-        nodes.items.set(action, item);
-      }
-      items.push(item);
-    }
-    reconcileChildren(nodes.menu, items);
+    reconcileChildren(nodes.menu, this.#spaceMenuItems(nodes, workspace));
     const open = this.#openMenuKey === `workspace:${workspace.id}`;
     setHidden(nodes.menu, !open);
     setAttribute(nodes.trigger, "aria-expanded", String(open));
@@ -1638,7 +1687,7 @@ export class HomeView {
     renamesTab = false,
   ): void {
     // Other terminals is not a space: its lone terminal's menu is the terminal's.
-    const forWorkspace = includeWorkspace && (this.#shownHerdr() === "tui" || entry.workspace.actions.length > 0);
+    const forWorkspace = includeWorkspace && (this.#shownHerdr() === "tui" || this.#hasMenu(entry.workspace));
     setAttribute(
       nodes.trigger,
       "aria-label",
@@ -1683,21 +1732,7 @@ export class HomeView {
       }
       items.push(item);
     }
-    if (includeWorkspace) {
-      const workspaceOrder: SpaceMenuAction[] = ["new_tab", "rename_space", "create_worktree", "close_workspace", "close_group", "delete_checkout"];
-      const labels = workspaceActionLabels(this.#shownHerdr());
-      for (const action of workspaceOrder) {
-        if (!entry.workspace.actions.includes(action)) continue;
-        const key = `workspace:${action}`;
-        let item = nodes.items.get(key);
-        if (!item) {
-          item = this.#button(labels[action], () => this.#chooseWorkspaceAction(entry.workspace.id, action, nodes.trigger));
-          item.setAttribute("role", "menuitem");
-          nodes.items.set(key, item);
-        }
-        items.push(item);
-      }
-    }
+    if (includeWorkspace) items.push(...this.#spaceMenuItems(nodes, entry.workspace));
     reconcileChildren(nodes.menu, items);
     const open = this.#openMenuKey === `terminal:${entry.terminal.pane_id}`;
     setHidden(nodes.menu, !open);

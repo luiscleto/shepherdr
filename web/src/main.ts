@@ -20,6 +20,7 @@ import {
   chooseHerdr,
   emptyHomeState,
   findTerminal,
+  spaceWord,
   herdrPresent,
   herdrSwitchShown,
   homeRowFor,
@@ -71,8 +72,12 @@ import {
   ticketRequest,
   ticketsForYou,
   ticketsLinking,
+  type TicketFilter,
+  type TicketGroups,
   type TicketSummary,
 } from "./tickets-model";
+import { noGroups, openSpace, spaceTicketsItems, type PlaceWord } from "./projects-model";
+import { ProjectSheets } from "./projects-view";
 import { TicketsPage } from "./tickets-view";
 import { askForFileMessage } from "./agent-note";
 
@@ -111,6 +116,7 @@ let sharedPage: SharedPage | undefined;
 // The tickets as the Home connection last listed them; undefined until the
 // first list arrives, and for good while tickets are off in Shepherdr.
 let tickets: TicketSummary[] | undefined;
+let ticketGroups: TicketGroups = noGroups;
 let ticketList = readTicketList(() => window.localStorage);
 let ticketsPage: TicketsPage | undefined;
 // The list in view that this browser last told the server about, so it can
@@ -186,6 +192,8 @@ const homeView = new HomeView(app, {
   onNotifications: () => notifications.openSettings(),
   onShared: () => openSharedFiles(),
   onTickets: () => { window.location.hash = ticketHash({}); },
+  onNewProject: (space) => projectSheets.openNew(space),
+  onFilteredTickets: openFilteredTickets,
   onShowAll: showAllTerminals,
   onShowBlocked: () => showStatusTerminals("blocked"),
   onShowError: () => showStatusTerminals("error"),
@@ -196,6 +204,17 @@ const homeView = new HomeView(app, {
   prepareTerminalAction: (request) => terminalActions.prepare(request),
   runTerminalAction: (request) => terminalActions.run(request),
 });
+
+const projectLayer = document.createElement("div");
+document.body.append(projectLayer);
+const projectSheets = new ProjectSheets(projectLayer, {
+  remove: (body) => ticketRequest("projects/delete", body),
+  save: (body) => ticketRequest("projects/save", body),
+});
+
+function openFilteredTickets(filter: TicketFilter): void {
+  window.location.hash = ticketHash({ filter });
+}
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -261,7 +280,7 @@ function activateHomeSocket(socket: WebSocket): void {
       if (listed) {
         homeConnections.recordValidFrame(socket);
         lastValidHomeFrameAt = now;
-        tickets = listed;
+        ({ groups: ticketGroups, tickets } = listed);
         renderTickets();
         renderShared();
         scheduleHomeCheck();
@@ -491,18 +510,37 @@ function putTerminalAway(): void {
   document.body.classList.remove("terminal-active");
 }
 
-// renderTickets shows the tickets wherever they appear: Home's count and the
-// Tickets page.
+// placeWord is workspace when the Herdr TUI is the only Herdr there.
+function placeWord(): PlaceWord {
+  return herdrPresent(sides.tui) && !herdrPresent(sides.core) ? "workspace" : "space";
+}
+
+// renderTerminalTickets gives the open Terminal page its space's tickets.
+function renderTerminalTickets(): void {
+  if (!terminalPage) return;
+  const { herdr, paneID } = terminalPage;
+  const entry = findTerminal(sides[herdr].home, paneID);
+  terminalPage.setTickets(spaceTicketsItems(ticketGroups, entry && openSpace(ticketGroups, herdr, entry.workspace.id), spaceWord(herdr)));
+}
+
+// renderTickets shows the tickets wherever they appear: Home's count and menus,
+// Terminal's button, Edit projects and the Tickets page.
 function renderTickets(): void {
   homeView.setTicketsForYou(tickets && ticketsForYou(tickets).length);
+  homeView.setTicketGroups(ticketGroups);
+  renderTerminalTickets();
+  projectSheets.update({ groups: ticketGroups, tickets: tickets ?? [], word: placeWord() });
   const route = parseTicketRoute(window.location.hash);
-  if (ticketsPage && route) ticketsPage.update({ files: sharedFiles, list: ticketList, route, terminals: liveTerminals(sides), tickets });
+  if (ticketsPage && route) {
+    ticketsPage.update({ files: sharedFiles, groups: ticketGroups, list: ticketList, route, terminals: liveTerminals(sides), tickets, word: placeWord() });
+  }
 }
 
 function renderTicketsPage(): void {
   putTerminalAway();
   ticketsPage ??= new TicketsPage(app, {
     change: (change, body) => ticketRequest(change, body),
+    editProjects: () => projectSheets.openList(),
     home: () => { window.location.hash = ""; },
     load: (number) => ticketRequest(String(number)),
     navigate: (route, replace) => {
@@ -633,6 +671,7 @@ function render(): void {
   renderedTerminalHerdr = route?.herdr;
   if (route) {
     renderTerminal(route);
+    renderTerminalTickets();
   } else {
     renderHome();
   }
@@ -672,6 +711,7 @@ function renderHome(): void {
   });
   homeView.setSharedCount(unseenCount(sharedFiles ?? []));
   homeView.setTicketsForYou(tickets && ticketsForYou(tickets).length);
+  homeView.setTicketGroups(ticketGroups);
   syncSharedView();
   homeFocusPane = undefined;
   homeFocusWorkspace = undefined;
@@ -746,6 +786,8 @@ function accessSignedOut(): void {
   homeAuthorityReady = false;
   sides = { core: emptyHomeState(), tui: emptyHomeState() };
   tickets = undefined;
+  ticketGroups = noGroups;
+  projectSheets.close();
   showHerdr(undefined);
   publishedStateSignature = "";
   selectedTerminal = undefined;
@@ -895,6 +937,7 @@ function renderTerminal(route: TerminalRoute): void {
     onHome: leaveTerminal,
     onNotifications: () => notifications.openSettings(),
     onShared: () => openSharedFiles(exact),
+    onFilteredTickets: openFilteredTickets,
     ...(sharedFiles ? { shared: sharedFiles } : {}),
     ...(draft ? { draft } : {}),
     ...(asking ? { message: askForFileMessage } : {}),
@@ -940,6 +983,7 @@ function leaveTerminal(): void {
 }
 
 window.addEventListener("hashchange", () => {
+  projectSheets.close();
   if (!enterInvitationFromHash()) render();
 });
 const resumeHome = () => {
