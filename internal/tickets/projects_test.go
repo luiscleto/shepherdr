@@ -1,6 +1,7 @@
 package tickets
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -327,6 +328,30 @@ func TestOnlySpacesInUseAreKept(t *testing.T) {
 	}
 	if spaces := store.Groups().Spaces; len(spaces) != 0 {
 		t.Fatalf("spaces = %+v", spaces)
+	}
+}
+
+func TestAProjectNameEditedInTheFileIsOneLine(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tickets")
+	store := openStore(t, dir)
+	if _, err := store.Person().SaveProject("", 0, "Game", nil); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+	name := filepath.Join(dir, projectsName)
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for written, want := range map[string]string{`\u001b[2JGa\u202eme\n#8 For you`: "[2JGame #8 For you", `\u202e\n`: "Project"} {
+		if err := os.WriteFile(name, bytes.Replace(data, []byte(`"Game"`), []byte(`"`+written+`"`), 1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := openStore(t, dir)
+		if got := store.Groups().Projects[0].Name; got != want {
+			t.Fatalf("%s is shown as %q", written, got)
+		}
+		store.Close()
 	}
 }
 

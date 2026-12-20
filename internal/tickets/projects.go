@@ -195,6 +195,14 @@ func (s *Store) loadProjects() {
 		s.logger.Error("Projects can't be read, so they aren't shown and can't be changed", "file", projectsName, "error", err)
 		return
 	}
+	// Names are checked when they are given, but the file may have been edited.
+	for i, project := range file.Projects {
+		if name := plainLine(project.Name); !blank(name) {
+			file.Projects[i].Name = name
+		} else {
+			file.Projects[i].Name = "Project"
+		}
+	}
 	s.projects = file.Projects
 	for _, space := range file.Spaces {
 		space.saved = true
