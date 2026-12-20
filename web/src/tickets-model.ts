@@ -24,7 +24,7 @@ import {
 // task either of them created. Every title, body, option, comment and name in it
 // is untrusted text.
 export type TicketKind = "decision" | "review" | "task";
-export type TicketState = "open" | "started" | "for_you" | "finished" | "dropped";
+export type TicketState = "open" | "started" | "paused" | "for_you" | "finished" | "dropped";
 
 // TicketWho is who did something: a terminal, a caller Outside Herdr, the
 // person, or Shepherdr itself.
@@ -62,6 +62,14 @@ export interface TicketAnswer {
   kind: "choice" | "approved" | "changes";
   note: string;
   option: string;
+}
+
+// TicketReview is a terminal asking the person to review a task it works on.
+export interface TicketReview {
+  at: number;
+  by: TicketWho;
+  // text is what the agent wrote to look at.
+  text: string;
 }
 
 // TicketUnsent is why nothing is typed into a terminal. The last four are only for
@@ -108,12 +116,17 @@ export interface TicketSummary {
   put_by?: TicketWho;
   // reply is there while the question waits for the person.
   reply?: TicketReply;
+  // review is there while a task waits for the person's review.
+  review?: TicketReview;
   // revision goes up whenever the question, its options or files change.
   revision: number;
   // space is the key of its space, or empty for none.
   space: string;
   state: TicketState;
   title: string;
+  // waits_on are the numbers of the tickets that this task waits on, also those
+  // that are over.
+  waits_on: number[];
   // waking_stopped says it woke agents too often, so it wakes nobody until the
   // person answers it or comments.
   waking_stopped?: true;
@@ -155,12 +168,17 @@ export interface TicketGroups {
 
 export type TicketEntryKind = "created" | "asked" | "question_changed" | "asked_again" | "answered" | "commented" | "file_linked" | "assigned" |
   "started" | "finished" | "dropped" | "watched" | "unwatched" | "watcher_removed" | "watcher_closed" | "moved" | "sent" | "not_sent" | "unconfirmed" |
-  "woke" | "not_woken" | "wake_unconfirmed";
+  "woke" | "not_woken" | "wake_unconfirmed" | "review_asked" | "review_withdrawn" | "task_changed" | "paused" | LinkEntryKind;
+
+// LinkEntryKind are the entries about another ticket.
+type LinkEntryKind = "waits_on" | "waits_on_removed" | "unblocked";
 
 export interface TicketEntry {
   answer?: TicketAnswer;
   at: number;
   text: string;
+  // ticket is the number of the other ticket, in entries about one.
+  ticket?: number;
   what: TicketEntryKind;
   who: TicketWho;
   whom?: TicketWho;
@@ -179,6 +197,7 @@ export const ticketStateLabels: Record<TicketState, string> = {
   finished: "Finished",
   for_you: "For you",
   open: "Open",
+  paused: "Paused",
   started: "Started",
 };
 
@@ -186,7 +205,8 @@ export const ticketKindLabels: Record<TicketKind, string> = { decision: "Decisio
 
 const entryKinds = new Set<TicketEntryKind>(["created", "asked", "question_changed", "asked_again", "answered", "commented", "file_linked", "assigned",
   "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed", "moved", "sent", "not_sent", "unconfirmed",
-  "woke", "not_woken", "wake_unconfirmed"]);
+  "woke", "not_woken", "wake_unconfirmed", "review_asked", "review_withdrawn", "task_changed", "paused", "waits_on", "waits_on_removed", "unblocked"]);
+const linkEntryKinds = new Set<unknown>(["waits_on", "waits_on_removed", "unblocked"] satisfies LinkEntryKind[]);
 
 // Characters that take up room but draw nothing: the Hangul fillers, the empty
 // braille pattern and the null notehead. Enough of them push the rest of a name
@@ -257,6 +277,19 @@ function parseReply(value: unknown): TicketReply | undefined {
   return { form: reply.form, ...(reply.form === "nothing" ? { why: unsentReason(reply.why) } : {}) };
 }
 
+function parseReview(value: unknown): TicketReview | undefined {
+  const review = record(value);
+  if (!review || !exactKeys(review, ["at", "by"], ["text"]) || !whole(review.at)) return undefined;
+  const by = parseWho(review.by);
+  const text = review.text ?? "";
+  return by && boundedString(text, 16384) ? { at: review.at, by, text } : undefined;
+}
+
+// ticketNumber reads another ticket's number.
+function ticketNumber(value: unknown): number | undefined {
+  return whole(value) && value > 0 ? value : undefined;
+}
+
 function parseDelivery(value: unknown): TicketDelivery | undefined {
   const delivery = record(value);
   const result = delivery?.result;
@@ -311,7 +344,7 @@ function parseKey(value: unknown): string | undefined {
 }
 
 const summaryKeys = ["asked_at", "asked_by", "changed_at", "changes", "files", "kind", "number", "projects", "revision", "state", "title", "watchers"] as const;
-const optionalSummaryKeys = ["answer", "assignee", "delivery", "options", "put_by", "reply", "space", "waking_stopped"] as const;
+const optionalSummaryKeys = ["answer", "assignee", "delivery", "options", "put_by", "reply", "review", "space", "waits_on", "waking_stopped"] as const;
 
 function parseSummary(value: unknown, required: readonly string[] = [], optional: readonly string[] = []): TicketSummary | undefined {
   const ticket = record(value);
@@ -330,14 +363,16 @@ function parseSummary(value: unknown, required: readonly string[] = [], optional
   const space = Object.hasOwn(ticket, "space") ? parseKey(ticket.space) : "";
   const reply = Object.hasOwn(ticket, "reply") ? parseReply(ticket.reply) : undefined;
   const delivery = Object.hasOwn(ticket, "delivery") ? parseDelivery(ticket.delivery) : undefined;
-  if (Object.hasOwn(ticket, "reply") && !reply || Object.hasOwn(ticket, "delivery") && !delivery) return undefined;
+  const review = Object.hasOwn(ticket, "review") ? parseReview(ticket.review) : undefined;
+  const waitsOn = parseAll(ticket.waits_on ?? [], ticketNumber);
+  if (!waitsOn || Object.hasOwn(ticket, "review") && !review || Object.hasOwn(ticket, "reply") && !reply || Object.hasOwn(ticket, "delivery") && !delivery) return undefined;
   if (!askedBy || !files || !watchers || !options || !projects || space === undefined || Object.hasOwn(ticket, "put_by") && !putBy ||
     Object.hasOwn(ticket, "answer") && !answer || Object.hasOwn(ticket, "assignee") && !assignee) return undefined;
   return {
     asked_at: ticket.asked_at, asked_by: askedBy, changed_at: ticket.changed_at, changes: ticket.changes, files, kind: ticket.kind as TicketKind, number: ticket.number,
-    options, projects, revision: ticket.revision, space, state: ticket.state as TicketState, title: ticket.title, watchers,
+    options, projects, revision: ticket.revision, space, state: ticket.state as TicketState, title: ticket.title, waits_on: waitsOn, watchers,
     ...(answer ? { answer } : {}), ...(assignee ? { assignee } : {}), ...(putBy ? { put_by: putBy } : {}),
-    ...(reply ? { reply } : {}), ...(delivery ? { delivery } : {}), ...(ticket.waking_stopped === true ? { waking_stopped: true } : {}),
+    ...(reply ? { reply } : {}), ...(review ? { review } : {}), ...(delivery ? { delivery } : {}), ...(ticket.waking_stopped === true ? { waking_stopped: true } : {}),
   };
 }
 
@@ -377,6 +412,8 @@ function parseLatest(value: unknown): [string, string] | undefined {
 }
 
 export interface TicketsMessage {
+  // assigning is Let agents assign tickets to each other, for every device.
+  assigning: boolean;
   groups: TicketGroups;
   latest: LatestProjects;
   // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
@@ -390,28 +427,31 @@ export interface TicketsMessage {
 // sends, or undefined for any other or malformed message.
 export function parseTicketsMessage(value: unknown): TicketsMessage | undefined {
   const message = record(value);
-  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "latest", "projects", "spaces", "tickets", "type"], ["old_core", "projects_unreadable", "waking"]) ||
+  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "latest", "projects", "spaces", "tickets", "type"], ["assigning", "old_core", "projects_unreadable", "waking"]) ||
     typeof message.epoch !== "string" || !serverEpochPattern.test(message.epoch)) return undefined;
   const tickets = parseAll(message.tickets, (ticket) => parseSummary(ticket));
   const projects = parseAll(message.projects, parseProject);
   const spaces = parseAll(message.spaces, parseSpace);
   const latest = parseAll(message.latest, parseLatest);
   return tickets && projects && spaces && latest && {
+    assigning: message.assigning === true,
     groups: { projects, spaces, unreadable: message.projects_unreadable === true }, latest: new Map(latest), oldCore: message.old_core === true, tickets, waking: message.waking === true,
   };
 }
 
 function parseEntry(value: unknown): TicketEntry | undefined {
   const entry = record(value);
-  if (!entry || !exactKeys(entry, ["at", "what", "who"], ["answer", "text", "whom"]) || !whole(entry.at) ||
+  if (!entry || !exactKeys(entry, ["at", "what", "who"], ["answer", "text", "ticket", "whom"]) || !whole(entry.at) ||
     !entryKinds.has(entry.what as TicketEntryKind)) return undefined;
   const who = parseWho(entry.who);
   const whom = Object.hasOwn(entry, "whom") ? parseWho(entry.whom) : undefined;
   const answer = Object.hasOwn(entry, "answer") ? parseAnswer(entry.answer) : undefined;
   const text = entry.text ?? "";
+  const ticket = ticketNumber(entry.ticket);
+  if (ticket === undefined && (Object.hasOwn(entry, "ticket") || linkEntryKinds.has(entry.what))) return undefined;
   if (!who || !boundedString(text, 16384) || Object.hasOwn(entry, "whom") && !whom || Object.hasOwn(entry, "answer") && !answer) return undefined;
   // A linked file's entry has the file's name, and a move the project's.
-  return { at: entry.at, text: entry.what === "file_linked" ? plainFileName(text) : entry.what === "moved" ? plainLine(text) : text, what: entry.what as TicketEntryKind, who, ...(whom ? { whom } : {}), ...(answer ? { answer } : {}) };
+  return { at: entry.at, text: entry.what === "file_linked" ? plainFileName(text) : entry.what === "moved" ? plainLine(text) : text, what: entry.what as TicketEntryKind, who, ...(ticket ? { ticket } : {}), ...(whom ? { whom } : {}), ...(answer ? { answer } : {}) };
 }
 
 export function parseTicketDetail(value: unknown): TicketDetail | undefined {
@@ -431,6 +471,48 @@ export function assignedToPerson(ticket: TicketSummary): boolean {
   return ticket.assignee?.who.kind === "person";
 }
 
+// answerGoesTo is the terminal that gets the person's answer: the one that asked
+// the question, or for a task the one that asked for its review. That is often not
+// the one that created the task, which must never get it.
+export function answerGoesTo(ticket: TicketSummary): SharedFrom | undefined {
+  return ticket.kind === "task" ? ticket.review?.by.from : ticket.asked_by.from;
+}
+
+// waitsOn are the tickets that this one waits on, and unblocks those that wait on
+// it, both as far as they are in the list. Deleted ones hold nothing up.
+export function waitsOn(tickets: readonly TicketSummary[], { waits_on }: Pick<TicketSummary, "waits_on">): TicketSummary[] {
+  return waits_on.flatMap((number) => tickets.find((ticket) => ticket.number === number) ?? []);
+}
+
+export function unblocks(tickets: readonly TicketSummary[], number: number): TicketSummary[] {
+  return tickets.filter((ticket) => ticket.waits_on.includes(number)).sort((a, b) => a.number - b.number);
+}
+
+// canWaitOn are the unfinished tickets that this one could wait on too, the newest
+// first, without those that wait on it already: that would be a circle. circles
+// says whether there are any of those.
+export function canWaitOn(tickets: readonly TicketSummary[], { number, waits_on }: Pick<TicketSummary, "number" | "waits_on">): { circles: boolean; tickets: TicketSummary[] } {
+  const behind = new Set([number]);
+  for (const one of behind) for (const ticket of unblocks(tickets, one)) behind.add(ticket.number);
+  const others = tickets.filter((ticket) => ticket.number !== number && !over(ticket) && !waits_on.includes(ticket.number));
+  const free = others.filter((ticket) => !behind.has(ticket.number)).sort((a, b) => b.number - a.number);
+  return { circles: free.length < others.length, tickets: free };
+}
+
+// linksText says on a list what holds an unfinished ticket up, and what it holds
+// up.
+export function linksText(tickets: readonly TicketSummary[], ticket: TicketSummary): string {
+  if (over(ticket)) return "";
+  const most = 5;
+  const names = (linked: readonly TicketSummary[]) => {
+    const numbers = linked.filter((one) => !over(one)).map(({ number }) => `#${number}`);
+    return numbers.length > most ? `${numbers.slice(0, most).join(", ")} and ${numbers.length - most} more` : numbers.join(", ");
+  };
+  const waiting = names(waitsOn(tickets, ticket));
+  const held = names(unblocks(tickets, ticket.number));
+  return [...(waiting ? [`Waiting on ${waiting}`] : []), ...(held ? [`Unblocks ${held}`] : [])].join(" · ");
+}
+
 // waitingSince is when a ticket started to need the person.
 function waitingSince(ticket: TicketSummary): number {
   return ticket.state === "for_you" ? ticket.asked_at : ticket.assignee?.at ?? ticket.asked_at;
@@ -444,7 +526,7 @@ export function ticketsForYou(tickets: readonly TicketSummary[]): TicketSummary[
     .sort((a, b) => waitingSince(a) - waitingSince(b) || a.number - b.number);
 }
 
-const stateOrder: readonly TicketState[] = ["for_you", "open", "started", "finished", "dropped"];
+const stateOrder: readonly TicketState[] = ["for_you", "open", "started", "paused", "finished", "dropped"];
 
 // ticketsByState are all tickets in their states, without the empty ones. The
 // newest change comes first, except that questions keep the order of For you.
@@ -661,7 +743,7 @@ export function requestKey(): string {
 }
 
 // TicketChange is one of the person's changes, by its route.
-export type TicketChange = "answer" | "assign" | "watchers/add" | "watchers/remove" | "comment" | "finish" | "drop" | "delete" | "move";
+export type TicketChange = "answer" | "assign" | "watchers/add" | "watchers/remove" | "comment" | "finish" | "drop" | "delete" | "move" | "edit" | "waits-on/add" | "waits-on/remove";
 
 // ticketRequest sends a request and gives up on it after the time limit. A reply
 // that comes later is never read.

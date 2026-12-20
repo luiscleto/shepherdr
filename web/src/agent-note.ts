@@ -42,12 +42,18 @@ export const agentNoteLines: readonly string[] = [
   "and between pieces of work:",
   "",
   "    shepherdr ticket list --watching",
+  "    shepherdr ticket list --ready",
   "    shepherdr ticket show 17",
   "    shepherdr ticket start 17",
+  "    shepherdr ticket pause 17",
+  "    shepherdr ticket ask 17 --review --body \"Check the new lamp\"",
   "    shepherdr ticket finish 17",
   "    shepherdr ticket new --title \"Fix the flickering lamp\" --for me",
   "",
-  "`shepherdr ticket --help` has the details."
+  "`shepherdr ticket --help` has the details.",
+  "",
+  "In a sandbox that blocks local sockets or hides `~/.local/bin`, run `shepherdr`",
+  "outside it."
 ];
 
 export const agentNote = agentNoteLines.join("\n");
