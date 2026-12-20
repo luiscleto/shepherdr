@@ -372,3 +372,52 @@ test("the second half of a double tap on a terminal on Home presses nothing on i
   sendKeys()!.click();
   assert.equal(opened(), true);
 });
+
+test("Back on a ticket or a list returns to the page the person came from, whatever they did there", async (t) => {
+  const { button, document, go, home, inSpace } = await openPage(t);
+  Object.defineProperty(document, "fonts", { value: { load: () => new Promise(() => undefined) } });
+  const now = Date.now.bind(Date);
+  let passed = 0;
+  t.mock.method(Date, "now", () => now() + passed);
+  const at = async (hash: string) => {
+    await until(() => window.location.hash === hash);
+    // The page itself follows a moment later.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    passed += 600;
+    return window.location.hash;
+  };
+  const back = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".terminal-home"))
+    .find((node) => node.closest(window.location.hash.startsWith("#ticket=") ? ".tickets-open" : ".tickets-side"))!;
+  const item = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".terminal-tickets [role=menuitem]")).find(({ textContent }) => textContent === "Assigned to this terminal");
+  await until(() => button("New ticket")?.hidden === false);
+  inSpace();
+  home();
+
+  // Opened directly, a ticket goes to the list and a list goes Home.
+  back().click();
+  assert.equal(await at("#tickets"), "#tickets");
+  assert.equal(back().textContent, "Home");
+  back().click();
+  assert.equal(await at(""), "");
+
+  const terminal = "#terminal=p1&herdr=core";
+  await go(terminal, () => item() !== undefined);
+  item()!.click();
+  const list = "#tickets&assigned=core&pane=p1&terminal_id=t1&list=all";
+  await at(list);
+  assert.equal(back().textContent, "Back");
+  button("Show all")!.click();
+  await at("#tickets&list=all");
+  document.querySelector<HTMLButtonElement>(".t-row")!.click();
+  await at("#ticket=1&list=all");
+  // A double tap goes back once.
+  const twice = back();
+  twice.click();
+  twice.click();
+  assert.equal(await at("#tickets&list=all"), "#tickets&list=all");
+  back().click();
+  assert.equal(await at(list), list);
+  back().click();
+  assert.equal(await at(terminal), terminal);
+  assert.equal(item() !== undefined, true);
+});

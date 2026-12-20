@@ -1570,6 +1570,10 @@ button.terminal-row:hover {
   opacity: 0.46;
 }
 
+.settings-assigning {
+  margin-top: 0.75rem;
+}
+
 .settings-choice-hint {
   margin: 0.25rem 0 0;
   padding: 0 0 0 2rem;
@@ -2552,8 +2556,7 @@ button.terminal-row:hover {
 }
 
 .tickets-page.has-ticket .tickets-side,
-.tickets-page:not(.has-ticket) .tickets-open,
-.tickets-page .wide-only {
+.tickets-page:not(.has-ticket) .tickets-open {
   display: none;
 }
 
@@ -2609,6 +2612,22 @@ button.terminal-row:hover {
 
 .t-group + .t-list {
   margin-top: 0.5rem;
+}
+
+/* Finished and Dropped open and close. */
+.t-group-fold {
+  display: block;
+  border-top: 1px solid var(--line);
+}
+
+.t-group-fold + .t-group-fold,
+.t-list[hidden] + .t-group-fold {
+  margin-top: 0;
+}
+
+.t-group-fold + .t-list {
+  margin-top: 0;
+  margin-bottom: 0.75rem;
 }
 
 .t-list {
@@ -2678,6 +2697,12 @@ li:first-child > .t-row {
   font-size: 0.8rem;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+/* What holds a ticket up, and what it holds up, has its own line. */
+.t-held {
+  flex: 0 0 100%;
+  color: var(--ink);
 }
 
 .tag {
@@ -3216,6 +3241,48 @@ li:first-child > .t-row {
   border-color: var(--line-strong);
   background: var(--paper-recessed);
   font-size: 0.86rem;
+}
+
+/* Another ticket, which its whole row opens. */
+.t-people.t-links li {
+  gap: 0;
+  padding: 0.2rem 0;
+}
+
+.t-people .t-link,
+.t-pick .t-link {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+  border: 0;
+  background: none;
+  font-size: 0.92rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-align: left;
+  padding: 0.5rem 0.65rem;
+}
+
+.t-pick .t-link {
+  border-top: 1px solid var(--line);
+}
+
+.t-pick .t-link:first-child {
+  border-top: 0;
+}
+
+.t-links + .t-add {
+  margin-top: 0.5rem;
+}
+
+.t-number {
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.t-people.t-links .t-icon {
+  margin-right: 0.5rem;
 }
 
 .t-acts {
@@ -3891,13 +3958,5 @@ body:has(> .created-notice:not(.gone)) .notification-invitation {
   .tickets-page.in-list .t-what,
   .tickets-page.in-list .t-what > h3 {
     scroll-margin-top: 0.5rem;
-  }
-
-  .tickets-page.in-list .narrow-only {
-    display: none;
-  }
-
-  .tickets-page.in-list .wide-only {
-    display: inline;
   }
 }

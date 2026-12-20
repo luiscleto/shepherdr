@@ -42,9 +42,12 @@ type Wake struct {
 	// ByPerson says the person's own change is one it is for. Such a wake comes
 	// even when the ticket stopped waking agents.
 	ByPerson bool `json:"by_person,omitempty"`
-	// WasStarted says one of the changes ended the terminal's work on a ticket
-	// that was Started, such as dropping it.
+	// WasStarted says one of the changes ended a ticket assigned to the terminal
+	// that was Open or Started, such as dropping it.
 	WasStarted bool `json:"was_started,omitempty"`
+	// ByAssigning says it is only for another agent assigning the ticket. It waits
+	// while the agent works, and ends when the person turns assigning off.
+	ByAssigning bool `json:"by_assigning,omitempty"`
 }
 
 func (w Wake) waitsFor(source shares.Source) bool {
@@ -84,11 +87,13 @@ func (e Entry) wakes(t *Ticket, source shares.Source) bool {
 	case Answered:
 		// The terminal that asked gets the answer itself. An answer that is only
 		// saved types nothing anywhere.
-		return e.Send && !t.AskedBy.is(watcher)
+		return e.Send && !t.AnswersTo().is(watcher)
 	case Assigned:
 		return e.Whom != nil && e.Whom.is(watcher)
-	case Commented, QuestionChanged, AskedAgain, StartedIt, FinishedIt, DroppedIt:
+	case Commented, QuestionChanged, AskedAgain, ReviewAsked, ReviewWithdrawn, TaskChanged, StartedIt, PausedIt, FinishedIt, DroppedIt:
 		return true
+	case Unblocked:
+		return t.assignedTo(source)
 	}
 	return false
 }
@@ -107,29 +112,36 @@ func (t *Ticket) queueWakes(added []Entry) {
 		if source.Herdr != "core" {
 			continue
 		}
-		byAgent, byPerson, wasStarted := false, false, false
+		byAgent, byPerson, wasStarted, byAssigning := false, false, false, true
 		for _, entry := range added {
 			if entry.wakes(t, source) {
 				byPerson = byPerson || entry.Who.Kind == ThePerson
 				byAgent = byAgent || entry.Who.Kind != ThePerson
-				// A new assignee hasn't started.
-				wasStarted = wasStarted || entry.From == Started && entry.What != Assigned && t.assignedTo(source)
+				// Assigning a Started ticket makes it Open, which doesn't end it.
+				wasStarted = wasStarted || entry.From.wakesWorking() && entry.What != Assigned && t.assignedTo(source)
+				byAssigning = byAssigning && entry.What == Assigned && entry.Who.Kind == Terminal
 			}
 		}
 		if index := slices.IndexFunc(t.Wakes, func(w Wake) bool { return w.waitsFor(source) }); index >= 0 {
 			t.Wakes[index].ByPerson = t.Wakes[index].ByPerson || byPerson
 			t.Wakes[index].WasStarted = t.Wakes[index].WasStarted || wasStarted
+			t.Wakes[index].ByAssigning = t.Wakes[index].ByAssigning && byAssigning
 		} else if byPerson || byAgent && !t.saidTooMany(source) {
-			t.Wakes = append(t.Wakes, Wake{Terminal: source, Since: now(), ByPerson: byPerson, WasStarted: wasStarted})
+			t.Wakes = append(t.Wakes, Wake{Terminal: source, Since: now(), ByPerson: byPerson, WasStarted: wasStarted, ByAssigning: byAssigning})
 		}
 	}
 }
 
+// wakesWorking reports a state in which a change wakes the assignee while it
+// works too.
+func (s State) wakesWorking() bool { return s == Open || s == Started }
+
 // evenWorking reports a wake that is typed while its agent works too: the ticket
-// is Started and assigned to it, or was until one of the changes. Agents read
-// such a line at their next step.
+// is Open or Started and assigned to it, or was until one of the changes. Agents
+// read such a line at their next step. Another agent assigning it to this one isn't
+// enough to interrupt it.
 func (t *Ticket) evenWorking(w Wake) bool {
-	return t.assignedTo(w.Terminal) && (t.State == Started || w.WasStarted)
+	return !w.ByAssigning && t.assignedTo(w.Terminal) && (t.State.wakesWorking() || w.WasStarted)
 }
 
 // Waking reports a watcher with a wake that waits or is being typed.
@@ -377,8 +389,8 @@ func (s *Store) WakesSoon(ticket Ticket, to shares.Source) bool {
 // Waker is one try to wake a terminal, for every ticket that changed.
 type Waker struct {
 	// Context ends when the person turns waking off or deletes one of the tickets,
-	// or when To stops watching one or was its assignee until now. The line then
-	// must not be typed any more.
+	// or when To stops watching one, was its assignee until now, or pauses it or
+	// asks for its review. The line then must not be typed any more.
 	Context context.Context
 	To      shares.Source
 	Line    string
@@ -386,6 +398,9 @@ type Waker struct {
 	stop    context.CancelFunc
 	// ended is why the line must not be typed any more, by ticket.
 	ended map[int]Unsent
+	// later says the line was stopped because one of the tickets isn't Started any
+	// more, so that they all wait again.
+	later bool
 }
 
 func (w *Waker) end(number int, why Unsent) {
@@ -396,8 +411,9 @@ func (w *Waker) end(number int, why Unsent) {
 }
 
 // stopWakes stops the tries to wake the terminals that stopped watching this
-// ticket, and the one that was its assignee, which the new entries say. before is
-// the ticket without them.
+// ticket, and the one that was its assignee, which the new entries say. One whose
+// agent just paused it or asked for its review isn't woken while it works any more,
+// so that try waits again. before is the ticket without them.
 func (s *Store) stopWakes(before Ticket, added []Entry) {
 	for _, entry := range added {
 		whom, why := entry.Whom, UnsentUnwatched
@@ -410,6 +426,12 @@ func (s *Store) stopWakes(before Ticket, added []Entry) {
 				continue
 			}
 			whom, why = &before.Assignee.Who, UnsentReassigned
+		case PausedIt, ReviewAsked:
+			if waker := s.wakers[entry.Who.Terminal.Key()]; waker != nil && slices.Contains(waker.numbers, before.Number) {
+				waker.later = true
+				waker.stop()
+			}
+			continue
 		default:
 			continue
 		}
@@ -465,7 +487,7 @@ func (s *Store) EndWake(waker *Waker, what What, why Unsent) {
 	waker.stop()
 	delete(s.wakers, waker.To.Key())
 	// Nothing was typed, because the line was stopped. Its other tickets wait again.
-	stopped := what == NotSent && len(waker.ended) > 0
+	stopped := what == NotSent && (len(waker.ended) > 0 || waker.later)
 	if why == UnsentStopped && !stopped {
 		// Somebody was typing there for too long.
 		what, why = Unconfirmed, ""
@@ -498,7 +520,7 @@ func (s *Store) waitAgain(number int, to shares.Source) {
 	}
 	next := ticket.clone()
 	// A change meanwhile may wait already.
-	var later Wake
+	later := Wake{ByAssigning: true}
 	if index := slices.IndexFunc(next.Wakes, func(w Wake) bool { return w.waitsFor(to) }); index >= 0 {
 		later = next.Wakes[index]
 	}
@@ -506,6 +528,7 @@ func (s *Store) waitAgain(number int, to shares.Source) {
 	for index := range next.Wakes {
 		if wake := &next.Wakes[index]; wake.Terminal.Key() == to.Key() {
 			wake.Tried, wake.ByPerson, wake.WasStarted = false, wake.ByPerson || later.ByPerson, wake.WasStarted || later.WasStarted
+			wake.ByAssigning = wake.ByAssigning && later.ByAssigning
 		}
 	}
 	if err := s.write(fileName(number), next); err != nil {

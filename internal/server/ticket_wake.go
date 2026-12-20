@@ -13,21 +13,23 @@ import (
 
 const (
 	wakingPath = ticketsPath + "waking"
+	// assigningPath is Let agents assign tickets to each other.
+	assigningPath = ticketsPath + "assigning"
 	// wakeCheck is how often the terminals with a wake that waits are looked at.
 	wakeCheck = time.Second
 )
 
-// wakingRequest is Wake watching agents, for every device.
-type wakingRequest struct {
+// settingRequest is a ticket setting, for every device.
+type settingRequest struct {
 	On *bool `json:"on"`
 }
 
-// wakingChange is the only way to change the setting. Every open page hears of it
-// on the Home connection.
-func (s *Server) wakingChange() http.HandlerFunc {
-	return personChange(s, func(body wakingRequest) bool { return body.On != nil }, func(writer http.ResponseWriter, request *http.Request, body wakingRequest) error {
+// settingChange is the only way to change such a setting. Every open page hears
+// of it on the Home connection.
+func (s *Server) settingChange(set func(tickets.Person, bool) error) http.HandlerFunc {
+	return personChange(s, func(body settingRequest) bool { return body.On != nil }, func(writer http.ResponseWriter, request *http.Request, body settingRequest) error {
 		return withCommitAuthority(request, func() error {
-			writeOutcome(writer, s.tickets.Person().SetWaking(*body.On))
+			writeOutcome(writer, set(s.tickets.Person(), *body.On))
 			return nil
 		})
 	})
@@ -79,9 +81,10 @@ func (s *Server) waitsToWake(ticket tickets.Ticket, watcher shares.Source) bool 
 	return !live(state) || shownStatus(state, watcher) != herdr.StatusWorking || !s.canWake(watcher) || !s.tickets.WakesSoon(ticket, watcher)
 }
 
-// wake types the notice if the watcher's agent is idle or done, or working on a
-// ticket it started. It ends the wake of one that is gone or that Herdr Core is
-// too old for, and leaves any other to wait. state is Herdr Core's Home.
+// wake types the notice if the watcher's agent is idle or done, or working and the
+// ticket is Open or Started and assigned to it. It ends the wake of one that is
+// gone or that Herdr Core is too old for, and leaves any other to wait. state is
+// Herdr Core's Home.
 func (s *Server) wake(ctx context.Context, state herdr.State, to shares.Source) {
 	if coreTooOld(state) {
 		s.tickets.DropWake(to, tickets.UnsentOldCore)

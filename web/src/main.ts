@@ -87,6 +87,7 @@ import { TicketsPage } from "./tickets-view";
 import { NewTicketSheet } from "./new-ticket";
 import { CreatedNotice } from "./created-notice";
 import { askForFileMessage } from "./agent-note";
+import { cameFrom, goBack, leftAt, openPage, replacePage, startVisits } from "./visits";
 
 interface HomeHeartbeat {
   epoch: string;
@@ -108,6 +109,7 @@ const notificationsNode = document.querySelector<HTMLElement>("#notifications");
 if (!notificationsNode) throw new Error("Notifications root is missing");
 const notifications = new NotificationsController(notificationsNode);
 notifications.setWakingHandler((on) => ticketRequest("waking", { on }));
+notifications.setAssigningHandler((on) => ticketRequest("assigning", { on }));
 const accessNode = document.querySelector<HTMLElement>("#access");
 if (!accessNode) throw new Error("Access root is missing");
 const workspaceActions = new WorkspaceActionsClient();
@@ -128,6 +130,8 @@ let ticketGroups: TicketGroups = noGroups;
 let latestProjects: LatestProjects = new Map();
 // waking is Wake watching agents as Shepherdr last said.
 let waking = false;
+// assigning is Let agents assign tickets to each other as Shepherdr last said.
+let assigning = false;
 // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
 let oldCore = false;
 // The list this browser last chose.
@@ -183,6 +187,7 @@ let accessProbePending = false;
 let accessProbeVersion = 0;
 let homeAuthorityReady = false;
 if (trustRoute) history.replaceState(null, "", window.location.pathname + window.location.search);
+startVisits();
 const accessController = new AccessController(accessNode, {
   onSessionRotated: accessSessionRotated,
   onSessionRotating: (active) => { sessionRotating = active; },
@@ -247,14 +252,14 @@ const createdNotice = new CreatedNotice(document.body, openTicket);
 // openTicket opens a ticket over the filter and list in view, if any.
 function openTicket(number: number): void {
   const { filter, list } = parseTicketRoute(window.location.hash) ?? {};
-  window.location.hash = ticketHash({ number, ...(filter ? { filter } : {}), ...(list ? { list } : {}) });
+  openPage(ticketHash({ number, ...(filter ? { filter } : {}), ...(list ? { list } : {}) }));
 }
 
 // openTickets shows the list this browser chose. What an agent has to do is
 // mostly not for the person, so Terminal's item for it shows All tickets, and the
 // address keeps that.
 function openTickets(filter?: TicketFilter): void {
-  window.location.hash = ticketHash({ ...(filter ? { filter } : {}), ...(filter && "assigned" in filter ? { list: "all" } : {}) });
+  openPage(ticketHash({ ...(filter ? { filter } : {}), ...(filter && "assigned" in filter ? { list: "all" } : {}) }));
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -282,7 +287,7 @@ function webSocketURL(endpoint: string): URL {
 }
 
 function createHomeSocket(): WebSocket {
-  return new WebSocket(webSocketURL("/api/home?tickets=1"));
+  return new WebSocket(webSocketURL("/api/home?tickets=2"));
 }
 
 function activateHomeSocket(socket: WebSocket): void {
@@ -321,7 +326,7 @@ function activateHomeSocket(socket: WebSocket): void {
       if (listed) {
         homeConnections.recordValidFrame(socket);
         lastValidHomeFrameAt = now;
-        ({ groups: ticketGroups, latest: latestProjects, oldCore, tickets, waking } = listed);
+        ({ assigning, groups: ticketGroups, latest: latestProjects, oldCore, tickets, waking } = listed);
         renderTickets();
         renderShared();
         scheduleHomeCheck();
@@ -581,7 +586,7 @@ function newTicketFromTerminal(): void {
 function renderTickets(): void {
   homeView.setTicketsForYou(tickets && ticketsForYou(tickets).length);
   homeView.setTicketGroups(ticketGroups);
-  notifications.setWaking(tickets && waking);
+  notifications.setTicketSettings(tickets && { assigning, waking });
   renderTerminalTickets();
   const terminals = liveTerminals(sides);
   projectSheets.update({ groups: ticketGroups, tickets: tickets ?? [], word: placeWord() });
@@ -594,23 +599,27 @@ function renderTickets(): void {
       route.filter = filter;
       history.replaceState(history.state, "", ticketHash(route));
     }
-    ticketsPage.update({ files: sharedFiles, groups: ticketGroups, herdrs: liveHerdrs(sides), list: route.list ?? ticketList, oldCore, route, terminals, tickets, waking, word: placeWord() });
+    ticketsPage.update({ back: Boolean(cameFrom()), files: sharedFiles, groups: ticketGroups, herdrs: liveHerdrs(sides), list: route.list ?? ticketList, oldCore, route, scroll: leftAt() ?? 0, terminals, tickets, waking, word: placeWord() });
   }
 }
 
 function renderTicketsPage(): void {
   putTerminalAway();
   ticketsPage ??= new TicketsPage(app, {
+    back: () => {
+      const { filter, list, number } = parseTicketRoute(window.location.hash) ?? {};
+      goBack(number === undefined ? "" : ticketHash({ ...(filter ? { filter } : {}), ...(list ? { list } : {}) }));
+    },
     change: (change, body) => ticketRequest(change, body),
     editProjects: () => projectSheets.openList(),
-    home: () => { window.location.hash = ""; },
+    home: () => openPage(""),
     load: (number) => ticketRequest(String(number)),
-    openTerminal: ({ herdr, paneID, terminalID }) => { window.location.hash = terminalHash(herdr, paneID, terminalID); },
+    openTerminal: ({ herdr, paneID, terminalID }) => openPage(terminalHash(herdr, paneID, terminalID)),
     navigate: (route, replace) => {
       const list = parseTicketRoute(window.location.hash)?.list;
       const hash = ticketHash({ ...route, ...(list ? { list } : {}) });
-      if (replace) window.location.replace(hash);
-      else window.location.hash = hash;
+      if (replace) replacePage(hash);
+      else openPage(hash);
     },
     newTicket: () => {
       const filter = parseTicketRoute(window.location.hash)?.filter;
@@ -645,16 +654,14 @@ function renderSharedPage(): void {
         const terminal = parseSharedRoute(window.location.hash)?.filter?.terminal;
         if (!terminal) return;
         askingTerminal = terminal;
-        window.location.hash = terminalHash(terminal.herdr, terminal.paneID, terminal.terminalID);
+        openPage(terminalHash(terminal.herdr, terminal.paneID, terminal.terminalID));
       },
       back: () => {
         const back = parseSharedRoute(window.location.hash)?.back;
-        window.location.hash = back ? terminalHash(back.herdr, back.paneID, back.terminalID) : "";
+        openPage(back ? terminalHash(back.herdr, back.paneID, back.terminalID) : "");
       },
-      navigate: (route: SharedRoute) => { window.location.hash = sharedHash(route); },
-      openTerminal: (herdr, target) => {
-        window.location.hash = terminalHash(herdr, target.pane_id, target.terminal_id);
-      },
+      navigate: (route: SharedRoute) => openPage(sharedHash(route)),
+      openTerminal: (herdr, target) => openPage(terminalHash(herdr, target.pane_id, target.terminal_id)),
       remove: removeSharedFiles,
       sort: (sort) => {
         sharedSort = sort;
@@ -689,7 +696,7 @@ async function removeSharedFiles(ids: string[]): Promise<boolean> {
 }
 
 function openSharedFiles(terminal?: SharedTerminal): void {
-  window.location.hash = sharedHash(terminal ? { back: terminal, filter: { herdr: terminal.herdr, terminal } } : {});
+  openPage(sharedHash(terminal ? { back: terminal, filter: { herdr: terminal.herdr, terminal } } : {}));
 }
 
 function render(): void {
@@ -864,7 +871,7 @@ function accessSignedOut(): void {
   tickets = undefined;
   ticketGroups = noGroups;
   latestProjects = new Map();
-  notifications.setWaking(undefined);
+  notifications.setTicketSettings(undefined);
   projectSheets.close();
   newTicket.close();
   createdNotice.hide();
@@ -944,7 +951,7 @@ function openTerminal(entry: TerminalEntry): void {
   homeHadListFocus = currentFocusedPane() === entry.terminal.pane_id;
   selectedTerminal = entry;
   selectedTerminalHerdr = shownHerdr;
-  window.location.hash = terminalHash(shownHerdr, entry.terminal.pane_id);
+  openPage(terminalHash(shownHerdr, entry.terminal.pane_id));
 }
 
 function openCreatedTerminal(target: TerminalActionTarget, herdr: Herdr): void {
@@ -954,7 +961,7 @@ function openCreatedTerminal(target: TerminalActionTarget, herdr: Herdr): void {
   homeAnchorTop = homeView.row(target.pane_id)?.getBoundingClientRect().top;
   homeHadListFocus = false;
   selectedTerminal = undefined;
-  window.location.hash = terminalHash(herdr, target.pane_id, target.terminal_id);
+  openPage(terminalHash(herdr, target.pane_id, target.terminal_id));
 }
 
 function renderTerminal(route: TerminalRoute): void {
@@ -1063,10 +1070,10 @@ function leaveTerminal(): void {
   selectedTerminal = undefined;
   selectedTerminalHerdr = undefined;
   restoreHomePlace = true;
-  window.location.hash = "";
+  openPage("");
 }
 
-window.addEventListener("hashchange", () => {
+window.addEventListener("hashchange", ({ oldURL }) => {
   if (enterInvitationFromHash()) {
     projectSheets.close();
     return;
@@ -1075,6 +1082,14 @@ window.addEventListener("hashchange", () => {
   projectSheets.leavePage();
   newTicket.leavePage();
   createdNotice.hide();
+  // Back on Home from a page that isn't a terminal, the person is where they left
+  // it, in the Herdr they left it on. Home from a terminal has its own place.
+  const scroll = leftAt();
+  if (scroll !== undefined && homeInterfaceActive() && !parseTerminalRoute(new URL(oldURL).hash)) {
+    homeScroll = scroll;
+    restoreHomePlace = true;
+    renderedTerminalPane = undefined;
+  }
   render();
 });
 const resumeHome = () => {

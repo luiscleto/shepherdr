@@ -1,5 +1,5 @@
 import { assignedRows } from "./assigned-filter";
-import { button, doubleTap, element, escapeCloses, icon, openSheet, sheetJustClosed } from "./dom";
+import { button, doubleTap, element, escapeCloses, focusSheet, icon, ignoreRest, ignoreTaps, openSheet, sheetJustClosed, tapsIgnored } from "./dom";
 import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
 import type { Herdr } from "./home-model";
 import { SharedViewer } from "./shared-viewer";
@@ -16,10 +16,13 @@ import {
 import { followLabel, itemLabel } from "./projects-view";
 import { deliveryText } from "./ticket-send";
 import { agentName, bold, liveFrom, nameNode, sharedBy, whoName, you, type Terminals, type WhoName } from "./ticket-names";
-import { aboutText, Painter, stateTag, TicketView, type TicketDraft, type UnsavedChange } from "./ticket-view";
+import { aboutText, Painter, questionWord, stateTag, TicketView, type TicketDraft, type UnsavedChange } from "./ticket-view";
 import {
   assignedToPerson,
+  canWaitOn,
+  linksText,
   nextForYou,
+  numberList,
   over,
   plainFileName,
   requestKey,
@@ -27,6 +30,7 @@ import {
   ticketsByState,
   ticketsForYou,
   ticketStateLabels,
+  unblocks,
   type LiveTerminal,
   type TicketChange,
   type TicketDelivery,
@@ -95,6 +99,8 @@ interface TicketRow {
   // from is who asked or created it, unless the ticket is in the person's own hands.
   from: WhoName | undefined;
   here: boolean;
+  // links is what holds it up and what it holds up, or empty.
+  links: string;
   number: number;
   picture: string | undefined;
   small: string | undefined;
@@ -106,12 +112,15 @@ interface TicketRow {
 }
 
 export interface TicketsPageActions {
+  // back returns to the page the person came from. A ticket opened directly goes to
+  // the list, and a list opened directly goes Home.
+  back(): void;
   change(change: TicketChange, body: Record<string, unknown>): Promise<TicketResult>;
   editProjects(): void;
   home(): void;
   load(number: number): Promise<TicketResult>;
   // navigate opens a place in Tickets; replace leaves the current one out of
-  // the browser's history.
+  // the browser's history, so Back still goes where it did.
   navigate(route: TicketRoute, replace?: boolean): void;
   newTicket(): void;
   openTerminal(terminal: LiveTerminal): void;
@@ -119,6 +128,8 @@ export interface TicketsPageActions {
 }
 
 export interface TicketsPageModel {
+  // back says this page was opened from another one than Home.
+  back: boolean;
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
   groups: TicketGroups;
@@ -128,6 +139,8 @@ export interface TicketsPageModel {
   // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
   oldCore: boolean;
   route: TicketRoute;
+  // scroll is how far down the list was when the person left it.
+  scroll: number;
   terminals: Terminals;
   // tickets is undefined until the first list arrives.
   tickets: readonly TicketSummary[] | undefined;
@@ -172,6 +185,10 @@ export class TicketsPage {
   // unsaved is the last change to each ticket that failed with nobody there to
   // be told. It is said when they are back on the ticket.
   readonly #unsaved = new Map<number, UnsavedChange>();
+  // edits is what the person wrote to change a task, until it is saved.
+  readonly #edits = new Map<number, { details: string; title: string }>();
+  // openGroups are the groups of tickets that are over and that the person opened.
+  readonly #openGroups = new Set<TicketState>();
   #showing = false;
   #model: TicketsPageModel | undefined;
   #view: TicketView | undefined;
@@ -188,10 +205,8 @@ export class TicketsPage {
   #appeared: number | undefined;
   // entered is when the person came to the open ticket.
   #entered = 0;
-  // moved is when what is on the open ticket last moved.
+  // moved is when what is on the open ticket, or on the list, last moved.
   #moved = -Infinity;
-  // listScroll is how far down the list was when a ticket opened.
-  #listScroll = 0;
   #shownFilter: TicketFilter | undefined;
   #sheet: (() => void) | undefined;
   #clock: number | undefined;
@@ -214,7 +229,7 @@ export class TicketsPage {
 
     const side = element(document, "section", "tickets-side");
     side.setAttribute("aria-label", "Ticket list");
-    this.#homeButton = button(document, "Home", () => this.#actions.home(), "terminal-home");
+    this.#homeButton = button(document, "Home", () => this.#model?.route.number === undefined ? this.#back() : this.#actions.home(), "terminal-home");
     const listTitle = element(document, "div", "terminal-title");
     this.#listSubtitle = element(document, "span", "terminal-connection");
     listTitle.append(element(document, "h1", "shared-title", "Tickets"), this.#listSubtitle);
@@ -241,9 +256,7 @@ export class TicketsPage {
 
     const open = element(document, "section", "tickets-open");
     open.setAttribute("aria-label", "Ticket");
-    this.#backButton = button(document, "", () => this.#go({}), "terminal-home");
-    this.#backButton.setAttribute("aria-label", "Back to tickets");
-    this.#backButton.append(element(document, "span", "narrow-only", "Back"), element(document, "span", "wide-only", "Close"));
+    this.#backButton = button(document, "Back", () => this.#back(), "terminal-home");
     const ticketTitle = element(document, "div", "terminal-title");
     this.#ticketTitle = element(document, "h1", "shared-title");
     this.#ticketSubtitle = element(document, "span", "terminal-connection");
@@ -267,13 +280,15 @@ export class TicketsPage {
     ticketBody.append(this.#ticketSaved, this.#missing, this.#body);
     // A tap right after that was meant for what was there before, or is the rest of
     // a double tap. It presses nothing and gives nothing the focus.
-    for (const type of ["mousedown", "click"] as const) {
-      ticketBody.addEventListener(type, (event) => {
-        if (Date.now() - this.#moved >= doubleTap) return;
-        this.#moved = Date.now();
-        event.stopImmediatePropagation();
-        event.preventDefault();
-      }, true);
+    for (const body of [listBody, ticketBody]) {
+      for (const type of ["mousedown", "click"] as const) {
+        body.addEventListener(type, (event) => {
+          if (Date.now() - this.#moved >= doubleTap) return;
+          this.#moved = Date.now();
+          event.stopImmediatePropagation();
+          event.preventDefault();
+        }, true);
+      }
     }
     open.append(header, ticketBody);
 
@@ -308,7 +323,6 @@ export class TicketsPage {
     this.#model = undefined;
     this.#shown = undefined;
     this.#saved = undefined;
-    this.#listScroll = 0;
     if (this.#clock !== undefined) this.#document.defaultView?.clearInterval(this.#clock);
     this.#document.removeEventListener("keydown", this.#keydown);
     this.#document.removeEventListener("click", this.#documentClick, true);
@@ -324,7 +338,6 @@ export class TicketsPage {
     const place = model.route.number ?? "list";
     const moved = place !== this.#shown;
     if (moved) {
-      if (this.#shown === "list") this.#listScroll = this.#document.defaultView?.scrollY ?? 0;
       this.#shown = place;
       this.#leaveTicket();
       this.#closeSheet();
@@ -336,16 +349,24 @@ export class TicketsPage {
     if (moved) {
       // Back on the list, the person is where they left it, unless it has
       // something to say at the top.
-      this.#document.defaultView?.scrollTo(0, place === "list" && !this.#saved && sameFilter(filter, this.#shownFilter) ? this.#listScroll : 0);
+      this.#document.defaultView?.scrollTo(0, place === "list" && !this.#saved ? model.scroll : 0);
       for (const scroll of Array.from(this.#page.querySelectorAll(".tickets-open .tickets-scroll"))) scroll.scrollTop = 0;
       this.#list.querySelector(".t-row.here")?.scrollIntoView({ block: "nearest" });
       // After a sheet, such as Delete, the person may still be holding Enter. On
       // these buttons that would go Home and into a terminal.
       if (!sheetJustClosed(this.#document)) (model.route.number === undefined ? this.#homeButton : this.#backButton).focus({ preventScroll: true });
     } else if (!sameFilter(filter, this.#shownFilter) && place === "list") {
-      this.#document.defaultView?.scrollTo(0, 0);
+      this.#document.defaultView?.scrollTo(0, model.scroll);
     }
     this.#shownFilter = filter;
+  }
+
+  // #back leaves the page. The rest of a double tap on Back, or of holding Enter on
+  // it, must not press what is there on the page it returns to.
+  #back(): void {
+    ignoreTaps(this.#document);
+    ignoreRest(this.#document, tapsIgnored);
+    this.#actions.back();
   }
 
   // #go opens a place in Tickets with the filter that is on now.
@@ -385,6 +406,8 @@ export class TicketsPage {
       openTerminal: (terminal) => {
         if (!early()) this.#actions.openTerminal(terminal);
       },
+      openTicket: (other) => this.#go({ number: other }),
+      waitOn: () => this.#pickWaitsOn(),
     }, this.#drafts.get(number));
     this.#detail = undefined;
     this.#appeared = undefined;
@@ -443,20 +466,24 @@ export class TicketsPage {
     for (const { body, change } of late) view.saved(change, String(body.text));
     if (late.some(({ change }) => change === this.#unsaved.get(ticket.number)?.change)) this.#unsaved.delete(ticket.number);
     if (!before && this.#saved?.on === ticket.number) this.#appeared = Date.now();
+    const word = questionWord(ticket);
     const seen = before?.revision ?? this.#drafts.get(ticket.number)?.revision;
     if (ticket.state === "for_you") {
-      if (before && before.state !== "for_you") {
+      if (before && before.state !== "for_you" && ticket.kind === "task") {
+        view.lookAgain(false);
+        view.notify("You've been asked to review this.");
+      } else if (before && before.state !== "for_you") {
         const changed = question(before) !== question(ticket);
         view.lookAgain(changed);
         view.notify(changed ? "You've been asked again, and the question has changed. Look at it again before you answer." : "You've been asked again.");
       } else if (seen !== undefined && seen !== ticket.revision) {
         view.lookAgain(true);
-        view.notify("This question has changed. Look at it again before you answer.");
+        view.notify(`This ${word} has changed. Look at it again before you answer.`);
       }
     } else if (before?.state === "for_you" && own !== "answer" && own !== "drop") {
       view.notify(late.some(({ change }) => change === "answer") ? "Your earlier answer was saved after all. The answer below is the one that counts." : ticket.answer
         ? "This was already answered, in another window or on another device. The answer below is the one that counts."
-        : ticket.state === "dropped" ? "This question was dropped." : undefined);
+        : ticket.state === "dropped" ? `This ${word} was dropped.` : word === "task" ? "This no longer waits for your review." : undefined);
     }
   }
 
@@ -535,6 +562,8 @@ export class TicketsPage {
     const number = model.route.number;
     const tickets = model.tickets;
     const { filter } = model.route;
+    // Beside an open ticket, whose own button is Back, this one goes Home.
+    this.#homeButton.textContent = number === undefined && model.back ? "Back" : "Home";
     const visible = this.#filtered();
     const list = ticketsForYou(visible);
     const summary = tickets?.find((ticket) => ticket.number === number);
@@ -571,7 +600,7 @@ export class TicketsPage {
     this.#renderMissing(number, gone);
     if (this.#view) {
       this.#view.element.hidden = !ticket;
-      if (ticket) this.#view.update({ files: model.files, groups: model.groups, oldCore: model.oldCore, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, unsaved: this.#unsaved.get(number), waking: model.waking });
+      if (ticket) this.#view.update({ files: model.files, groups: model.groups, oldCore: model.oldCore, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, tickets: tickets ?? [], unsaved: this.#unsaved.get(number), waking: model.waking });
     }
     this.#renderViewer(model, ticket);
   }
@@ -644,13 +673,16 @@ export class TicketsPage {
     const now = new Date();
     const rowFor = (ticket: TicketSummary, grouped: boolean): TicketRow => {
       const picture = ticket.files.map((linked) => model.files?.find((file) => file.id === linked.id)).find((file) => file?.kind === "image");
-      const when = formatShared(ticket.asked_at, now);
+      const review = ticket.kind === "task" && ticket.state === "for_you" ? ticket.review : undefined;
+      const when = formatShared(review?.at ?? ticket.asked_at, now);
+      const from = review?.by ?? ticket.asked_by;
       // Tickets in the person's own hands need no answer, so they always carry
       // their state.
       const mine = assignedToPerson(ticket) && ticket.state !== "for_you" && !over(ticket);
       return {
-        from: mine ? undefined : ticket.asked_by.kind === "person" ? you : whoName(ticket.asked_by, model.terminals),
+        from: mine ? undefined : from.kind === "person" ? you : whoName(from, model.terminals),
         here: ticket.number === model.route.number,
+        links: linksText(model.tickets ?? [], ticket),
         number: ticket.number,
         picture: picture?.id,
         small: picture && sharedThumbnailURL(picture),
@@ -662,7 +694,12 @@ export class TicketsPage {
       };
     };
     const lists = groups.filter((group) => group.tickets.length > 0)
-      .map(({ state, tickets }) => ({ rows: tickets.map((ticket) => rowFor(ticket, state !== undefined)), state }));
+      .map(({ state, tickets }) => {
+        // What is over starts closed, under how many there are.
+        const folds = state === "finished" || state === "dropped";
+        const open = !folds || this.#openGroups.has(state);
+        return { count: tickets.length, folds, open, rows: open ? tickets.map((ticket) => rowFor(ticket, state !== undefined)) : [], state };
+      });
     const filtered = model.route.filter !== undefined;
     this.#paint.paint(this.#list, model.tickets && [model.list, lists, filtered, elsewhere], () => {
       if (model.tickets === undefined) return [];
@@ -684,15 +721,33 @@ export class TicketsPage {
         );
         return [empty];
       }
-      return lists.flatMap(({ rows, state }) => {
+      return lists.flatMap(({ count, folds, open, rows, state }) => {
         const items = element(document, "ul", "t-list");
         items.append(...rows.map((row) => this.#row(row)));
         if (state === undefined) return [items];
+        if (folds) {
+          items.id = `tickets-${state}`;
+          items.hidden = !open;
+          const toggle = button(document, `${ticketStateLabels[state]} (${count})`, () => this.#foldGroup(state), "settings-section-toggle");
+          toggle.setAttribute("aria-expanded", String(open));
+          toggle.setAttribute("aria-controls", items.id);
+          toggle.dataset.keep = state;
+          const heading = element(document, "h2", "t-group t-group-fold");
+          heading.append(toggle);
+          return [heading, items];
+        }
         const heading = element(document, "h2", "t-group", `${ticketStateLabels[state]} `);
-        heading.append(element(document, "span", undefined, String(rows.length)));
+        heading.append(element(document, "span", undefined, String(count)));
         return [heading, items];
       });
     });
+  }
+
+  // #foldGroup opens or closes a group of tickets that are over.
+  #foldGroup(state: TicketState): void {
+    if (!this.#openGroups.delete(state)) this.#openGroups.add(state);
+    if (this.#model) this.#render(this.#model);
+    this.#moved = Date.now();
   }
 
   #row(row: TicketRow): HTMLElement {
@@ -726,6 +781,7 @@ export class TicketsPage {
     if (row.from) from.append("From ", nameNode(document, row.from), ` · ${row.when}`);
     else from.append("Assigned to you");
     line.append(from);
+    if (row.links) line.append(element(document, "span", "t-held", row.links));
     open.append(title, element(document, "bdi", "t-sub", row.sub), line);
     const item = element(document, "li");
     item.append(open);
@@ -750,7 +806,7 @@ export class TicketsPage {
   #closeViewer(): void {
     this.#viewer.remove();
     const number = this.#model?.route.number;
-    if (this.#model?.route.file && number !== undefined) this.#go({ number });
+    if (this.#model?.route.file && number !== undefined) this.#go({ number }, true);
   }
 
   #openMenu(): void {
@@ -769,16 +825,20 @@ export class TicketsPage {
     const waking = this.#wakes();
     const dropped = `Agents ${waking ? "that watch it are woken to see" : "see"} that it's dropped${waking ? "" : " when they check"}. It can't be opened again.`;
     const space = findSpace(groups, this.#current()?.space);
+    const held = unblocks(this.#model?.tickets ?? [], ticket.number).filter((other) => !over(other)).map(({ number }) => number);
+    const frees = held.length === 0 ? "" : ` ${numberList(held)} ${held.length === 1 ? "waits" : "wait"} on this. Deleting it takes that wait away and wakes nobody.`;
     this.#menuPopover.replaceChildren(
       ...spaceTicketsItems(groups, space, word).map((entry) =>
         item(itemLabel(this.#document, entry), () => this.#actions.navigate({ filter: entry.filter }))),
+      // An agent's task is in that agent's words.
+      ...(ticket.kind === "task" && ticket.asked_by.kind === "person" && !over(ticket) ? [item("Edit", () => this.#editTask(ticket))] : []),
       ...(over(ticket) ? [] : [item("Drop", () => this.#confirm(`Drop #${ticket.number}?`,
-        ticket.state === "for_you"
+        ticket.state === "for_you" && ticket.kind !== "task"
           ? `Use this when you won't answer. ${dropped}`
           : `Use this when it won't be done. ${dropped}`,
         "Drop ticket", "drop"))]),
       item("Delete", () => this.#confirm(`Delete #${ticket.number}?`,
-        "This removes the ticket with its answer, comments and trail, for you and for agents, on every device. Its files stay in Shared files.",
+        "This removes the ticket with its answer, comments and trail, for you and for agents, on every device. Its files stay in Shared files." + frees,
         "Delete ticket", "delete")),
     );
     this.#menuPopover.hidden = false;
@@ -842,6 +902,120 @@ export class TicketsPage {
         if (change === "delete") this.#go({}, true);
       }), "home-action-primary"), cancel);
       return [buttons];
+    });
+    cancel.focus();
+  }
+
+  // #editTask changes the title and details of a task the person created. What
+  // they wrote is there again on the next Edit if it couldn't be saved.
+  #editTask(ticket: TicketDetail): void {
+    const { number } = ticket;
+    if (this.#saving.has(number)) return;
+    const document = this.#document;
+    const kept = this.#edits.get(number);
+    const form = element(document, "form", "home-action-form");
+    const title = element(document, "input");
+    title.type = "text";
+    title.autocomplete = "off";
+    title.value = kept?.title ?? ticket.title;
+    const details = element(document, "textarea", "t-note");
+    details.value = kept?.details ?? ticket.body;
+    const field = (text: string, control: HTMLElement) => {
+      const label = element(document, "label", "home-action-field");
+      label.append(element(document, "span", undefined, text), control);
+      return label;
+    };
+    const waking = this.#wakes();
+    const help = element(document, "p", "home-action-help", `Agents that watch this ${waking ? "are woken to see" : "see"} that it changed${waking ? "" : " when they check"}.` +
+      (ticket.state === "for_you" ? " You'll be asked to look at it again before you answer." : ""));
+    const feedback = element(document, "p", "home-action-help");
+    feedback.setAttribute("role", "status");
+    const say = (text: string) => {
+      feedback.hidden = text === "";
+      feedback.textContent = text;
+    };
+    say("");
+    const save = button(document, "Save", () => undefined, "home-action-primary");
+    save.type = "submit";
+    const cancel = button(document, "Cancel", () => {
+      this.#edits.delete(number);
+      this.#closeSheet();
+    });
+    const buttons = element(document, "div", "home-action-buttons");
+    buttons.append(cancel, save);
+    form.append(field("Title", title), field("Details (optional)", details), help, feedback, buttons);
+    let saving = false;
+    const unchanged = () => title.value === ticket.title && details.value === ticket.body;
+    const submit = async () => {
+      if (saving) return;
+      if (title.value.trim() === "") {
+        say("Give it a title.");
+        title.focus();
+        return;
+      }
+      if (unchanged()) {
+        this.#edits.delete(number);
+        this.#closeSheet();
+        ignoreRest(document);
+        return;
+      }
+      saving = true;
+      say("");
+      this.#edits.set(number, { details: details.value, title: title.value });
+      save.disabled = cancel.disabled = title.readOnly = details.readOnly = true;
+      focusSheet(this.#layer);
+      const result = await this.#change(number, "edit", { text: details.value, title: title.value });
+      saving = false;
+      save.disabled = cancel.disabled = title.readOnly = details.readOnly = false;
+      if (result?.ok) this.#edits.delete(number);
+      if (this.#sheet !== sheet) {
+        // They closed it meanwhile, so the ticket says that it failed.
+        if (result) this.#tellLater(number, "edit", result);
+        if (this.#model) this.#render(this.#model);
+        return;
+      }
+      if (result?.ok) {
+        this.#closeSheet();
+        ignoreRest(document);
+        return;
+      }
+      say(result?.text ?? "That didn't work. Try again.");
+      focusSheet(this.#layer, save);
+    };
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void submit();
+    });
+    // A tap beside the sheet doesn't throw away what the person wrote.
+    const sheet = openSheet(this.#layer, "Edit task", [form], () => { if (!saving && unchanged()) this.#closeSheet(); }, this.#menuTrigger);
+    this.#sheet = sheet;
+    title.focus({ preventScroll: true });
+  }
+
+  // #pickWaitsOn lists the unfinished tickets that this task can wait on.
+  #pickWaitsOn(): void {
+    const ticket = this.#current();
+    if (!ticket) return;
+    const document = this.#document;
+    const { circles, tickets } = canWaitOn(this.#model?.tickets ?? [], ticket);
+    const opened = Date.now();
+    const cancel = this.#cancel();
+    const copy = "The task can still be started while it waits." +
+      (this.#wakes() && ticket.assignee?.who.kind === "terminal" ? " Once everything it waits on is finished or dropped, Shepherdr wakes the agent it is assigned to, unless that is in the Herdr TUI." : "") +
+      (circles ? " Tickets that already wait on this one aren't listed." : "");
+    this.#openSheet("Wait on a ticket", copy, (run) => {
+      const list = element(document, "div", "t-pick t-links");
+      for (const { number, state, title } of tickets) {
+        // The rest of a double tap on Add lands here.
+        const row = button(document, "", () => { if (Date.now() - opened >= doubleTap) run("waits-on/add", { ticket: number }); }, "t-link");
+        const words = element(document, "span", "t-title", title);
+        words.dir = "auto";
+        row.append(stateTag(document, state), element(document, "span", "t-number", `#${number}`), words);
+        list.append(row);
+      }
+      const buttons = element(document, "div", "home-action-buttons");
+      buttons.append(cancel);
+      return [...(tickets.length > 0 ? [list] : [element(document, "p", "home-action-help", "There are no other unfinished tickets it can wait on.")]), buttons];
     });
     cancel.focus();
   }
@@ -976,7 +1150,7 @@ export class TicketsPage {
     const ticket = this.#current();
     if (!ticket) return;
     const who = ticket.assignee?.who;
-    this.#pick("Assign to", `Whoever ${ticket.kind === "task" ? "does this task" : "acts on the answer"}. An agent you pick also watches the ticket${this.#wakes() ? ", and Shepherdr wakes it to say so, unless it is in the Herdr TUI" : ""}.`,
+    this.#pick("Assign to", `Whoever ${ticket.kind === "task" ? "does this task" : "acts on the answer"}. An agent you pick also watches the ticket${this.#wakes() ? ", and Shepherdr wakes it to say so, unless it is in the Herdr TUI" : ""}.${ticket.kind === "task" && ticket.state === "for_you" ? " Assigning it to someone else ends the request for your review." : ""}`,
       this.#agents(who?.from ? [who.from] : []), "assign",
       [...(who?.kind === "person" ? [] : [["You", "person"] as [string, string]]), ...(who ? [["Nobody", "nobody"] as [string, string]] : [])]);
   }

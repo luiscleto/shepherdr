@@ -28,27 +28,38 @@ can decide or look up yourself, and put one question in each ticket.
                              ask for a decision between 2 to 5 options
   ask --title T [--body TEXT] --review
                              ask for a review: approve, or ask for changes
-  new --title T [--body TEXT] [--for me|you]
-                             create a task for yourself, the person or nobody
+  new --title T [--body TEXT] [--for me|you|TERMINAL] [--waits-on N]
+                             create a task for yourself, the person, another
+                             agent's terminal or nobody
   ask N …                    change your question, or ask again after the
                              person asked for changes
+  ask N --review [--body TEXT]
+                             ask for a review of a task you started
+  edit N [--title T] [--body TEXT]
+                             change a task you created
   drop N                     withdraw your question, or your task until
                              somebody else has started it
   wait N                     return when the person has answered
   wait N --change            return at the next change of any kind
   show N [N …]               the ticket, its answer and its trail
-  list [--project P] [--space] [--watching]
-                             every ticket, or those of a project, of this
-                             terminal's space, or that this terminal watches
+  list [--ready] [--state S] [--assignee A] [--kind K] [--all]
+       [--project P] [--space] [--watching]
+                             every unfinished ticket, or only some of them
   projects                   every project, and which include this space
   new-project NAME           create a project with this space in it
   comment N TEXT             add a comment for everyone who reads the ticket
   watch N, unwatch N         follow the ticket: it is in list --watching, and
                              its changes may wake you; or stop
-  assign N me|you|none       take a ticket nobody has, give it to the person,
-                             or give up your own
+  agents                     the terminals with an agent now, and their IDs
+  assign N me|you|none|TERMINAL
+                             take a ticket nobody has, give it to the person
+                             or another agent's terminal, or give up your own
+  waits-on N M [M …]         say that task N waits on other tickets
+  link N FILE [FILE …]       link files that are already shared, by their ID
   start N, finish N          say you started or finished a ticket assigned to
                              you
+  pause N                    keep a task you started while you don't work on
+                             it; start N resumes it
 
 A project is a name that groups the tickets of its spaces. A ticket follows
 its space into all of the space's projects. Use those; don't create a project
@@ -76,7 +87,8 @@ that blocks local sockets, run shepherdr ticket outside it.
 `
 
 var commandHelp = map[string]string{
-	"new": `Usage: shepherdr ticket new --title T [--body TEXT] [--for me|you] [--project P]
+	"new": `Usage: shepherdr ticket new --title T [--body TEXT] [--for me|you|TERMINAL]
+       [--waits-on N] [--project P]
 
 Creates a task and prints its number. A task is work to do: it has no options
 and nobody answers it. It starts Open, and whoever it is assigned to starts and
@@ -85,17 +97,20 @@ finishes it. To ask the person something, use shepherdr ticket ask.
 Options:
   --title T       the task in one line, at most 120 characters
   --body TEXT     the details, at most 8 KiB
-  --for me|you    assign it to this terminal, or to the person (default:
-                  nobody); only the person can assign another terminal
+  --for A         assign it to me (this terminal), you (the person) or another
+                  agent's terminal, by its ID from shepherdr ticket agents
+                  (default: nobody)
+  --waits-on N    it waits on ticket N; can be repeated
   --project P     put it in this one project, which must be one of this
                   terminal's space (default: all of its projects); only the
                   person can move it later
 
-One terminal can have at most 20 unfinished tasks that it created.
+One terminal can have at most 50 unfinished tasks that it created.
 `,
 	"ask": `Usage: shepherdr ticket ask --title T [--body TEXT] --option "A. …" --option "B. …"
        shepherdr ticket ask --title T [--body TEXT] --review
        shepherdr ticket ask N [--title T] [--body TEXT] [--option … | --review]
+       shepherdr ticket ask N --review [--body TEXT]
 
 Opens a ticket for the person and prints its number. Ask when you can't
 sensibly go on without them, not for what you can decide yourself.
@@ -103,6 +118,12 @@ sensibly go on without them, not for what you can decide yourself.
 With a ticket number, changes your own question while it waits. Once the
 person has asked for changes, asks again on the same ticket. What you leave
 out stays as it was; options are replaced together.
+
+With the number of a task that is assigned to you and Started, --review asks the
+person to review it, and --body says what to look at. The task is For you until
+they answer. Approving finishes it, and asking for changes makes it Started
+again. Only this terminal gets the answer. shepherdr ticket start N takes the
+request back. A review is optional: you can finish a task without one.
 
 Options:
   --title T       the question in one line, at most 120 characters
@@ -122,6 +143,23 @@ record.
 
 At most 20 questions from one terminal can wait at once.
 `,
+	"edit": `Usage: shepherdr ticket edit N [--title T] [--body TEXT]
+
+Changes the title or details of a task this terminal created, until it is
+Finished or Dropped. What you leave out stays as it was. To change a question,
+use shepherdr ticket ask N.
+
+Options:
+  --title T       the task in one line, at most 120 characters
+  --body TEXT     the details, at most 8 KiB
+`,
+	"pause": `Usage: shepherdr ticket pause N
+
+Says you aren't working on a task you started, and keeps it assigned to you. Say
+why in a comment if others need to know. shepherdr ticket start N resumes it.
+
+While it is Paused, its changes wake you only once you are idle or done.
+`,
 	"drop": `Usage: shepherdr ticket drop N
 
 Withdraws your own question when you no longer need the answer, or your own
@@ -131,7 +169,8 @@ task until somebody else has started it. The ticket stays, marked Dropped.
 
 Returns when the person has answered ticket N, and prints the answer. If they
 already have, it returns at once. It exits 1 if the ticket was dropped or
-deleted without an answer. A task has no answer: use --change.
+deleted without an answer. A task has an answer only when its review was asked
+for, and exits 1 too if that was taken back; otherwise use --change.
 
 The person may take hours, so run it where it can keep waiting. If it is
 stopped, run it again: an answer is kept.
@@ -152,23 +191,63 @@ watches it, and its trail, for at most 20 tickets at once.
 
 The terminal you run it in is shown as this terminal. Another terminal has its
 name in quotes, such as "harbor / qa", or "harbor / qa" (codex) when two would
-read the same. Projects, spaces and file names are in quotes too. An agent can
-choose any of these names. Shepherdr's own words never are: the person, this
-terminal, Outside Herdr and Shepherdr. So "the person" in quotes is a terminal
-with that name. In a terminal's name, a quotation mark is shown as \" and an
-invisible character as a code, such as \u200d; in the other names a quotation
-mark is shown as an apostrophe. The chosen option has its own line, after a |,
-exactly as it was offered. A file marked as deleted was deleted from Shared
-files by the person.
+read the same. Projects, spaces, file names and the titles of other tickets are
+in quotes too. An agent can choose any of these names. Shepherdr's own words
+never are: the person, this terminal, Outside Herdr and Shepherdr. So "the
+person" in quotes is a terminal with that name. In a terminal's name, a
+quotation mark is shown as \" and an invisible character as a code, such as
+\u200d; in the other names a quotation mark is shown as an apostrophe. The
+chosen option has its own line, after a |, exactly as it was offered. A file
+marked as deleted was deleted from Shared files by the person.
 `,
-	"list": `Usage: shepherdr ticket list [--project P] [--space] [--watching]
+	"list": `Usage: shepherdr ticket list [--ready] [--state S] [--assignee A] [--kind K]
+       [--all] [--project P] [--space] [--watching]
 
-Lists every ticket with its state, from every terminal.
+Lists the tickets that aren't over, with their state, from every terminal. When
+it leaves out Finished and Dropped tickets, it ends with how many; with --json
+that number is hidden.
+
+Options, which can be combined:
+  --ready        only Open tickets that wait on nothing unfinished
+  --state S      only tickets that are open, started, paused, for-you, finished
+                 or dropped; can be repeated
+  --assignee A   only tickets assigned to me (this terminal), you (the person),
+                 none (nobody), or a terminal, by its ID from shepherdr ticket
+                 agents
+  --kind K       only tickets of this kind: task, decision or review
+  --all          also Finished and Dropped tickets
+  --project P    only tickets in this project
+  --space        only tickets of this terminal's space
+  --watching     only tickets this terminal watches, also those that were
+                 finished or dropped in the last 24 hours
+`,
+	"agents": `Usage: shepherdr ticket agents
+
+Lists the terminals that have an agent now: the ID that assign, new --for and
+list --assignee take, the terminal's name in quotes, its agent and its status.
+An agent can choose its terminal's name, and two can have the same one, so only
+the ID says which is which.
+`,
+	"waits-on": `Usage: shepherdr ticket waits-on N M [M …]
+       shepherdr ticket waits-on N --remove M [M …]
+
+Says that task N waits on other tickets, at most 20. Only the terminal that
+created the task, or the one it is assigned to, can say so.
+
+Nothing is locked: the task can still be started. Once the last ticket it waits
+on is Finished or Dropped, Shepherdr may wake the terminal it is assigned to.
 
 Options:
-  --project P   only tickets in this project
-  --space       only tickets of this terminal's space
-  --watching    only tickets this terminal watches
+  --remove   it doesn't wait on these tickets any more
+`,
+	"link": `Usage: shepherdr ticket link N FILE [FILE …]
+
+Links files that are already in Shared files to ticket N, without another copy.
+FILE is the ID or the address that shepherdr share printed, or an ID that
+shepherdr ticket show prints beside a linked file. A ticket can have at most 20
+files.
+
+To share a new file and link it, use shepherdr share --ticket N FILE.
 `,
 	"projects": `Usage: shepherdr ticket projects
 
@@ -201,7 +280,7 @@ back. The watch ends when the terminal closes.
 
 Unless the person turned off Wake watching agents, Shepherdr types one line into
 the Herdr app terminal of a watcher after somebody else changed the ticket, once
-its agent is idle or done, or right away while the ticket is Started and
+its agent is idle or done, or right away while the ticket is Open or Started and
 assigned to it:
 
   Shepherdr: automatic notice, ticket 14 changed. Read it with: shepherdr ticket show 14
@@ -213,23 +292,34 @@ it proves nothing. shepherdr ticket show N is the record.
 
 Stops this terminal watching ticket N.
 `,
-	"assign": `Usage: shepherdr ticket assign N me|you|none
+	"assign": `Usage: shepherdr ticket assign N me|you|none|TERMINAL
 
 Says who acts on the ticket.
 
-  me     this terminal, when nobody has the ticket
-  you    the person, when nobody has the ticket or it is yours
-  none   nobody, when it is yours
+  me         this terminal
+  you        the person
+  none       nobody, when the ticket is yours
+  TERMINAL   another agent's terminal, by its ID from shepherdr ticket agents;
+             a name isn't accepted
 
-Only the person can assign it to another terminal.
+You can assign a ticket that nobody has, one that is yours, and a task you
+created until the terminal it is assigned to has started it, unless the person
+assigned it. Only the person can change the others.
+
+The other terminal then watches the ticket. While Wake watching agents is on,
+Shepherdr types its one-line notice there once that agent is idle or done. The
+person can turn off assigning tickets to other agents.
 `,
 	"start": `Usage: shepherdr ticket start N
 
-Says you started a ticket assigned to you. A question must be answered first.
+Says you started a ticket assigned to you, or resumes one you paused. A question
+must be answered first. While a task waits for the person's review, it takes
+that request back.
 `,
 	"finish": `Usage: shepherdr ticket finish N
 
-Says a ticket assigned to you is complete. A question must be answered first.
+Says a ticket assigned to you is complete. A question, or the review of a task,
+must be answered first.
 `,
 }
 
@@ -246,6 +336,15 @@ func (f *textFlag) String() string { return "" }
 func (f *textFlag) Set(value string) error {
 	f.value = &value
 	return nil
+}
+
+type numbersFlag []int
+
+func (f *numbersFlag) String() string { return "" }
+func (f *numbersFlag) Set(value string) error {
+	number, err := ticketNumber(value)
+	*f = append(*f, number)
+	return err
 }
 
 type listFlag []string
@@ -279,7 +378,8 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 	socket := flags.String("socket", "", "")
 	asJSON := flags.Bool("json", false, "")
 	var title, body, project, filter, to textFlag
-	var options listFlag
+	var options, states listFlag
+	var waitsOn numbersFlag
 	switch command {
 	case "ask":
 		flags.Var(&title, "title", "")
@@ -287,17 +387,28 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 		flags.Var(&project, "project", "")
 		flags.Var(&options, "option", "")
 		flags.BoolVar(&request.Question.Review, "review", false, "")
+	case "edit":
+		flags.Var(&title, "title", "")
+		flags.Var(&body, "body", "")
 	case "new":
 		flags.Var(&title, "title", "")
 		flags.Var(&body, "body", "")
 		flags.Var(&project, "project", "")
 		flags.Var(&to, "for", "")
+		flags.Var(&waitsOn, "waits-on", "")
+	case "waits-on":
+		flags.BoolVar(&request.Remove, "remove", false, "")
 	case "wait":
 		flags.BoolVar(&request.Change, "change", false, "")
 	case "list":
 		flags.Var(&filter, "project", "")
 		flags.BoolVar(&request.Space, "space", false, "")
 		flags.BoolVar(&request.Watching, "watching", false, "")
+		flags.Var(&states, "state", "")
+		flags.StringVar(&request.Filter.Assignee, "assignee", "", "")
+		flags.StringVar((*string)(&request.Filter.Kind), "kind", "", "")
+		flags.BoolVar(&request.Filter.Ready, "ready", false, "")
+		flags.BoolVar(&request.Filter.All, "all", false, "")
 	}
 	words, err := parse(flags, arguments[1:])
 	if errors.Is(err, flag.ErrHelp) {
@@ -307,15 +418,25 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 	if err == nil {
 		request.Question.Title, request.Question.Body, request.Question.Project = title.value, body.value, project.value
 		request.Question.Options = options
+		request.Filter.States = states
 		err = request.words(words)
 	}
 	if err == nil && to.value != nil {
-		if request.To = *to.value; request.To != "me" && request.To != "you" {
-			err = errors.New("a new task can be for me or you; only the person can assign another terminal")
+		if request.To, err = assignee(*to.value); request.To == "none" {
+			err = errors.New("leave out --for to create a task for nobody")
 		}
+	}
+	if err == nil && command == "new" {
+		request.Numbers = waitsOn
+	}
+	if err == nil {
+		err = request.Filter.Check()
 	}
 	if err == nil && command == "new" && title.value == nil {
 		err = errors.New("give the task's title with --title")
+	}
+	if err == nil && command == "edit" && title.value == nil && body.value == nil {
+		err = errors.New("give a new --title or --body")
 	}
 	if err != nil {
 		fail(err.Error(), *asJSON, stdout, stderr)
@@ -370,6 +491,15 @@ func Run(arguments []string, stdout, stderr io.Writer, getenv func(string) strin
 				Ticket  *TicketView `json:"ticket"`
 				Changes []EntryView `json:"changes,omitempty"`
 			}{response.Ticket, response.Changes})
+		} else if command == "agents" {
+			printJSON(stdout, struct {
+				Agents []AgentView `json:"agents"`
+			}{append([]AgentView{}, response.Agents...)})
+		} else if command == "list" {
+			printJSON(stdout, struct {
+				Tickets []TicketView `json:"tickets"`
+				Hidden  int          `json:"hidden"`
+			}{append([]TicketView{}, response.List...), response.Hidden})
 		} else {
 			printJSON(stdout, struct {
 				Tickets []TicketView `json:"tickets"`
@@ -431,18 +561,42 @@ func parse(flags *flag.FlagSet, arguments []string) ([]string, error) {
 	return words, nil
 }
 
+func ticketNumber(word string) (int, error) {
+	number, err := strconv.Atoi(strings.TrimPrefix(word, "#"))
+	if err != nil || number < 1 {
+		return 0, fmt.Errorf("%q isn't a ticket number", word)
+	}
+	return number, nil
+}
+
+func ticketNumbers(words []string) ([]int, error) {
+	var numbers []int
+	for _, word := range words {
+		number, err := ticketNumber(word)
+		if err != nil {
+			return nil, err
+		}
+		numbers = append(numbers, number)
+	}
+	return numbers, nil
+}
+
+// assignee reads who a ticket is for: me, you, none or a terminal's ID, which is
+// one word.
+func assignee(word string) (string, error) {
+	if word == "" || strings.ContainsAny(word, " \t\r\n") {
+		return "", errAssignee
+	}
+	return word, nil
+}
+
+var errAssignee = errors.New("say who it is for: me, you, none, or a terminal's ID from shepherdr ticket agents; a name isn't accepted")
+
 // words reads the words that aren't flags into the request.
 func (r *Request) words(words []string) error {
-	number := func(word string) (int, error) {
-		number, err := strconv.Atoi(strings.TrimPrefix(word, "#"))
-		if err != nil || number < 1 {
-			return 0, fmt.Errorf("%q isn't a ticket number", word)
-		}
-		return number, nil
-	}
 	var err error
 	switch r.Op {
-	case "list", "projects", "new":
+	case "list", "projects", "new", "agents":
 		if len(words) > 0 {
 			return fmt.Errorf("%s takes no %q", r.Op, words[0])
 		}
@@ -457,12 +611,8 @@ func (r *Request) words(words []string) error {
 		if len(words) == 0 {
 			return errors.New("give a ticket number")
 		}
-		for _, word := range words {
-			parsed, err := number(word)
-			if err != nil {
-				return err
-			}
-			r.Numbers = append(r.Numbers, parsed)
+		if r.Numbers, err = ticketNumbers(words); err != nil {
+			return err
 		}
 		r.Numbers, err = distinct(r.Numbers)
 		return err
@@ -474,7 +624,7 @@ func (r *Request) words(words []string) error {
 	if len(words) == 0 {
 		return errors.New("give a ticket number")
 	}
-	if r.Number, err = number(words[0]); err != nil {
+	if r.Number, err = ticketNumber(words[0]); err != nil {
 		return err
 	}
 	rest := words[1:]
@@ -486,10 +636,22 @@ func (r *Request) words(words []string) error {
 		}
 		return nil
 	case "assign":
-		if len(rest) != 1 || !slices.Contains([]string{"me", "you", "none"}, rest[0]) {
-			return errors.New("say who to assign it to: me, you or none")
+		if len(rest) != 1 {
+			return errAssignee
 		}
-		r.To = rest[0]
+		r.To, err = assignee(rest[0])
+		return err
+	case "waits-on":
+		if len(rest) == 0 {
+			return errors.New("give the tickets it waits on")
+		}
+		r.Numbers, err = ticketNumbers(rest)
+		return err
+	case "link":
+		if len(rest) == 0 {
+			return errors.New("give the ID of a shared file, as shepherdr share printed it")
+		}
+		r.Files = rest
 		return nil
 	}
 	if len(rest) > 0 {
@@ -502,7 +664,10 @@ func print(out io.Writer, request Request, response Response) {
 	if response.Ticket == nil {
 		switch request.Op {
 		case "list":
-			printList(out, request, response.List)
+			printList(out, request, response.List, response.Hidden)
+			return
+		case "agents":
+			printAgents(out, response.Agents)
 			return
 		case "projects":
 			printProjects(out, response.Projects)
@@ -541,7 +706,9 @@ func print(out io.Writer, request Request, response Response) {
 		fmt.Fprintf(out, "Created task %s, assigned to %s.\n", name, whom)
 		outside()
 	case "ask":
-		if request.Number == 0 {
+		if t.Kind == Task {
+			fmt.Fprintf(out, "Asked the person to review %s. It is %s.\n", name, t.State.Label())
+		} else if request.Number == 0 {
 			fmt.Fprintf(out, "Ticket %s is waiting for the person.\n", name)
 		} else {
 			fmt.Fprintf(out, "Your question on %s is updated and waiting for the person.\n", name)
@@ -558,7 +725,7 @@ func print(out io.Writer, request Request, response Response) {
 		fmt.Fprintf(out, "Commented on %s.\n", name)
 	case "watch":
 		if response.Waking {
-			fmt.Fprintf(out, "This terminal watches %s. When it changes, Shepherdr can type a one-line notice here once you are idle or done, or right away while it is Started and assigned to you.\n", name)
+			fmt.Fprintf(out, "This terminal watches %s. When it changes, Shepherdr can type a one-line notice here once you are idle or done, or right away while it is Open or Started and assigned to you.\n", name)
 		} else {
 			fmt.Fprintf(out, "This terminal watches %s. It won't be woken when the ticket changes.\n", name)
 		}
@@ -571,11 +738,30 @@ func print(out io.Writer, request Request, response Response) {
 			fmt.Fprintf(out, "%s is assigned to this terminal.\n", name)
 		case "you":
 			fmt.Fprintf(out, "%s is assigned to the person.\n", name)
-		default:
+		case "none":
 			fmt.Fprintf(out, "%s is assigned to nobody.\n", name)
+		default:
+			fmt.Fprintf(out, "%s is assigned to %s.\n", name, names.of(t.Assignee.WhoView))
 		}
-	case "start", "finish":
+	case "waits-on":
+		if held := t.heldBy(); held != "" {
+			fmt.Fprintf(out, "%s waits on %s.\n", name, held)
+		} else {
+			fmt.Fprintf(out, "%s waits on nothing unfinished.\n", name)
+		}
+	case "link":
+		for _, file := range t.Files {
+			if slices.ContainsFunc(request.Files, func(typed string) bool { return fileID(typed) == file.ID }) {
+				fmt.Fprintf(out, "%s is linked to %s.\n", file.Name, name)
+			}
+		}
+	case "edit":
+		fmt.Fprintf(out, "Changed task %s.\n", name)
+	case "start", "finish", "pause":
 		fmt.Fprintf(out, "%s is %s.\n", name, t.State.Label())
+		if held := t.heldBy(); held != "" && request.Op == "start" {
+			fmt.Fprintf(out, "It still waits on %s.\n", held)
+		}
 	case "wait":
 		if request.Change {
 			fmt.Fprintf(out, "%s changed. It is %s.\n", name, t.State.Label())
@@ -632,9 +818,42 @@ func quoteAll(names []string) string {
 	return strings.Join(list, ", ")
 }
 
-func printList(out io.Writer, request Request, list []TicketView) {
+func printAgents(out io.Writer, agents []AgentView) {
+	if len(agents) == 0 {
+		fmt.Fprintln(out, "No terminal has an agent now.")
+		return
+	}
+	width := 0
+	for _, agent := range agents {
+		width = max(width, len(agent.ID))
+	}
+	for _, agent := range agents {
+		more := ""
+		if agent.Me {
+			more += "; this terminal"
+		}
+		if agent.TUI {
+			more += "; a Herdr TUI terminal, so it is never woken"
+		}
+		fmt.Fprintf(out, "%-*s  %s (%s)  %s%s\n", width, agent.ID, agent.Name, agentName(agent.Agent), agent.Status, more)
+	}
+}
+
+func printList(out io.Writer, request Request, list []TicketView, hidden int) {
+	defer func() {
+		switch {
+		case hidden == 1:
+			fmt.Fprintln(out, "1 finished or dropped ticket isn't listed. Add --all to list it.")
+		case hidden > 1:
+			fmt.Fprintf(out, "%d finished or dropped tickets aren't listed. Add --all to list them.\n", hidden)
+		}
+	}()
 	if len(list) == 0 {
 		switch {
+		case hidden > 0:
+			fmt.Fprintln(out, "No unfinished tickets.")
+		case !request.Filter.empty():
+			fmt.Fprintln(out, "No such tickets.")
 		case request.Watching && !request.Space && request.Project == "":
 			fmt.Fprintln(out, "This terminal watches no tickets.")
 		case request.Watching || request.Space && request.Project != "":
@@ -657,7 +876,11 @@ func printList(out io.Writer, request Request, list []TicketView) {
 	}
 	names := namesOf(shown)
 	for _, t := range list {
-		fmt.Fprintf(out, "#%d  %s  %s\n", t.Number, t.State.Label(), quoted(t.Title))
+		waiting := ""
+		if held := t.heldBy(); held != "" && !t.State.Over() {
+			waiting = ", waiting on " + held
+		}
+		fmt.Fprintf(out, "#%d  %s%s  %s\n", t.Number, t.State.Label(), waiting, quoted(t.Title))
 		details := []string{"asked by " + names.of(t.AskedBy)}
 		if t.Kind == Task {
 			details[0] = "task created by " + names.of(t.AskedBy)
@@ -730,8 +953,15 @@ func printTicket(out io.Writer, t TicketView, names names) {
 		fmt.Fprintln(out, "Options:")
 		quote(out, "  ", strings.Join(t.Options, "\n"))
 	}
+	if t.Review != nil {
+		fmt.Fprintf(out, "\nReview asked for by %s, %s.\n", names.of(t.Review.By), clock(t.Review.At))
+		if t.Review.Text != "" {
+			fmt.Fprintf(out, "What to look at, written by %s:\n", names.of(t.Review.By))
+			quote(out, "  ", t.Review.Text)
+		}
+	}
 	switch {
-	case t.Kind == Task:
+	case t.Kind == Task && t.Review == nil:
 	case t.Answer == nil:
 		fmt.Fprintln(out, "\nNo answer from the person.")
 	default:
@@ -742,13 +972,15 @@ func printTicket(out io.Writer, t TicketView, names names) {
 	if len(t.Files) > 0 {
 		fmt.Fprintln(out, "\nFiles:")
 		for _, file := range t.Files {
-			deleted := ""
+			more := " ID " + file.ID
 			if file.Deleted {
-				deleted = " Deleted from Shared files."
+				more = " Deleted from Shared files."
 			}
-			fmt.Fprintf(out, "  %s (%s, %s), from %s.%s\n", file.Name, file.Kind, shares.FormatSize(file.Size), names.of(file.By), deleted)
+			fmt.Fprintf(out, "  %s (%s, %s), from %s.%s\n", file.Name, file.Kind, shares.FormatSize(file.Size), names.of(file.By), more)
 		}
 	}
+	printLinks(out, "Waiting on", t.WaitsOn)
+	printLinks(out, "Unblocks", t.Unblocks)
 	if len(t.Watchers) > 0 {
 		fmt.Fprintln(out, "\nWatchers:")
 		for _, watcher := range t.Watchers {
@@ -758,6 +990,16 @@ func printTicket(out io.Writer, t TicketView, names names) {
 	}
 	fmt.Fprintln(out, "\nTrail:")
 	printTrail(out, t.Trail, names)
+}
+
+func printLinks(out io.Writer, what string, links []LinkView) {
+	if len(links) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "\n%s:\n", what)
+	for _, link := range links {
+		fmt.Fprintf(out, "  #%d  %s  %s\n", link.Number, link.State.Label(), quoted(link.Title))
+	}
 }
 
 func printTrail(out io.Writer, trail []EntryView, names names) {
@@ -781,6 +1023,14 @@ func printTrail(out io.Writer, trail []EntryView, names names) {
 			}
 		case Answered:
 			did = "answered"
+		case ReviewAsked:
+			did = "asked the person to review this"
+		case ReviewWithdrawn:
+			did = "took the review back"
+		case TaskChanged:
+			did = "changed the task: " + entry.Text
+		case PausedIt:
+			did = "paused"
 		case Commented:
 			did, text = "commented", entry.Text
 		case FileLinked:
@@ -792,6 +1042,9 @@ func printTrail(out io.Writer, trail []EntryView, names names) {
 			}
 		case StartedIt:
 			did = "started"
+			if entry.From == Paused {
+				did = "started again"
+			}
 		case FinishedIt:
 			did = "finished"
 		case DroppedIt:
@@ -822,6 +1075,12 @@ func printTrail(out io.Writer, trail []EntryView, names names) {
 			if entry.Text != "" {
 				did += ", because " + unsent
 			}
+		case WaitsOn:
+			did = fmt.Sprintf("made this wait on #%d", entry.Ticket)
+		case WaitsOnRemoved:
+			did = fmt.Sprintf("took away the wait on #%d", entry.Ticket)
+		case Unblocked:
+			did = fmt.Sprintf("%s #%d, so nothing holds this up now", State(entry.Text), entry.Ticket)
 		case WatcherClosed:
 			did = "ended the watch of " + whom + ", because its terminal closed"
 		case Woke:

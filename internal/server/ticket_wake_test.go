@@ -33,7 +33,9 @@ func TestWakingAWatcher(t *testing.T) {
 	waits := tickets.What("")
 	for _, test := range []struct {
 		name string
-		// started says the ticket is Started and assigned to the watcher.
+		// open and started say the ticket is Open or Started, and assigned to the
+		// watcher. Otherwise it is For you.
+		open    bool
 		started bool
 		home    herdr.State
 		live    func(*shares.LiveAgent) // by the fresh read, which says idle
@@ -51,6 +53,10 @@ func TestWakingAWatcher(t *testing.T) {
 		{name: "working", home: home("working"), typed: "none", what: waits},
 		{name: "working on it", started: true, home: home("working"), live: func(l *shares.LiveAgent) { l.Status = "working" }, typed: "working", what: tickets.Woke},
 		{name: "working on it by the fresh read", started: true, home: home("idle"), live: func(l *shares.LiveAgent) { l.Status = "working" }, typed: "working", what: tickets.Woke},
+		{name: "working with it Open", open: true, home: home("working"), live: func(l *shares.LiveAgent) { l.Status = "working" }, typed: "working", what: tickets.Woke},
+		{name: "blocked with it Open", open: true, home: home("blocked"), typed: "none", what: waits},
+		{name: "in error with it Open", open: true, home: home("error"), typed: "none", what: waits},
+		{name: "unknown with it Open", open: true, home: home("unknown"), typed: "none", what: waits},
 		{name: "done with it", started: true, home: home("done"), live: func(l *shares.LiveAgent) { l.Status = "done" }, typed: "", what: tickets.Woke},
 		{name: "blocked on it", started: true, home: home("blocked"), typed: "none", what: waits},
 		{name: "blocked on it by the fresh read", started: true, home: home("working"), live: func(l *shares.LiveAgent) { l.Status = "blocked" }, typed: "none", what: waits},
@@ -99,9 +105,13 @@ func TestWakingAWatcher(t *testing.T) {
 				if err := store.Person().SetWaking(true); err != nil {
 					t.Fatal(err)
 				}
-				if test.started {
+				if test.open || test.started {
 					_, _ = store.Person().Answer(1, 1, tickets.Answer{Kind: tickets.Changes, Note: "Hm"}, "")
-					_, _ = store.Agent(&watcher).Take(1)
+					if _, err := store.Agent(&watcher).Take(1); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if test.started {
 					if _, err := store.Agent(&watcher).Start(1); err != nil {
 						t.Fatal(err)
 					}
@@ -137,8 +147,8 @@ func TestWakingAWatcher(t *testing.T) {
 	}
 }
 
-// The page says that a wake waits, unless it is about to be typed into an agent
-// that works on the ticket.
+// The page says that a wake waits, unless it is about to be typed into the
+// ticket's working assignee.
 func TestTheRowOfAWatcherThatIsAboutToBeWoken(t *testing.T) {
 	// Its process must be running, so it is this one.
 	herdrs := shares.Herdrs{Core: func(context.Context, string) (shares.Terminal, bool, error) {
@@ -149,21 +159,33 @@ func TestTheRowOfAWatcherThatIsAboutToBeWoken(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		status          string
-		started, recent bool
-		waits           bool
+		status                    string
+		started, watching, recent bool
+		waits                     bool
 	}{
 		{status: "working", started: true},
 		{status: "working", started: true, recent: true, waits: true},
-		{status: "working", waits: true},
+		{status: "working"},
+		{status: "working", recent: true, waits: true},
+		{status: "working", watching: true, waits: true},
+		{status: "blocked", waits: true},
 		{status: "blocked", started: true, waits: true},
 	} {
 		store := openTickets(t)
 		application := New(nil, herdr.NewProjector(nil), liveCore(t, "0.1.20", test.status), nil)
 		application.SetTickets(store, nil)
 		application.SetTicketTyper(&testTyper{})
-		if _, err := store.Person().New(tickets.NewTask{Title: "Fix", Terminal: &agent.Source}); err != nil {
+		task := tickets.NewTask{Title: "Fix", Terminal: &agent.Source}
+		if test.watching {
+			task.Terminal = nil
+		}
+		if _, err := store.Person().New(task); err != nil {
 			t.Fatal(err)
+		}
+		if test.watching {
+			if _, err := store.Agent(&agent.Source).Watch(1); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if test.started {
 			if _, err := store.Agent(&agent.Source).Start(1); err != nil {

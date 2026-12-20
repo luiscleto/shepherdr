@@ -809,7 +809,7 @@ test("a ticket notice says what happened by number and opens that ticket", async
   const from = { kind: "ticket", ticket: 14, destination: "/#ticket=14", herdr: "core", workspace_name: "lantern", name: "art" };
   const titles: Array<[string, string]> = [
     ["for_you", "Ticket #14 for you from art"], ["assigned", "Ticket #14 assigned to you by art"],
-    ["commented", "New comment on ticket #14 from art"], ["created", "Ticket #14 created by art"], ["started", "Ticket #14 is Started"],
+    ["commented", "New comment on ticket #14 from art"], ["created", "Ticket #14 created by art"], ["started", "Ticket #14 is Started"], ["paused", "Ticket #14 is Paused"],
     ["stopped", "Ticket #14 stopped waking agents"],
   ];
   for (const [ticket_kind, title] of titles) {
@@ -846,7 +846,7 @@ test("ticket choices have their own group, and their defaults apply when missing
   const choices = [...root.querySelectorAll<HTMLInputElement>(".ticket-events input")].map((input) => [input.name, input.checked]);
   assert.deepEqual(choices, [
     ["ticket_for_you", true], ["ticket_assigned", true], ["ticket_commented", false], ["ticket_created", false],
-    ["ticket_open", false], ["ticket_started", false], ["ticket_finished", false], ["ticket_dropped", false], ["ticket_stopped", true],
+    ["ticket_open", false], ["ticket_started", false], ["ticket_paused", false], ["ticket_finished", false], ["ticket_dropped", false], ["ticket_stopped", true],
   ]);
 });
 
@@ -858,11 +858,11 @@ test("Wake watching agents shows with tickets only, and changes once Shepherdr c
   await settle();
   const box = () => root.querySelector<HTMLInputElement>(".settings-waking input");
   assert.equal(root.querySelector(".settings-tickets") === null, true);
-  controller.setWaking(false);
+  controller.setTicketSettings({ assigning: true, waking: false });
   assert.equal(box() === null, true);
   press("Tickets");
   assert.equal(box()?.checked, false);
-  assert.equal(root.querySelector("#settings-waking-hint")?.textContent, "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done, or right away for the agent working on it. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.");
+  assert.equal(root.querySelector("#settings-waking-hint")?.textContent, "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done, or right away for the agent assigned to it. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.");
 
   const asked: boolean[] = [];
   let reply: (result: { ok: boolean; text?: string }) => void = () => {};
@@ -884,11 +884,37 @@ test("Wake watching agents shows with tickets only, and changes once Shepherdr c
   await settle();
   assert.deepEqual([input.checked, input.hasAttribute("aria-disabled")], [true, false]);
   // Another device turns it off: only the box changes.
-  controller.setWaking(false);
+  controller.setTicketSettings({ assigning: true, waking: false });
   assert.equal(box() === input, true);
   assert.equal(input.checked, false);
-  controller.setWaking(undefined);
+  controller.setTicketSettings(undefined);
   assert.equal(root.querySelector(".settings-tickets") === null, true);
+});
+
+test("Let agents assign tickets to each other is in Tickets with its own box, text and change", async (t) => {
+  const { controller, root } = notificationView();
+  const press = presser(t, root);
+  await controller.init();
+  const asked: string[] = [];
+  controller.setWakingHandler(async (on) => { asked.push(`waking ${on}`); return { ok: true }; });
+  controller.setAssigningHandler(async (on) => { asked.push(`assigning ${on}`); return { ok: asked.length > 1, text: "Shepherdr couldn't save it." }; });
+  controller.setTicketSettings({ assigning: true, waking: false });
+  controller.openSettings();
+  await settle();
+  press("Tickets");
+  const box = () => root.querySelector<HTMLInputElement>(".settings-assigning input")!;
+  assert.equal(box().closest("label")?.textContent, "Let agents assign tickets to each other");
+  assert.equal(root.querySelector(`#${box().getAttribute("aria-describedby")}`)?.textContent, "An agent can give a ticket to another agent. While Wake watching agents is on, Shepherdr then types its one-line notice in that agent's terminal, even if that agent never watched the ticket. Applies to every device.");
+  assert.deepEqual([...root.querySelectorAll<HTMLInputElement>(".settings-tickets input")].map(({ checked }) => checked), [false, true]);
+  box().click();
+  await settle();
+  assert.deepEqual([box().checked, root.querySelector(".settings-assigning [role=status]")?.textContent], [true, "Shepherdr couldn't save it."]);
+  box().click();
+  await settle();
+  assert.deepEqual([box().checked, asked], [false, ["assigning false", "assigning false"]]);
+  // Another device turns it on again.
+  controller.setTicketSettings({ assigning: true, waking: false });
+  assert.equal(box().checked, true);
 });
 
 test("every setting is in a folding section, closed at first and again after Settings closes", async (t) => {
@@ -897,7 +923,7 @@ test("every setting is in a folding section, closed at first and again after Set
   controller.setDeviceSettingsHandler(() => {}, () => {});
   await controller.init();
   controller.setDeviceSettingsAvailable(true);
-  controller.setWaking(true);
+  controller.setTicketSettings({ assigning: true, waking: true });
   const sections = () => Array.from(root.querySelectorAll(".settings-section-toggle"), (toggle) => `${toggle.textContent} ${toggle.getAttribute("aria-expanded")}`);
   const closed = ["Notifications false", "Tickets false", "Terminal false", "Devices false", "For your agents false"];
   controller.openSettings();
@@ -925,7 +951,7 @@ test("the box of Wake watching agents keeps the focus while it is saved, so Esca
     const { controller, root, window } = notificationView();
     const press = presser(t, root);
     await controller.init();
-    controller.setWaking(true);
+    controller.setTicketSettings({ assigning: true, waking: true });
     controller.setWakingHandler(() => saved ? Promise.resolve({ ok: true }) : new Promise(() => {}));
     controller.openSettings();
     await settle();
@@ -951,7 +977,7 @@ test("the rest of a double tap on a section of Settings presses nothing that mov
     return { ok: true };
   });
   await controller.init();
-  controller.setWaking(true);
+  controller.setTicketSettings({ assigning: true, waking: true });
   controller.openSettings();
   await settle();
   const open = () => Array.from(root.querySelectorAll(".settings-section-toggle[aria-expanded=true]"), ({ textContent }) => textContent).join(", ");

@@ -347,7 +347,7 @@ func TestShareCommandStreamsFilesAndReportsEach(t *testing.T) {
 	if len(list) != 1 || list[0].Name != "pricing.png" || list[0].Size != 96_000 || list[0].Source != nil {
 		t.Fatalf("list = %+v", list)
 	}
-	wantOut := "Shared pricing.png (96 KB) in Shepherdr.\n  https://host.example/#shared=" + list[0].ID + "\n"
+	wantOut := "Shared pricing.png (96 KB) in Shepherdr.\n  ID " + list[0].ID + "\n  https://host.example/#shared=" + list[0].ID + "\n"
 	if stdout != wantOut {
 		t.Fatalf("stdout = %q", stdout)
 	}
@@ -573,5 +573,35 @@ func TestPickingALiveAgentTerminalMatchesItsOwnClaim(t *testing.T) {
 	}
 	if !Closed(Source{PID: gone.Process.Pid, Start: 1}) {
 		t.Fatal("an ended process doesn't count as closed")
+	}
+}
+
+func TestAnIDAnAgentGaveIsOneLiveAgentsTerminal(t *testing.T) {
+	process := os.Getpid()
+	lookup := func(id, agent string, err error) Lookup {
+		return func(_ context.Context, claimed string) (Terminal, bool, error) {
+			return Terminal{PID: process, PaneID: id, TerminalID: "x" + id, Agent: agent}, claimed == id, err
+		}
+	}
+	down := errors.New("no Herdr")
+	for name, test := range map[string]struct {
+		core, tui Lookup
+		id, herdr string
+		err       error
+	}{
+		"in the app":                  {lookup("t5", "codex", nil), lookup("w1:p1", "codex", nil), "t5", "core", nil},
+		"in the TUI":                  {lookup("t5", "codex", nil), lookup("w1:p1", "codex", nil), "w1:p1", "tui", nil},
+		"in the app, the TUI is down": {lookup("t5", "codex", nil), lookup("", "", down), "t5", "core", nil},
+		"only the app is followed":    {lookup("t5", "codex", nil), nil, "t5", "core", nil},
+		"closed":                      {lookup("t5", "codex", nil), lookup("w1:p1", "codex", nil), "t6", "", ErrNoTerminal},
+		"closed, the TUI is down":     {lookup("t5", "codex", nil), lookup("", "", down), "t6", "", ErrNoTerminal},
+		"a shell":                     {lookup("t5", "", nil), lookup("w1:p1", "codex", nil), "t5", "", ErrNoAgent},
+		"in both":                     {lookup("t5", "codex", nil), lookup("t5", "codex", nil), "t5", "", ErrNoTerminal},
+		"both down":                   {lookup("", "", down), lookup("", "", down), "t5", "", down},
+	} {
+		live, err := Herdrs{Core: test.core, TUI: test.tui}.AgentByID(context.Background(), test.id)
+		if !errors.Is(err, test.err) || live.Source.Herdr != test.herdr || err == nil && (live.Source.PID != process || live.Source.Start == 0) {
+			t.Errorf("%s = %+v, %v", name, live.Source, err)
+		}
 	}
 }

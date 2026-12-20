@@ -7,8 +7,8 @@ import (
 	"github.com/luiscleto/shepherdr/internal/shares"
 )
 
-// Agent is what one caller on the share socket may do. It can act only for
-// its own checked terminal, and it can't answer.
+// Agent is what one caller on the share socket may do. It acts only as its own
+// checked terminal, and it can't answer.
 type Agent struct {
 	store *Store
 	who   Who
@@ -35,7 +35,7 @@ func (a Agent) In(space *shares.Space) Agent {
 func (a Agent) unanswered() error {
 	count := 0
 	for _, ticket := range a.store.tickets {
-		if ticket.State == ForYou && ticket.AskedBy.is(a.who) {
+		if ticket.State == ForYou && ticket.AnswersTo().is(a.who) {
 			count++
 		}
 	}
@@ -96,7 +96,11 @@ const (
 )
 
 // New creates a task, for the caller's own terminal, the person or nobody.
-func (a Agent) New(task Question, to For) (Ticket, error) {
+func (a Agent) New(task Question, to For) (Ticket, error) { return a.newTask(task, to, nil, nil) }
+
+// newTask is New, also for another terminal, checked with
+// shares.Herdrs.AgentByID, and waiting on other tickets.
+func (a Agent) newTask(task Question, to For, terminal *shares.Source, waitsOn []int) (Ticket, error) {
 	task, err := task.Check()
 	if err != nil {
 		return Ticket{}, err
@@ -107,7 +111,12 @@ func (a Agent) New(task Question, to For) (Ticket, error) {
 	case task.Review || task.Options != nil:
 		return Ticket{}, refuse(Invalid, "a task has no options and no review; use shepherdr ticket ask")
 	case to != ForNobody && to != ForItself && to != ForThePerson:
-		return Ticket{}, refuse(NotAllowed, "a new task can be for me or you; only the person can assign another terminal")
+		return Ticket{}, refuse(NotAllowed, "a new task can be for me, you or a terminal's ID")
+	}
+	if len(waitsOn) > 0 {
+		if _, err := a.itself(cantLink); err != nil {
+			return Ticket{}, err
+		}
 	}
 	if to == ForItself {
 		if _, err := a.itself("the task can't be for it; leave out --for, or use --for you"); err != nil {
@@ -120,6 +129,11 @@ func (a Agent) New(task Question, to For) (Ticket, error) {
 	}
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
+	if terminal != nil {
+		if err := a.mayAssignOthers(); err != nil {
+			return Ticket{}, err
+		}
+	}
 	if err := a.unfinishedTasks(); err != nil {
 		return Ticket{}, err
 	}
@@ -141,6 +155,17 @@ func (a Agent) New(task Question, to For) (Ticket, error) {
 		ticket.assign(&a.who, a.who)
 	case ForThePerson:
 		ticket.assign(&person, a.who)
+	}
+	if terminal != nil {
+		if err := ticket.handTo(*terminal, a.who); err != nil {
+			return Ticket{}, err
+		}
+	}
+	if err := a.store.waitOn(&ticket, waitsOn, a.who); err != nil {
+		return Ticket{}, err
+	}
+	if a.store.waking != nil {
+		ticket.queueWakes(ticket.Trail)
 	}
 	return a.store.create(ticket, a.store.adopt(a.space))
 }
@@ -192,7 +217,8 @@ func (a Agent) addTo(number int, apply func(*Ticket) error) (Ticket, error) {
 }
 
 // AskAgain changes a question still waiting for the person, or asks again
-// once the person asked for changes. Fields left nil stay as they are.
+// once the person asked for changes. Fields left nil stay as they are. For a
+// task it asks for a review.
 func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
 	question, err := question.Check()
 	if err != nil {
@@ -203,7 +229,7 @@ func (a Agent) AskAgain(number int, question Question) (Ticket, error) {
 	}
 	return a.addTo(number, func(t *Ticket) error {
 		if t.Kind == Task {
-			return refuse(WrongState, "#%d is a task, not a question; add a comment instead", number)
+			return a.askReview(t, question)
 		}
 		if err := a.mine(t, "change"); err != nil {
 			return err
@@ -348,7 +374,7 @@ func (a Agent) Watching() ([]Ticket, error) {
 // assignee reports whether the ticket is the caller's.
 func (a Agent) assignee(t *Ticket) bool { return t.Assignee != nil && t.Assignee.Who.is(a.who) }
 
-// Take assigns an unassigned ticket to the caller's own terminal.
+// Take assigns the caller's own terminal a ticket it may assign.
 func (a Agent) Take(number int) (Ticket, error) {
 	source, err := a.itself("the ticket can't be assigned to it")
 	if err != nil {
@@ -358,7 +384,7 @@ func (a Agent) Take(number int) (Ticket, error) {
 		if a.assignee(t) {
 			return nil
 		}
-		if err := unassigned(t); err != nil {
+		if err := a.mayAssign(t); err != nil {
 			return err
 		}
 		t.assign(&a.who, a.who)
@@ -369,18 +395,13 @@ func (a Agent) Take(number int) (Ticket, error) {
 	})
 }
 
-// GiveToPerson assigns the person a ticket that is unassigned or the
-// caller's own.
+// GiveToPerson assigns the person a ticket the caller may assign.
 func (a Agent) GiveToPerson(number int) (Ticket, error) {
 	return a.store.change(number, func(t *Ticket) error {
 		if t.Assignee != nil && t.Assignee.Who.Kind == ThePerson {
 			return nil
 		}
-		if !a.assignee(t) {
-			if err := unassigned(t); err != nil {
-				return err
-			}
-		} else if err := unfinished(t); err != nil {
+		if err := a.mayAssign(t); err != nil {
 			return err
 		}
 		t.assign(&Who{Kind: ThePerson}, a.who)
@@ -406,17 +427,6 @@ func unfinished(t *Ticket) error {
 	return nil
 }
 
-func unassigned(t *Ticket) error {
-	if err := unfinished(t); err != nil {
-		return err
-	}
-	if t.Assignee != nil {
-		who := t.Assignee.Who
-		return &Refusal{Reason: NotAllowed, Text: "#" + itoa(t.Number) + " is assigned to " + who.Name() + "; only the person can change that", names: &who}
-	}
-	return nil
-}
-
 func (a Agent) own(t *Ticket, action string) error {
 	if !a.assignee(t) {
 		return refuse(NotAllowed, "#%d isn't assigned to this terminal, and only its assignee can %s", t.Number, action)
@@ -424,16 +434,19 @@ func (a Agent) own(t *Ticket, action string) error {
 	return unfinished(t)
 }
 
-// Start says the caller is on its ticket.
+// Start says the caller is on its ticket, again if it was paused. It takes back a
+// review the caller waits for.
 func (a Agent) Start(number int) (Ticket, error) {
 	return a.store.change(number, func(t *Ticket) error {
 		if err := a.own(t, "start it"); err != nil {
 			return err
 		}
-		if t.State == ForYou {
+		switch {
+		case t.State == ForYou && t.Kind == Task:
+			t.move(Started, Entry{Who: a.who, What: ReviewWithdrawn})
+		case t.State == ForYou:
 			return refuse(WrongState, "#%d is waiting for the person's answer", number)
-		}
-		if t.State != Started {
+		case t.State != Started:
 			t.move(Started, Entry{Who: a.who, What: StartedIt})
 		}
 		return nil
@@ -468,10 +481,7 @@ func (a Agent) LinkFile(number int, record shares.Record) (Ticket, error) {
 		if err := a.canLink(t); err != nil {
 			return err
 		}
-		_, kind := shares.TypeOf(record.Name)
-		t.Files = append(t.Files, File{ShareID: record.ID, Name: record.Name, Size: record.Size, Kind: kind, By: a.who})
-		t.Revision++
-		t.add(Entry{Who: a.who, What: FileLinked, Text: record.Name})
+		t.link(record, a.who)
 		return nil
 	})
 }

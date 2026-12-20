@@ -65,6 +65,13 @@ and between pieces of work:
     shepherdr ticket finish 17
     shepherdr ticket new --title "Fix the flickering lamp" --for me
 
+` + "`shepherdr ticket list --ready`" + ` has the open tickets that wait on nothing.
+` + "`shepherdr ticket ask 17 --review`" + ` asks the person to review a task you started.
+` + "`shepherdr ticket pause 17`" + ` says you stopped working on it for now.
+
+In a sandbox that blocks local sockets or hides ` + "`~/.local/bin`" + `, run ` + "`shepherdr`" + `
+outside it.
+
 ` + "`shepherdr ticket --help`" + ` has the details.`
 
 const shareHelp = `Usage: shepherdr share [--ticket N] [-socket PATH] FILE...
@@ -78,7 +85,9 @@ files on every device they use Shepherdr on, and can open, download or
 delete it. Its label says which terminal shared it.
 
 You can't list, read back or delete shared files. Share only what the person
-asked to see: Shepherdr keeps each copy until they delete it.
+asked to see: Shepherdr keeps each copy until they delete it. The ID it prints
+links the same file to a ticket later, without another copy:
+shepherdr ticket link N ID.
 
 Share regular files, not folders; share a zip for several. Shepherdr refuses a
 file larger than its limit for one file, or one that would pass its total.
@@ -354,7 +363,7 @@ func (s *shareSession) share(name string) shareOutcome {
 		fmt.Fprintf(s.stderr, "%s wasn't shared: %s.\n", shown, message)
 		return shareLost
 	}
-	fmt.Fprintf(s.stdout, "Shared %s (%s) in Shepherdr.\n", result.Name, FormatSize(result.Size))
+	fmt.Fprintf(s.stdout, "Shared %s (%s) in Shepherdr.\n  ID %s\n", result.Name, FormatSize(result.Size), result.ID)
 	if result.Address != "" {
 		fmt.Fprintf(s.stdout, "  %s\n", result.Address)
 	}

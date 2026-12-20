@@ -20,16 +20,18 @@ var person = Who{Kind: ThePerson}
 // Answer records the person's answer to the question as they saw it, at
 // revision. The first answer stands. With nobody assigned, a choice or an
 // approval finishes the ticket; otherwise it is Open for its assignee. Asking
-// for changes always leaves it Open and needs a note. Sent again with its key,
-// an answer already made changes nothing.
+// for changes always leaves it Open and needs a note. For the review of a task,
+// approval finishes it, and asking for changes makes it Started again. Sent again
+// with its key, an answer already made changes nothing.
 func (p Person) Answer(number, revision int, answer Answer, key string) (Ticket, error) {
 	ticket, _, err := p.answer(number, revision, answer, key, nil)
 	return ticket, err
 }
 
 // AnswerAndSend is Answer when the person also tapped to send it to the terminal
-// that asked. of is the place in the trail that StartSend needs, or 0 when there
-// is nothing to send, also because this answer was made before.
+// that gets it, as AnswersTo says. of is the place in the trail that StartSend
+// needs, or 0 when there is nothing to send, also because this answer was made
+// before.
 func (p Person) AnswerAndSend(number, revision int, answer Answer, key string, reply Reply) (ticket Ticket, of int, err error) {
 	return p.answer(number, revision, answer, key, &reply)
 }
@@ -55,8 +57,8 @@ func (p Person) answer(number, revision int, answer Answer, key string, reply *R
 		}
 		switch {
 		case t.Kind == Decision && answer.Kind == Choice && slices.Contains(t.Options, answer.Option):
-		case t.Kind == Review && answer.Kind == Approved && answer.Option == "":
-		case t.Kind == Review && answer.Kind == Changes && answer.Option == "":
+		case t.Kind != Decision && answer.Kind == Approved && answer.Option == "":
+		case t.Kind != Decision && answer.Kind == Changes && answer.Option == "":
 			if note == "" {
 				return refuse(Invalid, "asking for changes needs a note")
 			}
@@ -71,7 +73,10 @@ func (p Person) answer(number, revision int, answer Answer, key string, reply *R
 		}
 		t.Answer = &answer
 		to := Finished
-		if t.Assignee != nil || answer.Kind == Changes {
+		switch {
+		case t.Kind == Task && answer.Kind == Changes:
+			to = Started
+		case t.Kind != Task && (t.Assignee != nil || answer.Kind == Changes):
 			to = Open
 		}
 		t.move(to, Entry{Who: person, What: Answered, Answer: &answer, Key: key, Send: reply != nil})
