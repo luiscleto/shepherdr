@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -175,17 +176,20 @@ func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 	}
 }
 
-func TestOnlyThePageTurnsWakingOn(t *testing.T) {
+func TestOnlyThePageChangesWaking(t *testing.T) {
 	store := openTickets(t)
 	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
 	application.SetTickets(store, nil)
 	post := postTicket(t, signInOffServer(t, application))
-	for _, bad := range []string{`{}`, `{"on":null}`, `{"on":"yes"}`, `{"on":true,"number":1}`, `{"on":true}{}`, `[]`} {
-		if code, _, _ := post("waking", bad); code != 400 || store.Waking() {
+	if !application.ticketList().Waking {
+		t.Fatal("the page doesn't say that it is on at first")
+	}
+	for _, bad := range []string{`{}`, `{"on":null}`, `{"on":"no"}`, `{"on":false,"number":1}`, `{"on":false}{}`, `[]`} {
+		if code, _, _ := post("waking", bad); code != 400 || !store.Waking() {
 			t.Errorf("%s = %d, on %v", bad, code, store.Waking())
 		}
 	}
-	for _, on := range []bool{true, true, false} {
+	for _, on := range []bool{true, false, false, true} {
 		body, _ := json.Marshal(map[string]bool{"on": on})
 		if code, _, _ := post("waking", string(body)); code != 200 || store.Waking() != on || application.ticketList().Waking != on {
 			t.Fatalf("%s = %d, on %v", body, code, store.Waking())
@@ -194,10 +198,16 @@ func TestOnlyThePageTurnsWakingOn(t *testing.T) {
 	// Nothing an agent can ask for changes it.
 	service := tickets.Service{Store: store, Kept: func(string) bool { return true }}
 	source := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Agent: "claude-code"}
-	for _, request := range []string{`{"op":"waking","on":true}`, `{"op":"wake","number":1}`, `{"op":"settings"}`, `{"op":"watch","number":1,"on":true}`} {
-		service.Answer(t.Context(), &source, nil, json.RawMessage(request))
-		if store.Waking() {
-			t.Fatalf("%s turned it on", request)
+	for _, on := range []bool{true, false} {
+		if err := store.Person().SetWaking(on); err != nil {
+			t.Fatal(err)
+		}
+		for _, request := range []string{`{"op":"waking","on":%v}`, `{"op":"wake","number":1}`, `{"op":"settings"}`, `{"op":"watch","number":1,"on":%v}`} {
+			request = strings.ReplaceAll(request, "%v", strconv.FormatBool(!on))
+			service.Answer(t.Context(), &source, nil, json.RawMessage(request))
+			if store.Waking() != on {
+				t.Fatalf("%s changed it from %v", request, on)
+			}
 		}
 	}
 }

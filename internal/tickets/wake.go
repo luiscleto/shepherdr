@@ -12,7 +12,7 @@ import (
 )
 
 // Waking types one fixed line into a watcher's terminal after its ticket
-// changed, while the person has Wake watching agents on. What waits is kept on
+// changed, unless the person turned Wake watching agents off. What waits is kept on
 // the ticket, so the change and the wait are saved together and a restart can
 // say what was lost.
 
@@ -188,11 +188,13 @@ type wakingSetting struct {
 	On      bool `json:"on"`
 }
 
-// loadWaking reads the setting. One that can't be read is off.
+// loadWaking reads the setting. It is on until the person turns it off, and off
+// when it can't be read, as they may have.
 func (s *Store) loadWaking() {
 	var setting wakingSetting
 	switch err := s.read(wakingName, &setting); {
 	case errors.Is(err, os.ErrNotExist):
+		s.startWaking()
 	case err != nil || setting.Version != version:
 		s.logger.Error("Wake watching agents can't be read, so it is off", "error", err)
 	case setting.On:

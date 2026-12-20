@@ -25,13 +25,10 @@ func TestTheWakeLineChangesOnlyItsNumbers(t *testing.T) {
 	}
 }
 
-// wakingStore is a store with waking on and ticket 1, asked by art and watched by
+// wakingStore is a store with waking on, as at first, and ticket 1, asked by art and watched by
 // art, music and engine.
 func wakingStore(t *testing.T) *Store {
 	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
-	if err := store.Person().SetWaking(true); err != nil {
-		t.Fatal(err)
-	}
 	must(t)(store.Agent(terminal("art")).Ask(decision("Which?")))
 	must(t)(store.Agent(terminal("music")).Watch(1))
 	must(t)(store.Person().AddWatcher(1, *terminal("engine")))
@@ -193,9 +190,6 @@ func TestTwoAgentsThatAnswerEachOtherStopAfterTenWakes(t *testing.T) {
 				stopped++
 			}
 		})
-		if err := store.Person().SetWaking(true); err != nil {
-			t.Fatal(err)
-		}
 		must(t)(store.Agent(terminal("art")).Ask(decision("Which?")))
 		must(t)(store.Agent(terminal("music")).Watch(1))
 		loop := func() (woken int) {
@@ -258,9 +252,6 @@ func TestWhatStartsWakingAgain(t *testing.T) {
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
-			if err := store.Person().SetWaking(true); err != nil {
-				t.Fatal(err)
-			}
 			if test.task {
 				must(t)(store.Person().New(NewTask{Title: "Fix"}))
 				must(t)(store.Agent(terminal("art")).Watch(1))
@@ -311,9 +302,6 @@ func TestThePersonsChangesNeverStopWaking(t *testing.T) {
 				stopped++
 			}
 		})
-		if err := store.Person().SetWaking(true); err != nil {
-			t.Fatal(err)
-		}
 		must(t)(store.Agent(terminal("art")).Ask(Question{Title: text("Good?"), Review: true}))
 		for number := range 12 {
 			must(t)(store.Agent(terminal("w" + itoa(number))).Watch(1))
@@ -367,18 +355,10 @@ func lastReasons(ticket Ticket) string {
 	return strings.Join(list, ", ")
 }
 
-func TestTurningWakingOffDropsWhatWaitsAndIsOffAtFirst(t *testing.T) {
+func TestTurningWakingOffDropsWhatWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "tickets")
-		store := openStore(t, dir)
+		store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
 		must(t)(store.Agent(terminal("art")).Ask(decision("Which?")))
-		must(t)(store.Agent(terminal("music")).Comment(1, "Hm"))
-		if store.Waking() || waiting(store, 1) != "" {
-			t.Fatal("waking isn't off at first")
-		}
-		if err := store.Person().SetWaking(true); err != nil {
-			t.Fatal(err)
-		}
 		must(t)(store.Agent(terminal("engine")).Watch(1))
 		must(t)(store.Person().Comment(1, "Hm", ""))
 		time.Sleep(gatherTime)
@@ -398,26 +378,52 @@ func TestTurningWakingOffDropsWhatWaitsAndIsOffAtFirst(t *testing.T) {
 		if store.DueWakes() != nil || store.StartWake(*terminal("art")) != nil || waiting(store, 1) != "" {
 			t.Fatal("it wakes while off")
 		}
+	})
+}
 
-		// The setting is kept, and off when it can't be read.
-		if err := store.Person().SetWaking(true); err != nil {
+// Waking is on until the person turns it off. What they chose is kept, and it is
+// off when it can't be read.
+func TestWakingIsOnAtFirstAndKeepsWhatThePersonChose(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tickets")
+	store := openStore(t, dir)
+	restart := func() {
+		store.Close()
+		store = openStore(t, dir)
+	}
+	must(t)(store.Agent(terminal("art")).Ask(decision("Which?")))
+	must(t)(store.Agent(terminal("music")).Comment(1, "Hm"))
+	if !store.Waking() || waiting(store, 1) != "art" {
+		t.Fatal("waking isn't on at first")
+	}
+	// Tickets from before, without a setting.
+	if restart(); !store.Waking() {
+		t.Fatal("a restart without a choice turned it off")
+	}
+	for _, on := range []bool{false, true, false} {
+		if err := store.Person().SetWaking(on); err != nil {
 			t.Fatal(err)
 		}
-		store.Close()
-		if store = openStore(t, dir); !store.Waking() {
-			t.Fatal("a restart turned it off")
-		}
-		store.Close()
-		for _, broken := range []string{"", "{", `{"version":2,"on":true}`, `{"version":1,"on":true,"who":"me"}`} {
-			if err := os.WriteFile(filepath.Join(dir, wakingName), []byte(broken), 0o600); err != nil {
-				t.Fatal(err)
+		for range 2 {
+			if restart(); store.Waking() != on {
+				t.Fatalf("a restart changed it from %v", on)
 			}
-			if store = openStore(t, dir); store.Waking() {
-				t.Fatalf("%q reads as on", broken)
-			}
-			store.Close()
 		}
-	})
+	}
+	for _, broken := range []string{"", "{", "null", `{"version":1}`, `{"version":2,"on":true}`, `{"version":1,"on":true,"who":"me"}`} {
+		if err := os.WriteFile(filepath.Join(dir, wakingName), []byte(broken), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if restart(); store.Waking() {
+			t.Fatalf("%q reads as on", broken)
+		}
+	}
+	// The person can turn it on again over a broken file.
+	if err := store.Person().SetWaking(true); err != nil {
+		t.Fatal(err)
+	}
+	if restart(); !store.Waking() {
+		t.Fatal("turning it on over a broken file isn't kept")
+	}
 }
 
 // Herdr holds the line back while somebody types. Once its terminal stops watching

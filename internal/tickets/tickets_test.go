@@ -392,7 +392,7 @@ func TestThePersonsTextLosesOnlyControlCharacters(t *testing.T) {
 	refused(t, Invalid)(store.Person().Comment(number, strings.Repeat("x", maxText+1), ""))
 	// An agent's text keeps its own rules.
 	agents := must(t)(store.Agent(nil).Comment(number, " "+typed+" "))
-	if comment := agents.Trail[3].Text; comment != "\U0001f3f4\n\t\n." {
+	if comment := agents.Trail[len(agents.Trail)-1].Text; comment != "\U0001f3f4\n\t\n." {
 		t.Errorf("an agent's comment was kept as %+q", comment)
 	}
 }
