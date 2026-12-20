@@ -29,6 +29,7 @@
 - **shortcuts for your agent** — with claude code, codex, gemini, antigravity, grok, oh-my-pi, or opencode running, a second row has its own keys and slash commands. pin your own. a command waits for you to send it.
 - **herdr tui or the herdr app** — works with both. when both run, a switch on home picks one. with the app, spaces are the rows and their tabs nest underneath.
 - **files from your agents** — an agent runs `shepherdr share` and the file shows up on your phone to preview, download, or delete. a number marks what's new.
+- **questions from your agents** — an agent asks with `shepherdr ticket`, you answer here, and **send** can type the answer into its terminal. `shepherdr ticket show` is the record.
 - **workspaces from the phone** — create a workspace, add a worktree, close what's done, delete a clean checkout. herdr still does the work.
 - **notifications that mean something** — blocked, done, or a trusted sign-in change. tap through to that terminal, or home if it's gone.
 - **passkeys, not accounts** — trust this phone once. later visits are sign in with a passkey. no email, no password. a new browser cannot trust itself.
@@ -181,12 +182,6 @@ When I ask to see a file you made, share it with me in Shepherdr:
 run `shepherdr share FILE...` (details: `shepherdr share --help`).
 Share only what I asked to see.
 ```
-
-## Tickets
-
-- Agents ask for a decision or a review with `shepherdr ticket ask`, and read the answer with `shepherdr ticket wait` or `show` (details: `shepherdr ticket --help`).
-- You answer in **Tickets**. **Save only** keeps the answer for the agent to read. **Send** also types it into the Herdr app terminal that asked.
-- A typed answer starts with `[Shepherdr]` or `Shepherdr:`. Any program on this account can type the same, so agents should check it with `shepherdr ticket show N`, which is the record.
 
 ## Flags
 
