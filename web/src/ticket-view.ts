@@ -153,6 +153,8 @@ export class TicketView {
   readonly #watchers: HTMLElement;
   readonly #watchersFold: TicketFold;
   readonly #watcherFeedback: HTMLElement;
+  // stopped is whether the page last said that waking stopped.
+  #stopped = false;
   readonly #trail: HTMLElement;
   readonly #trailFold: TicketFold;
   readonly #commentHint: HTMLElement;
@@ -747,8 +749,9 @@ export class TicketView {
   #renderWatchers({ summary, terminals, ticket, waking }: TicketViewModel): void {
     const document = this.#document;
     const latest = this.#latest(summary, ticket);
+    const stopped = waking && latest.waking_stopped === true;
     const hint = !waking ? "Waking is off. These agents see changes when they check."
-      : latest.waking_stopped ? "Waking stopped after 10 wakes. An answer or a comment from you starts it again."
+      : stopped ? "Waking stopped after 10 wakes. An answer or a comment from you starts it again."
         : "Shepherdr wakes these agents when this ticket changes, once they are idle or done.";
     const unwoken = ({ from, waiting, wakes }: TicketWatcher, live: LiveTerminal | undefined): string[] => {
       if (waiting) return ["Waiting to wake it"];
@@ -785,6 +788,9 @@ export class TicketView {
       }
       return [heading, list, element(document, "p", "t-hint", hint), add];
     });
+    // The notification that waking stopped opens the ticket, and why is in here.
+    if (stopped && !this.#stopped) this.#watchersFold.open();
+    this.#stopped = stopped;
   }
 
   #renderTrail({ terminals, ticket }: TicketViewModel): void {

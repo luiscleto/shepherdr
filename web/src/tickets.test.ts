@@ -2529,6 +2529,35 @@ test("a waiting wake is on its watcher's row, and a ticket that woke too often s
   assert.equal(watchersOf(host).querySelector(".t-hint")?.textContent, "Waking stopped after 10 wakes. An answer or a comment from you starts it again.");
 });
 
+test("Watchers opens once when waking stopped, and stays closed for a wake that waits or while waking is off", async (t) => {
+  const pass = passing(t);
+  const watchers = [{ from: art, since: 1, waiting: true as const, wakes: true as const, why: "asked" as const }];
+  const shown = (host: HTMLElement) => open(host)[0];
+  for (const [waking, opens] of [[true, "Watchers (1) true"], [false, "Watchers (1) false"]] as const) {
+    const { host } = wakingPage({ waking_stopped: true, watchers }, { waking });
+    await settle();
+    assert.equal(shown(host), opens);
+  }
+
+  const { host, server, update } = wakingPage({ watchers });
+  const set = async (changes: number, more: Partial<TicketDetail>) => {
+    server.set(1, { ...server.get(1)!, changes, ...more });
+    update({ tickets: [...server.values()] });
+    await settle();
+    return shown(host);
+  };
+  await settle();
+  assert.equal(shown(host), "Watchers (1) false");
+  assert.equal(await set(2, { waking_stopped: true }), "Watchers (1) true");
+  pass(600);
+  folds(host)[0]!.click();
+  // Closed by the person, it stays closed until waking starts and stops again.
+  assert.equal(await set(3, {}), "Watchers (1) false");
+  server.set(1, ticket(1, { changes: 4, watchers }));
+  assert.equal(await set(4, {}), "Watchers (1) false");
+  assert.equal(await set(5, { waking_stopped: true }), "Watchers (1) true");
+});
+
 test("the trail says who was woken, who wasn't and why", async () => {
   const who = { kind: "shepherdr" as const };
   const whom = { from: musicHere, kind: "terminal" as const };
