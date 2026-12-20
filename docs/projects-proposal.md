@@ -130,7 +130,7 @@ The new items come after today's and before **Close space**. **New project** ope
 
 A Tickets button beside Shared files opens a short menu for the terminal's current space: **New ticket**, **Tickets for this space**, and **Tickets in _name_**. If the phone header has no room for a fifth control, **New ticket** and the filters stay on Home's menus, and the button opens **Tickets for this space** directly. The build checks this at 360 pixels wide.
 
-It also has **Assigned to this agent**, or **Assigned to this terminal** when it has no agent. That opens All tickets, filtered to this exact terminal. A terminal started later in the same place is another one. (Asked by the human 2026-12-20.)
+It also has **Assigned to this agent**, or **Assigned to this terminal** when it has no agent. That opens All tickets, filtered to this exact terminal. A terminal started later in the same place is another one. (Asked by the human 2026-12-20.) Home's **⋮** menu for each terminal offers the same entry, with the same name and filter (asked by the human 2026-12-20).
 
 ### Tickets
 
