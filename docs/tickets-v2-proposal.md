@@ -303,3 +303,11 @@ Three workers start from the same commit, in their own worktrees. Each has an in
 **Reviews.** A and B need a security-focused review: A for who receives an answer, B for assigning and linking.
 
 **Integrator.** Takes A, then B, then C. Resolves the shared files, rebuilds `web/dist`, writes the changelog entry, and runs every check in section 15. Checks 1, 2, 4, 6, 7 and 8 gate the result, because only the combined build can show them.
+
+## 17. After the second review (approved by the human 2026-12-20)
+
+The stealthproj lead reviewed the built round on #35. The human approved three small changes for this release, and no labels:
+
+1. **Linked files say who linked them.** A file linked to a ticket shows who linked it and who first shared it, for example "linked by "stealthproj / 01 Production", shared by "stealthproj / 05 Music & Sound"". In `--json`, file names carry no added quote marks, like `title`.
+2. **`shepherdr ticket agents --space`** limits the list to this terminal's space, as `list --space` does. A terminal's own Herdr name is shown when it has one, so a lead and its helper in one tab read differently. Names stay quoted.
+3. **A stranded task can be freed.** When the terminal a ticket is assigned to is no longer live, the agent that created the ticket may unassign it (back to nobody), even if it was started. Only unassigning: it can't hand the ticket straight to someone else, and a ticket the person assigned stays as the person left it. The trail records it.
