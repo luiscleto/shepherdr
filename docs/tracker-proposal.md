@@ -21,7 +21,7 @@ Four rules carry the design:
 1. **An answer goes only to the terminal that asked.** Shepherdr records that terminal itself. No agent can name another one.
 2. **The person sees the exact answer and the terminal before the tap counts.** Shepherdr writes the text. An option's label is the only agent-written part, and it is shown as it will be sent.
 3. **Only the person can answer.** The agent command has no way to record a choice or an approval.
-4. **Waking is the person's choice.** It is one setting, off until turned on. A wake is fixed Shepherdr text, never an agent's words. An agent can sign up only itself. Shepherdr never assigns, starts, schedules or retries an agent.
+4. **Waking is the person's choice.** It is one setting, on by default, and the person can turn it off (default changed by the human 2026-12-20). A wake is fixed Shepherdr text, never an agent's words. An agent can sign up only itself. Shepherdr never assigns, starts, schedules or retries an agent.
 
 ## 2. What exists today
 
@@ -208,7 +208,7 @@ The Herdr TUI has `agent.prompt`, which refuses when the agent has left its pane
 
 ### Waking watchers
 
-**The setting.** **Wake watching agents** is one switch for all of Shepherdr, in **Settings**, shared by every device (mock 08b). Only the person can change it, in the browser. *Recommended default: off.* It types without a tap, uses agents' paid time, and can submit text left unfinished. Turning it off also drops anything waiting.
+**The setting.** **Wake watching agents** is one switch for all of Shepherdr, in **Settings**, shared by every device (mock 08b). Only the person can change it, in the browser. *Default: on (decided by the human 2026-12-20; the earlier recommendation was off).* It types without a tap, uses agents' paid time, and can submit text left unfinished, so its warning stays beside the switch. A person who turns it off keeps it off. Turning it off also drops anything waiting.
 
 Per project would be weaker, not safer. A ticket's project is text an agent writes, so an agent could move a ticket to a project where waking is on. To quiet one ticket, remove its watchers. A choice per space can come later if one switch proves too blunt.
 
@@ -310,7 +310,7 @@ Agent-status choices today belong to **one browser or installed app**. A phone a
 | Document | Conflict | Proposed text |
 | --- | --- | --- |
 | `docs/north-star.md:97` | "Project planning" is outside the product. | Replace "Project planning" with "Project planning beyond tickets (schedules, estimates, sprints, automatic assignment)". |
-| `docs/north-star.md`, new section | Tickets aren't described. | "**Tickets.** An agent can ask the person for a decision or a review with `shepherdr ticket`. The person answers in Shepherdr. An answer is sent only when the person taps, only to the terminal that asked, and only as the text shown. Only the person can answer. Agents can watch a ticket. When the person turns on **Wake watching agents**, Shepherdr types a fixed notice to an idle or done watcher when its ticket changes. Shepherdr never assigns, starts, schedules or retries agents." |
+| `docs/north-star.md`, new section | Tickets aren't described. | "**Tickets.** An agent can ask the person for a decision or a review with `shepherdr ticket`. The person answers in Shepherdr. An answer is sent only when the person taps, only to the terminal that asked, and only as the text shown. Only the person can answer. Agents can watch a ticket. While **Wake watching agents** is on (the default), Shepherdr types a fixed notice to an idle or done watcher when its ticket changes. Shepherdr never assigns, starts, schedules or retries agents." |
 | `docs/ui-direction.md:29` | No other main screen. | Add: "Home also opens **Tickets**, the questions agents asked the person and their answers." |
 | `docs/ui-direction.md:20` | Two sets of state words. | Add: "Ticket states are **Open**, **Started**, **For you**, **Finished** and **Dropped**. They never use Herdr's status words or style." Add **Wake watching agents** to Settings, which applies to every device, and the ticket choices to Notifications. Also allow ticket numbers such as #14 on screen. |
 | `docs/architecture-proposal.md:17` | No stored product data beyond access, uploads and shares. | Add: "Tickets are stored by Shepherdr, one owner-only file each. They are not Herdr state." |
