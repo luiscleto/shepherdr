@@ -208,6 +208,13 @@ const (
 	Woke            What = "woke"
 	NotWoken        What = "not_woken"
 	WakeUnconfirmed What = "wake_unconfirmed"
+	// WaitsOn and WaitsOnRemoved are a task's link to another ticket, named by
+	// Entry.Ticket.
+	WaitsOn        What = "waits_on"
+	WaitsOnRemoved What = "waits_on_removed"
+	// Unblocked says Who finished or dropped Entry.Ticket, the last ticket this
+	// one waited on. Text is that ticket's state.
+	Unblocked What = "unblocked"
 )
 
 // Entry is one line of the trail. Entries are only ever added.
@@ -224,6 +231,8 @@ type Entry struct {
 	// task that changed, why a terminal started to watch, or why nothing was typed.
 	Text   string  `json:"text,omitempty"`
 	Answer *Answer `json:"answer,omitempty"`
+	// Ticket is the other ticket a link is about.
+	Ticket int `json:"ticket,omitempty"`
 	// Key is the page's own for what the person created, answered or commented.
 	// Sent again with the same key, because no reply came, it isn't made twice.
 	Key string `json:"key,omitempty"`
@@ -267,6 +276,9 @@ type Ticket struct {
 	// again clears it; the trail keeps every answer.
 	Answer *Answer `json:"answer,omitempty"`
 	Files  []File  `json:"files,omitempty"`
+	// WaitsOn are the numbers of the tickets a task waits on, lowest first. One of
+	// them may be over or deleted; Links says which still matter.
+	WaitsOn []int `json:"waits_on,omitempty"`
 	// Revision goes up whenever the question or task, its options or files change,
 	// and when a review is asked for.
 	Revision int     `json:"revision"`
@@ -286,6 +298,7 @@ func (t Ticket) clone() Ticket {
 	t.Wakes = slices.Clone(t.Wakes)
 	t.Options = slices.Clone(t.Options)
 	t.Files = slices.Clone(t.Files)
+	t.WaitsOn = slices.Clone(t.WaitsOn)
 	t.Trail = slices.Clone(t.Trail)
 	return t
 }

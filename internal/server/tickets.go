@@ -51,6 +51,12 @@ var ticketRoutes = map[string]func(*Server, ticketRequest) (tickets.Ticket, erro
 	"move": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
 		return s.tickets.Person().Move(r.Number, r.Project)
 	},
+	"waits-on/add": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
+		return s.tickets.Person().WaitOn(r.Number, r.Ticket)
+	},
+	"waits-on/remove": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
+		return s.tickets.Person().StopWaiting(r.Number, r.Ticket)
+	},
 	"comment": func(s *Server, r ticketRequest) (tickets.Ticket, error) {
 		return s.tickets.Person().Comment(r.Number, r.Text, r.Key)
 	},
@@ -100,6 +106,8 @@ type ticketRequest struct {
 	Watcher string `json:"watcher"`
 	// Project is the ID of the one to put it in, or empty to follow its space.
 	Project string `json:"project"`
+	// Ticket is the other ticket, that this one waits on.
+	Ticket int `json:"ticket"`
 	// Send is set when the person tapped to send too.
 	Send *ticketSend `json:"send"`
 
@@ -115,7 +123,8 @@ type ticketRequest struct {
 func (r ticketRequest) valid(name string) bool {
 	picks := name == "watchers/add" || r.To == "terminal" && (name == "assign" || name == newTicket)
 	sends := name == "answer" || name == newTicket && r.To == "terminal"
-	return (r.Number >= 1) == (name != newTicket) && (r.Send == nil || sends) && r.Number >= 0 && (r.Terminal != nil) == picks &&
+	links := strings.HasPrefix(name, "waits-on/")
+	return (r.Ticket >= 1) == links && r.Ticket >= 0 && (r.Number >= 1) == (name != newTicket) && (r.Send == nil || sends) && r.Number >= 0 && (r.Terminal != nil) == picks &&
 		(r.Key == "" || ticketKey.MatchString(r.Key)) &&
 		(name != newTicket || slices.Contains([]string{"person", "nobody", "terminal"}, r.To))
 }
@@ -210,10 +219,12 @@ type ticketSummary struct {
 	WakingStopped bool     `json:"waking_stopped,omitempty"`
 	Options       []string `json:"options,omitempty"`
 	// Review is the review of a task its assignee asked for last.
-	Review   *ticketReview `json:"review,omitempty"`
-	Answer   *ticketAnswer `json:"answer,omitempty"`
-	Files    []ticketFile  `json:"files"`
-	Revision int           `json:"revision"`
+	Review *ticketReview `json:"review,omitempty"`
+	Answer *ticketAnswer `json:"answer,omitempty"`
+	Files  []ticketFile  `json:"files"`
+	// WaitsOn are the numbers of the tickets a task waits on that still exist.
+	WaitsOn  []int `json:"waits_on"`
+	Revision int   `json:"revision"`
 	// Reply is what may be typed into the terminal that asked, while the question
 	// or the review of a task waits for the person.
 	Reply *ticketReply `json:"reply,omitempty"`
@@ -231,6 +242,8 @@ type ticketEntry struct {
 	Whom   *ticketWho    `json:"whom,omitempty"`
 	Text   string        `json:"text,omitempty"`
 	Answer *ticketAnswer `json:"answer,omitempty"`
+	// Ticket is the other ticket the entry is about.
+	Ticket int `json:"ticket,omitempty"`
 }
 
 type ticketDetail struct {
@@ -276,8 +289,10 @@ type ticketsMessage struct {
 	Latest []ticketLatest `json:"latest"`
 	// ProjectsUnreadable says projects can't be shown or changed.
 	ProjectsUnreadable bool `json:"projects_unreadable,omitempty"`
-	// Waking is Wake watching agents.
-	Waking bool `json:"waking"`
+	// Waking is Wake watching agents, and Assigning is Let agents assign tickets to
+	// each other.
+	Waking    bool `json:"waking"`
+	Assigning bool `json:"assigning"`
 	// OldCore says Herdr Core is too old for Shepherdr to type into its terminals.
 	OldCore bool `json:"old_core,omitempty"`
 }
@@ -294,6 +309,7 @@ type ticketLatest struct {
 type ticketViews struct {
 	server  *Server
 	groups  tickets.Groups
+	links   tickets.Links
 	waking  bool
 	current map[string]*sharedTarget
 }
@@ -348,6 +364,7 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 		AskedBy: v.who(ticket.AskedBy), Options: ticket.Options, Answer: answerView(ticket.Answer),
 		Revision: ticket.Revision, Changes: len(ticket.Trail), WakingStopped: ticket.WakingStopped(),
 		Watchers: make([]ticketWatcher, 0, len(ticket.Watchers)), Files: make([]ticketFile, 0, len(ticket.Files)),
+		WaitsOn: v.links.WaitsOn(ticket),
 	}
 	if review := ticket.Review; review != nil {
 		view.Review = &ticketReview{By: v.who(review.By), At: review.At.UnixMilli(), Text: review.Text}
@@ -389,13 +406,13 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 }
 
 func (s *Server) ticketViews() ticketViews {
-	return ticketViews{server: s, groups: s.tickets.Groups(), waking: s.tickets.Waking(), current: map[string]*sharedTarget{}}
+	return ticketViews{server: s, groups: s.tickets.Groups(), links: s.tickets.Links(), waking: s.tickets.Waking(), current: map[string]*sharedTarget{}}
 }
 
 func (s *Server) ticketList() ticketsMessage {
 	views := s.ticketViews()
 	message := ticketsMessage{Type: "tickets", Epoch: s.epoch, Tickets: []ticketSummary{}, Projects: []ticketProject{}, Spaces: []ticketSpace{}, Latest: []ticketLatest{},
-		ProjectsUnreadable: views.groups.Unreadable, Waking: views.waking, OldCore: s.ticketTyper != nil && coreTooOld(s.coreProjector.Current())}
+		ProjectsUnreadable: views.groups.Unreadable, Waking: views.waking, Assigning: s.tickets.Assigning(), OldCore: s.ticketTyper != nil && coreTooOld(s.coreProjector.Current())}
 	for _, project := range views.groups.Projects {
 		message.Projects = append(message.Projects, ticketProject{ID: project.ID, Name: project.Name, Spaces: append([]string{}, project.Spaces...),
 			By: recordedWho(project.By), Revision: project.Revision})
@@ -424,7 +441,7 @@ func (s *Server) ticketDetail(ticket tickets.Ticket) ticketDetail {
 	view := ticketDetail{ticketSummary: views.summary(ticket), Body: ticket.Body, Full: ticket.Full(),
 		Trail: make([]ticketEntry, 0, len(ticket.Trail))}
 	for _, entry := range ticket.Trail {
-		line := ticketEntry{At: entry.At.UnixMilli(), Who: recordedWho(entry.Who), What: entry.What, Text: entry.Text, Answer: answerView(entry.Answer)}
+		line := ticketEntry{At: entry.At.UnixMilli(), Who: recordedWho(entry.Who), What: entry.What, Text: entry.Text, Answer: answerView(entry.Answer), Ticket: entry.Ticket}
 		if entry.Whom != nil {
 			whom := recordedWho(*entry.Whom)
 			line.Whom = &whom

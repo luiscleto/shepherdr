@@ -58,6 +58,8 @@ type Store struct {
 	waking     context.Context
 	stopWaking context.CancelFunc
 	woken      map[string]time.Time
+	// assigning is Let agents assign tickets to each other.
+	assigning bool
 	// wakers are the tries now, by the key of their terminal.
 	wakers map[string]*Waker
 	// sends are the texts on their way to a terminal.
@@ -167,6 +169,7 @@ func (s *Store) load() error {
 	s.endSends()
 	s.endWakes()
 	s.loadWaking()
+	s.loadAssigning()
 	return nil
 }
 
@@ -329,6 +332,9 @@ func (s *Store) changeLocked(number, limit int, apply func(*Ticket) error) (Tick
 	s.stopWakes(current, next.Trail[len(current.Trail):])
 	s.stopSends(&next, next.Trail[len(current.Trail):])
 	s.keep(next, len(current.Trail))
+	if next.State.Over() && !current.State.Over() {
+		s.unblock(next, next.Trail[len(current.Trail):])
+	}
 	return next, nil
 }
 

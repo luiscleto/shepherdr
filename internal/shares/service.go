@@ -243,6 +243,43 @@ func (h Herdrs) AgentTerminal(ctx context.Context, herdr, claimed string) (LiveA
 	}, nil
 }
 
+// AgentByID is AgentTerminal for an ID an agent gave, which doesn't say whose it
+// is: shepherdr ticket agents lists those of every Herdr Shepherdr follows. One
+// that two Herdrs have names no terminal.
+func (h Herdrs) AgentByID(ctx context.Context, id string) (LiveAgent, error) {
+	var found []LiveAgent
+	var gone, unread error
+	for _, herdr := range []string{"core", "tui"} {
+		if herdr == "core" && h.Core == nil || herdr == "tui" && h.TUI == nil {
+			continue
+		}
+		live, err := h.AgentTerminal(ctx, herdr, id)
+		switch {
+		case err == nil:
+			found = append(found, live)
+		case errors.Is(err, ErrNoAgent):
+			gone = err
+		case errors.Is(err, ErrNoTerminal):
+			if gone == nil {
+				gone = err
+			}
+		default:
+			unread = err
+		}
+	}
+	switch {
+	case len(found) == 1:
+		return found[0], nil
+	case len(found) > 1:
+		return LiveAgent{}, ErrNoTerminal
+	case gone != nil:
+		return LiveAgent{}, gone
+	case unread != nil:
+		return LiveAgent{}, unread
+	}
+	return LiveAgent{}, ErrNoTerminal
+}
+
 // DefaultSocketPath is $XDG_RUNTIME_DIR/shepherdr/share.sock, or beside the
 // access state in the user config folder when XDG_RUNTIME_DIR is unset.
 func DefaultSocketPath(getenv func(string) string) (string, error) {

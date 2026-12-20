@@ -23,6 +23,12 @@ type Request struct {
 	// Space lists only the tickets of the caller's own space.
 	Space  bool `json:"space,omitempty"`
 	Change bool `json:"change,omitempty"`
+	// Filter is which tickets to list.
+	Filter Filter `json:"filter,omitzero"`
+	// Remove takes away links to Numbers, the tickets a task waits on.
+	Remove bool `json:"remove,omitempty"`
+	// Files are IDs or addresses of shared files to link.
+	Files []string `json:"files,omitempty"`
 }
 
 // Response answers a Request. Ticket, Tickets or Error is also what --json
@@ -42,6 +48,9 @@ type Response struct {
 	Waking bool `json:"waking,omitempty"`
 	// Projects are all of them, or the one just created.
 	Projects []ProjectView `json:"projects,omitempty"`
+	// Hidden is how many tickets List leaves out because they are over.
+	Hidden int         `json:"hidden,omitempty"`
+	Agents []AgentView `json:"agents,omitempty"`
 }
 
 // ProjectView is a project as agents see it.
@@ -57,6 +66,14 @@ type Service struct {
 	Store *Store
 	// Kept reports whether a shared file is still kept.
 	Kept func(shareID string) bool
+	// File is the shared file with this ID, if it is kept.
+	File func(shareID string) (shares.Record, bool)
+	// Terminal reads the terminal with this ID fresh, as
+	// shares.Herdrs.AgentByID does.
+	Terminal func(ctx context.Context, id string) (shares.LiveAgent, error)
+	// Terminals are the terminals with an agent now, without their processes. It
+	// reports false when no Herdr can be reached.
+	Terminals func() ([]shares.LiveAgent, bool)
 }
 
 func (svc Service) CanLink(number int) error {
@@ -91,18 +108,21 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 			}
 			return Ticket{}, false
 		}
-		view := svc.view(ticket, agent.who, svc.Store.Groups())
+		links := svc.Store.Links()
+		view := svc.view(ticket, agent.who, svc.Store.Groups(), links)
 		view.Body, view.Trail = ticket.Body, trailView(ticket, agent.who)
+		view.WaitsOn, view.Unblocks = links.views(ticket, true)
 		response.Ticket = &view
 		return ticket, true
 	}
 	list := func(tickets []Ticket, full bool) {
 		response.List = make([]TicketView, 0, len(tickets))
-		groups := svc.Store.Groups()
+		groups, links := svc.Store.Groups(), svc.Store.Links()
 		for _, ticket := range tickets {
-			view := svc.view(ticket, agent.who, groups)
+			view := svc.view(ticket, agent.who, groups, links)
 			if full {
 				view.Body, view.Trail = ticket.Body, trailView(ticket, agent.who)
+				view.WaitsOn, view.Unblocks = links.views(ticket, true)
 			}
 			response.List = append(response.List, view)
 		}
@@ -115,7 +135,7 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 			one(agent.AskAgain(request.Number, request.Question))
 		}
 	case "new":
-		one(agent.New(request.Question, For(request.To)))
+		one(svc.newTask(ctx, agent, request))
 	case "drop":
 		one(agent.Drop(request.Number))
 	case "comment":
@@ -135,8 +155,23 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 		case "none":
 			one(agent.GiveUp(request.Number))
 		default:
-			response.Error = "a ticket can be assigned to me, you or none"
+			one(svc.assign(ctx, agent, request.Number, request.To))
 		}
+	case "agents":
+		agents, err := svc.agents(agent.who)
+		if err != nil {
+			response.Error = err.Error()
+			return response
+		}
+		response.Agents = agents
+	case "waits-on":
+		if request.Remove {
+			one(agent.StopWaiting(request.Number, request.Numbers))
+		} else {
+			one(agent.WaitOn(request.Number, request.Numbers))
+		}
+	case "link":
+		one(svc.linkFiles(agent, request.Number, request.Files))
 	case "start":
 		one(agent.Start(request.Number))
 	case "finish":
@@ -162,20 +197,13 @@ func (svc Service) Answer(ctx context.Context, source *shares.Source, space *sha
 		}
 		list(tickets, true)
 	case "list":
-		tickets := svc.Store.List()
-		if request.Watching {
-			var err error
-			if tickets, err = agent.Watching(); err != nil {
-				response.Error = err.Error()
-				return response
-			}
-		}
-		tickets, err := agent.Listed(tickets, request.Project, request.Space)
+		tickets, hidden, err := agent.List(request)
 		if err != nil {
 			response.Error = err.Error()
 			return response
 		}
 		list(tickets, false)
+		response.Hidden = hidden
 	case "projects":
 		projects, here, err := agent.Projects()
 		if err != nil {
@@ -248,6 +276,8 @@ type FileView struct {
 	Size int64       `json:"size"`
 	Kind shares.Kind `json:"kind"`
 	By   WhoView     `json:"by"`
+	// ID is what link takes, to link the file to another ticket.
+	ID string `json:"id"`
 	// Deleted says the person deleted it from Shared files.
 	Deleted bool `json:"deleted,omitempty"`
 }
@@ -261,10 +291,12 @@ type EntryView struct {
 	Whom   *WhoView  `json:"whom,omitempty"`
 	Text   string    `json:"text,omitempty"`
 	Answer *Answer   `json:"answer,omitempty"`
+	// Ticket is the other ticket the entry is about.
+	Ticket int `json:"ticket,omitempty"`
 }
 
-// TicketView is a ticket as agents see it. It has no shared file IDs: agents
-// can't list or read shared files.
+// TicketView is a ticket as agents see it. The IDs of its shared files let them
+// link a file to another ticket, not read it.
 type TicketView struct {
 	Number int `json:"number"`
 	// Projects are the names of the projects it is in.
@@ -281,9 +313,15 @@ type TicketView struct {
 	Watchers []WatcherView `json:"watchers"`
 	Options  []string      `json:"options,omitempty"`
 	// Review is the review of a task its assignee asked for last.
-	Review   *AskingView `json:"review,omitempty"`
-	Answer   *Answer     `json:"answer,omitempty"`
-	Files    []FileView  `json:"files"`
+	Review *AskingView `json:"review,omitempty"`
+	Answer *Answer     `json:"answer,omitempty"`
+	Files  []FileView  `json:"files"`
+	// WaitsOn are the tickets a task waits on, and Unblocks the tasks that wait on
+	// this one.
+	WaitsOn  []LinkView `json:"waits_on"`
+	Unblocks []LinkView `json:"unblocks"`
+	// Ready is Open and waiting on nothing unfinished.
+	Ready    bool        `json:"ready"`
 	Revision int         `json:"revision"`
 	Changed  time.Time   `json:"changed_at"`
 	Trail    []EntryView `json:"trail,omitempty"`
@@ -299,17 +337,18 @@ func (w Who) view(caller Who) WhoView {
 }
 
 // view is t without its body and trail, as a list has it.
-func (svc Service) view(t Ticket, caller Who, groups Groups) TicketView {
+func (svc Service) view(t Ticket, caller Who, groups Groups, links Links) TicketView {
 	who := func(w Who) WhoView { return w.view(caller) }
 	view := TicketView{
 		Number: t.Number, Projects: []string{}, Space: groups.SpaceName(t), Kind: t.Kind, Title: t.Title, State: t.State,
 		AskedBy: who(t.AskedBy), AskedAt: t.Trail[0].At, Options: t.Options, Answer: t.Answer,
 		Revision: t.Revision, Changed: t.changed(),
-		Watchers: []WatcherView{}, Files: []FileView{},
+		Watchers: []WatcherView{}, Files: []FileView{}, Ready: links.Ready(t),
 	}
 	if t.Review != nil {
 		view.Review = &AskingView{By: who(t.Review.By), At: t.Review.At, Text: t.Review.Text}
 	}
+	view.WaitsOn, view.Unblocks = links.views(t, false)
 	for _, project := range groups.Of(t) {
 		view.Projects = append(view.Projects, project.Name)
 	}
@@ -320,7 +359,7 @@ func (svc Service) view(t Ticket, caller Who, groups Groups) TicketView {
 		view.Watchers = append(view.Watchers, WatcherView{WhoView: who(terminalWho(watcher.Terminal)), Why: watcher.Why, Since: watcher.Since})
 	}
 	for _, file := range t.Files {
-		view.Files = append(view.Files, FileView{Name: quoted(plainLine(file.Name)), Size: file.Size, Kind: file.Kind, By: who(file.By), Deleted: !svc.Kept(file.ShareID)})
+		view.Files = append(view.Files, FileView{ID: file.ShareID, Name: quoted(plainLine(file.Name)), Size: file.Size, Kind: file.Kind, By: who(file.By), Deleted: !svc.Kept(file.ShareID)})
 	}
 	return view
 }
@@ -328,7 +367,7 @@ func (svc Service) view(t Ticket, caller Who, groups Groups) TicketView {
 func trailView(t Ticket, caller Who) []EntryView {
 	trail := make([]EntryView, 0, len(t.Trail))
 	for _, entry := range t.Trail {
-		line := EntryView{At: entry.At, Who: entry.Who.view(caller), What: entry.What, From: entry.From, To: entry.To, Text: entry.Text, Answer: entry.Answer}
+		line := EntryView{At: entry.At, Who: entry.Who.view(caller), What: entry.What, From: entry.From, To: entry.To, Text: entry.Text, Answer: entry.Answer, Ticket: entry.Ticket}
 		if entry.What == FileLinked {
 			line.Text = quoted(plainLine(entry.Text))
 		}

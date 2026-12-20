@@ -353,6 +353,17 @@ func (s *Store) Has(id string) bool {
 	return slices.ContainsFunc(s.records, func(record Record) bool { return record.ID == id })
 }
 
+// Get is a shared file's record, if the file is still kept.
+func (s *Store) Get(id string) (Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := slices.IndexFunc(s.records, func(record Record) bool { return record.ID == id })
+	if index < 0 {
+		return Record{}, false
+	}
+	return s.records[index], true
+}
+
 // Open opens a shared file's copy for reading.
 func (s *Store) Open(id string) (*os.File, Record, bool) {
 	s.mu.Lock()
