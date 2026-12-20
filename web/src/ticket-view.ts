@@ -503,8 +503,10 @@ export class TicketView {
       else if (projects.length > 0) why.append("From its space, ", bold(document, place), space?.closed ? ", which is closed." : ".");
       else why.append("Its space, ", bold(document, place), space?.closed ? ", which is closed, has no project." : ", has no project.");
       const name = element(document, "span", "who");
-      if (projects.length === 0) name.append(nameNode(document, { own: true, text: "No project" }));
-      projects.forEach((project) => name.append(bold(document, project)));
+      const names = element(document, "span");
+      if (projects.length === 0) names.append(nameNode(document, { own: true, text: "No project" }));
+      projects.forEach((project, index) => names.append(...(index > 0 ? [", "] : []), bold(document, project)));
+      name.append(names);
       const words = element(document, "span");
       words.append(name, why);
       const row = element(document, "li");
