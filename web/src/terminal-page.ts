@@ -3,7 +3,7 @@ import { isCommand, keyPurpose, knownAgent, readAgentRow, rowKeyLabel, type Know
 import { coreCanSend, keyLabel, spokenKeyLabel, type KeySelection } from "./terminal/keys";
 import { KeysSheet } from "./terminal/keys-sheet";
 import { LinkSheet } from "./terminal/link-sheet";
-import { ignoreTaps, sheetClosedSince, sheetJustClosed, tapsIgnored } from "./dom";
+import { doubleTap, ignoreTaps, sheetClosedSince, sheetJustClosed, tapsIgnored } from "./dom";
 import { settingsAction } from "./settings-action";
 import { personInputFilter, type TerminalDimensions } from "./terminal/adapter";
 import { terminalReaderForDevice } from "./terminal/device";
@@ -214,13 +214,14 @@ export class TerminalPage {
     this.#surface = element("div", "terminal-production-surface");
     this.#surface.setAttribute("aria-label", target.title);
     this.#terminalMount = element("div", "terminal-full-mount");
+    this.#guardHeldKeys();
     // A person typing or pasting here; the terminal's own replies to a
     // program reach onData too, but they are not a person's input.
     const personInput = personInputFilter();
     for (const type of ["keydown", "keyup", "beforeinput", "paste"] as const) {
       this.#terminalMount.addEventListener(type, () => { if (personInput(type) && this.#canType()) this.#fitAgain(); }, true);
     }
-    this.#guardTaps();
+    this.#guardTaps(options.since ?? -Infinity);
     this.#surface.append(this.#terminalMount);
     if (options.onShared) this.#surface.append(this.#mountSharedNotice(options.onShared));
     host.className = `terminal-screen ${this.#mobile ? "terminal-reader-page terminal-shared-page" : "terminal-desktop-page"}`;
@@ -242,22 +243,40 @@ export class TerminalPage {
     if (options.message) this.#fillMessage(options.message);
   }
 
-  // #guardTaps ignores the second half of a double tap that closed a sheet or menu
-  // over this page. It would press a key, or send Message, under it.
-  #guardTaps(): void {
+  // #guardHeldKeys ignores the repeats of a key that was pressed elsewhere and is
+  // still down when the terminal gets the focus, such as the one that closed a
+  // sheet over it or opened this page.
+  #guardHeldKeys(): void {
+    const pressed = new Set<string>();
+    this.#terminalMount.addEventListener("keydown", event => {
+      if (!event.repeat) pressed.add(event.code);
+      else if (!pressed.has(event.code)) {
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      }
+    }, true);
+    this.#terminalMount.addEventListener("keyup", event => pressed.delete(event.code), true);
+    this.#terminalMount.addEventListener("focusout", () => pressed.clear());
+  }
+
+  // #guardTaps ignores the second half of a double tap that opened this page, at
+  // opened, or closed a sheet or menu over it. It would press a key, or send
+  // Message, where the first half was.
+  #guardTaps(opened: number): void {
+    const justOpened = () => Date.now() - opened < doubleTap;
     for (const part of [this.#commandBar, this.#agentBar, this.#surface]) {
       part.addEventListener("click", event => {
-        if (!tapsIgnored(document)) return;
+        if (!justOpened() && !tapsIgnored(document)) return;
         event.stopImmediatePropagation();
         event.preventDefault();
       }, true);
     }
     // A program can ask for taps on the terminal itself. On a desktop, a click
-    // after a sheet still gives the terminal the focus, and nothing else, and one
-    // that closes a menu is an ordinary click.
+    // after a sheet or on a new page still gives the terminal the focus, and
+    // nothing else, and one that closes a menu is an ordinary click.
     for (const type of ["mousemove", "mousedown"] as const) {
       this.#terminalMount.addEventListener(type, event => {
-        if (!(this.#mobile ? tapsIgnored(document) : sheetJustClosed(document))) return;
+        if (!justOpened() && !(this.#mobile ? tapsIgnored(document) : sheetJustClosed(document))) return;
         event.stopImmediatePropagation();
         if (type === "mousemove") return;
         event.preventDefault();

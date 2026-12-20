@@ -93,7 +93,21 @@ async function openPage(t: TestContext) {
   };
   // escape is one press of the key, where the focus is.
   const escape = () => (document.activeElement ?? document.body).dispatchEvent(new browser.KeyboardEvent("keydown", { bubbles: true, key: "Escape" }) as never);
-  return { button, document, escape, go, saves, signedIn: () => signedIn, signOut };
+  // home sends one complete Home with one terminal, called Builder.
+  const home = () => {
+    const none = { blocked_count: 0, error_count: 0, working_count: 0, workspaces: [] };
+    const terminal = { actions: [], manual_name: "Builder", pane_id: "p1", terminal_id: "t1", title: "Builder" };
+    const workspace = {
+      actions: [], agent_counts: {}, checkout_path: "/work", group_agent_counts: {}, id: "w1", label: "Work", number: 1,
+      tabs: [{ current: true, id: "b1", label: "Main", number: 1, terminals: [terminal] }], worktrees: [],
+    };
+    const side = (here: boolean) => ({
+      can_open_terminals: here, connection: here ? "live" : "not_running", gap: 0, has_home: here, herdr_version: here ? "0.1.23" : "",
+      home: here ? { ...none, workspaces: [workspace] } : none, last_known: false,
+    });
+    sockets.at(-1)!.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ core: side(true), epoch, tui: side(false) }) }));
+  };
+  return { button, document, escape, go, home, saves, signedIn: () => signedIn, signOut };
 }
 
 test("signing out forgets what was written on a ticket and not sent", async (t) => {
@@ -247,4 +261,27 @@ test("Settings keeps the focus from the page under it, and signing out gives the
   signOut();
   await until(() => button("Sign in with a passkey") !== undefined);
   assert.deepEqual([document.querySelector(".notification-layer") === null, main.hasAttribute("inert")], [true, false]);
+});
+
+test("the second half of a double tap on a terminal on Home presses nothing on its page", async (t) => {
+  const { document, go, home } = await openPage(t);
+  // The terminal itself waits for its fonts, so only the page around it shows.
+  Object.defineProperty(document, "fonts", { value: { load: () => new Promise(() => undefined) } });
+  const row = () => document.querySelector<HTMLButtonElement>("button[data-pane-id=p1]");
+  const sendKeys = () => document.querySelector<HTMLButtonElement>(".terminal-send-keys");
+  const opened = () => document.querySelector<HTMLDialogElement>(".keys-sheet")?.open;
+  await go("", () => document.querySelector('#app button[aria-label="Settings"]') !== null);
+  home();
+  await until(() => row() !== null);
+  const now = Date.now.bind(Date);
+  let passed = 0;
+  t.mock.method(Date, "now", () => now() + passed);
+  passed = 10_000;
+  row()!.click();
+  await until(() => sendKeys() !== null);
+  sendKeys()!.click();
+  assert.equal(opened(), false);
+  passed += 600;
+  sendKeys()!.click();
+  assert.equal(opened(), true);
 });

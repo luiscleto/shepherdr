@@ -565,6 +565,55 @@ for (const mobile of [true, false]) {
   });
 }
 
+for (const view of ["Reader", "phone's full terminal", "desktop terminal"]) {
+  test(`the second half of a double tap that opened the ${view} presses nothing on it`, async t => {
+    const pass = passing(t);
+    const { host, browser, sockets } = pageBrowser(t, view !== "desktop terminal", undefined, "core", { since: Date.now() });
+    await tick(); sockets[0].frame();
+    if (view === "phone's full terminal") named(host, "Full terminal").click();
+    const screen = browser.document.createElement("div") as unknown as HTMLElement;
+    host.querySelector(".terminal-full-mount")!.append(screen);
+    const got: string[] = [];
+    for (const type of ["mousemove", "mousedown"]) screen.addEventListener(type, () => got.push(type));
+    const tap = () => {
+      for (const row of ["Enter", "Esc", "Send keys", "Release"]) named(host, row).click();
+      for (const type of ["mousemove", "mousedown"]) screen.dispatchEvent(new browser.MouseEvent(type, { bubbles: true, cancelable: true }) as never);
+    };
+    const keys = () => sockets[0].commands.filter(command => command.type === "terminal.send-key").length;
+    for (const ms of [0, 80, 220]) {
+      pass(ms);
+      tap();
+    }
+    assert.equal(`${keys()} ${host.querySelector<HTMLDialogElement>(".keys-sheet")!.open} ${sockets.length} ${got.join()}`, "0 false 1 ");
+    pass(300);
+    named(host, "Enter").click();
+    screen.dispatchEvent(new browser.MouseEvent("mousedown", { bubbles: true, cancelable: true }) as never);
+    assert.equal(`${keys()} ${got.join()}`, "1 mousedown");
+  });
+}
+
+test("a key held since before the terminal had the focus types nothing until it is pressed again", async t => {
+  const { host, browser, sockets } = pageBrowser(t, false, undefined, "core");
+  await tick(); sockets[0].frame();
+  const input = browser.document.createElement("textarea") as unknown as HTMLElement;
+  host.querySelector(".terminal-full-mount")!.append(input);
+  const got: string[] = [];
+  input.addEventListener("keydown", event => got.push(event.code));
+  // press says whether the key would still type its character.
+  const press = (code: string, repeat = false) => input.dispatchEvent(new browser.KeyboardEvent("keydown", { bubbles: true, cancelable: true, code, repeat }) as never);
+  const release = (code: string) => input.dispatchEvent(new browser.KeyboardEvent("keyup", { bubbles: true, code }) as never);
+  assert.equal([press("Enter", true), press("Enter", true)].join(), "false,false");
+  assert.equal(got.join(), "");
+  // Another key types at once, and repeats while it is held.
+  assert.equal([press("KeyA"), press("KeyA", true)].join(), "true,true");
+  release("Enter");
+  assert.equal([press("Enter"), press("Enter", true)].join(), "true,true");
+  assert.equal(got.join(), "KeyA,KeyA,Enter,Enter");
+  // It closed a sheet that it opened from here, so it starts again.
+  input.dispatchEvent(new browser.FocusEvent("focusout", { bubbles: true }) as never);
+  assert.equal(press("Enter", true), false);
+});
+
 test("a sheet whose change failed waits until Send keys closes", async t => {
   const { host, browser } = pageBrowser(t, true);
   host.id = "app";
