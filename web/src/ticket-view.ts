@@ -761,8 +761,9 @@ export class TicketView {
       : stopped ? "Waking stopped after 10 wakes. An answer or a comment from you starts it again."
       : "Shepherdr wakes these agents when this ticket changes, once they are idle or done.";
     const unwoken = ({ from, waiting, wakes }: TicketWatcher, live: LiveTerminal | undefined): string[] => {
+      if (oldCore && from.herdr === "core") return []; // the hint says that it isn't woken
       if (waiting) return ["Waiting to wake it"];
-      if (!waking || wakes || !live?.status || oldCore && from.herdr === "core") return [];
+      if (!waking || wakes || !live?.status) return [];
       return [from.herdr === "tui" ? "Shepherdr doesn't wake Herdr TUI terminals" : "a different agent is there now"];
     };
     const watchers = latest.watchers.map((watcher) => ({ watcher, ...liveFrom(watcher.from, terminals) }));

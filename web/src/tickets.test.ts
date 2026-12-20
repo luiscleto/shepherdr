@@ -2524,11 +2524,13 @@ test("with waking off, the page says that agents see changes when they check", a
 });
 
 test("with a Herdr Core that is too old, the page says that it wakes nobody and why", async () => {
-  const { host } = wakingPage({ reply: { form: "nothing", why: "old_core" }, watchers: [{ from: art, since: 1, why: "asked" }, { from: tuiThere, since: 1, why: "person" }] }, { oldCore: true });
+  const { host } = wakingPage({ reply: { form: "nothing", why: "old_core" }, watchers: [{ from: art, since: 1, waiting: true, why: "asked" }, { from: tuiThere, since: 1, why: "person" }] }, { oldCore: true });
   await settle();
   const watchers = watchersOf(host);
   assert.equal(watchers.querySelector(".t-hint")?.textContent, "Shepherdr doesn't wake these agents: that needs Herdr Core 0.1.20 or newer. They see changes when they check.");
   assert.equal(watchers.textContent!.includes("a different agent is there now"), false);
+  // Its wake is dropped moments later; until then its row doesn't say it comes.
+  assert.equal(watchers.querySelector(".why")?.textContent, "Asked this");
   assert.equal(host.querySelector(".t-comment .t-hint")?.textContent, "A comment wakes nobody now. Agents see it when they check this ticket.");
   assert.deepEqual([parseTicketsMessage({ ...message([]), old_core: true })?.oldCore, parseTicketsMessage(message([]))?.oldCore], [true, false]);
 });
