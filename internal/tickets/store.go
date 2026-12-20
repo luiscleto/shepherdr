@@ -43,8 +43,10 @@ type Store struct {
 	unreadable map[int]bool
 	last       int
 	closed     bool
-	projects   []Project
-	spaces     []*Space
+	// gone reports a terminal that closed for good.
+	gone     func(shares.Source) bool
+	projects []Project
+	spaces   []*Space
 	// projectsData is what the projects' file holds.
 	projectsData       []byte
 	projectsUnreadable bool
@@ -93,7 +95,7 @@ func OpenStore(dir string, logger *slog.Logger) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store := &Store{dir: dir, root: root, lock: lock, logger: logger,
+	store := &Store{dir: dir, root: root, lock: lock, logger: logger, gone: shares.Closed,
 		tickets: map[int]Ticket{}, unreadable: map[int]bool{}, connections: map[string]uint64{}, changed: make(chan struct{}), woken: map[string]time.Time{}, wakers: map[string]*Waker{}, sends: map[*Sending]bool{}}
 	if err := store.load(); err != nil {
 		store.Close()
@@ -397,7 +399,7 @@ func (s *Store) Run(ctx context.Context) {
 	ticker := time.NewTicker(closedCheck)
 	defer ticker.Stop()
 	for {
-		s.dropClosed(shares.Closed)
+		s.dropClosed(s.gone)
 		select {
 		case <-ticker.C:
 		case <-ctx.Done():

@@ -117,8 +117,7 @@ func (a Agent) mayAssign(t *Ticket) error {
 	if err := unfinished(t); err != nil {
 		return err
 	}
-	// Two callers Outside Herdr can't be told apart, so none of them created it.
-	created := t.Kind == Task && a.who.Terminal != nil && t.AskedBy.is(a.who)
+	created := t.Kind == Task && a.created(t)
 	if t.Assignee == nil || a.assignee(t) {
 		return nil
 	}
@@ -131,8 +130,35 @@ func (a Agent) mayAssign(t *Ticket) error {
 	switch {
 	case byPerson:
 		why = ", as the person decided; only they can change that"
+	case created && who.Terminal != nil && a.store.gone(*who.Terminal):
+		why = ", which started it and has closed; leave it for nobody first, with shepherdr ticket assign " + itoa(t.Number) + " none"
 	case created:
 		why = ", which has started it; only the person can change that"
+	}
+	return &Refusal{Reason: NotAllowed, Text: "#" + itoa(t.Number) + " is assigned to " + who.Name() + why, names: &who}
+}
+
+// created reports a ticket the caller's terminal created or asked. Two callers
+// Outside Herdr can't be told apart, so none of them did.
+func (a Agent) created(t *Ticket) bool { return a.who.Terminal != nil && t.AskedBy.is(a.who) }
+
+// free leaves a ticket the caller created for nobody, whatever its state, once the
+// terminal it is assigned to has closed. One the person assigned stays.
+func (a Agent) free(t *Ticket) error {
+	if err := unfinished(t); err != nil {
+		return err
+	}
+	who, why := t.Assignee.Who, ""
+	switch {
+	case who.Terminal == nil:
+		why = "; only they can change that"
+	case t.Assignee.By.Kind == ThePerson:
+		why = ", as the person decided; only they can change that"
+	case !a.store.gone(*who.Terminal):
+		why = "; you can leave it for nobody once that terminal has closed"
+	default:
+		t.assignWith(nil, Entry{Who: a.who, Text: string(UnsentClosed)})
+		return nil
 	}
 	return &Refusal{Reason: NotAllowed, Text: "#" + itoa(t.Number) + " is assigned to " + who.Name() + why, names: &who}
 }
@@ -231,30 +257,44 @@ func (svc Service) newTask(ctx context.Context, agent Agent, request Request) (T
 type AgentView struct {
 	// ID is what assign, new --for and list --assignee take.
 	ID string `json:"id"`
-	// Name is in quotes: an agent can choose it.
-	Name   string `json:"name"`
-	Place  string `json:"place,omitempty"`
-	Tab    string `json:"tab,omitempty"`
-	Agent  string `json:"agent"`
-	Status string `json:"status"`
+	// Name is its place and tab.
+	Name string `json:"name"`
+	// OwnName is the terminal's own name in its Herdr, if it has one.
+	OwnName string `json:"own_name,omitempty"`
+	Place   string `json:"place,omitempty"`
+	Tab     string `json:"tab,omitempty"`
+	Agent   string `json:"agent"`
+	Status  string `json:"status"`
 	// TUI is a Herdr TUI terminal, which is never woken.
 	TUI bool `json:"tui,omitempty"`
 	// Me is the terminal that ran the command.
 	Me bool `json:"me,omitempty"`
 }
 
-// agents are the terminals with an agent, or why they can't be listed.
-func (svc Service) agents(caller Who) ([]AgentView, error) {
+// agents are the terminals with an agent, or only those in the caller's space, or
+// why they can't be listed.
+func (svc Service) agents(caller Agent, ownSpace bool) ([]AgentView, error) {
+	if ownSpace {
+		if _, err := caller.itself("it isn't in a space; use shepherdr ticket agents"); err != nil {
+			return nil, err
+		}
+		if caller.space == nil {
+			return nil, refuse(NotAllowed, "this terminal isn't in a space; use shepherdr ticket agents")
+		}
+	}
 	live, reached := svc.Terminals()
 	if !reached {
 		return nil, refuse(NotFound, "Shepherdr can't reach Herdr now, so it can't list its terminals")
 	}
 	list := make([]AgentView, 0, len(live))
 	for _, agent := range live {
+		if ownSpace && (agent.Space == nil || agent.Space.Herdr != caller.space.Herdr || agent.Space.ID != caller.space.ID) {
+			continue
+		}
 		source := agent.Source
 		view := WhoView{Place: plainLine(source.Place), Tab: plainLine(source.Tab)}
-		own := caller.Terminal
-		list = append(list, AgentView{ID: plainLine(source.PaneID), Name: view.short(), Place: view.Place, Tab: view.Tab,
+		own := caller.who.Terminal
+		list = append(list, AgentView{ID: plainLine(source.PaneID), Name: view.place(), OwnName: plainLine(agent.Name), Place: view.Place, Tab: view.Tab,
 			Agent: plainLine(source.Agent), Status: agent.Status, TUI: source.Herdr == tui,
 			Me: own != nil && own.Herdr == source.Herdr && own.PaneID == source.PaneID && own.TerminalID == source.TerminalID})
 	}

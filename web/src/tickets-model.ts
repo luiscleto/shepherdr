@@ -50,6 +50,8 @@ export interface TicketWatcher {
 }
 
 export interface TicketFile {
+  // by is who linked it. Who shared it is in the list of shared files.
+  by: TicketWho;
   id: string;
   kind: SharedKind;
   name: string;
@@ -319,9 +321,10 @@ function parseWatcher(value: unknown): TicketWatcher | undefined {
 
 function parseFile(value: unknown): TicketFile | undefined {
   const file = record(value);
-  if (!file || !exactKeys(file, ["id", "kind", "name", "size", "tag"]) || typeof file.id !== "string" || !sharedIDPattern.test(file.id) ||
+  if (!file || !exactKeys(file, ["by", "id", "kind", "name", "size", "tag"]) || typeof file.id !== "string" || !sharedIDPattern.test(file.id) ||
     !sharedKinds.has(file.kind as SharedKind) || !boundedString(file.name, 1024) || !whole(file.size) || !boundedString(file.tag, 8)) return undefined;
-  return { id: file.id, kind: file.kind as SharedKind, name: plainFileName(file.name), size: file.size, tag: file.tag };
+  const by = parseWho(file.by);
+  return by && { by, id: file.id, kind: file.kind as SharedKind, name: plainFileName(file.name), size: file.size, tag: file.tag };
 }
 
 // parseAll reads every item of a list, or none of it.

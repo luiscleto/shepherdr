@@ -17,10 +17,7 @@ type Agent struct {
 
 // Agent is the caller from a checked terminal, or with nil Outside Herdr.
 func (s *Store) Agent(source *shares.Source) Agent {
-	if source == nil {
-		return Agent{store: s, who: Who{Kind: Outside}}
-	}
-	return Agent{store: s, who: terminalWho(*source)}
+	return Agent{store: s, who: sourceWho(source)}
 }
 
 // In is the same caller in the space its terminal is in, nil for none.
@@ -409,9 +406,13 @@ func (a Agent) GiveToPerson(number int) (Ticket, error) {
 	})
 }
 
-// GiveUp leaves the caller's own ticket assigned to nobody.
+// GiveUp leaves the caller's own ticket assigned to nobody, or one the caller
+// created whose terminal closed.
 func (a Agent) GiveUp(number int) (Ticket, error) {
 	return a.store.change(number, func(t *Ticket) error {
+		if t.Assignee != nil && !a.assignee(t) && a.created(t) {
+			return a.free(t)
+		}
 		if err := a.own(t, "give it up"); err != nil {
 			return err
 		}

@@ -2953,6 +2953,17 @@ li:first-child > .t-row {
   overflow-wrap: anywhere;
 }
 
+/* It names two terminals, so it wraps rather than being cut off. */
+.t-file .shared-from {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.t-open-shot + .t-hint {
+  margin: 0.35rem 0 0;
+  overflow-wrap: anywhere;
+}
+
 .t-file audio {
   width: 100%;
   height: 44px;

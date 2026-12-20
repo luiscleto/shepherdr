@@ -19,6 +19,7 @@ func (s *Server) AgentTerminals() (list []shares.LiveAgent, reached bool) {
 			continue
 		}
 		reached = true
+		spaces := openSpaces(followed.backend, state.Snapshot, state.Home, nil)
 		var add func(workspaces []herdr.Workspace)
 		add = func(workspaces []herdr.Workspace) {
 			for _, workspace := range workspaces {
@@ -28,7 +29,7 @@ func (s *Server) AgentTerminals() (list []shares.LiveAgent, reached bool) {
 							continue
 						}
 						labels, _ := shareTerminal(state.Home, terminal.PaneID, followed.backend == herdr.BackendCore)
-						list = append(list, shares.LiveAgent{Status: string(terminal.Agent.Status), Source: shares.Source{
+						list = append(list, shares.LiveAgent{Status: string(terminal.Agent.Status), Name: terminal.OwnName, Space: terminalSpace(spaces, state.Snapshot, terminal.PaneID), Source: shares.Source{
 							Herdr: string(followed.backend), PaneID: terminal.PaneID, TerminalID: terminal.TerminalID,
 							Place: labels.Place, Tab: labels.Tab, Agent: labels.Agent,
 						}})

@@ -28,6 +28,8 @@ func openStore(t *testing.T, dir string) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
+	// The terminals in tests have no process. A test closes the ones it needs.
+	store.gone = func(shares.Source) bool { return false }
 	return store
 }
 

@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/luiscleto/shepherdr/internal/shares"
 )
 
 func TestWhichTicketsAnAgentCanAssign(t *testing.T) {
@@ -66,6 +68,96 @@ func TestWhichTicketsAnAgentCanAssign(t *testing.T) {
 	refused(t, NotAllowed)(outside.Assign(4, *terminal("engine")))
 	must(t)(engine.Take(4))
 	refused(t, NotAllowed)(outside.GiveToPerson(4))
+}
+
+// A ticket whose terminal closed goes back to nobody when the agent that created it
+// says so, and only then.
+func TestFreeingAStrandedTask(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	closed := map[string]bool{}
+	store.gone = func(source shares.Source) bool { return closed[source.PaneID] }
+	art, engine, music, outside := store.Agent(terminal("art")), store.Agent(terminal("engine")), store.Agent(terminal("music")), store.Agent(nil)
+	person := store.Person()
+
+	for number, state := range []State{Open, Started, Paused, ForYou} {
+		number++
+		closed["engine"] = false
+		must(t)(art.New(task("One"), ForNobody))
+		must(t)(art.Assign(number, *terminal("engine")))
+		if state != Open {
+			must(t)(engine.Start(number))
+		}
+		switch state {
+		case Paused:
+			must(t)(engine.Pause(number))
+		case ForYou:
+			must(t)(engine.AskAgain(number, Question{Review: true}))
+		}
+		// Never while the terminal is there.
+		refused(t, NotAllowed)(art.GiveUp(number))
+		closed["engine"] = true
+		// Not for another agent, or one Outside Herdr.
+		refused(t, NotAllowed)(music.GiveUp(number))
+		refused(t, NotAllowed)(outside.GiveUp(number))
+		if state != Open {
+			// Only to nobody, and not straight to someone else.
+			refused(t, NotAllowed)(art.Assign(number, *terminal("music")))
+			refused(t, NotAllowed)(art.Take(number))
+			refused(t, NotAllowed)(art.GiveToPerson(number))
+		}
+		before := must(t)(store.Get(number))
+		freed := must(t)(art.GiveUp(number))
+		last := freed.Trail[len(freed.Trail)-1]
+		if freed.Assignee != nil || freed.State != Open || freed.Review != nil || len(freed.Trail) != len(before.Trail)+1 || len(freed.Wakes) != len(before.Wakes) ||
+			last.What != Assigned || last.Whom != nil || last.Text != string(UnsentClosed) || !last.Who.is(art.who) {
+			t.Fatalf("%s freed = %+v", state, freed)
+		}
+		must(t)(music.Take(number))
+	}
+
+	// What the person assigned stays, also when another agent created it.
+	must(t)(art.New(task("Five"), ForNobody))
+	must(t)(person.Assign(5, *terminal("engine")))
+	refused(t, NotAllowed)(art.GiveUp(5))
+	must(t)(person.New(NewTask{Title: "Six"}))
+	must(t)(art.Assign(6, *terminal("engine")))
+	refused(t, NotAllowed)(art.GiveUp(6))
+	// Nor one the person has, or one that is over.
+	must(t)(art.New(task("Seven"), ForThePerson))
+	refused(t, NotAllowed)(art.GiveUp(7))
+	must(t)(art.New(task("Eight"), ForNobody))
+	must(t)(art.Assign(8, *terminal("engine")))
+	must(t)(engine.Start(8))
+	must(t)(engine.Finish(8))
+	refused(t, WrongState)(art.GiveUp(8))
+	// A caller Outside Herdr can't be told apart from another.
+	must(t)(outside.New(task("Nine"), ForNobody))
+	must(t)(engine.Take(9))
+	refused(t, NotAllowed)(outside.GiveUp(9))
+}
+
+func TestFreeingAStrandedTaskSaysSo(t *testing.T) {
+	s := serve(t)
+	closed := false
+	s.store.gone = func(source shares.Source) bool { return closed && source.PaneID == "engine" }
+	s.ticket("art", "new", "--title", "One", "--for", "engine")
+	s.ticket("engine", "start", "1")
+	refusal := func(want string, arguments ...string) {
+		t.Helper()
+		if _, errOut, code := s.ticket("art", arguments...); code != 1 || errOut != want+"\n" {
+			t.Errorf("%v = %d %q, want %q", arguments, code, errOut, want)
+		}
+	}
+	refusal(`#1 is assigned to "lantern / engine"; you can leave it for nobody once that terminal has closed.`, "assign", "1", "none")
+	refusal(`#1 is assigned to "lantern / engine", which has started it; only the person can change that.`, "assign", "1", "me")
+	closed = true
+	refusal(`#1 is assigned to "lantern / engine", which started it and has closed; leave it for nobody first, with shepherdr ticket assign 1 none.`, "assign", "1", "me")
+	if out, errOut, code := s.ticket("art", "assign", "1", "none"); code != 0 || out != "#1 is assigned to nobody.\n" {
+		t.Fatalf("freed = %d %s%s", code, out, errOut)
+	}
+	if out, _, _ := s.ticket("engine", "show", "1"); !strings.Contains(out, `"lantern / art" left the ticket assigned to nobody, because the terminal it was assigned to had closed [Open]`+"\n") {
+		t.Fatalf("show = %s", out)
+	}
 }
 
 func TestAnAgentCantBringBackARemovedTerminal(t *testing.T) {
@@ -306,12 +398,18 @@ func TestAssignCommands(t *testing.T) {
 	agents := run("art", "", 0, "agents")
 	want := `art     "lantern / art" (claude-code)  working; this terminal
 engine  "lantern / engine" (claude-code)  idle
-w5:p2   "the person\" [2J" ("codex, idle")  done; a Herdr TUI terminal, so it is never woken
+w5:p2   "the person\" [2J", named "lead\"" ("codex, idle")  done; a Herdr TUI terminal, so it is never woken
 `
 	if agents != want {
 		t.Fatalf("agents =\n%s\nwant\n%s", agents, want)
 	}
-	run("art", `"id":"w5:p2"`, 0, "agents", "--json")
+	run("art", `{"id":"art","name":"lantern / art","place":"lantern","tab":"art","agent":"claude-code"`, 0, "agents", "--json")
+	run("art", `{"id":"w5:p2","name":"the person\" [2J","own_name":"lead\"","place"`, 0, "agents", "--json")
+	run("", "can't tell which terminal this is", 1, "agents", "--space")
+	if out := run("art", "", 0, "agents", "--space"); out != `art  "lantern / art" (claude-code)  working; this terminal
+` {
+		t.Fatalf("agents --space = %s", out)
+	}
 	run("", "assigned to nobody", 0, "new", "--title", "One")
 	run("art", `#1 is assigned to "lantern / engine".`, 0, "assign", "1", "engine")
 	run("art", `Created task #2, assigned to "lantern / engine".`, 0, "new", "--title", "Two", "--for", "engine")

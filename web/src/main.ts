@@ -287,7 +287,7 @@ function webSocketURL(endpoint: string): URL {
 }
 
 function createHomeSocket(): WebSocket {
-  return new WebSocket(webSocketURL("/api/home?tickets=2"));
+  return new WebSocket(webSocketURL("/api/home?tickets=3"));
 }
 
 function activateHomeSocket(socket: WebSocket): void {

@@ -88,7 +88,7 @@ func TestOnlyThePageChangesAssigning(t *testing.T) {
 		}
 	}
 	// Nothing an agent can ask for turns it on again.
-	service := tickets.Service{Store: store, Kept: func(string) bool { return true }, File: func(string) (shares.Record, bool) { return shares.Record{}, false },
+	service := tickets.Service{Store: store, File: func(string) (shares.Record, bool) { return shares.Record{}, false },
 		Terminals: func() ([]shares.LiveAgent, bool) { return nil, true }}
 	source := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Agent: "claude-code"}
 	for _, request := range []string{`{"op":"assigning","on":true}`, `{"op":"set-assigning","on":true}`, `{"op":"settings","assigning":true}`, `{"op":"assign","number":1,"to":"t6","on":true}`, `{"op":"agents","assigning":true}`, `{"op":"link","number":1,"on":true}`, `{"op":"waits-on","number":1,"on":true}`} {
@@ -111,7 +111,8 @@ func TestAgentTerminalsAreThoseHomeShows(t *testing.T) {
 		t.Fatalf("list = %+v %v", list, reached)
 	}
 	source := list[0].Source
-	if source.Herdr != "core" || source.PaneID != "t5" || source.Agent != "claude-code" || source.PID != 0 || list[0].Status != "blocked" || strings.TrimSpace(source.Place) == "" {
+	if source.Herdr != "core" || source.PaneID != "t5" || source.Agent != "claude-code" || source.PID != 0 || list[0].Status != "blocked" || strings.TrimSpace(source.Place) == "" ||
+		list[0].Name != "lead" || list[0].Space != nil {
 		t.Fatalf("terminal = %s", strconv.Quote(fmt.Sprintf("%+v", list[0])))
 	}
 }
