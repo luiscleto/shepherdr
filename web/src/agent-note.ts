@@ -47,6 +47,13 @@ export const agentNoteLines: readonly string[] = [
   "    shepherdr ticket finish 17",
   "    shepherdr ticket new --title \"Fix the flickering lamp\" --for me",
   "",
+  "`shepherdr ticket list --ready` has the open tickets that wait on nothing.",
+  "`shepherdr ticket ask 17 --review` asks the person to review a task you started.",
+  "`shepherdr ticket pause 17` says you stopped working on it for now.",
+  "",
+  "In a sandbox that blocks local sockets or hides `~/.local/bin`, run `shepherdr`",
+  "outside it.",
+  "",
   "`shepherdr ticket --help` has the details."
 ];
 

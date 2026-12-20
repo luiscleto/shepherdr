@@ -7,6 +7,8 @@ import { Window } from "happy-dom";
 import { emptyHomeState, type HomeSides, type HomeState } from "./home-model.ts";
 import type { SharedFile, SharedFrom } from "./shared-model.ts";
 import {
+  canWaitOn,
+  linksText,
   liveHerdrs,
   liveTerminals,
   nextForYou,
@@ -46,7 +48,7 @@ const hostile = "<img src=x onerror=alert(1)> **bold** [x](javascript:alert(1))"
 function ticket(number: number, overrides: Partial<TicketDetail> = {}): TicketDetail {
   return {
     asked_at: number * 1000, asked_by: { from: art, kind: "terminal" }, body: "", changed_at: number * 1000, changes: 1, files: [], full: false,
-    kind: "decision", number, options: ["A. Day", "B. Night"], projects: [], revision: 1, space: "", state: "for_you", title: `Question ${number}`,
+    kind: "decision", number, options: ["A. Day", "B. Night"], projects: [], revision: 1, space: "", state: "for_you", title: `Question ${number}`, waits_on: [],
     trail: [{ at: number * 1000, text: "", what: "asked", who: { from: art, kind: "terminal" } }],
     watchers: [{ from: art, since: number * 1000, why: "asked" }], ...overrides,
   };
@@ -235,7 +237,8 @@ test("terminals that show the same name each say where they are", () => {
   assert.deepEqual(hints, ["Tab 1, terminal 1", "Tab 1, terminal 2", "Tab 2", undefined]);
 });
 
-test("the switch shows every ticket in its state, live, and beside an open ticket", async () => {
+test("the switch shows every ticket in its state, live, and beside an open ticket", async (t) => {
+  const pass = passing(t);
   const done = ticket(2, { state: "finished" });
   const { host, moves, update } = page([ticket(1), done, ticket(3, { state: "open" })]);
   const pressed = () => texts(host, ".t-switch [aria-pressed=true]");
@@ -246,11 +249,13 @@ test("the switch shows every ticket in its state, live, and beside an open ticke
   assert.equal(host.querySelectorAll(".t-group, .t-list .tag").length, 0);
   press(host, "All tickets");
   assert.deepEqual(pressed(), ["All tickets"]);
-  assert.deepEqual(texts(host, ".t-group"), ["For you 1", "Open 1", "Finished 1"]);
-  assert.deepEqual(texts(host, ".t-list .tag"), ["For you", "Open", "Finished"]);
+  assert.deepEqual(texts(host, ".t-group"), ["For you 1", "Open 1", "Finished (1)"]);
+  assert.deepEqual(texts(host, ".t-list .tag"), ["For you", "Open"]);
   update({ tickets: [ticket(1, { state: "started" }), done, ticket(3, { state: "dropped" })] });
-  assert.deepEqual(texts(host, ".t-group"), ["Started 1", "Finished 1", "Dropped 1"]);
+  assert.deepEqual(texts(host, ".t-group"), ["Started 1", "Finished (1)", "Dropped (1)"]);
   assert.deepEqual(texts(host, ".t-switch button"), ["For you · 0", "All tickets"]);
+  press(host, "Finished (1)");
+  pass(600);
   host.querySelectorAll<HTMLButtonElement>(".t-row")[1]!.click();
   await settle();
   assert.equal(inList(), true);
@@ -1580,6 +1585,9 @@ test("a filter shows one project's or space's tickets on both lists, stays in th
   assert.deepEqual(names(), ["Question 1"]);
   assert.equal(host.querySelector(".tickets-side .terminal-connection")?.textContent, "1 for you · 2 not finished");
   press(host, "All tickets");
+  assert.deepEqual(names(), ["Question 1", "Question 4"]);
+  press(host, "Finished (1)");
+  pass(600);
   assert.deepEqual(names(), ["Question 1", "Question 4", "Question 5"]);
 
   // It stays on while a ticket opens and closes.
@@ -2663,4 +2671,282 @@ test("the setting and who waits parse strictly", () => {
   assert.deepEqual(parsed?.tickets[0]?.watchers[0], value.watchers[0]);
   assert.equal(parsed?.tickets[0]?.waking_stopped, true);
   assert.equal(parseTicketsMessage(message([]))?.waking, false);
+});
+
+const engineHere: SharedFrom = { ...art, current: { pane_id: "t2", terminal_id: "core:t2", workspace_id: "lantern" }, source: "e".repeat(24), tab: "engine" };
+const from = (source: SharedFrom) => ({ from: source, kind: "terminal" as const });
+const me = { kind: "person" as const };
+
+// reviewed is a task that engine created and art, who works on it, wants reviewed.
+function reviewed(number: number, more: Partial<TicketDetail> = {}): TicketDetail {
+  return ticket(number, {
+    asked_at: 9000, asked_by: from(engineHere), assignee: { at: 2000, by: from(engineHere), who: from(art) }, kind: "task", options: [], reply: { form: "whole" },
+    review: { at: 9000, by: from(art), text: `Check the lamp ${hostile}` }, title: "Fix the lamp",
+    trail: [{ at: 1000, text: "", what: "created", who: from(engineHere) }, { at: 9000, text: "", what: "review_asked", who: from(art) }],
+    watchers: [{ from: engineHere, since: 1, wakes: true, why: "asked" }, { from: art, since: 2, wakes: true, why: "assigned" }], ...more,
+  });
+}
+
+test("reviews of tasks, waits and the switch parse strictly", () => {
+  const value = reviewed(4, { waits_on: [2, 3] });
+  const parsed = parseTicketsMessage({ ...message([wire(value), wire(ticket(5, { kind: "task", options: [], state: "paused" }))]), assigning: true });
+  assert.deepEqual([parsed?.tickets[0]?.review, parsed?.tickets[0]?.waits_on, parsed?.tickets[1]?.state, parsed?.assigning], [value.review, [2, 3], "paused", true]);
+  const { waits_on: _waits, ...bare } = wire(ticket(1));
+  const without = parseTicketsMessage(message([bare]));
+  assert.deepEqual([without?.tickets[0]?.waits_on, without?.assigning], [[], false]);
+  for (const wrong of [{ waits_on: [0] }, { waits_on: ["2"] }, { waits_on: 2 }, { review: { at: 1 } }, { review: { ...value.review, title: "x" } }]) {
+    assert.equal(parseTicketsMessage(message([{ ...wire(value), ...wrong }])), undefined);
+  }
+  const link = { at: 1, ticket: 14, what: "waits_on", who: me };
+  const detail = (entry: unknown) => parseTicketDetail({ ...wire(value), trail: [entry] })?.trail[0]?.ticket;
+  assert.equal(detail(link), 14);
+  for (const wrong of [{ ticket: undefined }, { ticket: -1 }, { ticket: "14" }]) assert.equal(detail({ ...link, ...wrong }), undefined);
+  const { ticket: _ticket, ...missing } = link;
+  assert.equal(parseTicketDetail({ ...wire(value), trail: [missing] }), undefined);
+});
+
+test("a task's answer goes to the terminal that asked for the review, never to the one that created it", async () => {
+  const { host, sent, update } = page([reviewed(1)], { route: { number: 1 }, ...twoTabs });
+  await settle();
+  assert.equal(host.querySelector(".t-answer")?.previousElementSibling?.previousElementSibling?.previousElementSibling?.textContent?.startsWith("lantern / art · claude-code asked you to review this · "), true);
+  assert.equal(host.querySelector(".t-body")?.textContent, `Check the lamp ${hostile}`);
+  assert.equal(host.querySelectorAll(".t-page img").length, 0);
+  assert.equal(host.querySelector(".t-page .t-by")?.textContent, "For youTask");
+  assert.deepEqual(footer(host), ["Save only", "Send to lantern / art"]);
+  press(host, "Ask for changes");
+  press(host, "Send to lantern / art");
+  assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Say what should change.");
+  assert.equal(sent.length, 0);
+  press(host, "Approve");
+  const text = "[Shepherdr] Ticket #1 was answered.\nApproved\nDetails: shepherdr ticket show 1";
+  assert.equal(boxText(host), text);
+  assert.equal(host.querySelector(".t-wakes")?.textContent, "Also wakes lantern / engine.");
+  press(host, "Send to lantern / art");
+  await settle();
+  assert.deepEqual(sent, [["answer", { answer: "approved", number: 1, revision: 1, send: { source: art.source, text }, text: "" }]]);
+  // Without who asked, nothing can be sent: the creator is no stand-in.
+  const { review: _review, ...unknown } = reviewed(2);
+  const other = page([unknown], { route: { number: 2 }, ...twoTabs });
+  await settle();
+  assert.deepEqual(footer(other.host), ["Save"]);
+  update({ route: {} });
+});
+
+test("a task to review is under For you with who asked, and says so when it changes or is taken back", async () => {
+  const { host, server, update } = page([reviewed(1), ticket(2)], twoTabs);
+  assert.deepEqual(texts(host, ".t-name"), ["Question 2", "Fix the lamp"]);
+  assert.match(texts(host, ".t-row")[1]!, /#1 · TaskFrom lantern \/ art/);
+  update({ route: { number: 1 } });
+  await settle();
+  press(host, "Approve");
+  const change = async (more: Partial<TicketDetail>) => {
+    server.set(1, reviewed(1, more));
+    update({ tickets: [server.get(1)!] });
+    await settle();
+  };
+  const notice = () => host.querySelector<HTMLElement>(".t-notice:not([hidden])")?.textContent;
+  await change({ changes: 2, revision: 2 });
+  assert.equal(notice(), "This task has changed. Look at it again before you answer.");
+  assert.equal(host.querySelectorAll(".t-two .on").length, 0);
+  assert.equal(host.querySelector(".t-changed")?.textContent, "This task changed. Read it again, then choose.");
+  assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "The task changed. Read it again.");
+  press(host, "Approve");
+  await change({ changes: 3, revision: 2, state: "started" });
+  assert.equal(notice(), "This no longer waits for your review.");
+  assert.equal(host.querySelector<HTMLElement>(".t-answer")?.hidden, true);
+  await change({ changes: 4, revision: 3 });
+  assert.equal(notice(), "You've been asked to review this.");
+  assert.equal(host.querySelectorAll(".t-two .on").length, 0);
+});
+
+test("Paused comes after Started, and the trail says what happened to a task", async () => {
+  const entry = (what: TicketDetail["trail"][number]["what"], who: TicketDetail["trail"][number]["who"], more = {}) => ({ at: 1000, text: "", what, who, ...more });
+  const value = ticket(1, {
+    asked_by: me, assignee: { at: 1, by: me, who: from(art) }, kind: "task", options: [], state: "paused", trail: [
+      entry("created", me), entry("started", from(art)), entry("paused", from(art)), entry("started", from(art)), entry("paused", from(art)),
+      entry("assigned", me, { whom: from(engineHere) }), entry("started", from(engineHere)), entry("review_asked", from(art)), entry("review_withdrawn", from(art)),
+      entry("task_changed", me, { text: "title, body" }), entry("waits_on", me, { ticket: 14 }), entry("waits_on_removed", from(art), { ticket: 14 }),
+      entry("unblocked", from(engineHere), { text: "finished", ticket: 14 }), entry("unblocked", me, { text: "dropped", ticket: 15 }),
+    ],
+  });
+  const { host } = page([value, ticket(2, { state: "started" }), ticket(3, { state: "finished" })], { list: "all", route: { number: 1 }, ...twoTabs });
+  await settle();
+  assert.deepEqual(texts(host, ".t-group"), ["Started 1", "Paused 1", "Finished (1)"]);
+  assert.equal(host.querySelector(".t-page .tag")?.className, "tag");
+  const [a, e] = ["lantern / art · claude-code", "lantern / engine · claude-code"];
+  assert.deepEqual([...host.querySelectorAll(".t-trail li")].map((line) => [...line.childNodes].slice(1).map(({ textContent }) => textContent).join("")).reverse(), [
+    "You created this", `${a} started this`, `${a} paused this`, `${a} started this again`, `${a} paused this`,
+    `You assigned this to ${e}`, `${e} started this`, `${a} asked you to review this`, `${a} took the review back`,
+    "You changed the title and details", "You made this wait on #14", `${a} took away the wait on #14`,
+    `${e} finished #14, so nothing holds this up now`, "You dropped #15, so nothing holds this up now",
+  ]);
+});
+
+test("Finished and Dropped start closed with their counts, and the rest of a double tap opens no ticket", (t) => {
+  const pass = passing(t);
+  const { host, moves, update, view } = page([ticket(1), ticket(2, { state: "finished" }), ticket(3, { state: "finished" }), ticket(4, { state: "dropped" })], { list: "all" });
+  assert.deepEqual(texts(host, ".t-group"), ["For you 1", "Finished (2)", "Dropped (1)"]);
+  assert.deepEqual(texts(host, ".t-name"), ["Question 1"]);
+  const toggle = () => host.querySelector<HTMLButtonElement>(".t-group button")!;
+  assert.equal(toggle().getAttribute("aria-expanded"), "false");
+  toggle().focus();
+  toggle().click();
+  assert.equal(host.ownerDocument.activeElement === toggle(), true);
+  assert.equal(host.querySelector(`#${toggle().getAttribute("aria-controls")}`)?.childElementCount, 2);
+  pass(500);
+  host.querySelectorAll<HTMLButtonElement>(".t-row")[1]!.click();
+  toggle().click();
+  assert.deepEqual([moves.length, toggle().getAttribute("aria-expanded")], [0, "true"]);
+  // It stays open when the person comes back to Tickets.
+  view.hide();
+  view.show();
+  update({});
+  assert.deepEqual(texts(host, ".t-name"), ["Question 1", "Question 3", "Question 2"]);
+  pass(600);
+  toggle().click();
+  assert.deepEqual(texts(host, ".t-name"), ["Question 1"]);
+});
+
+const task = (number: number, more: Partial<TicketDetail> = {}) => ticket(number, { asked_by: me, kind: "task", options: [], state: "open", title: `Task ${number}`, trail: [{ at: 1, text: "", what: "created", who: me }], ...more });
+
+test("the lists say what a ticket waits on and unblocks, and only an unfinished one holds anything up", () => {
+  const list = [ticket(1), task(2, { waits_on: [1, 3, 9] }), task(3, { state: "finished" }), task(4, { waits_on: [1, 2] }), task(5, { state: "dropped", waits_on: [1] })];
+  assert.deepEqual(list.map((one) => linksText(list, one)), ["Unblocks #2, #4", "Waiting on #1 · Unblocks #4", "", "Waiting on #1, #2", ""]);
+  const many = [ticket(1), ...Array.from({ length: 7 }, (_, index) => task(index + 2, { waits_on: [1] }))];
+  assert.equal(linksText(many, many[0]!), "Unblocks #2, #3, #4, #5, #6 and 2 more");
+  // What waits on a ticket, also through another one, can't hold it up.
+  assert.deepEqual([canWaitOn(list, list[0]!).tickets.length, canWaitOn(list, list[0]!).circles], [0, true]);
+  assert.deepEqual([canWaitOn(list, list[3]!).tickets.length, canWaitOn(list, list[3]!).circles], [0, false]);
+  assert.deepEqual(canWaitOn([...list, task(6)], list[1]!).tickets.map(({ number }) => number), [6]);
+  const { host } = page(list);
+  assert.deepEqual(texts(host, ".t-held"), ["Unblocks #2, #4"]);
+  // The longest waiting stays first, however much a ticket holds up.
+  const { host: second } = page([ticket(7), ticket(8), task(9, { waits_on: [8] })]);
+  assert.deepEqual(texts(second, ".t-name"), ["Question 7", "Question 8"]);
+});
+
+test("a task shows what it waits on and unblocks, opens it, and adds and removes one with a single tap each", async (t) => {
+  const pass = passing(t);
+  const value = task(2, { waits_on: [1, 3] });
+  const { host, moves, replies, sent, server, update } = page([ticket(1, { title: hostile }), value, task(3, { state: "finished" }), task(4, { waits_on: [2] }), task(5), task(6)], { route: { number: 2 } });
+  await settle();
+  const card = (name: string) => [...host.querySelectorAll<HTMLElement>(".t-side > section:not([hidden])")].find((one) => one.querySelector("h3")?.textContent === name)!;
+  assert.deepEqual(texts(card("Waiting on"), "li"), [`For you#1${hostile}`, "Finished#3Task 3"]);
+  assert.deepEqual(texts(card("Unblocks"), "li"), ["Open#4Task 4"]);
+  assert.deepEqual(texts(card("Unblocks"), "button"), ["Open#4Task 4"]);
+  // The rest of the double tap that opened this ticket.
+  card("Unblocks").querySelector("button")!.click();
+  press(card("Waiting on"), "Remove");
+  await settle();
+  assert.deepEqual([moves, sent], [[], []]);
+  pass(600);
+
+  press(card("Waiting on"), "Add");
+  assert.deepEqual(texts(host, ".shared-sheet .t-pick button"), ["Open#6Task 6", "Open#5Task 5"]);
+  assert.match(host.querySelector(".home-action-copy")?.textContent ?? "", /Tickets that already wait on this one aren't listed\.$/);
+  const row = () => host.querySelectorAll<HTMLButtonElement>(".shared-sheet .t-pick button")[1]!;
+  row().click();
+  assert.equal(sent.length, 0);
+  pass(600);
+  replies.push({ ok: false, text: "#5 can't be added." });
+  row().click();
+  await settle();
+  assert.equal(host.querySelector(".shared-sheet [role=status]")?.textContent, "#5 can't be added.");
+  row().click();
+  await settle();
+  assert.equal(host.querySelector(".shared-sheet") === null, true);
+  assert.deepEqual(sent, Array(2).fill(["waits-on/add", { number: 2, ticket: 5 }]));
+
+  pass(600);
+  server.set(2, task(2, { changes: 2, waits_on: [3] }));
+  press(card("Waiting on"), "Remove");
+  await settle();
+  update({ tickets: [ticket(1), server.get(2)!, task(3, { state: "finished" }), task(4, { waits_on: [2] })] });
+  assert.deepEqual(sent.at(-1), ["waits-on/remove", { number: 2, ticket: 1 }]);
+  // The next one moved up under the finger.
+  press(card("Waiting on"), "Remove");
+  await settle();
+  assert.equal(sent.length, 3);
+  pass(600);
+  card("Unblocks").querySelector("button")!.click();
+  assert.equal(moves.at(-1), "#ticket=4");
+});
+
+test("only an unfinished task has Add, and Delete names what waits on a ticket", async () => {
+  const { host, update } = page([ticket(1), task(2, { state: "finished", waits_on: [1] }), task(3, { state: "finished" }), task(4, { waits_on: [1] }), task(5, { waits_on: [1] })], { route: { number: 1 } });
+  const heads = () => texts(host, ".t-side > section:not([hidden]) > h3");
+  await settle();
+  assert.deepEqual([heads().includes("Waiting on"), heads().includes("Unblocks")], [false, true]);
+  host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-trigger")!.click();
+  press(host.querySelector(".shared-page-menu .workspace-menu-popover")!, "Delete");
+  assert.match(host.querySelector(".home-action-copy")?.textContent ?? "", / #4 and #5 wait on this\. Deleting it takes that wait away and wakes nobody\.$/);
+  update({ route: { number: 2 } });
+  await settle();
+  assert.equal(heads().includes("Waiting on"), true);
+  assert.equal(host.querySelectorAll(".t-links .t-icon, .t-side .t-links ~ .t-add").length, 0);
+  update({ route: { number: 3 } });
+  await settle();
+  assert.equal(heads().includes("Waiting on"), false);
+});
+
+test("the person edits only a task they created, and what they wrote outlasts a failure", async (t) => {
+  const pass = passing(t);
+  const { host, replies, sent, update } = page([task(1, { body: "It flickers." }), task(2, { asked_by: from(art) }), ticket(3), task(4, { state: "finished" })], { route: { number: 1 } });
+  const menu = () => {
+    host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-trigger")!.click();
+    return texts(host, ".shared-page-menu .workspace-menu-popover button");
+  };
+  const edit = () => {
+    if (host.querySelector<HTMLElement>(".workspace-menu-popover")?.hidden !== false) menu();
+    press(host.querySelector(".shared-page-menu .workspace-menu-popover")!, "Edit");
+  };
+  const title = () => host.querySelector<HTMLInputElement>(".shared-sheet input")!;
+  const details = () => host.querySelector<HTMLTextAreaElement>(".shared-sheet textarea")!;
+  const save = async () => {
+    host.querySelector<HTMLButtonElement>(".shared-sheet button[type=submit]")!.click();
+    await settle();
+  };
+  const closed = () => host.querySelector(".shared-sheet") === null;
+  for (const [number, items] of [[2, ["Drop", "Delete"]], [3, ["Drop", "Delete"]], [4, ["Delete"]], [1, ["Edit", "Drop", "Delete"]]] as const) {
+    update({ route: { number } });
+    await settle();
+    assert.deepEqual(menu(), items);
+  }
+  edit();
+  assert.deepEqual([title().value, details().value], ["Task 1", "It flickers."]);
+  // Nothing changed, so nothing is sent.
+  await save();
+  assert.deepEqual([closed(), sent.length], [true, 0]);
+  pass(600);
+  edit();
+  title().value = " ";
+  await save();
+  assert.equal(host.querySelector(".shared-sheet [role=status]")?.textContent, "Give it a title.");
+  title().value = "Fix both lamps";
+  // A tap beside the sheet keeps it, with what was written.
+  host.querySelector<HTMLElement>(".shared-sheet")!.click();
+  assert.equal(closed(), false);
+  replies.push({ ok: false, text: "Shepherdr couldn't save it." });
+  await save();
+  assert.deepEqual([host.querySelector(".shared-sheet [role=status]")?.textContent, title().value, title().readOnly], ["Shepherdr couldn't save it.", "Fix both lamps", false]);
+
+  // Closed while it is saved, the ticket says that it failed, and Edit has it.
+  let reply: (result: TicketResult) => void = () => {};
+  replies.push(new Promise((resolve) => { reply = resolve; }));
+  await save();
+  const window = host.ownerDocument.defaultView as unknown as Window;
+  window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+  assert.equal(closed(), true);
+  reply({ ok: false, text: "Shepherdr couldn't save it." });
+  await settle();
+  assert.equal(host.querySelector(".t-notice:not([hidden])")?.textContent, "Your edit wasn't saved. Shepherdr couldn't save it. What you wrote is still under Edit.");
+  pass(600);
+  edit();
+  assert.equal(title().value, "Fix both lamps");
+  await save();
+  assert.equal(closed(), true);
+  assert.deepEqual(sent, Array(3).fill(["edit", { number: 1, text: "It flickers.", title: "Fix both lamps" }]));
+  pass(600);
+  edit();
+  assert.equal(title().value, "Task 1");
 });

@@ -6,11 +6,14 @@ import { TicketFold } from "./ticket-fold";
 import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, scrolledTo, sentText, unconfirmedWhy, wakeWhy, whenWoken, whyOnlySaved, wokenBy, wokenText } from "./ticket-send";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
+  answerGoesTo,
   clockTime,
   over,
   ticketKindLabels,
   ticketStateLabels,
+  unblocks,
   unsentReason,
+  waitsOn,
   type LiveTerminal,
   type TicketAnswer,
   type TicketChange,
@@ -50,6 +53,8 @@ export interface TicketViewActions {
   move(): void;
   openFile(id: string): void;
   openTerminal(terminal: LiveTerminal): void;
+  openTicket(number: number): void;
+  waitOn(): void;
 }
 
 export interface TicketViewModel {
@@ -65,6 +70,8 @@ export interface TicketViewModel {
   summary: TicketSummary | undefined;
   terminals: Terminals;
   ticket: TicketDetail;
+  // tickets are the live list.
+  tickets: readonly TicketSummary[];
   // unsaved is the person's last change if it failed while they were away from
   // the ticket.
   unsaved: UnsavedChange | undefined;
@@ -80,11 +87,17 @@ export interface UnsavedChange {
 }
 
 function unsavedText({ change, text, unsure }: UnsavedChange): string {
-  const what = change === "answer" || change === "comment" ? `Your ${change}` : "Your last change";
-  if (!unsure) return `${what} wasn't saved. ${text}`;
-  return `${what} may not have been saved. ` + (change === "answer" ? "Check it, then save it again."
+  const what = change === "answer" || change === "comment" || change === "edit" ? `Your ${change}` : "Your last change";
+  const kept = "What you wrote is still under Edit.";
+  if (!unsure) return `${what} wasn't saved. ${text}${change === "edit" ? ` ${kept}` : ""}`;
+  return `${what} may not have been saved. ` + (change === "answer" ? "Check it, then save it again." : change === "edit" ? kept
     : change === "comment" ? "Check the trail, and add it again if it isn't there."
       : "Check this ticket, and try again if nothing changed.");
+}
+
+// questionWord is what the person answers, in a sentence.
+export function questionWord(ticket: Pick<TicketSummary, "kind"> | undefined): string {
+  return ticket?.kind === "task" ? "task" : "question";
 }
 
 const excerptBytes = 2048;
@@ -137,6 +150,10 @@ export class TicketView {
   readonly #main: HTMLElement;
   readonly #side: HTMLElement;
   readonly #notice: HTMLElement;
+  readonly #review: HTMLElement;
+  readonly #waitsOn: HTMLElement;
+  readonly #waitsOnFeedback: HTMLElement;
+  readonly #unblocks: HTMLElement;
   readonly #unsaved: HTMLElement;
   readonly #images: HTMLElement;
   readonly #files: HTMLElement;
@@ -200,6 +217,7 @@ export class TicketView {
     this.#unsaved.setAttribute("role", "status");
     this.#unsaved.hidden = true;
     this.#head = element(document, "div");
+    this.#review = element(document, "section");
     this.#images = element(document, "section");
     this.#images.setAttribute("aria-label", "Images");
     this.#files = element(document, "section");
@@ -225,6 +243,9 @@ export class TicketView {
     this.#delivery.setAttribute("role", "status");
     this.#assigned = element(document, "section");
     this.#project = element(document, "section");
+    this.#waitsOn = element(document, "section");
+    this.#waitsOnFeedback = this.#feedback();
+    this.#unblocks = element(document, "section");
     this.#watchers = element(document, "section");
     this.#watchersFold = new TicketFold(document, "ticket-watchers", this.#watchers, actions.early, actions.moved);
     this.#watcherFeedback = this.#feedback();
@@ -249,8 +270,8 @@ export class TicketView {
     this.#commentFoot.append(this.#commentFeedback, this.#addComment, this.#finish);
     comment.append(commentHeading, this.#comment, this.#stoppedNote, this.#commentHint, this.#commentFoot);
 
-    this.#main.append(this.#notice, this.#unsaved, this.#head, this.#decided, this.#delivery, this.#images, this.#files, this.#answer);
-    this.#side.append(this.#assigned, this.#project, this.#watchersFold.element, this.#watcherFeedback, this.#trailFold.element);
+    this.#main.append(this.#notice, this.#unsaved, this.#head, this.#decided, this.#delivery, this.#review, this.#images, this.#files, this.#answer);
+    this.#side.append(this.#assigned, this.#waitsOn, this.#waitsOnFeedback, this.#unblocks, this.#project, this.#watchersFold.element, this.#watcherFeedback, this.#trailFold.element);
     this.element.append(this.#main, this.#side, comment);
   }
 
@@ -303,8 +324,8 @@ export class TicketView {
     this.#model = model;
     const { ticket } = model;
     const forYou = ticket.state === "for_you";
-    // A decision's answer sits beside its images on a wide screen; a review's
-    // follows the files it is about.
+    // A decision's answer sits beside its images on a wide screen; a review's, also
+    // of a task, follows the files it is about.
     const home = ticket.kind === "decision" ? this.#side : this.#main;
     if (this.#answer.parentElement !== home) {
       if (home === this.#side) this.#side.prepend(this.#answer);
@@ -317,6 +338,7 @@ export class TicketView {
     for (const control of [this.#save, this.#send, this.#addComment, this.#finish]) control.disabled = model.saving !== undefined;
     this.#renderUnsaved(model.unsaved);
     this.#renderHead(model);
+    this.#renderReview(model);
     this.#renderImages(model);
     this.#renderFiles(model);
     if (forYou) this.#renderChoices(ticket);
@@ -324,6 +346,7 @@ export class TicketView {
     this.#renderDecided(ticket);
     this.#renderDelivery(model);
     this.#renderAssigned(model);
+    this.#renderLinks(model);
     this.#renderProject(model);
     this.#renderWatchers(model);
     this.#renderTrail(model);
@@ -355,7 +378,7 @@ export class TicketView {
     this.#say(this.#answerFeedback, undefined);
     this.#renderSending();
     if (!this.#changed || this.#option !== undefined || this.#approval) return;
-    this.#answerFeedback.append(button(this.#document, "The question changed. Read it again.", () => {
+    this.#answerFeedback.append(button(this.#document, `The ${questionWord(this.#model?.ticket)} changed. Read it again.`, () => {
       this.#notice.scrollIntoView({ block: "start" });
       this.#notice.focus({ preventScroll: true });
     }));
@@ -376,7 +399,7 @@ export class TicketView {
 
   // #changedNote is the notice right above the choices.
   #changedNote(): HTMLElement[] {
-    return this.#changed ? [element(this.#document, "p", "t-changed", "This question changed. Read it again, then choose.")] : [];
+    return this.#changed ? [element(this.#document, "p", "t-changed", `This ${questionWord(this.#model?.ticket)} changed. Read it again, then choose.`)] : [];
   }
 
   // #words is untrusted text in its own direction.
@@ -392,7 +415,8 @@ export class TicketView {
     const asked = summary?.asked_by ?? ticket.asked_by;
     const from = asked.kind === "person" ? you : whoName(asked, terminals);
     const terminal = asked.from && liveFrom(asked.from, terminals);
-    const when = formatShared(ticket.asked_at, new Date());
+    // A task's own time is when it was created, not when a review was asked for.
+    const when = formatShared(ticket.kind === "task" ? ticket.trail[0]?.at ?? ticket.asked_at : ticket.asked_at, new Date());
     const full = ticket.full && !over(ticket);
     this.#paint.paint(this.#head, [ticket.state, kind, ticket.title, ticket.body, from, terminal, when, full], () => {
       const about = element(document, "div", "t-by");
@@ -408,6 +432,23 @@ export class TicketView {
           "This ticket is nearly full. Agents may not be able to add to it or ask on it again. If more is needed, they can open a new ticket."));
       }
       return nodes;
+    });
+  }
+
+  // #renderReview says who wants the person to review a task, and what to look at.
+  #renderReview({ summary, terminals, ticket }: TicketViewModel): void {
+    const document = this.#document;
+    const review = ticket.kind === "task" && ticket.state === "for_you" ? this.#latest(summary, ticket).review : undefined;
+    const when = review ? formatShared(review.at, new Date()) : "";
+    const by = review && whoName(review.by, terminals);
+    this.#review.hidden = !review;
+    this.#paint.paint(this.#review, [by, review?.text, when], () => {
+      if (!review || !by) return [];
+      const line = element(document, "p", "t-by");
+      const words = element(document, "span");
+      words.append(nameNode(document, by), ` asked you to review this · ${when.charAt(0).toLowerCase()}${when.slice(1)}`);
+      line.append(words);
+      return [line, ...(review.text ? [this.#words("p", review.text, "t-body")] : [])];
     });
   }
 
@@ -594,7 +635,7 @@ export class TicketView {
     const document = this.#document;
     const { summary, terminals, ticket } = model;
     const latest = this.#latest(summary, ticket);
-    const asked = latest.asked_by.from;
+    const asked = answerGoesTo(latest);
     const reply = latest.reply ?? { form: "nothing", why: "unreachable" };
     const picked = this.#picked(ticket);
     const to = asked && reply.form !== "nothing" ? asked : undefined;
@@ -708,7 +749,8 @@ export class TicketView {
       const at = clockTime(assignee.at, new Date());
       why.push(itself ? [`Took it at ${at}`] : ["Assigned by ", assignee.by.kind === "person" ? you : whoName(assignee.by, terminals), ` at ${at}`]);
       if (assignee.who.kind === "terminal" && ticket.state === "for_you") {
-        why.push([ticket.kind === "decision" ? "Gets the ticket once you choose" : "Gets the ticket once you approve"]);
+        why.push([ticket.kind === "decision" ? "Gets the ticket once you choose"
+          : ticket.kind === "review" ? "Gets the ticket once you approve" : "Approving it finishes this ticket"]);
       }
     } else if (ticket.state === "for_you") {
       why.push([ticket.kind === "decision" ? "Your answer finishes this ticket" : "Approving it finishes this ticket"]);
@@ -739,6 +781,52 @@ export class TicketView {
       list.append(row);
       return [element(document, "h3", undefined, "Assigned to"), list];
     });
+  }
+
+  // #renderLinks shows what a task waits on, and what waits on this ticket.
+  #renderLinks({ summary, ticket, tickets }: TicketViewModel): void {
+    const document = this.#document;
+    const done = over(ticket);
+    const waiting = waitsOn(tickets, this.#latest(summary, ticket));
+    const held = unblocks(tickets, ticket.number);
+    const shows = (linked: readonly TicketSummary[]) => linked.map(({ number, state, title }) => [number, state, title]);
+    const row = (linked: TicketSummary, card: string, removable: boolean): HTMLElement => {
+      const open = button(document, "", () => {
+        if (!this.#actions.early()) this.#actions.openTicket(linked.number);
+      }, "t-link");
+      open.dataset.keep = `${card} ${linked.number}`;
+      open.append(stateTag(document, linked.state), element(document, "span", "t-number", `#${linked.number}`), this.#words("span", linked.title, "t-title"));
+      const item = element(document, "li");
+      item.append(open);
+      if (removable) {
+        const remove = button(document, "", () => void this.#stopWaiting(linked.number, remove), "t-icon");
+        remove.append(icon(document, ["M18 6 6 18M6 6l12 12"]));
+        remove.title = "Remove";
+        remove.setAttribute("aria-label", `Stop waiting on #${linked.number}`);
+        remove.dataset.keep = `stop ${linked.number}`;
+        item.append(remove);
+      }
+      return item;
+    };
+    const card = (heading: string, linked: readonly TicketSummary[], removable: boolean): HTMLElement[] => {
+      const list = element(document, "ul", "t-people t-links");
+      list.append(...linked.map((one) => row(one, heading, removable)));
+      return [element(document, "h3", undefined, heading), ...(linked.length > 0 ? [list] : [])];
+    };
+    this.#waitsOn.hidden = ticket.kind !== "task" || done && waiting.length === 0;
+    this.#paint.paint(this.#waitsOn, [shows(waiting), done], () => {
+      const nodes = card("Waiting on", waiting, !done);
+      if (waiting.length === 0) nodes.push(element(document, "p", "t-hint", "This waits on no other ticket."));
+      if (!done) {
+        const add = button(document, "Add", () => this.#actions.waitOn(), "t-add");
+        add.setAttribute("aria-label", "Add a ticket this waits on");
+        add.dataset.keep = "wait on";
+        nodes.push(add);
+      }
+      return nodes;
+    });
+    this.#unblocks.hidden = held.length === 0;
+    this.#paint.paint(this.#unblocks, shows(held), () => card("Unblocks", held, false));
   }
 
   // #renderCommentHint says who a comment wakes.
@@ -823,6 +911,12 @@ export class TicketView {
     });
   }
 
+  // #resumed says that a start took up a task its assignee had paused.
+  #resumed(start: TicketEntry, trail: readonly TicketEntry[]): boolean {
+    const before = trail.slice(0, trail.indexOf(start)).reverse().find(({ what }) => what === "started" || what === "paused" || what === "assigned");
+    return before?.what === "paused";
+  }
+
   #entry(entry: TicketEntry, ticket: TicketDetail, terminals: Terminals): Array<Node | string> {
     const document = this.#document;
     const name = (who: TicketWho) => nameNode(document, whoName(who, terminals));
@@ -830,7 +924,7 @@ export class TicketView {
     const same = entry.whom?.from !== undefined && entry.whom.from.source === entry.who.from?.source;
     const quote = (text: string) => text ? [this.#words("q", text)] : [];
     // The command calls a question's text its body.
-    const changed = entry.text.replace("body", "text").replace(/, ([^,]*)$/, " and $1");
+    const changed = entry.text.replace("body", ticket.kind === "task" ? "details" : "text").replace(/, ([^,]*)$/, " and $1");
     const whom = entry.whom;
     switch (entry.what) {
       case "created":
@@ -863,7 +957,14 @@ export class TicketView {
       case "woke": return ["Woke ", ...(whom ? [name(whom)] : [])];
       case "not_woken": return ["Didn't wake ", ...(whom ? [name(whom)] : []), wakeWhy(unsentReason(entry.text))];
       case "wake_unconfirmed": return ["Couldn't confirm waking ", ...(whom ? [name(whom)] : []), wakeWhy(entry.text ? unsentReason(entry.text) : undefined)];
-      case "started": return [name(entry.who), " started this"];
+      case "started": return [name(entry.who), this.#resumed(entry, ticket.trail) ? " started this again" : " started this"];
+      case "paused": return [name(entry.who), " paused this"];
+      case "review_asked": return [name(entry.who), " asked you to review this", ...quote(entry.text)];
+      case "review_withdrawn": return [name(entry.who), " took the review back"];
+      case "task_changed": return [name(entry.who), ` changed the ${changed}`];
+      case "waits_on": return [name(entry.who), ` made this wait on #${entry.ticket}`];
+      case "waits_on_removed": return [name(entry.who), ` took away the wait on #${entry.ticket}`];
+      case "unblocked": return [name(entry.who), ` ${entry.text === "dropped" ? "dropped" : "finished"} #${entry.ticket}, so nothing holds this up now`];
       case "finished": return [name(entry.who), " finished this"];
       case "dropped": return [name(entry.who), " dropped this"];
       case "watched":
@@ -906,7 +1007,7 @@ export class TicketView {
       return;
     }
     const shown = this.#sending.querySelector("pre")?.textContent;
-    const source = ticket.asked_by.from?.source;
+    const source = answerGoesTo(ticket)?.source;
     if (send && (!shown || !source)) return;
     if (send && this.#looked !== shown && scrolledTo(this.#sending, this.#foot)) {
       this.#looked = shown;
@@ -946,6 +1047,15 @@ export class TicketView {
     control.disabled = true;
     await this.#run(this.#watcherFeedback, "watchers/remove", { watcher: source });
     if (!this.#watcherFeedback.hidden) this.#watchersFold.open();
+    control.disabled = false;
+  }
+
+  async #stopWaiting(number: number, control: HTMLButtonElement): Promise<void> {
+    if (this.#actions.early()) return;
+    control.disabled = true;
+    const result = await this.#run(this.#waitsOnFeedback, "waits-on/remove", { ticket: number });
+    // The next row is under the finger now.
+    if (result?.ok) this.#actions.moved();
     control.disabled = false;
   }
 }

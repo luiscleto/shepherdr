@@ -109,6 +109,7 @@ const notificationsNode = document.querySelector<HTMLElement>("#notifications");
 if (!notificationsNode) throw new Error("Notifications root is missing");
 const notifications = new NotificationsController(notificationsNode);
 notifications.setWakingHandler((on) => ticketRequest("waking", { on }));
+notifications.setAssigningHandler((on) => ticketRequest("assigning", { on }));
 const accessNode = document.querySelector<HTMLElement>("#access");
 if (!accessNode) throw new Error("Access root is missing");
 const workspaceActions = new WorkspaceActionsClient();
@@ -129,6 +130,8 @@ let ticketGroups: TicketGroups = noGroups;
 let latestProjects: LatestProjects = new Map();
 // waking is Wake watching agents as Shepherdr last said.
 let waking = false;
+// assigning is Let agents assign tickets to each other as Shepherdr last said.
+let assigning = false;
 // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
 let oldCore = false;
 // The list this browser last chose.
@@ -284,7 +287,7 @@ function webSocketURL(endpoint: string): URL {
 }
 
 function createHomeSocket(): WebSocket {
-  return new WebSocket(webSocketURL("/api/home?tickets=1"));
+  return new WebSocket(webSocketURL("/api/home?tickets=2"));
 }
 
 function activateHomeSocket(socket: WebSocket): void {
@@ -323,7 +326,7 @@ function activateHomeSocket(socket: WebSocket): void {
       if (listed) {
         homeConnections.recordValidFrame(socket);
         lastValidHomeFrameAt = now;
-        ({ groups: ticketGroups, latest: latestProjects, oldCore, tickets, waking } = listed);
+        ({ assigning, groups: ticketGroups, latest: latestProjects, oldCore, tickets, waking } = listed);
         renderTickets();
         renderShared();
         scheduleHomeCheck();
@@ -583,7 +586,7 @@ function newTicketFromTerminal(): void {
 function renderTickets(): void {
   homeView.setTicketsForYou(tickets && ticketsForYou(tickets).length);
   homeView.setTicketGroups(ticketGroups);
-  notifications.setWaking(tickets && waking);
+  notifications.setTicketSettings(tickets && { assigning, waking });
   renderTerminalTickets();
   const terminals = liveTerminals(sides);
   projectSheets.update({ groups: ticketGroups, tickets: tickets ?? [], word: placeWord() });
@@ -868,7 +871,7 @@ function accessSignedOut(): void {
   tickets = undefined;
   ticketGroups = noGroups;
   latestProjects = new Map();
-  notifications.setWaking(undefined);
+  notifications.setTicketSettings(undefined);
   projectSheets.close();
   newTicket.close();
   createdNotice.hide();

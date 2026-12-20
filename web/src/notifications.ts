@@ -16,6 +16,7 @@ export interface NotificationEvents {
   ticket_finished: boolean;
   ticket_for_you: boolean;
   ticket_open: boolean;
+  ticket_paused: boolean;
   ticket_started: boolean;
   ticket_stopped: boolean;
   trusted_sign_in_added: boolean;
@@ -83,6 +84,7 @@ export const defaultNotificationEvents: NotificationEvents = {
   ticket_finished: false,
   ticket_for_you: true,
   ticket_open: false,
+  ticket_paused: false,
   ticket_started: false,
   ticket_stopped: true,
   trusted_sign_in_added: true,
@@ -208,7 +210,8 @@ export class NotificationsController {
   // expanded are the open sections of Settings. All are closed at first.
   readonly #expanded = new Set<SettingsSection>();
   #agentNoteCopied: string | undefined;
-  readonly #waking: WakingSetting;
+  readonly #waking: TicketSetting;
+  readonly #assigning: TicketSetting;
   #openDevices: ((host: HTMLElement, closeSettings: () => void) => void) | undefined;
   #closeDevices: (() => void) | undefined;
   #focusSection: SettingsSection | undefined;
@@ -228,7 +231,10 @@ export class NotificationsController {
     this.#document = root.ownerDocument;
     this.#api = api;
     this.#platform = platform;
-    this.#waking = new WakingSetting(this.#document);
+    this.#waking = new TicketSetting(this.#document, "waking", "Wake watching agents",
+      "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done, or right away for the agent assigned to it. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.");
+    this.#assigning = new TicketSetting(this.#document, "assigning", "Let agents assign tickets to each other",
+      "An agent can give a ticket to another agent. While Wake watching agents is on, Shepherdr then types its one-line notice in that agent's terminal, even if that agent never watched the ticket. Applies to every device.");
   }
 
   // setWakingHandler saves Wake watching agents for every device.
@@ -236,11 +242,18 @@ export class NotificationsController {
     this.#waking.save = save;
   }
 
-  // setWaking shows the setting as Shepherdr has it, or with undefined, while
-  // there are no tickets, leaves it out.
-  setWaking(on: boolean | undefined): void {
+  // setAssigningHandler saves Let agents assign tickets to each other for every
+  // device.
+  setAssigningHandler(save: (on: boolean) => Promise<{ ok: boolean; text?: string }>): void {
+    this.#assigning.save = save;
+  }
+
+  // setTicketSettings shows the settings as Shepherdr has them, or with undefined,
+  // while there are no tickets, leaves them out.
+  setTicketSettings(on: { assigning: boolean; waking: boolean } | undefined): void {
     const { shown } = this.#waking;
-    this.#waking.set(on);
+    this.#waking.set(on?.waking);
+    this.#assigning.set(on?.assigning);
     if (this.#dialogOpen && shown !== this.#waking.shown) this.#renderSettings();
   }
 
@@ -545,7 +558,7 @@ export class NotificationsController {
     panel.append(notificationSection);
     if (this.#waking.shown) {
       const { section, content } = this.#section("tickets", "Tickets");
-      content?.append(this.#waking.element);
+      content?.append(this.#waking.element, this.#assigning.element);
       panel.append(section);
     }
     if (this.#browser.touch()) panel.append(this.#terminalSection());
@@ -677,9 +690,10 @@ export class NotificationsController {
 
 type SettingsSection = "agents" | "devices" | "notifications" | "terminal" | "tickets";
 
-// WakingSetting is Wake watching agents. It is one node for as long as the page
-// is open, so what arrives while Settings is open changes only its box.
-class WakingSetting {
+// TicketSetting is a switch about tickets that every device shares. It is one node
+// for as long as the page is open, so what arrives while Settings is open changes
+// only its box.
+class TicketSetting {
   readonly element: HTMLElement;
   save: ((on: boolean) => Promise<{ ok: boolean; text?: string }>) | undefined;
   readonly #input: HTMLInputElement;
@@ -687,24 +701,19 @@ class WakingSetting {
   #on: boolean | undefined;
   #saving = false;
 
-  constructor(document: Document) {
-    this.element = element(document, "div", "settings-waking");
+  constructor(document: Document, name: string, label: string, help: string) {
+    this.element = element(document, "div", `settings-${name}`);
     const field = element(document, "label", "settings-choice");
     this.#input = element(document, "input");
     this.#input.type = "checkbox";
-    this.#input.setAttribute("aria-describedby", "settings-waking-hint");
+    this.#input.setAttribute("aria-describedby", `settings-${name}-hint`);
     // While it is saved the box only looks disabled: a disabled one would lose the
     // focus, and Escape would no longer close Settings.
     this.#input.addEventListener("click", (event) => { if (this.#saving) event.preventDefault(); });
     this.#input.addEventListener("change", () => void this.#change());
-    field.append(this.#input, element(document, "span", undefined, "Wake watching agents"));
-    const hint = element(
-      document,
-      "p",
-      "notification-scope settings-choice-hint",
-      "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done, or right away for the agent assigned to it. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device.",
-    );
-    hint.id = "settings-waking-hint";
+    field.append(this.#input, element(document, "span", undefined, label));
+    const hint = element(document, "p", "notification-scope settings-choice-hint", help);
+    hint.id = `settings-${name}-hint`;
     this.#feedback = element(document, "p", "notification-feedback");
     this.#feedback.setAttribute("role", "status");
     this.#feedback.hidden = true;
@@ -760,6 +769,7 @@ const ticketChoices: ReadonlyArray<[keyof NotificationEvents, string]> = [
   ["ticket_created", "Created"],
   ["ticket_open", "Open"],
   ["ticket_started", "Started"],
+  ["ticket_paused", "Paused"],
   ["ticket_finished", "Finished"],
   ["ticket_dropped", "Dropped"],
   ["ticket_stopped", "Waking agents too often"],
@@ -818,6 +828,7 @@ function eventsFromForm(form: HTMLFormElement, previous: NotificationEvents, pre
     ticket_finished: data.has("ticket_finished"),
     ticket_for_you: data.has("ticket_for_you"),
     ticket_open: data.has("ticket_open"),
+    ticket_paused: data.has("ticket_paused"),
     ticket_started: data.has("ticket_started"),
     ticket_stopped: data.has("ticket_stopped"),
     trusted_sign_in_added: data.has("trusted_sign_in_added"),

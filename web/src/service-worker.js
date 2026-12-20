@@ -123,6 +123,7 @@ function ticketNotice(value, destination, workspaceName, core) {
     created: `Ticket #${number} created${by}`,
     open: `Ticket #${number} is Open`,
     started: `Ticket #${number} is Started`,
+    paused: `Ticket #${number} is Paused`,
     finished: `Ticket #${number} is Finished`,
     dropped: `Ticket #${number} is Dropped`,
     stopped: `Ticket #${number} stopped waking agents`,
