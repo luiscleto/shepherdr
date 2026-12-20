@@ -203,12 +203,18 @@ test("For you holds waiting questions and the person's own tickets, the longest 
 
 test("All tickets groups by state, the newest change first except in For you", () => {
   const you = { at: 1, by: { kind: "person" as const }, who: { kind: "person" as const } };
-  const groups = ticketsByState([
+  const agent = { at: 1, by: { kind: "person" as const }, who: { from: art, kind: "terminal" as const } };
+  const list = [
     ticket(1, { changed_at: 9000 }), ticket(2), ticket(3, { state: "finished" }), ticket(4, { changed_at: 8000, state: "finished" }),
     ticket(5, { state: "dropped" }), ticket(6, { assignee: you, state: "started" }), ticket(7, { state: "open" }), ticket(8, { changed_at: 7000, state: "open" }),
-  ]);
+    ticket(9, { assignee: { ...you, at: 1500 }, state: "open" }), ticket(10, { assignee: you, state: "paused" }), ticket(11, { assignee: you, state: "finished" }),
+    ticket(12, { assignee: agent, state: "started" }),
+  ];
+  const groups = ticketsByState(list);
   assert.deepEqual(groups.map(({ state, tickets }) => [state, ...tickets.map(({ number }) => number)]),
-    [["for_you", 1, 2], ["open", 8, 7], ["started", 6], ["finished", 4, 3], ["dropped", 5]]);
+    [["for_you", 6, 10, 1, 9, 2], ["open", 8, 7], ["started", 12], ["finished", 11, 4, 3], ["dropped", 5]]);
+  // For you on All tickets is the For you list, in its order.
+  assert.deepEqual(groups[0].tickets.map(({ number }) => number), ticketsForYou(list).map(({ number }) => number));
   assert.deepEqual(ticketsByState([]), []);
   assert.equal(readTicketList(() => ({ getItem: () => "all" }) as unknown as Storage), "all");
   assert.equal(readTicketList(() => { throw new Error("no storage"); }), "for_you");
