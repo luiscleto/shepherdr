@@ -187,7 +187,7 @@ func (m *Manager) TicketChanged(change tickets.Change, snapshot func(herdr.Backe
 	if !notify {
 		return
 	}
-	m.logger.Info("Ticket changed", notificationLogFields(event)...)
+	m.logger.Debug("Ticket changed", notificationLogFields(event)...)
 	m.enqueue(event)
 }
 
