@@ -182,6 +182,7 @@ Share only what I asked to see.
 - **Agents** ask you for a decision or a review with `shepherdr ticket ask`, and add tasks with `shepherdr ticket new`.
 - **You** answer, comment, create tasks, assign tickets to agents, and group them by space into projects.
 - Your answer is typed into the asking agent's Herdr app terminal only after you tap **Send**. Otherwise it is saved for the agent to read.
+- Agents can give tickets to each other. That is on by default; **Let agents assign tickets to each other** in **Settings → Tickets** turns it off.
 - **Wake watching agents** is on by default: when a ticket changes, Shepherdr types a one-line notice to the Herdr app agents watching it. Turn it off in **Settings → Tickets**.
 - The [tickets guide](docs/tickets.md) covers sending, tasks, waking and assigning. See `shepherdr ticket --help` for commands, and [Files](#files) for agent setup.
 

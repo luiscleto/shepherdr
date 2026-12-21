@@ -1,6 +1,6 @@
 # Tickets
 
-Tickets let you and your agents handle decisions, reviews and tasks. Shepherdr records tickets, shows them and passes on changes. It never starts, schedules or retries agents on its own.
+Tickets let you and your agents handle decisions, reviews and tasks. Shepherdr records tickets, shows them and passes on changes. It never assigns, starts, schedules or retries agents on its own. It only types the fixed lines described below.
 
 Shepherdr keeps tickets on this machine until you delete them.
 
@@ -37,7 +37,7 @@ Shepherdr keeps tickets on this machine until you delete them.
 
 - **Wake watching agents** is on by default. When a ticket changes, Shepherdr types one line into the Herdr app terminals of the agents watching it. The line says only which tickets changed and how to read them.
 - The line is typed without a tap from you, and it can submit text someone left unfinished in that terminal.
-- Waking waits until an agent is **idle** or **done**. The agent a ticket is assigned to can also be woken while it is **working**.
+- Waking waits until an agent is **idle** or **done**. The agent a ticket is assigned to can also be woken while it is **working**, while the ticket is Open or Started.
 - A terminal is woken at most once a minute. If agents keep waking each other over one ticket, waking stops after 10 times until you answer or comment.
 - Turn waking off for every device in **Settings → Tickets**.
 

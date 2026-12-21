@@ -10,11 +10,11 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 - **Tickets** let you and your agents handle decisions, reviews and tasks together. The [tickets guide](https://github.com/luiscleto/shepherdr/blob/v0.10.0/docs/tickets.md) has the details.
   - Agents ask you for a decision or a review with `shepherdr ticket`, and can link shared files. Pick an option, approve or ask for changes, and **Send** your answer to the agent's terminal in one tap.
-  - Create tasks for an agent, for yourself or for nobody yet. Agents can create tasks too, and give tickets to each other.
+  - Create tasks for an agent, for yourself or for nobody yet. Agents can create tasks too, and give tickets to each other. That is on by default and can wake the other agent. Turn it off with **Let agents assign tickets to each other** in **Settings → Tickets**.
   - **Projects** group the tickets of the spaces and workspaces you pick.
   - Details and comments show Markdown. Links ask before they open.
-  - Ticket notifications are set for each browser in **Settings → Notifications**.
-  - **Wake watching agents** is on by default. When a ticket changes, Shepherdr types one line into the terminals of the agents watching it, without a tap from you. That line, like **Send**, can submit text someone left unfinished in that terminal. Turn waking off in **Settings → Tickets**.
+  - Ticket notifications are set for each browser in **Settings → Notifications**. **For you**, **Assigned to you** and **Waking agents too often** start on, also in browsers that already get notifications.
+  - **Wake watching agents** is on by default. When a ticket changes, Shepherdr types one line into the terminals of the agents watching it, without a tap from you. That line, like **Send** and **Create and send**, can submit text someone left unfinished in that terminal. Turn waking off for every device in **Settings → Tickets**.
   - Paste the updated note from **Settings → For your agents** into your agents' instructions, so they know how to use tickets.
 - Audio in **Shared files** plays in the page.
 
@@ -25,13 +25,14 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ### Fixed
 
-- Keys no longer reach a terminal while a sheet is open over it, or when you hold Enter or Escape to open or close something.
-- Tapping twice, or tapping just as buttons move, no longer presses whatever appears under your finger.
-- **unknown** now has the same lettering as the other agent statuses in the Herdr app.
+- Keys no longer reach a terminal while a sheet is open over it. Holding Enter or Escape to open or close something, or Enter on one of an agent's commands, no longer sends that key to the terminal.
+- In Terminal, tapping twice, or tapping just as buttons move, no longer presses what appears under your finger, such as a key or **Release**.
+- In notification settings, **unknown** now has the same lettering as the other agent statuses when you use the Herdr app.
 
 ### Compatibility
 
-- Typing into terminals needs the Herdr app with Herdr Core 0.1.20 or later. Tickets never type into Herdr TUI terminals. Supported versions haven't changed.
+- Tickets type answers, new tasks and wake lines into a terminal only with the Herdr app and Herdr Core 0.1.20 or later, and never into Herdr TUI terminals. Agents can read them with `shepherdr ticket` either way.
+- The supported versions haven't changed: Herdr 0.9.0–0.9.5, the Herdr app 0.1.10–0.1.21 and Herdr Core 0.1.15–0.1.23.
 
 ## [0.9.0] - 2026-12-19
 
