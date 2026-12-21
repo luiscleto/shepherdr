@@ -316,7 +316,7 @@ The stealthproj lead reviewed the built round on #35. The human approved three s
 
 This replaces "Shown as plain text: no Markdown, links or HTML" (docs/tracker-proposal.md, risks) and "Markdown rendering: not planned" for ticket details and comments only.
 
-- **What renders:** a ticket's details and its comments. Answers and notes the person writes, titles, the trail, names, `shepherdr ticket` output, notifications and shared Markdown files stay plain text.
+- **What renders:** a ticket's details, its comments, and the **What to look at** note of a review request (added by the human 2026-12-21, for v0.10.1). Answers and notes the person writes, titles, the trail, names, `shepherdr ticket` output, notifications and shared Markdown files stay plain text.
 - **The subset:** headings, bold, italic, strikethrough, lists (task-list boxes drawn as plain squares, empty or ticked, never as controls: nothing to tap or focus; decided by the human 2026-12-20), block quotes, inline code, code blocks, tables, horizontal rules and line breaks.
 - **Never:** raw HTML (shown as text), images (an image shows as its alt text and address, as text; nothing loads from outside), iframes, styles or scripts. The page is built from DOM nodes with text content, never innerHTML, and today's page policy stays as it is.
 - **Links:** only http and https links can be tapped, and a tap always goes through the existing **Open link?** confirmation, which shows the full address. Any other scheme (javascript:, data:, file:, and so on) shows as plain text. The link text never hides the address in that confirmation.
