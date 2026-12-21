@@ -146,11 +146,12 @@ test("hostile nesting and length stay small and quick", () => {
   assert.equal(render(">".repeat(many) + "a").text.length > many - 20, true);
 });
 
-// A browser lays out cells past a table's columns far more slowly than their
-// count suggests, so a ticket can't make them at all.
-test("a row has at most its heading's cells", () => {
+// A browser lays out cells past a table's columns, and empty headings, far more
+// slowly than their count suggests, so a ticket can't make them at all.
+test("a row has at most its heading's cells, and empty headings make nothing", () => {
   const { host } = render(`|a|b|\n|-|-|\n${"|".repeat(50)}\n|x|y|z|w|`);
   assert.deepEqual([...host.querySelectorAll("tr")].map((row) => row.children.length), [2, 2, 2]);
+  assert.equal(render("#\n".repeat(4000) + "##  #\n###\t\n# x").host.querySelectorAll("*").length, 1);
 });
 
 // Every "](" once read the address after it again, up to its longest length:

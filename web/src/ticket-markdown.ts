@@ -96,7 +96,10 @@ class Renderer {
         flush();
         // The ticket's title is the page's h2.
         const tag = (["h3", "h4", "h5"] as const)[heading[1]!.length - 1] ?? "h6";
-        this.#inline(this.#block(host, tag), headingText(line.slice(heading[0].length)));
+        const text = headingText(line.slice(heading[0].length));
+        // An empty heading shows nothing, so it makes no element: thousands of
+        // them would have no height and all come on screen at once.
+        if (text) this.#inline(this.#block(host, tag), text);
         at += 1;
         continue;
       }
