@@ -105,10 +105,11 @@ function buttonWithText(root: ParentNode, text: string): HTMLButtonElement {
 }
 
 // presser taps a button, and lets the time pass in which Settings ignores taps.
+// The clock moves only then, however slow the machine.
 function presser(t: TestContext, root: ParentNode): (text: string) => void {
-  const now = Date.now.bind(Date);
+  const started = Date.now();
   let passed = 0;
-  t.mock.method(Date, "now", () => now() + passed);
+  t.mock.method(Date, "now", () => started + passed);
   return (text) => {
     buttonWithText(root, text).click();
     passed += 600;

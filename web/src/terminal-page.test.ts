@@ -18,15 +18,18 @@ const { closeTerminalWhileCached, FailedSheets, openSheet, saveTerminalScreenRea
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 // Node's own async work, such as reading a file or a reply's body, can take
 // many turns on a slow machine, so wait for the real condition, within a bound.
+// It keeps to real time, also while a test moves the page's clock.
+const realNow = Date.now.bind(Date);
 const until = async (ready: () => boolean, ms = 10_000) => {
-  for (const deadline = Date.now() + ms; !ready() && Date.now() < deadline;) await tick();
+  for (const deadline = realNow() + ms; !ready() && realNow() < deadline;) await tick();
 };
 
-// passing lets a test pass time on the clock without waiting.
+// passing stops the page's clock, so it moves only when the test passes time
+// on it. A slow machine then can't use up a short wait between two taps.
 const passing = (t: test.TestContext) => {
-  const now = Date.now.bind(Date);
+  const started = realNow();
   let passed = 0;
-  t.mock.method(Date, "now", () => now() + passed);
+  t.mock.method(Date, "now", () => started + passed);
   return (ms: number) => { passed += ms; };
 };
 

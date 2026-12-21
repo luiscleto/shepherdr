@@ -1874,11 +1874,12 @@ test("spaces with the same name are told apart, and a worktree is in its workspa
   assert.equal(filterTickets([ticket(1, { space: id("5") })], groups, { space: id("4") }).length, 0);
 });
 
-// passing lets a test pass time on the clock without waiting.
+// passing stops the clock, so it moves only when the test passes time on it.
+// A slow machine then can't use up a short wait between two taps.
 const passing = (t: test.TestContext) => {
-  const now = Date.now.bind(Date);
+  const started = Date.now();
   let passed = 0;
-  t.mock.method(Date, "now", () => now() + passed);
+  t.mock.method(Date, "now", () => started + passed);
   return (ms: number) => { passed += ms; };
 };
 

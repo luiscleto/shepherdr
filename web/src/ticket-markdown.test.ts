@@ -8,19 +8,26 @@ import { renderMarkdown } from "./ticket-markdown.ts";
 // The elements a ticket can make. Nothing here loads, runs or takes input.
 const allowed = new Set(["BLOCKQUOTE", "CODE", "DIV", "EM", "H3", "H4", "H5", "H6", "HR", "LI", "OL", "P", "PRE", "S", "SPAN", "STRONG", "TABLE", "TBODY", "TD", "TH", "THEAD", "TR", "UL"]);
 const windows: Window[] = [];
-test.afterEach(() => { for (const window of windows.splice(0)) window.close(); });
+// A window's own close() frees only a window that a script opened, so each
+// rendering would stay in memory until the file ends.
+const close = async () => { for (const window of windows.splice(0)) await window.happyDOM.close(); };
+test.afterEach(close);
 const attributes = new Set(["class", "dir", "role", "start", "tabindex"]);
 
 function render(text: string) {
   const window = new Window({ url: "http://localhost/" });
   windows.push(window);
   const opened: string[] = [];
+  // took is the renderer's time on this thread alone, in ms: other work on a
+  // busy machine doesn't count, and neither do the checks here.
+  const started = process.threadCpuUsage();
   const host = renderMarkdown(window.document as unknown as Document, text, (address) => opened.push(address));
+  const { user, system } = process.threadCpuUsage(started);
   const all = [...host.querySelectorAll<HTMLElement>("*")];
   assert.deepEqual(all.filter(({ tagName }) => !allowed.has(tagName)).map(({ tagName }) => tagName), []);
   assert.deepEqual(all.flatMap((node) => node.getAttributeNames()).filter((name) => !attributes.has(name)), []);
   const links = [...host.querySelectorAll<HTMLElement>("[role=link]")];
-  return { host, links, opened, text: host.textContent ?? "" };
+  return { host, links, opened, text: host.textContent ?? "", took: (user + system) / 1000 };
 }
 
 // shape writes what was made as tags around the text.
@@ -114,7 +121,11 @@ test("each block and link takes the direction of its own text", () => {
   assert.deepEqual(directed, ["P:auto", "UL:auto", "P:auto", "SPAN:auto", "BLOCKQUOTE:auto", "TH:auto", "TD:auto"]);
 });
 
-test("hostile nesting and length stay small and quick", () => {
+// Each hostile shape costs about as much for each character at its full size as
+// at a quarter of it, however fast the machine. A renderer that reads the text
+// again for each part of it costs four times as much for each character, and an
+// exponential one far more.
+test("hostile nesting and length stay small and quick", async () => {
   const many = 10_000;
   const depth = (root: Element): number => {
     let deepest = 0;
@@ -125,23 +136,38 @@ test("hostile nesting and length stay small and quick", () => {
     }
     return deepest;
   };
-  const texts: Record<string, string> = {
-    backslashes: "\\".repeat(many), brackets: "[".repeat(many) + "](".repeat(many), bold: "**a ".repeat(many) + "b**".repeat(many),
-    columns: `${"|a".repeat(many)}\n${"|-".repeat(many)}\n${"|\n".repeat(many)}`, emphasis: "*a _b ".repeat(many) + "c_ d*".repeat(many),
-    fences: "```\n".repeat(many), images: "![".repeat(many) + "](x)".repeat(many), items: "- a\n".repeat(many), line: "x".repeat(many * 20),
-    links: "[a](https://a.example/".repeat(many), list: "- ".repeat(many) + "a", numbers: "1. ".repeat(many) + "a", opens: "[](".repeat(many),
-    quote: ">".repeat(many) + "a", quoteList: "> - ".repeat(many) + "a", spaces: `#${" ".repeat(many)}#${" ".repeat(many)}x`, stars: "*".repeat(many), strike: "~~a ".repeat(many),
-    steps: Array.from({ length: 400 }, (_, index) => `${" ".repeat(index * 2)}- a`).join("\n"), ticks: Array.from({ length: 300 }, (_, index) => "`".repeat(index + 1)).join("a"),
-    title: "[a](https://a.example \"".repeat(many / 10), urls: "https://".repeat(many),
+  const shapes: Record<string, (size: number) => string> = {
+    backslashes: (size) => "\\".repeat(size), brackets: (size) => "[".repeat(size) + "](".repeat(size), bold: (size) => "**a ".repeat(size) + "b**".repeat(size),
+    code: (size) => "`a` ".repeat(size), columns: (size) => `${"|a".repeat(size)}\n${"|-".repeat(size)}\n${"|\n".repeat(size)}`,
+    emphasis: (size) => "*a _b ".repeat(size) + "c_ d*".repeat(size), fences: (size) => "```\n".repeat(size), images: (size) => "![".repeat(size) + "](x)".repeat(size),
+    items: (size) => "- a\n".repeat(size), line: (size) => "x".repeat(size * 20), links: (size) => "[a](https://a.example/".repeat(size),
+    list: (size) => "- ".repeat(size) + "a", numbers: (size) => "1. ".repeat(size) + "a", opens: (size) => "[](".repeat(size),
+    quote: (size) => ">".repeat(size) + "a", quoteList: (size) => "> - ".repeat(size) + "a", spaces: (size) => `#${" ".repeat(size)}#${" ".repeat(size)}x`,
+    stars: (size) => "*".repeat(size), strike: (size) => "~~a ".repeat(size),
+    steps: (size) => Array.from({ length: size / 25 }, (_, index) => `${" ".repeat(index * 2)}- a`).join("\n"),
+    ticks: (size) => Array.from({ length: size * 3 / 100 }, (_, index) => "`".repeat(index + 1)).join("a"),
+    title: (size) => "[a](https://a.example \"".repeat(size / 10), urls: (size) => "https://".repeat(size),
   };
-  for (const [name, text] of Object.entries(texts)) {
-    const started = performance.now();
-    const { host } = render(text);
-    const took = performance.now() - started;
-    assert.equal(took < 5000, true, `${name} took ${took} ms`);
+  for (const [name, shape] of Object.entries(shapes)) {
+    const small = shape(many / 4);
+    let quarter = Infinity;
+    for (let tries = 0; tries < 3; tries += 1) {
+      quarter = Math.min(quarter, render(small).took);
+      await close();
+    }
+    // A pause for garbage can come in any one rendering, so a full one that
+    // seems slow is tried once more. Short ones are hard to time: 20 ms is spare.
+    const text = shape(many);
+    const most = 2.5 * quarter * text.length / small.length + 20;
+    let { host, took } = render(text);
+    if (took > most) {
+      await close();
+      ({ host, took } = render(text));
+    }
+    assert.equal(took <= most, true, `${name} took ${took} ms, at most ${most} ms`);
     assert.equal(host.querySelectorAll("*").length <= many * 4 + 50, true, `${name} made too much`);
     if (!["columns", "items", "fences", "links"].includes(name)) assert.equal(depth(host) < 60, true, `${name} is too deep`);
-    for (const window of windows.splice(0)) window.close();
+    await close();
   }
   assert.equal(render(">".repeat(many) + "a").text.length > many - 20, true);
 });
