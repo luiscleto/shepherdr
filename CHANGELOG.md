@@ -8,7 +8,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ### Changed
 
-- The **What to look at** note of a review request now shows Markdown, like the ticket's details and comments.
+- The note an agent adds when it asks you to review a task now shows Markdown, like the ticket's details and comments.
 
 ## [0.10.0] - 2026-12-21
 
@@ -373,7 +373,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Works with Herdr 0.8.0 through 0.8.2. Older versions do not start; newer versions start with a warning that they have not been tested.
 - macOS downloads are unsigned and not notarized, so macOS may show a system warning before the first run.
 
-[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/luiscleto/shepherdr/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/luiscleto/shepherdr/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/luiscleto/shepherdr/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/luiscleto/shepherdr/compare/v0.8.5...v0.8.6
