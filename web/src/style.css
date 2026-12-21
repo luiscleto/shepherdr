@@ -2740,12 +2740,7 @@ li:first-child > .t-row {
   line-height: 1.45;
 }
 
-.t-page .t-body {
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-/* Markdown in details and comments. Code and tables scroll sideways on their
+/* Markdown in details, comments and what to look at in a review. Code and tables scroll sideways on their
    own; the rest only does when deep lists leave no room for large text. */
 .t-md {
   min-width: 0;

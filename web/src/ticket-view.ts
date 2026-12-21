@@ -139,7 +139,8 @@ export class Painter {
 
 // TicketView is one ticket: the question with its files, the person's answer,
 // who it is assigned to, who watches it, its trail and comments. Agents' words
-// are only ever text, and the details and comments also show their Markdown.
+// are only ever text, and the details, comments and what to look at in a review
+// also show their Markdown.
 export class TicketView {
   readonly element: HTMLElement;
   readonly number: number;
@@ -158,6 +159,8 @@ export class TicketView {
   readonly #side: HTMLElement;
   readonly #notice: HTMLElement;
   readonly #review: HTMLElement;
+  readonly #reviewBy: HTMLElement;
+  readonly #reviewNote: HTMLElement;
   readonly #waitsOn: HTMLElement;
   readonly #waitsOnFeedback: HTMLElement;
   readonly #unblocks: HTMLElement;
@@ -222,6 +225,9 @@ export class TicketView {
     this.#head = element(document, "div");
     this.#details = element(document, "div");
     this.#review = element(document, "section");
+    this.#reviewBy = element(document, "p", "t-by");
+    this.#reviewNote = element(document, "div");
+    this.#review.append(this.#reviewBy, this.#reviewNote);
     this.#images = element(document, "section");
     this.#images.setAttribute("aria-label", "Images");
     this.#files = element(document, "section");
@@ -468,14 +474,15 @@ export class TicketView {
     const when = review ? formatShared(review.at, new Date()) : "";
     const by = review && whoName(review.by, terminals);
     this.#review.hidden = !review;
-    this.#paint.paint(this.#review, [by, review?.text, when], () => {
-      if (!review || !by) return [];
-      const line = element(document, "p", "t-by");
+    this.#paint.paint(this.#reviewBy, [by, when], () => {
+      if (!by) return [];
       const words = element(document, "span");
       words.append(nameNode(document, by), ` asked you to review this · ${when.charAt(0).toLowerCase()}${when.slice(1)}`);
-      line.append(words);
-      return [line, ...(review.text ? [this.#words("p", review.text, "t-body")] : [])];
+      return [words];
     });
+    // Apart from the line above, whose time moves on, so a link keeps the focus
+    // and a wide table stays where it was scrolled to.
+    this.#paint.paint(this.#reviewNote, [review?.text], () => review?.text ? [this.#markdown(review.text)] : []);
   }
 
   // #linkedBy says who linked a file and, while it is kept, who first shared it.

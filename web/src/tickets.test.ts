@@ -2719,7 +2719,8 @@ test("a task's answer goes to the terminal that asked for the review, never to t
   const { host, sent, update } = page([reviewed(1)], { route: { number: 1 }, ...twoTabs });
   await settle();
   assert.equal(host.querySelector(".t-answer")?.previousElementSibling?.previousElementSibling?.previousElementSibling?.textContent?.startsWith("lantern / art · claude-code asked you to review this · "), true);
-  assert.equal(host.querySelector(".t-body")?.textContent, `Check the lamp ${hostile}`);
+  assert.equal(host.querySelector(".t-answer")?.previousElementSibling?.previousElementSibling?.previousElementSibling?.querySelector(".t-md")?.textContent,
+    "Check the lamp <img src=x onerror=alert(1)> bold [x](javascript:alert(1))");
   assert.equal(host.querySelectorAll(".t-page img").length, 0);
   assert.equal(host.querySelector(".t-page .t-by")?.textContent, "For youTask");
   assert.deepEqual(footer(host), ["Save only", "Send to lantern / art"]);
@@ -2740,6 +2741,28 @@ test("a task's answer goes to the terminal that asked for the review, never to t
   await settle();
   assert.deepEqual(footer(other.host), ["Save"]);
   update({ route: {} });
+});
+
+test("what to look at in a review shows Markdown, its link opens only after the address is seen, and raw HTML stays text", async (t) => {
+  const pass = passing(t);
+  const text = "Check **the lamp**:\n\n- the wire\n- the bulb\n\n[the plan](https://evil.example)\n\n<b onclick=alert(1)>loud</b>";
+  const { host, update } = page([reviewed(1, { review: { at: 9000, by: from(art), text } })], { route: { number: 1 }, ...twoTabs });
+  await settle();
+  pass(600);
+  const note = host.querySelector(".t-answer")?.previousElementSibling?.previousElementSibling?.previousElementSibling?.querySelector(".t-md");
+  assert.deepEqual([texts(note!, "strong"), texts(note!, "li"), texts(note!, "p").at(-1)], [["the lamp"], ["the wire", "the bulb"], "<b onclick=alert(1)>loud</b>"]);
+  assert.equal(host.querySelectorAll(".t-page b, .t-page a, .t-page [onclick]").length, 0);
+  const link = note!.querySelector<HTMLElement>("[role=link]")!;
+  link.click();
+  const sheet = host.querySelector<HTMLDialogElement>("dialog.link-sheet")!;
+  assert.deepEqual([sheet.open, sheet.querySelector(".link-sheet-address")?.textContent], [true, "https://evil.example/"]);
+  pass(600);
+  press(sheet, "Cancel");
+  // A new time for the same note leaves the link where it is.
+  link.focus();
+  update({ tickets: [reviewed(1, { review: { at: 9000 + 2 * 86_400_000, by: from(art), text } })] });
+  await settle();
+  assert.deepEqual([host.ownerDocument.activeElement === link, link.isConnected], [true, true]);
 });
 
 test("a task to review is under For you with who asked, and says so when it changes or is taken back", async () => {
