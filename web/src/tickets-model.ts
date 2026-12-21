@@ -531,13 +531,15 @@ export function ticketsForYou(tickets: readonly TicketSummary[]): TicketSummary[
 
 const stateOrder: readonly TicketState[] = ["for_you", "open", "started", "paused", "finished", "dropped"];
 
-// ticketsByState are all tickets in their states, without the empty ones. The
-// newest change comes first, except that questions keep the order of For you.
+// ticketsByState are all tickets in groups, without the empty ones. For you
+// holds exactly ticketsForYou, in its order; every other ticket is in its state,
+// the newest change first.
 export function ticketsByState(tickets: readonly TicketSummary[]): Array<{ state: TicketState; tickets: TicketSummary[] }> {
+  const forYou = ticketsForYou(tickets);
+  const rest = tickets.filter((ticket) => !forYou.includes(ticket)).sort((a, b) => b.changed_at - a.changed_at || b.number - a.number);
   return stateOrder.map((state) => ({
     state,
-    tickets: (state === "for_you" ? ticketsForYou(tickets) : [...tickets].sort((a, b) => b.changed_at - a.changed_at || b.number - a.number))
-      .filter((ticket) => ticket.state === state),
+    tickets: state === "for_you" ? forYou : rest.filter((ticket) => ticket.state === state),
   })).filter((group) => group.tickets.length > 0);
 }
 
