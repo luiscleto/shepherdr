@@ -10,8 +10,10 @@ const bundle = await build({
   bundle: true, define: { Buffer: "undefined" }, entryPoints: ["src/main.ts"], format: "esm", loader: { ".css": "empty" }, write: false,
 });
 
+// It keeps to real time, also while a test stops the page's clock.
+const realNow = Date.now.bind(Date);
 const until = async (ready: () => boolean) => {
-  for (const deadline = Date.now() + 10_000; !ready() && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 1));
+  for (const deadline = realNow() + 10_000; !ready() && realNow() < deadline;) await new Promise((resolve) => setTimeout(resolve, 1));
 };
 
 // openPage loads the page at a ticket, with one project. saves are the projects
@@ -360,9 +362,10 @@ test("the second half of a double tap on a terminal on Home presses nothing on i
   await go("", () => document.querySelector('#app button[aria-label="Settings"]') !== null);
   home();
   await until(() => row() !== null);
-  const now = Date.now.bind(Date);
+  // The clock moves only when the test says, however slow the machine.
+  const started = Date.now();
   let passed = 0;
-  t.mock.method(Date, "now", () => now() + passed);
+  t.mock.method(Date, "now", () => started + passed);
   passed = 10_000;
   row()!.click();
   await until(() => sendKeys() !== null);
@@ -376,9 +379,10 @@ test("the second half of a double tap on a terminal on Home presses nothing on i
 test("Back on a ticket or a list returns to the page the person came from, whatever they did there", async (t) => {
   const { button, document, go, home, inSpace } = await openPage(t);
   Object.defineProperty(document, "fonts", { value: { load: () => new Promise(() => undefined) } });
-  const now = Date.now.bind(Date);
+  // The clock moves only when the test says, however slow the machine.
+  const started = Date.now();
   let passed = 0;
-  t.mock.method(Date, "now", () => now() + passed);
+  t.mock.method(Date, "now", () => started + passed);
   const at = async (hash: string) => {
     await until(() => window.location.hash === hash);
     // The page itself follows a moment later.

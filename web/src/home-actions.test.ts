@@ -184,11 +184,12 @@ function requiredMatchingElement<T extends HTMLElement>(
   return node;
 }
 
-// passing makes the clock run ahead by what the test says has passed.
+// passing stops the clock, so it moves only by what the test says has passed.
+// A slow machine then can't use up a short wait between two taps.
 const passing = (t: test.TestContext) => {
-  const now = Date.now.bind(Date);
+  const started = Date.now();
   let passed = 0;
-  t.mock.method(Date, "now", () => now() + passed);
+  t.mock.method(Date, "now", () => started + passed);
   return (ms: number) => { passed += ms; };
 };
 
