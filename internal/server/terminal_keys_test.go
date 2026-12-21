@@ -33,6 +33,7 @@ func TestTerminalKeyValidation(t *testing.T) {
 		want string
 	}{
 		{terminalKey{Base: " ", Ctrl: true}, "ctrl+space"}, {terminalKey{Base: "+", Alt: true}, "alt+plus"}, {terminalKey{Base: "A"}, "A"},
+		{terminalKey{Base: "enter", Ctrl: true}, "ctrl+enter"},
 	} {
 		if got, _ := test.key.canonical(); got != test.want {
 			t.Fatalf("%q != %q", got, test.want)

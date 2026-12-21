@@ -53,13 +53,18 @@ test("labels write letters as keyboards do and never hide a Shift", () => {
   assert.equal([{ base: "o", ctrl: true }, { base: "O", ctrl: true }, { base: "p", alt: true }, { base: "a" }, { base: "]", ctrl: true }].map(rowKeyLabel).join(", "),
     "Ctrl + O, Ctrl + Shift + O, Alt + P, a, Ctrl + ]");
   assert.equal(`${keyPurpose("claude", { base: "tab", shift: true })} ${keyPurpose("codex", { shift: true, base: "tab" })} ${keyPurpose("claude", { base: "f1" })}`, "mode plan undefined");
+  assert.equal(`${rowKeyLabel({ base: "enter", ctrl: true })} ${keyPurpose("claude", { ctrl: true, base: "return" })} ${keyPurpose("claude", { base: "enter" })}`, "Ctrl + Enter send now undefined");
 });
 
 test("only edited agents are stored, invalid stored items are dropped, and unedited rows follow the defaults", t => {
   const browser = browserGlobals(t);
   const claude = knownAgent("claude")!, codex = knownAgent("codex")!;
   const defaults = shown("claude");
-  assert.equal(defaults, "Shift + Tab | ← | → | Tab | Ctrl + O | Ctrl + B | Alt + P | /compact | /context | /usage | /rewind | /resume | /clear");
+  assert.equal(defaults, "Shift + Tab | Ctrl + Enter | ← | → | Tab | Ctrl + O | Ctrl + B | Alt + P | /compact | /context | /usage | /rewind | /resume | /clear");
+  // A row the person edited before a default was added keeps their list exactly.
+  browser.localStorage.setItem(storageKey, JSON.stringify({ claude: [{ base: "tab", shift: true }, { base: "left" }, { command: "/compact" }] }));
+  assert.equal(shown("claude"), "Shift + Tab | ← | /compact");
+  browser.localStorage.removeItem(storageKey);
   saveAgentRow(claude, [{ base: "tab" }, { command: "/plan now" }]);
   assert.equal(browser.localStorage.getItem(storageKey), '{"claude":[{"base":"tab"},{"command":"/plan now"}]}');
   saveAgentRow(codex, []);
@@ -114,7 +119,7 @@ test("Pin to and Edit shortcuts change only the chosen row, and nothing is sent"
   click("Edit shortcuts");
   assert.equal(pressed(), "Claude Code row");
   labeled("Remove Left arrow"); labeled("Move F5 earlier"); labeled("Move Shift + Tab later");
-  assert.equal(shown("claude"), "→ | Shift + Tab | Tab | Ctrl + O | Ctrl + B | Alt + P | /compact | /context | /usage | /rewind | /resume | F5 | /clear");
+  assert.equal(shown("claude"), "Ctrl + Enter | Shift + Tab | → | Tab | Ctrl + O | Ctrl + B | Alt + P | /compact | /context | /usage | /rewind | /resume | F5 | /clear");
   labeled("Edit F5");
   assert.equal(pressed(), "");
   click("F6"); click("Save shortcut");
@@ -145,7 +150,7 @@ test("Pin to and Edit shortcuts change only the chosen row, and nothing is sent"
   assert.equal(JSON.stringify(readShortcuts()), common);
   assert.equal(shown("claude").endsWith("F6 | /clear"), true);
   click("Claude Code row"); click("Restore defaults");
-  assert.equal(shown("claude").startsWith("Shift + Tab | ←"), true);
+  assert.equal(shown("claude").startsWith("Shift + Tab | Ctrl + Enter | ←"), true);
   dialog.close(); sheet.open();
   assert.equal(pressed(), "");
 

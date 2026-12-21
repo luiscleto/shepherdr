@@ -1055,7 +1055,7 @@ test("the agent row follows the known agent, and a row that just changed ignores
   assert.equal(agentRow(host), "hidden");
   page.updateTarget("Trial", "idle", "claude");
   drawn();
-  assert.equal(agentRow(host), "Claude Code shortcuts: Shift + Tab, mode | Left arrow, tab | Right arrow, tab | Tab, accept | Ctrl + O, transcript | Ctrl + B, background | Alt + P, model | /compact | /context | /usage | /rewind | /resume | /clear");
+  assert.equal(agentRow(host), "Claude Code shortcuts: Shift + Tab, mode | Ctrl + Enter, send now | Left arrow, tab | Right arrow, tab | Tab, accept | Ctrl + O, transcript | Ctrl + B, background | Alt + P, model | /compact | /context | /usage | /rewind | /resume | /clear");
   const first = host.querySelector<HTMLButtonElement>(".terminal-agent-bar button")!;
   assert.equal(first.querySelector("small")!.textContent, "mode");
   pass(580);
