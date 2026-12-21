@@ -9,6 +9,7 @@
     ],
     "row": [
       {"base": "tab", "shift": true, "does": "mode"},
+      {"base": "enter", "ctrl": true, "does": "send now"},
       {"base": "left", "does": "tab"},
       {"base": "right", "does": "tab"},
       {"base": "tab", "does": "accept"},

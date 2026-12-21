@@ -39,6 +39,7 @@ func TestCoreKeyNamesFollowTheCoreTable(t *testing.T) {
 		{terminalKey{Base: "esc"}, "esc"},
 		{terminalKey{Base: "escape"}, "esc"},
 		{terminalKey{Base: "return"}, "enter"},
+		{terminalKey{Base: "enter", Ctrl: true}, "ctrl+enter"},
 		{terminalKey{Base: "bs"}, "backspace"},
 		{terminalKey{Base: "c", Ctrl: true}, "ctrl+c"},
 		{terminalKey{Base: "F5"}, "f5"},
