@@ -60,3 +60,21 @@ func (t *Ticket) link(record shares.Record, by Who) {
 	t.Revision++
 	t.add(Entry{Who: by, What: FileLinked, Text: record.Name})
 }
+
+// WithOpenLinks calls do with those of ids that are linked to a ticket that isn't
+// Finished or Dropped. No ticket changes until do returns, so what do decides
+// from them holds while it acts.
+func (s *Store) WithOpenLinks(ids []string, do func(linked []string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var linked []string
+	for _, id := range ids {
+		for _, t := range s.tickets {
+			if !t.State.Over() && slices.ContainsFunc(t.Files, func(file File) bool { return file.ShareID == id }) {
+				linked = append(linked, id)
+				break
+			}
+		}
+	}
+	do(linked)
+}

@@ -574,10 +574,23 @@ export function nextForYou(tickets: readonly TicketSummary[], { asked_at, number
   return (after ?? rest[0])?.number;
 }
 
-// ticketsLinking are the numbers of the tickets that link to any of files.
-export function ticketsLinking(tickets: readonly TicketSummary[], files: readonly string[]): number[] {
+// LinkingTicket is a ticket that links to some of the files asked about.
+export interface LinkingTicket {
+  // files are the ones of those files that it links to.
+  files: string[];
+  number: number;
+  // open says it isn't finished or dropped.
+  open: boolean;
+  title: string;
+}
+
+// ticketsLinking are the tickets that link to any of files, lowest number first.
+export function ticketsLinking(tickets: readonly TicketSummary[], files: readonly string[]): LinkingTicket[] {
   const wanted = new Set(files);
-  return tickets.filter((ticket) => ticket.files.some((file) => wanted.has(file.id))).map((ticket) => ticket.number);
+  return tickets.flatMap((ticket) => {
+    const linked = ticket.files.filter((file) => wanted.has(file.id)).map((file) => file.id);
+    return linked.length === 0 ? [] : [{ files: linked, number: ticket.number, open: !over(ticket), title: ticket.title }];
+  }).sort((a, b) => a.number - b.number);
 }
 
 // numberList writes ticket numbers as "#3, #4 and #9", or the first few of

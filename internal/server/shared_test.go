@@ -17,6 +17,7 @@ import (
 
 	"github.com/luiscleto/shepherdr/internal/herdr"
 	"github.com/luiscleto/shepherdr/internal/shares"
+	"github.com/luiscleto/shepherdr/internal/tickets"
 	"github.com/luiscleto/shepherdr/internal/uploads"
 )
 
@@ -371,5 +372,78 @@ func TestShareTerminalRecordsOnlyAGivenTabNameElseItsPosition(t *testing.T) {
 		if !ok || found.Place != "multi" || found.Tab != tab {
 			t.Fatalf("%s: got %+v %v, want tab %q", pane, found, ok, tab)
 		}
+	}
+}
+
+func TestSharedDeleteAsksBeforeFilesOfUnfinishedTickets(t *testing.T) {
+	store, ids := sharedTestStore(t, map[string]string{"open.txt": "o", "done.txt": "d", "free.txt": "f", "late.txt": "l"})
+	ticketStore := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	application.SetShares(store)
+	application.SetTickets(ticketStore, nil)
+	server := signInOffServer(t, application)
+	agent := ticketStore.Agent(&shares.Source{Herdr: "core", PaneID: "t1", TerminalID: "core:t1", PID: 1 << 22, Agent: "claude-code"})
+	link := func(title string, files ...string) int {
+		t.Helper()
+		ticket, err := ticketStore.Person().New(tickets.NewTask{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var records []shares.Record
+		for _, name := range files {
+			record, _ := store.Get(ids[name])
+			records = append(records, record)
+		}
+		if _, err := agent.LinkShared(ticket.Number, records); err != nil {
+			t.Fatal(err)
+		}
+		return ticket.Number
+	}
+	open := link("Open", "open.txt")
+	done := link("Done", "done.txt")
+	if _, err := ticketStore.Person().Finish(done); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(body string) (int, sharedDeleteResponse) {
+		t.Helper()
+		request, _ := http.NewRequest(http.MethodPost, server.URL+"/api/shared/delete", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", server.URL)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var result sharedDeleteResponse
+		_ = json.NewDecoder(response.Body).Decode(&result)
+		return response.StatusCode, result
+	}
+	kept := func(name string) bool {
+		_, found := store.Get(ids[name])
+		return found
+	}
+	// A file of an unfinished ticket deletes nothing without the person's say,
+	// not even the other files.
+	if code, _ := remove(`{"ids":["` + ids["free.txt"] + `","` + ids["open.txt"] + `"]}`); code != http.StatusConflict || !kept("free.txt") || !kept("open.txt") {
+		t.Fatalf("unasked = %d, free kept %v, open kept %v", code, kept("free.txt"), kept("open.txt"))
+	}
+	if code, _ := remove(`{"ids":["` + ids["open.txt"] + `"],"linked":"yes"}`); code != http.StatusBadRequest {
+		t.Fatalf("a wrong linked = %d", code)
+	}
+	// A file of a finished ticket, or of none, goes as before.
+	if code, result := remove(`{"ids":["` + ids["free.txt"] + `","` + ids["done.txt"] + `"]}`); code != http.StatusOK || len(result.Deleted) != 2 {
+		t.Fatalf("not linked to open = %d %+v", code, result)
+	}
+	// Skipping: the page sends only the others. A ticket that changed since it
+	// asked is read now: late.txt was linked to an open ticket in between.
+	link("Late", "late.txt")
+	if code, _ := remove(`{"ids":["` + ids["late.txt"] + `"]}`); code != http.StatusConflict || !kept("late.txt") {
+		t.Fatalf("linked in between = %d", code)
+	}
+	if code, result := remove(`{"ids":["` + ids["open.txt"] + `","` + ids["late.txt"] + `"],"linked":true}`); code != http.StatusOK || len(result.Deleted) != 2 || kept("open.txt") {
+		t.Fatalf("delete all = %d %+v", code, result)
+	}
+	if ticket, _ := ticketStore.Get(open); len(ticket.Files) != 1 {
+		t.Fatalf("the ticket lost its file record: %+v", ticket.Files)
 	}
 }

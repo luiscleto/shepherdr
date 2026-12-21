@@ -1057,6 +1057,43 @@ h3 {
   font-size: 0.86rem;
 }
 
+.shared-linked-tickets {
+  display: grid;
+  gap: 0.35rem;
+  margin: -0.4rem 0 0.9rem;
+  padding: 0;
+  list-style: none;
+  line-height: 1.4;
+}
+
+.shared-linked-tickets li {
+  display: flex;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.shared-linked-number {
+  flex: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86rem;
+  line-height: 1.6;
+}
+
+.shared-linked-title {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-weight: 700;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.shared-linked-more {
+  color: var(--ink-muted);
+  font-size: 0.86rem;
+}
+
 .home-action-form,
 .home-action-field {
   display: grid;
