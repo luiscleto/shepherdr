@@ -62,7 +62,7 @@ import {
   type SharedRoute,
   type SharedTerminal,
 } from "./shared-model";
-import { SharedPage } from "./shared-view";
+import { SharedPage, type RemoveResult } from "./shared-view";
 import {
   liveHerdrs,
   liveTerminals,
@@ -678,7 +678,7 @@ function closeSharedPage(): void {
   sharedPage = undefined;
 }
 
-async function removeSharedFiles(ids: string[]): Promise<boolean> {
+async function removeSharedFiles(ids: string[], linked: boolean): Promise<RemoveResult> {
   try {
     const response = await fetch("/api/shared/delete", {
       method: "POST",
@@ -686,12 +686,12 @@ async function removeSharedFiles(ids: string[]): Promise<boolean> {
       credentials: "same-origin",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids }),
+      body: JSON.stringify(linked ? { ids, linked } : { ids }),
     });
     if (response.ok) void clearBrowserCopies(ids);
-    return response.ok;
+    return response.ok ? "deleted" : response.status === 409 ? "linked" : "failed";
   } catch {
-    return false;
+    return "failed";
   }
 }
 

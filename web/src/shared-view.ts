@@ -1,5 +1,5 @@
 import { CountAction } from "./count-action";
-import { button, element, escapeCloses, icon, openSheet } from "./dom";
+import { button, element, escapeCloses, focusSheet, icon, ignoreTaps, openSheet, tapsIgnored } from "./dom";
 import type { Herdr } from "./home-model";
 import {
   agentText,
@@ -24,7 +24,7 @@ import {
 } from "./shared-model";
 import { downloadShared, SharedViewer } from "./shared-viewer";
 import { bold } from "./ticket-names";
-import { numberList } from "./tickets-model";
+import { numberList, type LinkingTicket } from "./tickets-model";
 
 const trayPaths = ["M12 3v9m-3.5-3.5L12 12l3.5-3.5", "M4 13.5h4.2l1.6 2.5h4.4l1.6-2.5H20", "M4 13.5V19h16v-5.5L17.6 6H16M8 6H6.4L4 13.5"];
 const downloadPaths = ["M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"];
@@ -49,8 +49,8 @@ export interface SharedPageModel {
   canAsk: boolean;
   route: SharedRoute;
   sort: SharedSort;
-  // ticketsLinking are the numbers of the tickets that link to any of files.
-  ticketsLinking(files: readonly string[]): number[];
+  // ticketsLinking are the tickets that link to any of files.
+  ticketsLinking(files: readonly string[]): LinkingTicket[];
 }
 
 export interface SharedPageActions {
@@ -58,8 +58,30 @@ export interface SharedPageActions {
   back(): void;
   navigate(route: SharedRoute): void;
   openTerminal(herdr: Herdr, target: SharedTarget): void;
-  remove(ids: string[]): Promise<boolean>;
+  // remove deletes ids. Without linked, the server deletes none of them if one
+  // is linked to a ticket that isn't finished or dropped now.
+  remove(ids: string[], linked: boolean): Promise<RemoveResult>;
   sort(sort: SharedSort): void;
+}
+
+// RemoveResult is how a delete went: linked means a ticket that isn't finished
+// or dropped links to one of the files now, so nothing was deleted.
+export type RemoveResult = "deleted" | "linked" | "failed";
+
+// DeleteSheet is an open delete confirmation. It asks again from the tickets
+// there are whenever they change.
+interface DeleteSheet {
+  // all is the label of the action that deletes every one of ids.
+  all: string;
+  buttons: HTMLDivElement;
+  busy: boolean;
+  copy: Array<Node | string>;
+  feedback: HTMLParagraphElement;
+  ids: string[];
+  linked: HTMLDivElement;
+  // shown is what the linked part was made from, to make it again only on a change.
+  shown: string;
+  text: HTMLParagraphElement;
 }
 
 // ListedModel is a model whose list has arrived.
@@ -106,6 +128,7 @@ export class SharedPage {
   #openMenu: string | undefined;
   #sheet: (() => void) | undefined;
   #sheetFiles: string[] = [];
+  #deleteSheet: DeleteSheet | undefined;
   readonly #viewer: SharedViewer;
   #viewerReturn: string | undefined;
   #clock: number | undefined;
@@ -208,6 +231,7 @@ export class SharedPage {
     this.#renderRows(model);
     // A sheet or file that is no longer listed closes.
     if (this.#sheet && this.#sheetFiles.some((id) => !model.files.some((file) => file.id === id))) this.#closeSheet();
+    if (this.#deleteSheet) this.#renderDelete(this.#deleteSheet);
     this.#renderViewer(model);
     if (firstRender && !route.file) this.#backButton.focus({ preventScroll: true });
   }
@@ -490,15 +514,14 @@ export class SharedPage {
 
   #confirmDelete(file: SharedFile): void {
     this.#confirm(`Delete ${file.name}?`,
-      [`This removes Shepherdr's copy for every device. The file the agent shared from stays where it was.${this.#linkedText([file.id])}`],
+      ["This removes Shepherdr's copy for every device. The file the agent shared from stays where it was."],
       "Delete", [file.id]);
   }
 
   // #linkedText says which tickets link to files. They keep only the names.
-  #linkedText(files: string[]): string {
-    const linked = this.#model?.ticketsLinking(files) ?? [];
+  #linkedText(files: string[], linked: readonly LinkingTicket[]): string {
     if (linked.length === 0) return "";
-    const tickets = `${linked.length === 1 ? "Ticket" : "Tickets"} ${numberList(linked)}`;
+    const tickets = `${linked.length === 1 ? "Ticket" : "Tickets"} ${numberList(linked.map(({ number }) => number))}`;
     return files.length === 1
       ? ` ${tickets} ${linked.length === 1 ? "links" : "link"} to it and will show only its name.`
       : ` ${tickets} ${linked.length === 1 ? "links" : "link"} to some of them and will show only their names.`;
@@ -514,40 +537,116 @@ export class SharedPage {
       ? [`This removes the ${count === 1 ? "file" : `${count} files`} shared from `, bold(this.#document, fullName(from)), ", for every device. The agent's own files stay where they were."]
       : [`This removes ${count === 1 ? "this file" : `all ${count} files`} for every device. The agents' own files stay where they were.`];
     const ids = shown.map((file) => file.id);
-    this.#confirm(`Delete all ${count} shown?`, [...copy, this.#linkedText(ids)], count === 1 ? "Delete 1 file" : `Delete ${count} files`, ids);
+    this.#confirm(`Delete all ${count} shown?`, copy, count === 1 ? "Delete 1 file" : `Delete ${count} files`, ids);
   }
 
-  #confirm(title: string, copy: Array<Node | string>, action: string, ids: string[]): void {
+  // #confirm asks before deleting ids. When a ticket that isn't finished or
+  // dropped links to some of them, it names those tickets, and the person may
+  // keep those files and delete only the others.
+  #confirm(title: string, copy: Array<Node | string>, all: string, ids: string[]): void {
     const document = this.#document;
-    const text = element(document, "p", "home-action-copy");
-    text.append(...copy);
-    const feedback = element(document, "p", "home-action-help");
-    feedback.setAttribute("role", "status");
-    feedback.hidden = true;
-    const confirm = button(document, action, () => {
-      confirm.disabled = true;
-      cancel.disabled = true;
-      void this.#actions.remove(ids).then((removed) => {
-        if (!this.#sheet) return;
-        if (removed) {
+    const sheet: DeleteSheet = {
+      all,
+      buttons: element(document, "div", "home-action-buttons"),
+      busy: false,
+      copy,
+      feedback: element(document, "p", "home-action-help"),
+      ids,
+      linked: element(document, "div", "shared-linked"),
+      shown: "",
+      text: element(document, "p", "home-action-copy"),
+    };
+    sheet.feedback.setAttribute("role", "status");
+    sheet.feedback.hidden = true;
+    // A tap meant for a button that was there before the tickets changed must not
+    // press the one there now.
+    for (const type of ["mousedown", "click"]) {
+      sheet.buttons.addEventListener(type, (event) => {
+        if (!tapsIgnored(document)) return;
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      }, true);
+    }
+    this.#renderDelete(sheet);
+    this.#showSheet(title, [sheet.text, sheet.linked, sheet.feedback, sheet.buttons], ids, this.#document.activeElement as HTMLElement | null);
+    this.#deleteSheet = sheet;
+    sheet.buttons.querySelector<HTMLButtonElement>(".shared-cancel")?.focus();
+  }
+
+  // #renderDelete makes the confirmation's words and choices from the tickets
+  // there are now, unless they are what it shows already.
+  #renderDelete(sheet: DeleteSheet): void {
+    if (sheet.busy) return;
+    const document = this.#document;
+    const { ids } = sheet;
+    const linking = this.#model?.ticketsLinking(ids) ?? [];
+    const open = linking.filter((ticket) => ticket.open);
+    const kept = ids.filter((id) => open.some((ticket) => ticket.files.includes(id)));
+    const shown = JSON.stringify([linking.map(({ number }) => number), open.map(({ number, title }) => [number, title]), kept]);
+    if (shown === sheet.shown) return;
+    const changed = sheet.shown !== "";
+    sheet.shown = shown;
+    sheet.text.replaceChildren(...sheet.copy, kept.length === 0 ? this.#linkedText(ids, linking) : "");
+    sheet.linked.replaceChildren(...(kept.length === 0 ? [] : this.#linkedTickets(ids.length, kept.length, open)));
+    const choose = (deleting: string[], linked: boolean) => {
+      sheet.busy = true;
+      for (const one of sheet.buttons.querySelectorAll("button")) one.disabled = true;
+      void this.#actions.remove(deleting, linked).then((result) => {
+        if (this.#deleteSheet !== sheet) return;
+        sheet.busy = false;
+        if (result === "deleted") {
           this.#closeSheet();
           return;
         }
-        confirm.disabled = false;
-        cancel.disabled = false;
-        feedback.hidden = false;
-        feedback.textContent = "The files weren't deleted. Try again.";
+        for (const one of sheet.buttons.querySelectorAll("button")) one.disabled = false;
+        sheet.feedback.hidden = false;
+        sheet.feedback.textContent = result === "linked"
+          ? "A ticket changed, so nothing was deleted. Check the tickets above and choose again."
+          : "The files weren't deleted. Try again.";
+        this.#renderDelete(sheet);
       });
-    }, "home-action-primary");
-    const cancel = button(document, "Cancel", () => this.#closeSheet());
-    const buttons = element(document, "div", "home-action-buttons");
-    buttons.append(confirm, cancel);
-    this.#showSheet(title, [text, feedback, buttons], ids, this.#document.activeElement as HTMLElement | null);
-    cancel.focus();
+    };
+    const others = ids.filter((id) => !kept.includes(id));
+    const actions: HTMLButtonElement[] = [];
+    if (kept.length > 0 && others.length > 0) {
+      actions.push(button(document, `Skip ${kept.length} linked ${kept.length === 1 ? "file" : "files"}`, () => choose(others, false), "home-action-primary"));
+    }
+    const all = kept.length === 0 || ids.length === 1 ? sheet.all : ids.length === 2 ? "Delete both" : `Delete all ${ids.length}`;
+    actions.push(button(document, all, () => choose(ids, kept.length > 0), actions.length === 0 ? "home-action-primary" : undefined));
+    actions.push(button(document, "Cancel", () => this.#closeSheet(), "shared-cancel"));
+    const focused = sheet.buttons.contains(document.activeElement);
+    sheet.buttons.replaceChildren(...actions);
+    if (!changed) return;
+    ignoreTaps(document);
+    const host = this.#layer.querySelector<HTMLElement>(".shared-sheet");
+    if (focused && host) focusSheet(host, actions[actions.length - 1]);
+  }
+
+  // #linkedTickets names the tickets that aren't finished or dropped and link to
+  // kept of count files. Their titles are only text.
+  #linkedTickets(count: number, kept: number, open: readonly LinkingTicket[]): HTMLElement[] {
+    const document = this.#document;
+    const tickets = open.length === 1 ? "a ticket that isn't" : "tickets that aren't";
+    const lead = count === 1
+      ? `It's linked to ${tickets} finished or dropped:`
+      : kept === count
+        ? `${count === 2 ? "Both are" : `All ${count} are`} linked to ${tickets} finished or dropped:`
+        : `${kept} of them ${kept === 1 ? "is" : "are"} linked to ${tickets} finished or dropped:`;
+    const most = 5;
+    const list = element(document, "ul", "shared-linked-tickets");
+    for (const ticket of open.slice(0, most)) {
+      const item = element(document, "li");
+      item.append(element(document, "span", "shared-linked-number", `#${ticket.number}`), " ", element(document, "span", "shared-linked-title", ticket.title));
+      list.append(item);
+    }
+    if (open.length > most) list.append(element(document, "li", "shared-linked-more", `and ${open.length - most} more`));
+    const note = count === 1 ? "Linked tickets show only its name once it's deleted." : "Linked tickets show only the names of deleted files.";
+    return [element(document, "p", "home-action-copy", lead), list, element(document, "p", "home-action-help", note)];
   }
 
   #showSheet(title: string, content: HTMLElement[], files: string[], returnFocus: HTMLElement | null): void {
     this.#sheetFiles = files;
+    this.#deleteSheet = undefined;
     this.#sheet = openSheet(this.#layer, title, content, () => this.#closeSheet(), returnFocus);
   }
 
@@ -555,6 +654,7 @@ export class SharedPage {
     const close = this.#sheet;
     this.#sheet = undefined;
     this.#sheetFiles = [];
+    this.#deleteSheet = undefined;
     close?.();
   }
 

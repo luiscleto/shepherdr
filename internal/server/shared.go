@@ -330,6 +330,9 @@ func (c *contextFile) Seek(offset int64, whence int) (int64, error) {
 
 type sharedDeleteRequest struct {
 	IDs []string `json:"ids"`
+	// Linked says the person chose to delete files linked to a ticket that isn't
+	// Finished or Dropped too. Without it, such a file deletes nothing.
+	Linked bool `json:"linked,omitempty"`
 }
 
 type sharedDeleteResponse struct {
@@ -368,14 +371,30 @@ func (s *Server) sharedDelete(writer http.ResponseWriter, request *http.Request)
 	}
 	var response sharedDeleteResponse
 	var deleteErr error
+	// The page asks first from the tickets it has, which may be older than these:
+	// the tickets are read now and stay as they are while the files go.
+	var linked bool
+	remove := func(open []string) {
+		if linked = len(open) > 0 && !body.Linked; !linked {
+			response.Deleted, response.Gone, deleteErr = s.shares.Delete(body.IDs)
+		}
+	}
 	if err := withCommitAuthority(request, func() error {
-		response.Deleted, response.Gone, deleteErr = s.shares.Delete(body.IDs)
+		if s.tickets == nil {
+			remove(nil)
+		} else {
+			s.tickets.WithOpenLinks(body.IDs, remove)
+		}
 		return nil
 	}); err != nil {
 		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
 		return
 	}
 	writer.Header().Set("Cache-Control", "no-store")
+	if linked {
+		writeRefusal(writer, http.StatusConflict, "linked", "")
+		return
+	}
 	if deleteErr != nil {
 		writeActionJSON(writer, http.StatusInternalServerError, response)
 		return

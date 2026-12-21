@@ -21,7 +21,8 @@ import {
   type SharedRoute,
 } from "./shared-model.ts";
 import type { TerminalEntry } from "./home-model.ts";
-import { SharedFilesAction, SharedPage, type SharedPageModel } from "./shared-view.ts";
+import { SharedFilesAction, SharedPage, type RemoveResult, type SharedPageModel } from "./shared-view.ts";
+import type { LinkingTicket } from "./tickets-model.ts";
 
 const epoch = "0123456789abcdef0123456789abcdef";
 const site = "aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -106,7 +107,7 @@ test.afterEach(() => {
   for (const close of opened.splice(0)) close();
 });
 
-function page(model: Partial<SharedPageModel> = {}) {
+function page(model: Partial<SharedPageModel> = {}, results: RemoveResult[] = []) {
   const window = new Window({ url: "http://localhost/" });
   const host = window.document.createElement("main");
   window.document.body.append(host);
@@ -116,7 +117,10 @@ function page(model: Partial<SharedPageModel> = {}) {
     back: () => calls.push("back"),
     navigate: (route) => calls.push(`navigate ${sharedHash(route)}`),
     openTerminal: (herdr, target) => calls.push(`terminal ${herdr} ${target.pane_id}`),
-    remove: async (ids) => { calls.push(`remove ${ids.length}`); return true; },
+    remove: async (ids, linked) => {
+      calls.push(`remove ${ids.map((id) => id[0]).join("")}${linked ? " linked" : ""}`);
+      return results.shift() ?? "deleted";
+    },
     sort: (sort) => calls.push(`sort ${sort}`),
   });
   const full: SharedPageModel = { canAsk: false, files: files(), markHerdr: () => false, route: {}, sort: "newest", ticketsLinking: () => [], ...model };
@@ -197,28 +201,170 @@ test("delete asks first and Delete all shown removes exactly what is shown", asy
   host.querySelector<HTMLButtonElement>(".shared-sheet .home-action-primary")?.click();
   await Promise.resolve();
   await Promise.resolve();
-  assert.equal(calls.at(-1), "remove 1");
+  assert.equal(calls.at(-1), "remove c");
   assert.equal(host.querySelectorAll(".shared-sheet").length, 0);
   view.destroy();
   window.close();
 });
 
-test("deleting a file that tickets link to says which tickets", () => {
-  const { host, view, full } = page({ ticketsLinking: (ids) => ids.length === 1 ? [14] : [3, 14] });
+// linking is what the page knows: which tickets link to which files.
+function linking(tickets: Array<[number, string, boolean, string]>): SharedPageModel["ticketsLinking"] {
+  return (ids) => tickets.flatMap(([number, files, open, title]) => {
+    const linked = ids.filter((id) => files.includes(id[0]));
+    return linked.length === 0 ? [] : [{ files: linked, number, open, title } satisfies LinkingTicket];
+  });
+}
+
+function openDelete(host: HTMLElement, which: "row" | "shown"): void {
+  if (which === "shown") {
+    host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-trigger")?.click();
+    host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-popover button:last-child")?.click();
+    return;
+  }
+  host.querySelector<HTMLButtonElement>(".shared-item .workspace-menu-trigger")?.click();
+  [...host.querySelectorAll<HTMLButtonElement>(".shared-item .workspace-menu-popover button")].find((node) => node.textContent === "Delete")?.click();
+}
+
+function sheetButtons(host: ParentNode): string[] {
+  return texts(host, ".shared-sheet .home-action-buttons button");
+}
+
+function press(host: ParentNode, label: string): void {
+  [...host.querySelectorAll<HTMLButtonElement>(".shared-sheet .home-action-buttons button")].find((node) => node.textContent === label)?.click();
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 4; i += 1) await Promise.resolve();
+}
+
+test("deleting a file that only finished or dropped tickets link to says which tickets and asks nothing more", async (t) => {
+  // A sheet that changes or closes ignores taps for a moment, as a person would
+  // tap; the clock moves on before each.
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const { calls, host, view, full } = page({ ticketsLinking: linking([[14, "a", false, "Done"]]) });
   const copy = () => host.querySelector(".shared-sheet .home-action-copy")?.textContent ?? "";
-  const openMenu = () => {
-    host.querySelector<HTMLButtonElement>(".shared-item .workspace-menu-trigger")?.click();
-    [...host.querySelectorAll<HTMLButtonElement>(".shared-item .workspace-menu-popover button")].find((node) => node.textContent === "Delete")?.click();
-  };
-  openMenu();
+  openDelete(host as unknown as HTMLElement, "row");
   assert.match(copy(), / Ticket #14 links to it and will show only its name\.$/);
-  view.update({ ...full, ticketsLinking: () => [3, 9, 14] });
-  openMenu();
+  assert.deepEqual(sheetButtons(host), ["Delete", "Cancel"]);
+  assert.equal(host.querySelectorAll(".shared-linked-tickets").length, 0);
+  view.update({ ...full, ticketsLinking: linking([[3, "a", false, "x"], [9, "a", false, "y"], [14, "a", false, "z"]]) });
+  openDelete(host as unknown as HTMLElement, "row");
   assert.match(copy(), / Tickets #3, #9 and #14 link to it and will show only its name\.$/);
-  view.update({ ...full, ticketsLinking: () => [3, 14] });
-  host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-trigger")?.click();
-  host.querySelector<HTMLButtonElement>(".shared-page-menu .workspace-menu-popover button")?.click();
+  view.update({ ...full, ticketsLinking: linking([[3, "a", false, "x"], [14, "c", false, "z"]]) });
+  openDelete(host as unknown as HTMLElement, "shown");
   assert.match(copy(), / Tickets #3 and #14 link to some of them and will show only their names\.$/);
+  assert.deepEqual(sheetButtons(host), ["Delete 4 files", "Cancel"]);
+  t.mock.timers.tick(1_000);
+  press(host, "Delete 4 files");
+  await settle();
+  assert.equal(calls.at(-1), "remove abcd");
+  assert.equal(host.querySelectorAll(".shared-sheet").length, 0);
+});
+
+test("files linked to tickets that aren't finished or dropped: Cancel, Skip and Delete all", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const tickets = linking([[3, "a", true, "Fix the login page"], [7, "ac", true, "Draft the poster"], [9, "d", false, "Old"]]);
+  const { calls, host } = page({ ticketsLinking: tickets });
+  const doc = host.ownerDocument;
+  openDelete(host as unknown as HTMLElement, "shown");
+  assert.equal(host.querySelector(".shared-sheet .home-action-title")?.textContent, "Delete all 4 shown?");
+  assert.deepEqual(texts(host, ".shared-sheet .shared-linked .home-action-copy"), ["2 of them are linked to tickets that aren't finished or dropped:"]);
+  assert.deepEqual(texts(host, ".shared-linked-tickets li"), ["#3 Fix the login page", "#7 Draft the poster"]);
+  assert.deepEqual(texts(host, ".shared-sheet .shared-linked .home-action-help"), ["Linked tickets show only the names of deleted files."]);
+  assert.deepEqual(sheetButtons(host), ["Skip 2 linked files", "Delete all 4", "Cancel"]);
+  assert.equal(doc.activeElement?.textContent, "Cancel");
+  // Cancel deletes nothing.
+  press(host, "Cancel");
+  await settle();
+  assert.equal(calls.filter((call) => call.startsWith("remove")).length, 0);
+  assert.equal(host.querySelectorAll(".shared-sheet").length, 0);
+  // Escape is Cancel too.
+  openDelete(host as unknown as HTMLElement, "shown");
+  doc.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).KeyboardEvent("keydown", { key: "Escape" }));
+  assert.equal(host.querySelectorAll(".shared-sheet").length, 0);
+  assert.equal(calls.filter((call) => call.startsWith("remove")).length, 0);
+  // Skip deletes only the others, and doesn't let the server delete a linked one.
+  t.mock.timers.tick(1_000);
+  openDelete(host as unknown as HTMLElement, "shown");
+  press(host, "Skip 2 linked files");
+  await settle();
+  assert.equal(calls.at(-1), "remove bd");
+  assert.equal(host.querySelectorAll(".shared-sheet").length, 0);
+  // Delete all deletes every one, linked ones too.
+  t.mock.timers.tick(1_000);
+  openDelete(host as unknown as HTMLElement, "shown");
+  press(host, "Delete all 4");
+  await settle();
+  assert.equal(calls.at(-1), "remove abcd linked");
+});
+
+test("when every file is linked, there is nothing to skip", async () => {
+  const one = page({ ticketsLinking: linking([[3, "a", true, "Fix the login page"], [5, "a", true, "Ship it"]]) });
+  openDelete(one.host as unknown as HTMLElement, "row");
+  assert.deepEqual(texts(one.host, ".shared-sheet .shared-linked .home-action-copy"), ["It's linked to tickets that aren't finished or dropped:"]);
+  assert.deepEqual(texts(one.host, ".shared-sheet .shared-linked .home-action-help"), ["Linked tickets show only its name once it's deleted."]);
+  assert.deepEqual(sheetButtons(one.host), ["Delete", "Cancel"]);
+  press(one.host, "Delete");
+  await settle();
+  assert.equal(one.calls.at(-1), "remove a linked");
+  const route = { filter: { herdr: "core" as const, source: site } };
+  const both = page({ route, ticketsLinking: linking([[3, "ab", true, "Fix the login page"]]) });
+  openDelete(both.host as unknown as HTMLElement, "shown");
+  assert.deepEqual(texts(both.host, ".shared-sheet .shared-linked .home-action-copy"), ["Both are linked to a ticket that isn't finished or dropped:"]);
+  assert.deepEqual(sheetButtons(both.host), ["Delete both", "Cancel"]);
+  const all = page({ ticketsLinking: linking([[1, "abcd", true, "Everything"], ...[2, 3, 4, 5, 6, 7].map((n): [number, string, boolean, string] => [n, "a", true, `T${n}`])]) });
+  openDelete(all.host as unknown as HTMLElement, "shown");
+  assert.deepEqual(texts(all.host, ".shared-sheet .shared-linked .home-action-copy"), ["All 4 are linked to tickets that aren't finished or dropped:"]);
+  assert.deepEqual(texts(all.host, ".shared-linked-tickets li"), ["#1 Everything", "#2 T2", "#3 T3", "#4 T4", "#5 T5", "and 2 more"]);
+  assert.deepEqual(sheetButtons(all.host), ["Delete all 4", "Cancel"]);
+});
+
+test("a ticket's title is only text", () => {
+  const title = '<img src=x onerror="alert(1)"> **bold**';
+  const { host } = page({ ticketsLinking: linking([[3, "a", true, title]]) });
+  openDelete(host as unknown as HTMLElement, "shown");
+  assert.equal(host.querySelector(".shared-linked-title")?.textContent, title);
+  assert.equal(host.querySelectorAll(".shared-sheet img, .shared-sheet strong").length, 0);
+});
+
+test("a ticket that changes while the sheet is open changes the choices, and a tap meant for the old ones does nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const open = linking([[3, "a", true, "Fix the login page"]]);
+  const finished = linking([[3, "a", false, "Fix the login page"]]);
+  const { calls, host, view, full } = page({ ticketsLinking: open }, ["linked"]);
+  const doc = host.ownerDocument;
+  openDelete(host as unknown as HTMLElement, "shown");
+  t.mock.timers.tick(1_000);
+  assert.deepEqual(sheetButtons(host), ["Skip 1 linked file", "Delete all 4", "Cancel"]);
+  host.querySelector<HTMLButtonElement>(".shared-sheet .home-action-primary")?.focus();
+  // #3 is finished: the file goes like any other, with no choice to skip it.
+  view.update({ ...full, ticketsLinking: finished });
+  assert.deepEqual(sheetButtons(host), ["Delete 4 files", "Cancel"]);
+  assert.equal(host.querySelectorAll(".shared-linked-tickets").length, 0);
+  assert.match(host.querySelector(".shared-sheet .home-action-copy")?.textContent ?? "", /Ticket #3 links to some of them/);
+  assert.equal(doc.activeElement?.textContent, "Cancel");
+  // The second half of a double tap lands on what is there now: nothing happens.
+  press(host, "Delete 4 files");
+  await settle();
+  assert.equal(calls.filter((call) => call.startsWith("remove")).length, 0);
+  t.mock.timers.tick(1_000);
+  // #3 is opened again between the page's last list and the tap: the server, which
+  // reads the tickets as it deletes, deletes nothing and the sheet stays.
+  press(host, "Delete 4 files");
+  await settle();
+  assert.equal(calls.at(-1), "remove abcd");
+  assert.equal(host.querySelectorAll(".shared-sheet").length, 1);
+  assert.equal(host.querySelector(".shared-sheet [role=status]")?.textContent, "A ticket changed, so nothing was deleted. Check the tickets above and choose again.");
+  view.update({ ...full, ticketsLinking: open });
+  assert.deepEqual(sheetButtons(host), ["Skip 1 linked file", "Delete all 4", "Cancel"]);
+  t.mock.timers.tick(1_000);
+  // Skipping after #3 finished in between still keeps the skipped file: the page
+  // never sends it.
+  press(host, "Skip 1 linked file");
+  view.update({ ...full, ticketsLinking: finished });
+  await settle();
+  assert.equal(calls.at(-1), "remove bcd");
+  assert.equal(host.querySelectorAll(".shared-sheet").length, 0);
 });
 
 test("Delete all shown never names a terminal like Shepherdr's own words", () => {

@@ -13,6 +13,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 ### Changed
 
 - The note an agent adds when it asks you to review a task now shows Markdown, like the ticket's details and comments.
+- Before you delete shared files linked to a ticket that isn't finished or dropped, Shepherdr names those tickets and lets you cancel, skip the linked files or delete them all.
 
 ## [0.10.0] - 2026-12-21
 

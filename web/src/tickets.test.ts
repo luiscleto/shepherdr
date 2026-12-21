@@ -196,7 +196,11 @@ test("For you holds waiting questions and the person's own tickets, the longest 
   assert.equal(nextForYou([ticket(1), ticket(2), ticket(4), ticket(5)], ticket(3)), 4);
   assert.equal(nextForYou([ticket(1), ticket(2, { asked_at: 3000 }), ticket(4, { asked_at: 3000 })], ticket(3)), 4);
   const file = { by: { kind: "outside" as const }, id: "c".repeat(32), kind: "image" as const, name: "a.png", size: 1, tag: "PNG" };
-  assert.deepEqual(ticketsLinking([ticket(1, { files: [file] }), ticket(2)], [file.id]), [1]);
+  const other = { ...file, id: "d".repeat(32) };
+  assert.deepEqual(ticketsLinking([ticket(3, { files: [other, file], state: "finished" }), ticket(1, { files: [file] }), ticket(2)], [file.id]), [
+    { files: [file.id], number: 1, open: true, title: ticket(1).title },
+    { files: [file.id], number: 3, open: false, title: ticket(3).title },
+  ]);
   assert.equal(numberList([1]), "#1");
   assert.equal(numberList([1, 2, 3, 4, 5, 6, 7]), "#1, #2, #3, #4, #5 and 2 more");
 });
