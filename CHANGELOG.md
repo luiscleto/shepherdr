@@ -4,6 +4,12 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-21
+
+### Changed
+
+- The **What to look at** note of a review request now shows Markdown, like the ticket's details and comments.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added
