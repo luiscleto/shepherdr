@@ -3,6 +3,7 @@ import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, 
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
 import { TicketFold } from "./ticket-fold";
+import { renderMarkdown } from "./ticket-markdown";
 import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, unconfirmedWhy, wakeWhy, whenWoken, whyOnlySaved, wokenBy, wokenText } from "./ticket-send";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
@@ -52,6 +53,8 @@ export interface TicketViewActions {
   moved(): void;
   move(): void;
   openFile(id: string): void;
+  // openLink asks before it opens an address from the ticket.
+  openLink(address: string): void;
   openTerminal(terminal: LiveTerminal): void;
   openTicket(number: number): void;
   waitOn(): void;
@@ -136,17 +139,21 @@ export class Painter {
 
 // TicketView is one ticket: the question with its files, the person's answer,
 // who it is assigned to, who watches it, its trail and comments. Agents' words
-// are only ever text.
+// are only ever text, and the details and comments also show their Markdown.
 export class TicketView {
   readonly element: HTMLElement;
   readonly number: number;
   readonly #actions: TicketViewActions;
   readonly #document: Document;
   readonly #paint = new Painter();
+  // #comments keeps each comment as shown, by its place in the trail, so a
+  // change to a long ticket doesn't build all of its comments again.
+  readonly #comments = new Map<number, { node: HTMLElement; text: string }>();
   readonly #abort = new AbortController();
   readonly #note: HTMLTextAreaElement;
   readonly #comment: HTMLTextAreaElement;
   readonly #head: HTMLElement;
+  readonly #details: HTMLElement;
   readonly #main: HTMLElement;
   readonly #side: HTMLElement;
   readonly #notice: HTMLElement;
@@ -213,6 +220,7 @@ export class TicketView {
     this.#unsaved.setAttribute("role", "status");
     this.#unsaved.hidden = true;
     this.#head = element(document, "div");
+    this.#details = element(document, "div");
     this.#review = element(document, "section");
     this.#images = element(document, "section");
     this.#images.setAttribute("aria-label", "Images");
@@ -266,7 +274,7 @@ export class TicketView {
     this.#commentFoot.append(this.#commentFeedback, this.#addComment, this.#finish);
     comment.append(commentHeading, this.#comment, this.#stoppedNote, this.#commentHint, this.#commentFoot);
 
-    this.#main.append(this.#notice, this.#unsaved, this.#head, this.#decided, this.#delivery, this.#review, this.#images, this.#files, this.#answer);
+    this.#main.append(this.#notice, this.#unsaved, this.#head, this.#details, this.#decided, this.#delivery, this.#review, this.#images, this.#files, this.#answer);
     this.#side.append(this.#assigned, this.#waitsOn, this.#waitsOnFeedback, this.#unblocks, this.#project, this.#watchersFold.element, this.#watcherFeedback, this.#trailFold.element);
     this.element.append(this.#main, this.#side, comment);
   }
@@ -405,6 +413,24 @@ export class TicketView {
     return node;
   }
 
+  #markdown(text: string): HTMLElement {
+    const node = renderMarkdown(this.#document, text, this.#actions.openLink);
+    // The browser lays out only the details and comments near the screen. Until
+    // then each keeps about the height of its text, so scrolling a long ticket
+    // brings them in a few at a time.
+    const lines = text.split("\n").length + Math.floor(text.length / 45);
+    node.style.containIntrinsicSize = `auto ${Math.round(lines * 1.45)}em`;
+    return node;
+  }
+
+  #commentText(at: number, text: string): HTMLElement {
+    const kept = this.#comments.get(at);
+    if (kept?.text === text) return kept.node;
+    const node = this.#markdown(text);
+    this.#comments.set(at, { node, text });
+    return node;
+  }
+
   #renderHead({ groups, summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
     const kind = aboutText(this.#latest(summary, ticket), groups);
@@ -414,15 +440,19 @@ export class TicketView {
     // A task's own time is when it was created, not when a review was asked for.
     const when = formatShared(ticket.kind === "task" ? ticket.trail[0]?.at ?? ticket.asked_at : ticket.asked_at, new Date());
     const full = ticket.full && !over(ticket);
-    this.#paint.paint(this.#head, [ticket.state, kind, ticket.title, ticket.body, from, terminal, when, full], () => {
+    this.#paint.paint(this.#head, [ticket.state, kind, ticket.title, from, terminal, when], () => {
       const about = element(document, "div", "t-by");
       about.append(stateTag(document, ticket.state), element(document, "bdi", undefined, kind));
       const by = element(document, "div", "t-by");
       const line = element(document, "span");
       line.append("From ", nameNode(document, from), ` · ${when}`);
       by.append(line, ...this.#openTerminal(terminal, "asker"));
-      const nodes: Node[] = [about, this.#words("h2", ticket.title), by];
-      if (ticket.body) nodes.push(this.#words("p", ticket.body, "t-body"));
+      return [about, this.#words("h2", ticket.title), by];
+    });
+    // Apart from the time above, which moves on, so a link keeps the focus and a
+    // wide table stays where it was scrolled to.
+    this.#paint.paint(this.#details, [ticket.body, full], () => {
+      const nodes: Node[] = ticket.body ? [this.#markdown(ticket.body)] : [];
       if (full) {
         nodes.push(element(document, "p", "t-hint",
           "This ticket is nearly full. Agents may not be able to add to it or ask on it again. If more is needed, they can open a new ticket."));
@@ -953,7 +983,7 @@ export class TicketView {
         return [name(entry.who), answer?.kind === "approved" ? " approved this" : " asked for changes", ...quote(answer?.note ?? "")];
       }
       case "commented":
-        return [name(entry.who), " commented", ...quote(entry.text)];
+        return [name(entry.who), " commented", this.#commentText(ticket.trail.indexOf(entry), entry.text)];
       case "file_linked":
         return [name(entry.who), " linked ", element(document, "bdi", undefined, entry.text)];
       case "assigned":

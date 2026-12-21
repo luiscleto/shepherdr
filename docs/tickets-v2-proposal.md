@@ -312,6 +312,16 @@ The stealthproj lead reviewed the built round on #35. The human approved three s
 2. **`shepherdr ticket agents --space`** limits the list to this terminal's space, as `list --space` does. A terminal's own Herdr name is shown when it has one, so a lead and its helper in one tab read differently. Names stay quoted.
 3. **A stranded task can be freed.** When the terminal a ticket is assigned to is no longer live, the agent that created the ticket may unassign it (back to nobody), even if it was started. Only unassigning: it can't hand the ticket straight to someone else, and a ticket the person assigned stays as the person left it. The trail records it.
 
+## 18. Markdown in tickets (decided by the human 2026-12-20, for v0.10.0)
+
+This replaces "Shown as plain text: no Markdown, links or HTML" (docs/tracker-proposal.md, risks) and "Markdown rendering: not planned" for ticket details and comments only.
+
+- **What renders:** a ticket's details and its comments. Answers and notes the person writes, titles, the trail, names, `shepherdr ticket` output, notifications and shared Markdown files stay plain text.
+- **The subset:** headings, bold, italic, strikethrough, lists (task-list boxes drawn as plain squares, empty or ticked, never as controls: nothing to tap or focus; decided by the human 2026-12-20), block quotes, inline code, code blocks, tables, horizontal rules and line breaks.
+- **Never:** raw HTML (shown as text), images (an image shows as its alt text and address, as text; nothing loads from outside), iframes, styles or scripts. The page is built from DOM nodes with text content, never innerHTML, and today's page policy stays as it is.
+- **Links:** only http and https links can be tapped, and a tap always goes through the existing **Open link?** confirmation, which shows the full address. Any other scheme (javascript:, data:, file:, and so on) shows as plain text. The link text never hides the address in that confirmation.
+- The text an agent wrote is unchanged in storage and in `--json`; only the page renders it.
+
 ## 19. Home's ticket count (decided by the human 2026-12-20, for v0.10.0)
 
 Home's bottom bar is for agents only. The **for you** count leaves it and becomes a number bubble on Home's **Tickets** button, like the unseen count on **Shared files**. It still counts every ticket for you, whatever project is chosen, and shows nothing at zero. This replaces "**3 for you** in Home's bottom bar" in docs/tracker-proposal.md (shot 01-home).
@@ -319,3 +329,5 @@ Home's bottom bar is for agents only. The **for you** count leaves it and become
 ## 20. Send in one tap (decided by the human 2026-12-20, for v0.10.0)
 
 **Send** on a ticket's answer sends on the first tap, for decisions and reviews alike. The earlier rule that a first tap only brings **What will be sent** into view is dropped: the answer is Shepherdr's fixed wording plus the person's own note, and the second tap confused more than it protected. **What will be sent** still shows the exact text above the button, with hidden characters shown as codes, and the tap guards against double taps stay.
+
+**Addition after review (decided by the human 2026-12-20):** **Open link?** shows the website a link really opens (its host, as the browser will resolve it, with any name and @ before it removed and look-alikes in punycode) on its own prominent line at the top, with the full address below it. This applies to the one shared sheet, so Terminal links get it too. Links are not removed or made untappable.

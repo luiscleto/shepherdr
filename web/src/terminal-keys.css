@@ -90,6 +90,20 @@
 .link-sheet::backdrop { background: #0008; }
 .link-sheet h2 { margin: 0.2rem 0 0.4rem; font-size: 1.1rem; }
 .link-sheet p { margin: 0 0 0.6rem; }
+.link-sheet-site {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.link-sheet-site small {
+  display: block;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
 .link-sheet-address {
   padding: 0.5rem;
   background: var(--paper-recessed);

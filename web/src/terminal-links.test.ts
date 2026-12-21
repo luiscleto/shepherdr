@@ -12,6 +12,41 @@ test("only web links can open", () => {
   }
 });
 
+test("the sheet shows first the website the browser will open", t => {
+  const browser = new Window({ url: "http://localhost/" });
+  t.after(() => browser.close());
+  const document = browser.document as unknown as Document;
+  const sheet = new LinkSheet(document.body);
+  const site = () => document.querySelector(".link-sheet-site span")!.textContent;
+  const padded = `https://accounts.good.example.com.${"a".repeat(1700)}@evil.example/steal`;
+  for (const [uri, expected] of [
+    [padded, "evil.example"],
+    ["https://user:pass@evil.example:8443/x", "evil.example:8443"],
+    ["https://good.example%40evil.example/", undefined],
+    // A backslash ends the host, as a slash does.
+    ["https://good.example\\@evil.example/", "good.example"],
+    ["https:\\\\evil.example\\path", "evil.example"],
+    ["https://good.example\\.evil.example/", "good.example"],
+    ["HTTPS://EVIL.Example:443/", "evil.example"],
+    ["http://[::1]:8080/", "[::1]:8080"],
+    ["https://еxample.com/", "xn--xample-2of.com"],
+    [`https://${"sub.".repeat(60)}evil.example/`, `${"sub.".repeat(60)}evil.example`],
+  ] as const) {
+    sheet.open(uri);
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.link-sheet")!;
+    if (expected === undefined) {
+      assert.equal(dialog.open, false, uri);
+      continue;
+    }
+    assert.deepEqual([dialog.open, site()], [true, expected], uri);
+    assert.equal(document.querySelector(".link-sheet-address")!.textContent, openableLink(uri), uri);
+    assert.equal(new URL(document.querySelector(".link-sheet-address")!.textContent!).host, expected, uri);
+    dialog.close();
+  }
+  assert.equal(document.querySelector(".link-sheet-site")!.textContent, "Website");
+  sheet.destroy();
+});
+
 test("a long address scrolls inside its own bounded box", () => {
   const styles = readFileSync(new URL("./terminal-keys.css", import.meta.url), "utf8");
   const rule = styles.slice(styles.indexOf(".link-sheet-address {"), styles.indexOf("}", styles.indexOf(".link-sheet-address {")));

@@ -2745,6 +2745,188 @@ li:first-child > .t-row {
   white-space: pre-wrap;
 }
 
+/* Markdown in details and comments. Code and tables scroll sideways on their
+   own; the rest only does when deep lists leave no room for large text. */
+.t-md {
+  min-width: 0;
+  overflow: auto hidden;
+  /* Room for the focus ring of a link at the edge. */
+  margin: 0.5rem -4px;
+  padding: 0 4px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  /* A full ticket can hold hundreds of thousands of lines and marks: the browser
+     lays out only the details and comments near the screen. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 4rem;
+}
+
+.t-md > :first-child {
+  margin-top: 0;
+}
+
+.t-md > :last-child {
+  margin-bottom: 0;
+}
+
+.t-md p,
+.t-md li,
+.t-md :is(h3, h4, h5, h6) {
+  white-space: pre-wrap;
+}
+
+.t-md :is(h3, h4, h5, h6) {
+  margin: 0.9rem 0 0.35rem;
+  font-size: 1em;
+  line-height: 1.3;
+}
+
+.t-md h3 {
+  font-size: 1.15em;
+}
+
+.t-md h4 {
+  font-size: 1.07em;
+}
+
+.t-md :is(ul, ol, blockquote, pre, .t-scroll) {
+  margin: 0.5rem 0;
+}
+
+.t-md ul {
+  padding-inline-start: 1.3em;
+}
+
+.t-md ol {
+  padding-inline-start: 2.1em;
+}
+
+.t-md li > :is(p, ul, ol) {
+  margin: 0.2rem 0;
+}
+
+/* A task's box is a picture, not a control. In a bulleted list it takes the
+   place of the dot; a numbered task keeps its number. */
+.t-md ul > .t-task {
+  list-style: none;
+  margin-inline-start: -1.3em;
+}
+
+/* The text after the box, and what follows it, start where an item's text
+   does, on the side the text starts from. */
+.t-md ul > .t-task > p:first-child {
+  padding-inline-start: 1.3em;
+  text-indent: -1.3em;
+}
+
+.t-md ul > .t-task > :not(:first-child) {
+  margin-inline-start: 1.3em;
+}
+
+.t-md .t-box {
+  display: inline-block;
+  position: relative;
+  box-sizing: border-box;
+  width: 0.9em;
+  height: 0.9em;
+  margin-inline-end: 0.4em;
+  border: 0.1em solid currentColor;
+  border-radius: 0.12em;
+  vertical-align: -0.1em;
+}
+
+.t-md .t-done::after {
+  content: "";
+  position: absolute;
+  left: 0.24em;
+  top: 0.04em;
+  width: 0.22em;
+  height: 0.46em;
+  border: solid currentColor;
+  border-width: 0 0.11em 0.11em 0;
+  transform: rotate(45deg);
+}
+
+.t-md blockquote {
+  border-inline-start: 3px solid var(--line-strong);
+  padding-inline-start: 0.7rem;
+}
+
+.t-md hr {
+  border: 0;
+  border-top: 1px solid var(--line-strong);
+  margin: 0.9rem 0;
+}
+
+.t-md code {
+  background: var(--paper-recessed);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 0.08em 0.25em;
+}
+
+.t-md pre {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--paper-recessed);
+  line-height: 1.4;
+  overflow-wrap: normal;
+  padding: 0.5rem 0.6rem;
+  white-space: pre;
+}
+
+.t-md pre code {
+  background: none;
+  padding: 0;
+}
+
+.t-md .t-scroll {
+  overflow-x: auto;
+}
+
+.t-md table {
+  border-collapse: collapse;
+  font-size: 0.94em;
+  overflow-wrap: break-word;
+}
+
+.t-md :is(th, td) {
+  min-width: 3.5em;
+  border: 1px solid var(--line);
+  padding: 0.3rem 0.5rem;
+  text-align: start;
+  vertical-align: top;
+}
+
+.t-md th {
+  background: var(--paper-recessed);
+}
+
+.t-md .t-center {
+  text-align: center;
+}
+
+.t-md .t-right {
+  text-align: right;
+}
+
+/* A link takes taps a little above and below its line too. */
+.t-md-link {
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: 0.3rem;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  unicode-bidi: isolate;
+}
+
+.t-md-link:focus-visible {
+  outline: 3px solid #b85c32;
+  outline-offset: 1px;
+}
+
 .t-page .t-hint,
 .t-page .t-stopped {
   color: var(--ink-muted);
@@ -3355,7 +3537,7 @@ li:first-child > .t-row {
   padding: 0 0 0 1rem;
 }
 
-.t-trail li {
+.t-trail > li {
   position: relative;
   font-size: 0.88rem;
   line-height: 1.4;
@@ -3363,7 +3545,7 @@ li:first-child > .t-row {
   padding: 0 0 0.85rem;
 }
 
-.t-trail li::before {
+.t-trail > li::before {
   content: "";
   position: absolute;
   top: 0.42rem;
@@ -3397,7 +3579,10 @@ li:first-child > .t-row {
 /* Someone's words, in a box so nothing in them reads as part of the trail. */
 .t-trail q {
   overflow: hidden;
-  margin-top: 0.3rem;
+}
+
+.t-trail :is(q, .t-md) {
+  margin: 0.3rem 0 0;
   border: 1px solid var(--line);
   border-radius: 3px;
   background: var(--paper-raised);
