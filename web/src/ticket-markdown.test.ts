@@ -146,6 +146,13 @@ test("hostile nesting and length stay small and quick", () => {
   assert.equal(render(">".repeat(many) + "a").text.length > many - 20, true);
 });
 
+// A browser lays out cells past a table's columns far more slowly than their
+// count suggests, so a ticket can't make them at all.
+test("a row has at most its heading's cells", () => {
+  const { host } = render(`|a|b|\n|-|-|\n${"|".repeat(50)}\n|x|y|z|w|`);
+  assert.deepEqual([...host.querySelectorAll("tr")].map((row) => row.children.length), [2, 2, 2]);
+});
+
 // Every "](" once read the address after it again, up to its longest length:
 // hundreds of checks for each character of link-like text.
 test("link-like text is read a few times, whatever its length", () => {

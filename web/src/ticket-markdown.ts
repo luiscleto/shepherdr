@@ -179,7 +179,9 @@ class Renderer {
     const row = (line: string, tag: "td" | "th") => {
       const cells = element(this.#document, "tr");
       // A short row stays short, so a wide heading can't multiply into cells.
-      cellsOf(line).forEach((text, index) => {
+      // Cells past the heading's columns are left out, as GFM does: a browser
+      // lays out such cells far more slowly than ordinary ones.
+      cellsOf(line).slice(0, aligns.length).forEach((text, index) => {
         const cell = this.#block(cells, tag);
         if (aligns[index]) cell.className = aligns[index];
         this.#inline(cell, text);
