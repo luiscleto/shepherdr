@@ -113,7 +113,11 @@ class Renderer {
         flush();
         const from = at;
         while (at < lines.length && isQuote(lines[at]!)) at += 1;
-        this.blocks(this.#block(host, "blockquote"), lines.slice(from, at).map((quoted) => quoted.replace(/^ {0,3}> ?/, "")), depth + 1);
+        const quote = this.#block(host, "blockquote");
+        this.blocks(quote, lines.slice(from, at).map((quoted) => quoted.replace(/^ {0,3}> ?/, "")), depth + 1);
+        // An empty quote shows nothing, so it is dropped, inner ones first:
+        // thousands of them would have no height and all come on screen at once.
+        if (!quote.firstChild) quote.remove();
         continue;
       }
       if (nests && (paragraph.length === 0 ? itemOf(line) : interrupts(line))) {
