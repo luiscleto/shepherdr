@@ -94,7 +94,7 @@ func (w Who) is(other Who) bool {
 	if w.Kind != other.Kind {
 		return false
 	}
-	return w.Kind != Terminal || w.Terminal.Key() == other.Terminal.Key()
+	return w.Kind != Terminal || SameTerminal(*w.Terminal, *other.Terminal)
 }
 
 // Name is w as --json and refusals have it, which names shortens for the text
@@ -351,11 +351,11 @@ func (t *Ticket) undecided() bool {
 }
 
 func (t *Ticket) watching(source shares.Source) bool {
-	return slices.ContainsFunc(t.Watchers, func(w Watcher) bool { return w.Terminal.Key() == source.Key() })
+	return slices.ContainsFunc(t.Watchers, func(w Watcher) bool { return SameTerminal(w.Terminal, source) })
 }
 
 func (t *Ticket) removed(source shares.Source) bool {
-	return slices.ContainsFunc(t.Removed, func(r shares.Source) bool { return r.Key() == source.Key() })
+	return slices.ContainsFunc(t.Removed, func(r shares.Source) bool { return SameTerminal(r, source) })
 }
 
 func (t *Ticket) assignedTo(source shares.Source) bool {
@@ -392,7 +392,7 @@ func (t *Ticket) unwatch(source shares.Source, by Who, what What) {
 		t.wakeResult(source, false, NotWoken, UnsentClosed)
 	}
 	t.Wakes = slices.DeleteFunc(t.Wakes, func(w Wake) bool { return w.waitsFor(source) })
-	t.Watchers = slices.DeleteFunc(t.Watchers, func(w Watcher) bool { return w.Terminal.Key() == source.Key() })
+	t.Watchers = slices.DeleteFunc(t.Watchers, func(w Watcher) bool { return SameTerminal(w.Terminal, source) })
 	whom := terminalWho(source)
 	t.add(Entry{Who: by, What: what, Whom: &whom})
 }

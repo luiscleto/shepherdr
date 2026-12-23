@@ -58,7 +58,7 @@ func TestAReviewsAnswerIsTypedOnlyIntoTheTerminalThatAsked(t *testing.T) {
 	changes := tickets.Answer{Kind: tickets.Changes, Note: "Bigger"}
 	request := func(ticket tickets.Ticket, to shares.Source, text string) string {
 		data, _ := json.Marshal(map[string]any{"number": ticket.Number, "revision": ticket.Revision, "answer": "changes", "text": "Bigger",
-			"send": map[string]any{"source": to.Handle(), "text": text}})
+			"send": map[string]any{"source": tickets.Handle(to), "text": text}})
 		return string(data)
 	}
 	result := func(number int) tickets.Delivery {
@@ -74,7 +74,7 @@ func TestAReviewsAnswerIsTypedOnlyIntoTheTerminalThatAsked(t *testing.T) {
 
 	ticket := asked()
 	views := application.ticketList().Tickets
-	if view := views[len(views)-1]; view.Review == nil || view.Review.By.From.Handle != art.Handle() || view.Review.Text != look || view.Review.At == 0 || view.Reply == nil {
+	if view := views[len(views)-1]; view.Review == nil || view.Review.By.From.Handle != tickets.Handle(art) || view.Review.Text != look || view.Review.At == 0 || view.Reply == nil {
 		t.Fatalf("list = %+v", view)
 	}
 	whole := tickets.AnswerText(ticket.Number, changes)
@@ -98,11 +98,16 @@ func TestAReviewsAnswerIsTypedOnlyIntoTheTerminalThatAsked(t *testing.T) {
 		change func(*shares.LiveAgent) error
 		why    tickets.Unsent
 	}{
-		"closed":          {func(*shares.LiveAgent) error { return shares.ErrNoTerminal }, tickets.UnsentClosed},
-		"a shell":         {func(*shares.LiveAgent) error { return shares.ErrNoAgent }, tickets.UnsentNoAgent},
-		"blocked":         {func(live *shares.LiveAgent) error { live.Status = "blocked"; return nil }, tickets.UnsentBlocked},
-		"another process": {func(live *shares.LiveAgent) error { live.Source.Start++; return nil }, tickets.UnsentClosed},
-		"another agent":   {func(live *shares.LiveAgent) error { live.Source.Agent = "codex"; return nil }, tickets.UnsentOtherAgent},
+		"closed":                           {func(*shares.LiveAgent) error { return shares.ErrNoTerminal }, tickets.UnsentClosed},
+		"a shell":                          {func(*shares.LiveAgent) error { return shares.ErrNoAgent }, tickets.UnsentNoAgent},
+		"blocked":                          {func(live *shares.LiveAgent) error { live.Status = "blocked"; return nil }, tickets.UnsentBlocked},
+		"another agent in another process": {func(live *shares.LiveAgent) error { live.Source.Start++; live.Source.Agent = "codex"; return nil }, tickets.UnsentOtherAgent},
+		"another core with the same address": {func(live *shares.LiveAgent) error {
+			live.Source.Start++
+			live.Source.TerminalID = "other:art"
+			return nil
+		}, tickets.UnsentClosed},
+		"another agent": {func(live *shares.LiveAgent) error { live.Source.Agent = "codex"; return nil }, tickets.UnsentOtherAgent},
 	} {
 		ticket := asked()
 		mu.Lock()

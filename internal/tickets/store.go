@@ -43,7 +43,7 @@ type Store struct {
 	unreadable map[int]bool
 	last       int
 	closed     bool
-	// gone reports a terminal that closed for good.
+	// gone reports a terminal that closed for good, which SetGone says.
 	gone     func(shares.Source) bool
 	projects []Project
 	spaces   []*Space
@@ -392,6 +392,16 @@ func (s *Store) Wait(ctx context.Context, number int, anyChange bool) (ticket Ti
 			return Ticket{}, 0, ctx.Err()
 		}
 	}
+}
+
+// SetGone says how to tell a terminal that closed for good, which ends its
+// watches and lets the agent that created a task assigned to it free it. Until
+// then, and for a record that doesn't reconnect, it is a terminal whose process
+// ended. Call it before Run.
+func (s *Store) SetGone(gone func(shares.Source) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gone = gone
 }
 
 // Run ends the watch of each terminal that closed, until ctx ends.

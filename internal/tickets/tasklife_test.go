@@ -65,14 +65,14 @@ func TestTheReviewOfATask(t *testing.T) {
 
 	store.Close()
 	store = openStore(t, dir)
-	// What waited for a wake doesn't after a restart.
+	// What waited for a wake still waits after a restart.
 	if kept := must(t)(store.Get(1)); kept.Review == nil || !kept.Review.By.is(terminalWho(*terminal("art"))) {
 		t.Fatalf("after a restart = %+v", kept)
 	}
 	if done := must(t)(store.Person().Answer(1, 6, Answer{Kind: Approved}, "")); done.State != Finished {
 		t.Fatalf("approved = %+v", done)
 	}
-	if got, want := whats(must(t)(store.Get(1))), "created watched assigned watched started review_asked answered review_asked review_withdrawn review_asked file_linked task_changed not_woken not_woken answered"; got != want {
+	if got, want := whats(must(t)(store.Get(1))), "created watched assigned watched started review_asked answered review_asked review_withdrawn review_asked file_linked task_changed answered"; got != want {
 		t.Fatalf("trail = %s\nwant    %s", got, want)
 	}
 }
@@ -91,9 +91,10 @@ func TestWhoMayAskForTheReviewOfATask(t *testing.T) {
 	must(t)(art.Take(1))
 	because("#1 is Open. Start it before you ask for a review", art, review("x"))
 	must(t)(art.Start(1))
-	// The creator, Outside Herdr, and a later process at the same terminal IDs.
+	// The creator, Outside Herdr, and another kind of agent in a later process at
+	// the same terminal IDs.
 	later := terminal("art")
-	later.Start++
+	later.Start, later.Agent = later.Start+1, "codex"
 	for _, agent := range []Agent{engine, store.Agent(nil), store.Agent(later)} {
 		because("only the terminal #1 is assigned to", agent, review("x"))
 	}
@@ -135,7 +136,7 @@ func TestAReviewEndsWithTheTasksAssignee(t *testing.T) {
 		}
 		approved := Answer{Kind: Approved}
 		for _, who := range []string{"art", "engine", "qa"} {
-			_, of, err := store.Person().AnswerAndSend(1, asked.Revision, approved, "", Reply{Source: terminal(who).Handle(), Text: AnswerText(1, approved), Now: Whole})
+			_, of, err := store.Person().AnswerAndSend(1, asked.Revision, approved, "", Reply{Source: Handle(*terminal(who)), Text: AnswerText(1, approved), Now: Whole})
 			if err == nil || of != 0 {
 				t.Fatalf("%s: an answer is still sent to %s", name, who)
 			}
@@ -163,15 +164,15 @@ func TestATasksAnswerIsOnlyForTheTerminalThatAsked(t *testing.T) {
 	must(t)(art.AskAgain(1, review("x")))
 	changes := Answer{Kind: Changes, Note: "Bigger"}
 	later := terminal("art")
-	later.Start++
-	for _, to := range []string{terminal("engine").Handle(), later.Handle(), ""} {
+	later.Start, later.Agent = later.Start+1, "codex"
+	for _, to := range []string{Handle(*terminal("engine")), Handle(*later), ""} {
 		ticket, of, err := store.Person().AnswerAndSend(1, 2, changes, "k", Reply{Source: to, Text: AnswerText(1, changes), Now: Whole})
 		refused(t, Differs)(ticket, err)
 		if kept, _ := store.Get(1); of != 0 || kept.State != ForYou || kept.Answer != nil {
 			t.Fatalf("saved %+v", kept)
 		}
 	}
-	sent, of, err := store.Person().AnswerAndSend(1, 2, changes, "k", Reply{Source: terminal("art").Handle(), Text: AnswerText(1, changes), Now: Whole})
+	sent, of, err := store.Person().AnswerAndSend(1, 2, changes, "k", Reply{Source: Handle(*terminal("art")), Text: AnswerText(1, changes), Now: Whole})
 	if err != nil || of == 0 || *sent.AnswersTo().Terminal != *terminal("art") || *sent.Delivery().To != *terminal("art") {
 		t.Fatalf("sent = %d %v %+v", of, err, sent)
 	}
@@ -211,7 +212,7 @@ func TestSendingAReviewsAnswerIsntSendingTheTask(t *testing.T) {
 	must(t)(art.Start(1))
 	must(t)(art.AskAgain(1, review("x")))
 	approved := Answer{Kind: Approved}
-	ticket, of, err := store.Person().AnswerAndSend(1, 2, approved, "", Reply{Source: terminal("art").Handle(), Text: AnsweredLine(1), Now: Notice})
+	ticket, of, err := store.Person().AnswerAndSend(1, 2, approved, "", Reply{Source: Handle(*terminal("art")), Text: AnsweredLine(1), Now: Notice})
 	if err != nil || of == 0 || ticket.ToldToSend() || ticket.State != Finished {
 		t.Fatalf("answered = %d %v %+v", of, err, ticket)
 	}
@@ -289,7 +290,7 @@ func TestEditingATask(t *testing.T) {
 	refused(t, Invalid)(engine.Edit(1, Question{Title: text("X"), Review: true}))
 	refused(t, Invalid)(engine.Edit(1, Question{Title: text("X"), Project: text("P")}))
 	later := terminal("engine")
-	later.Start++
+	later.Start, later.Agent = later.Start+1, "codex"
 	for _, other := range []Agent{art, store.Agent(nil), store.Agent(later)} {
 		refused(t, NotAllowed)(other.Edit(1, Question{Title: text("Mine")}))
 	}
@@ -352,7 +353,7 @@ func TestWhoTheLifeOfATaskWakes(t *testing.T) {
 		{"its creator's edit", nil, func(s *Store) (Ticket, error) { return engine(s).Edit(1, Question{Title: text("X")}) }, "art qa"},
 		{"an answer that is only saved", asked, func(s *Store) (Ticket, error) { return s.Person().Answer(1, 2, Answer{Kind: Approved}, "") }, ""},
 		{"an answer that is sent", asked, func(s *Store) (Ticket, error) {
-			ticket, _, err := s.Person().AnswerAndSend(1, 2, Answer{Kind: Approved}, "", Reply{Source: terminal("art").Handle(), Text: AnsweredLine(1), Now: Notice})
+			ticket, _, err := s.Person().AnswerAndSend(1, 2, Answer{Kind: Approved}, "", Reply{Source: Handle(*terminal("art")), Text: AnsweredLine(1), Now: Notice})
 			return ticket, err
 		}, "engine qa"},
 	} {

@@ -50,8 +50,10 @@ export interface TicketWatcher {
 }
 
 export interface TicketFile {
-  // by is who linked it. Who shared it is in the list of shared files.
+  // by is who linked it. Who shared it is in the list of shared files, and
+  // shared_by is that terminal's source as by has it, while the file is kept.
   by: TicketWho;
+  shared_by?: string;
   id: string;
   kind: SharedKind;
   name: string;

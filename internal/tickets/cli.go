@@ -282,7 +282,8 @@ more comments from agents.
 Makes this terminal a watcher, so the ticket is in shepherdr ticket list
 --watching. You already watch tickets you asked and tickets assigned to you.
 Only this terminal is added. If the person removed it, only they can add it
-back. The watch ends when the terminal closes.
+back. The watch ends when the terminal closes. A Herdr app terminal keeps it
+when Herdr restarts, for the same kind of agent.
 
 Unless the person turned off Wake watching agents, Shepherdr types one line into
 the Herdr app terminal of a watcher after somebody else changed the ticket, once

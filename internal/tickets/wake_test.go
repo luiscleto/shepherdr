@@ -75,7 +75,7 @@ func TestWhoAChangeWakes(t *testing.T) {
 		wakes  string
 	}{
 		{"an answer that is sent", nil, func(s *Store) (Ticket, error) {
-			ticket, _, err := s.Person().AnswerAndSend(1, 1, day, "", Reply{Source: terminal("art").Handle(), Text: AnswerText(1, day), Now: Whole})
+			ticket, _, err := s.Person().AnswerAndSend(1, 1, day, "", Reply{Source: Handle(*terminal("art")), Text: AnswerText(1, day), Now: Whole})
 			return ticket, err
 		}, "engine music"},
 		{"an answer that is only saved", nil, func(s *Store) (Ticket, error) { return s.Person().Answer(1, 1, day, "") }, ""},
@@ -124,7 +124,7 @@ func TestWhoAChangeWakes(t *testing.T) {
 		t.Errorf("with a Herdr TUI watcher, a comment wakes %q", got)
 	}
 	// One that the person removes isn't woken any more, and can't come back.
-	must(t)(store.Person().RemoveWatcher(1, terminal("engine").Handle()))
+	must(t)(store.Person().RemoveWatcher(1, Handle(*terminal("engine"))))
 	must(t)(store.Agent(terminal("music")).Unwatch(1))
 	if got := waiting(store, 1); got != "art" {
 		t.Errorf("after two left, %q waits", got)
@@ -413,7 +413,7 @@ func TestThePersonsChangesNeverStopWaking(t *testing.T) {
 		is("a comment", woken(person.Comment(1, "Hm", "")), 13, 0)
 		is("another comment", woken(person.Comment(1, "Hm", "")), 13, 0)
 		answer := Answer{Kind: Changes, Note: "Brighter"}
-		ticket, _, err := person.AnswerAndSend(1, 1, answer, "", Reply{Source: terminal("art").Handle(), Text: AnswerText(1, answer), Now: Whole})
+		ticket, _, err := person.AnswerAndSend(1, 1, answer, "", Reply{Source: Handle(*terminal("art")), Text: AnswerText(1, answer), Now: Whole})
 		// The agent that asked gets the answer itself.
 		is("an answer", woken(ticket, err), 12, 0)
 		ticket, err = store.Agent(terminal("art")).AskAgain(1, Question{})
@@ -535,10 +535,10 @@ func TestWakingIsOnAtFirstAndKeepsWhatThePersonChose(t *testing.T) {
 // a ticket in it, it must not be typed. The other tickets in it then wait again.
 func TestAWatcherThatLeavesStopsTheLineHerdrHoldsBack(t *testing.T) {
 	for name, leave := range map[string]func(*Store){
-		"removed":          func(s *Store) { _, _ = s.Person().RemoveWatcher(1, terminal("music").Handle()) },
+		"removed":          func(s *Store) { _, _ = s.Person().RemoveWatcher(1, Handle(*terminal("music"))) },
 		"stopped watching": func(s *Store) { _, _ = s.Agent(terminal("music")).Unwatch(1) },
 		"removed and added again": func(s *Store) {
-			_, _ = s.Person().RemoveWatcher(1, terminal("music").Handle())
+			_, _ = s.Person().RemoveWatcher(1, Handle(*terminal("music")))
 			_, _ = s.Person().AddWatcher(1, *terminal("music"))
 		},
 	} {
@@ -675,7 +675,9 @@ func TestDeletingATicketStopsTheLineHerdrHoldsBack(t *testing.T) {
 	})
 }
 
-func TestARestartDropsWhatWaitsAndSaysSo(t *testing.T) {
+// A wake that waited when Shepherdr stopped waits on, and one that was being typed
+// is never typed again.
+func TestARestartKeepsWhatWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := wakingStore(t)
 		must(t)(store.Person().Comment(1, "Hm", ""))
@@ -686,10 +688,24 @@ func TestARestartDropsWhatWaitsAndSaysSo(t *testing.T) {
 		for range 2 {
 			store = openStore(t, store.dir)
 			ticket, _ := store.Get(1)
-			if got := lastReasons(ticket); got != "art not_woken restarted, engine not_woken restarted, music wake_unconfirmed " || len(ticket.Wakes) != 0 {
-				t.Fatalf("trail = %s", got)
+			if got := lastReasons(ticket); got != "music wake_unconfirmed " || waiting(store, 1) != "art engine" {
+				t.Fatalf("trail = %s, waiting %s", got, waiting(store, 1))
 			}
 			store.Close()
+		}
+		// The agents come back in new processes: each gets one line.
+		store = openStore(t, store.dir)
+		for _, name := range []string{"art", "engine"} {
+			back := *terminal(name)
+			back.PID, back.Start = 200, 9
+			waker := store.StartWake(back, false)
+			if waker == nil || waker.Line != WakeLine([]int{1}) {
+				t.Fatalf("%s: waker = %+v", name, waker)
+			}
+			store.EndWake(waker, Sent, "")
+		}
+		if ticket, _ := store.Get(1); len(ticket.Wakes) != 0 || store.StartWake(*terminal("music"), false) != nil {
+			t.Fatalf("wakes = %+v", ticket.Wakes)
 		}
 	})
 }

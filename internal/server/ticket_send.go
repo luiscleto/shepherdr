@@ -91,7 +91,7 @@ func (s *Server) shownReply(asker tickets.Who) *ticketReply {
 	reply := ticketReply{}
 	if why := s.neverTyped(asker); why != "" {
 		reply = noReply(why)
-	} else if _, ok := s.sharedCurrentTarget(*asker.Terminal); !ok {
+	} else if _, ok := s.ticketTarget(*asker.Terminal); !ok {
 		reply = noReply(tickets.UnsentClosed)
 	} else {
 		state := s.coreProjector.Current()
@@ -116,10 +116,13 @@ func (s *Server) freshReply(ctx context.Context, asker tickets.Who) (ticketReply
 	switch {
 	case err != nil:
 		return noReply(goneReason(err)), ""
-	case live.Source.Key() != asker.Terminal.Key():
-		return noReply(tickets.UnsentClosed), ""
+	case tickets.SameTerminal(live.Source, *asker.Terminal):
+		return replyTo(*asker.Terminal, live.Source.Agent, live.Status), live.Status
+	case tickets.Reconnects(*asker.Terminal) && live.Source.TerminalID == asker.Terminal.TerminalID:
+		// Its terminal is there, after a restart, with another kind of agent.
+		return noReply(tickets.UnsentOtherAgent), ""
 	}
-	return replyTo(*asker.Terminal, live.Source.Agent, live.Status), live.Status
+	return noReply(tickets.UnsentClosed), ""
 }
 
 // goneReason is why a terminal read fresh has no agent to type to.

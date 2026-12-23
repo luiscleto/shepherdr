@@ -39,6 +39,13 @@ func (s *Server) sharedSourceCurrent(source shares.Source) bool {
 }
 
 func (s *Server) sharedCurrentTarget(source shares.Source) (sharedTarget, bool) {
+	target, ok := s.paneTarget(source)
+	return target, ok && shares.Running(source)
+}
+
+// paneTarget is where source's terminal IDs are in its Herdr's live Home,
+// whatever process has them now.
+func (s *Server) paneTarget(source shares.Source) (sharedTarget, bool) {
 	var projector *herdr.Projector
 	switch source.Herdr {
 	case string(herdr.BackendTUI):
@@ -55,9 +62,6 @@ func (s *Server) sharedCurrentTarget(source shares.Source) (sharedTarget, bool) 
 	}
 	for _, pane := range state.Snapshot.Panes {
 		if pane.PaneID == source.PaneID && pane.TerminalID == source.TerminalID {
-			if !shares.Running(source) {
-				return sharedTarget{}, false
-			}
 			return sharedTarget{WorkspaceID: pane.WorkspaceID, PaneID: pane.PaneID, TerminalID: pane.TerminalID}, true
 		}
 	}
@@ -456,13 +460,17 @@ func CoreShareLookup(client *herdr.CoreClient, projector *herdr.Projector, homeF
 		}
 		terminal.Space = terminalSpace(openSpaces(herdr.BackendCore, snapshot, home, connection), snapshot, address)
 		for _, candidate := range read.Terminals {
-			if candidate.Address == address && candidate.PID != nil {
-				terminal.PID = int(*candidate.PID)
-				if candidate.Status != nil {
-					terminal.Status = candidate.Status.State
-				}
-				return terminal, true, nil
+			if candidate.Address != address {
+				continue
 			}
+			// Without a process, as while Core starts it again, it has no PID.
+			if candidate.PID != nil {
+				terminal.PID = int(*candidate.PID)
+			}
+			if candidate.Status != nil {
+				terminal.Status = candidate.Status.State
+			}
+			return terminal, true, nil
 		}
 		return shares.Terminal{}, false, nil
 	}

@@ -227,10 +227,11 @@ func (h Herdrs) AgentTerminal(ctx context.Context, herdr, claimed string) (LiveA
 	if err != nil {
 		return LiveAgent{}, err
 	}
-	if !found || terminal.PID <= 1 {
+	if !found {
 		return LiveAgent{}, ErrNoTerminal
 	}
-	if terminal.Agent == "" {
+	// No process runs in it while Herdr Core starts it again.
+	if terminal.Agent == "" || terminal.PID <= 1 {
 		return LiveAgent{}, ErrNoAgent
 	}
 	_, start, err := processFacts(terminal.PID)

@@ -51,7 +51,7 @@ type Wake struct {
 }
 
 func (w Wake) waitsFor(source shares.Source) bool {
-	return !w.Tried && w.Terminal.Key() == source.Key()
+	return !w.Tried && SameTerminal(w.Terminal, source)
 }
 
 // gathered reports a wake that waits and whose changes were gathered long enough.
@@ -105,11 +105,12 @@ func (e Entry) aboutWaking() bool {
 }
 
 // queueWakes makes the watchers that the new entries wake wait for it. Herdr TUI
-// terminals are never woken.
+// terminals are never woken, nor is a terminal that had no agent: it never has the
+// same one.
 func (t *Ticket) queueWakes(added []Entry) {
 	for _, watcher := range t.Watchers {
 		source := watcher.Terminal
-		if source.Herdr != "core" {
+		if source.Herdr != "core" || source.Agent == "" {
 			continue
 		}
 		byAgent, byPerson, wasStarted, byAssigning := false, false, false, true
@@ -146,7 +147,7 @@ func (t *Ticket) evenWorking(w Wake) bool {
 
 // Waking reports a watcher with a wake that waits or is being typed.
 func (t Ticket) Waking(source shares.Source) bool {
-	return slices.ContainsFunc(t.Wakes, func(w Wake) bool { return w.Terminal.Key() == source.Key() })
+	return slices.ContainsFunc(t.Wakes, func(w Wake) bool { return SameTerminal(w.Terminal, source) })
 }
 
 // sinceThePerson is the trail since the person last answered or commented. Nothing
@@ -202,7 +203,7 @@ func (c Change) StoppedWaking() bool {
 
 // wakeResult ends the wakes of one terminal, waiting or tried, with how it went.
 func (t *Ticket) wakeResult(source shares.Source, tried bool, what What, why Unsent) {
-	index := slices.IndexFunc(t.Wakes, func(w Wake) bool { return w.Tried == tried && w.Terminal.Key() == source.Key() })
+	index := slices.IndexFunc(t.Wakes, func(w Wake) bool { return w.Tried == tried && SameTerminal(w.Terminal, source) })
 	if index < 0 {
 		return
 	}
@@ -260,14 +261,13 @@ func (s *Store) readWaking() (bool, error) {
 
 func (s *Store) startWaking() { s.waking, s.stopWaking = context.WithCancel(context.Background()) }
 
-// endWakes closes the wakes that a Shepherdr that stopped left behind.
+// endWakes closes the wakes that a Shepherdr that stopped was typing: they are
+// never typed again. Those that waited go on waiting.
 func (s *Store) endWakes() {
 	s.eachWaking(func(t *Ticket) {
 		for _, wake := range slices.Clone(t.Wakes) {
 			if wake.Tried {
 				t.wakeResult(wake.Terminal, true, WakeUnconfirmed, "")
-			} else {
-				t.wakeResult(wake.Terminal, false, NotWoken, UnsentRestarted)
 			}
 		}
 	})
@@ -352,7 +352,7 @@ func (s *Store) DueWakes() []shares.Source {
 	var due []shares.Source
 	for _, number := range slices.Sorted(maps.Keys(s.tickets)) {
 		for _, wake := range s.tickets[number].Wakes {
-			_, recent := s.woken[wake.Terminal.Key()]
+			_, recent := s.woken[terminalKey(wake.Terminal)]
 			if wake.gathered() && !recent && !slices.ContainsFunc(due, wake.waitsFor) {
 				due = append(due, wake.Terminal)
 			}
@@ -380,9 +380,9 @@ func (s *Store) WakesWorking(to shares.Source) bool {
 func (s *Store) WakesSoon(ticket Ticket, to shares.Source) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := s.woken[to.Key()].Add(wakeEvery)
+	next := s.woken[terminalKey(to)].Add(wakeEvery)
 	return slices.ContainsFunc(ticket.Wakes, func(w Wake) bool {
-		return w.Terminal.Key() == to.Key() && ticket.evenWorking(w) && !next.After(w.Since.Add(gatherTime))
+		return SameTerminal(w.Terminal, to) && ticket.evenWorking(w) && !next.After(w.Since.Add(gatherTime))
 	})
 }
 
@@ -427,7 +427,7 @@ func (s *Store) stopWakes(before Ticket, added []Entry) {
 			}
 			whom, why = &before.Assignee.Who, UnsentReassigned
 		case PausedIt, ReviewAsked:
-			if waker := s.wakers[entry.Who.Terminal.Key()]; waker != nil && slices.Contains(waker.numbers, before.Number) {
+			if waker := s.wakerFor(*entry.Who.Terminal); waker != nil && slices.Contains(waker.numbers, before.Number) {
 				waker.later = true
 				waker.stop()
 			}
@@ -435,7 +435,7 @@ func (s *Store) stopWakes(before Ticket, added []Entry) {
 		default:
 			continue
 		}
-		if waker := s.wakers[whom.Terminal.Key()]; waker != nil && slices.Contains(waker.numbers, before.Number) {
+		if waker := s.wakerFor(*whom.Terminal); waker != nil && slices.Contains(waker.numbers, before.Number) {
 			waker.end(before.Number, why)
 		}
 	}
@@ -475,8 +475,21 @@ func (s *Store) StartWake(to shares.Source, working bool) *Waker {
 	}
 	waker.Line = WakeLine(waker.numbers)
 	waker.Context, waker.stop = context.WithCancel(s.waking)
-	s.wakers[to.Key()] = &waker
+	s.wakers[terminalKey(to)] = &waker
 	return &waker
+}
+
+// wakerFor is the try to wake this terminal now, if there is one.
+func (s *Store) wakerFor(to shares.Source) *Waker {
+	if waker := s.wakers[terminalKey(to)]; waker != nil {
+		return waker
+	}
+	for _, waker := range s.wakers {
+		if SameTerminal(waker.To, to) {
+			return waker
+		}
+	}
+	return nil
 }
 
 // EndWake adds how typing the line went to the trail of each of its tickets.
@@ -485,7 +498,7 @@ func (s *Store) EndWake(waker *Waker, what What, why Unsent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	waker.stop()
-	delete(s.wakers, waker.To.Key())
+	delete(s.wakers, terminalKey(waker.To))
 	// Nothing was typed, because the line was stopped. Its other tickets wait again.
 	stopped := what == NotSent && (len(waker.ended) > 0 || waker.later)
 	if why == UnsentStopped && !stopped {
@@ -493,7 +506,7 @@ func (s *Store) EndWake(waker *Waker, what What, why Unsent) {
 		what, why = Unconfirmed, ""
 	}
 	if what != NotSent {
-		s.woken[waker.To.Key()] = now()
+		s.woken[terminalKey(waker.To)] = now()
 	}
 	what = map[What]What{Sent: Woke, NotSent: NotWoken, Unconfirmed: WakeUnconfirmed}[what]
 	for _, number := range waker.numbers {
@@ -526,7 +539,7 @@ func (s *Store) waitAgain(number int, to shares.Source) {
 	}
 	next.Wakes = slices.DeleteFunc(next.Wakes, func(w Wake) bool { return w.waitsFor(to) })
 	for index := range next.Wakes {
-		if wake := &next.Wakes[index]; wake.Terminal.Key() == to.Key() {
+		if wake := &next.Wakes[index]; SameTerminal(wake.Terminal, to) {
 			wake.Tried, wake.ByPerson, wake.WasStarted = false, wake.ByPerson || later.ByPerson, wake.WasStarted || later.WasStarted
 			wake.ByAssigning = wake.ByAssigning && later.ByAssigning
 		}

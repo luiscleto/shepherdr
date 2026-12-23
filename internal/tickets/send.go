@@ -45,8 +45,8 @@ const (
 	UnsentDropped    Unsent = "dropped"
 	UnsentReassigned Unsent = "reassigned"
 	// These are only for wakes: the terminal stopped watching or was removed, the
-	// person turned waking off, the ticket had too many, or Shepherdr restarted
-	// first.
+	// person turned waking off, or the ticket had too many. UnsentRestarted is
+	// only in trails from before a wake waited through a restart.
 	UnsentUnwatched Unsent = "unwatched"
 	UnsentOff       Unsent = "off"
 	UnsentTooMany   Unsent = "too_many"
@@ -176,7 +176,7 @@ func assignedLine(number string) string {
 
 // Reply is what the person's page showed when they tapped to send their answer.
 type Reply struct {
-	// Source is the shares.Source handle of the terminal.
+	// Source is the Handle of the terminal.
 	Source string
 	Text   string
 	// Now is what may be typed there as of a fresh read.
@@ -200,7 +200,7 @@ func (r Reply) Form(number int, answer Answer) Form {
 func (r Reply) check(t *Ticket, answer Answer) error {
 	shown := r.Form(t.Number, answer)
 	asker := t.AnswersTo().Terminal
-	if asker == nil || asker.Handle() != r.Source || shown == "" || r.Now != Nothing && r.Now != shown {
+	if asker == nil || Handle(*asker) != r.Source || shown == "" || r.Now != Nothing && r.Now != shown {
 		return refuse(Differs, "what will be sent has changed; look at it again")
 	}
 	return nil

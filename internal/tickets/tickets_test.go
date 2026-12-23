@@ -85,9 +85,10 @@ func TestOnlyTheAskerChangesOrWithdrawsItsQuestion(t *testing.T) {
 		refused(t, NotAllowed)(agent.AskAgain(1, decision("Mine now")))
 		refused(t, NotAllowed)(agent.Drop(1))
 	}
-	// A later terminal with the same IDs has another process.
+	// A later process at the same IDs with another kind of agent is another
+	// terminal.
 	later := terminal("art")
-	later.Start++
+	later.Start, later.Agent = later.Start+1, "codex"
 	refused(t, NotAllowed)(store.Agent(later).Drop(1))
 
 	refused(t, Invalid)(asker.AskAgain(1, decision("Which harbour?")))
@@ -195,7 +196,7 @@ func TestARemovedTerminalCantWatchAgain(t *testing.T) {
 	if twice := must(t)(engine.Watch(1)); len(twice.Watchers) != 2 {
 		t.Fatalf("watchers = %+v", twice.Watchers)
 	}
-	must(t)(person.RemoveWatcher(1, terminal("engine").Handle()))
+	must(t)(person.RemoveWatcher(1, Handle(*terminal("engine"))))
 	refused(t, NotAllowed)(engine.Watch(1))
 	// Taking the ticket doesn't add it back either.
 	if taken := must(t)(engine.Take(1)); taken.watching(*terminal("engine")) {

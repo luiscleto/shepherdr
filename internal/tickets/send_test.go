@@ -50,14 +50,14 @@ func TestAnAnswerIsSentOnceAndTheTrailSaysHowItWent(t *testing.T) {
 	store := openStore(t, dir)
 	must(t)(store.Agent(terminal("art")).Ask(decision("Which?")))
 	day := Answer{Kind: Choice, Option: "A. Day"}
-	source := terminal("art").Handle()
+	source := Handle(*terminal("art"))
 	whole := Reply{Source: source, Text: AnswerText(1, day), Now: Whole}
 	send := func(reply Reply, key string) (Ticket, int, error) {
 		return store.Person().AnswerAndSend(1, 1, day, key, reply)
 	}
 
 	for name, reply := range map[string]Reply{
-		"another terminal":        {Source: terminal("pb").Handle(), Text: whole.Text, Now: Whole},
+		"another terminal":        {Source: Handle(*terminal("pb")), Text: whole.Text, Now: Whole},
 		"another text":            {Source: source, Text: whole.Text + " ", Now: Whole},
 		"the agent is done now":   {Source: source, Text: whole.Text, Now: Notice},
 		"the agent is idle again": {Source: source, Text: AnsweredLine(1), Now: Whole},
@@ -103,7 +103,7 @@ func TestASendWithoutAResultCouldNotBeConfirmedAfterARestart(t *testing.T) {
 	store := openStore(t, dir)
 	must(t)(store.Agent(terminal("art")).Ask(decision("Which?")))
 	day := Answer{Kind: Choice, Option: "A. Day"}
-	if _, _, err := store.Person().AnswerAndSend(1, 1, day, "", Reply{Source: terminal("art").Handle(), Text: AnsweredLine(1), Now: Notice}); err != nil {
+	if _, _, err := store.Person().AnswerAndSend(1, 1, day, "", Reply{Source: Handle(*terminal("art")), Text: AnsweredLine(1), Now: Notice}); err != nil {
 		t.Fatal(err)
 	}
 	task, of, err := store.Person().NewAndSend(NewTask{Title: "Fix it", Terminal: terminal("pb"), Key: "k"}, "")

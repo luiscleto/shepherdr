@@ -501,7 +501,7 @@ for (const word of ["You", "you", "Shepherdr", "Outside Herdr"]) {
       const from: SharedFrom = { herdr: "core", place: word, source: "b".repeat(24), ...(agent ? { agent } : {}) };
       const it = { from, kind: "terminal" as const };
       const person = { kind: "person" as const };
-      const file = { by: it, id: "f".repeat(32), kind: "pdf" as const, name: "a.pdf", size: 1, tag: "PDF" };
+      const file = { by: it, id: "f".repeat(32), kind: "pdf" as const, name: "a.pdf", shared_by: from.source, size: 1, tag: "PDF" };
       const trail = [
         { at: 1, text: "", what: "asked" as const, who: it }, { at: 2, text: "Fine.", what: "commented" as const, who: it },
         { at: 3, text: "", what: "watched" as const, who: person, whom: it }, { at: 4, text: "", what: "assigned" as const, who: person, whom: it },
@@ -511,7 +511,7 @@ for (const word of ["You", "you", "Shepherdr", "Outside Herdr"]) {
         asked_by: it, assignee: { at: 4, by: { from: { ...from, source: "c".repeat(24) }, kind: "terminal" }, who: it }, files: [file], trail,
         watchers: [{ from, since: 1, why: "itself" }],
       });
-      const { by: _by, ...kept } = file;
+      const { by: _by, shared_by: _sharedBy, ...kept } = file;
       const shared: SharedFile = { ...kept, from, seen: true, shared_at: 1 };
       const { host, update } = page([value], { files: [shared], route: { file: file.id, number: 1 } });
       await settle();
@@ -630,9 +630,12 @@ test("a linked file says who linked it and who shared it, also when a picture is
   const picture = { id: "3".repeat(32), kind: "image" as const, name: "bay.png", size: 5, tag: "PNG" };
   const second = { ...picture, id: "4".repeat(32) };
   const kept = { seen: true, shared_at: 1 };
-  const value = ticket(1, { files: [song, own, picture, second].map((file) => ({ ...file, by })) });
+  // The server says who shared each file as the ticket names terminals. Shared
+  // files names a Herdr app agent by its process, so its source there differs.
+  const sharedBy = [music.source, art.source, undefined, music.source];
+  const value = ticket(1, { files: [song, own, picture, second].map((file, index) => ({ ...file, by, ...(sharedBy[index] ? { shared_by: sharedBy[index] } : {}) })) });
   const { host, update } = page([value], {
-    files: [{ ...song, ...kept, from: music }, { ...own, ...kept, from: art }, { ...picture, ...kept }, { ...second, ...kept, from: music }], route: { number: 1 },
+    files: [{ ...song, ...kept, from: music }, { ...own, ...kept, from: { ...art, source: "d".repeat(24) } }, { ...picture, ...kept }, { ...second, ...kept, from: music }], route: { number: 1 },
   });
   await settle();
   assert.deepEqual(texts(host, ".t-file .shared-from"), [

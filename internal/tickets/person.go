@@ -223,7 +223,7 @@ func (p Person) assign(number int, to *Who) (Ticket, error) {
 
 // allow lets a terminal the person removed watch again.
 func (t *Ticket) allow(source shares.Source) {
-	t.Removed = slices.DeleteFunc(t.Removed, func(r shares.Source) bool { return r.Key() == source.Key() })
+	t.Removed = slices.DeleteFunc(t.Removed, func(r shares.Source) bool { return SameTerminal(r, source) })
 }
 
 // AddWatcher adds a terminal picked from the live list, checked with
@@ -235,11 +235,11 @@ func (p Person) AddWatcher(number int, source shares.Source) (Ticket, error) {
 	})
 }
 
-// RemoveWatcher removes the watcher with this shares.Source handle. It can't
+// RemoveWatcher removes the watcher with this Handle. It can't
 // add itself again.
 func (p Person) RemoveWatcher(number int, handle string) (Ticket, error) {
 	return p.store.change(number, func(t *Ticket) error {
-		index := slices.IndexFunc(t.Watchers, func(w Watcher) bool { return w.Terminal.Handle() == handle })
+		index := slices.IndexFunc(t.Watchers, func(w Watcher) bool { return Handle(w.Terminal) == handle })
 		if index < 0 {
 			return refuse(NotFound, "that terminal isn't watching #%d", number)
 		}
