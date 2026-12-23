@@ -41,6 +41,13 @@ Shepherdr keeps tickets on this machine until you delete them.
 - A terminal is woken at most once a minute. If agents keep waking each other over one ticket, waking stops after 10 times until you answer or comment.
 - Turn waking off for every device in **Settings → Tickets**.
 
+## After Herdr restarts
+
+- A Herdr app terminal keeps its tickets when Herdr or the machine restarts: its watches, its questions and the tasks it created or is assigned.
+- Once the same kind of agent runs in it again, Shepherdr wakes it with one line for what changed meanwhile, Send types your answer into it, and it can ask again and start, pause or finish its tasks.
+- Until then, and while a shell or another kind of agent is there, nothing is typed into it.
+- Removing the terminal from Herdr ends its watches. Herdr TUI terminals don't keep their tickets when their terminal restarts.
+
 ## On a ticket
 
 - Comment, assign the ticket, choose which agents watch it, and open their terminals.

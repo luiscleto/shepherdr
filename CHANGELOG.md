@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- A Herdr app terminal keeps its tickets when Herdr or the machine restarts: once the same kind of agent runs in it again, it is woken, gets your answers and works on its tasks as before.
+
 ## [0.10.1] - 2026-12-21
 
 ### Added
