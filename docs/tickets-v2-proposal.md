@@ -335,3 +335,18 @@ Home's bottom bar is for agents only. The **for you** count leaves it and become
 ## 21. Deleting files linked to open tickets (decided by the human 2026-12-21, for v0.10.1)
 
 When the person deletes shared files and any of them is linked to a ticket that isn't Finished or Dropped, a confirmation comes first. It names those tickets and offers three choices: **Cancel** deletes nothing; **Skip** the N linked files deletes only the others; and continuing deletes them all, as today. Files linked only to Finished or Dropped tickets, or to no ticket, are deleted without this confirmation, as today.
+
+## 22. Tickets after Herdr restarts (decided by the human 2026-12-23)
+
+A Herdr app terminal keeps its tickets when Herdr or the machine restarts. This replaces the rule in docs/tracker-proposal.md that a watcher, asker or assignee is one exact terminal process.
+
+- **Same terminal:** the same Herdr Core and the same terminal ID. After a restart it also needs the same kind of agent as before. While the terminal's process hasn't changed, everything works as today.
+- **What it keeps:** its watches, the questions it asked, and the tickets it created or is assigned. So it can be woken, receive an answer with **Send**, ask again, and start, pause or finish its tickets.
+- **While the terminal or its agent is down,** the watch stays and nothing is typed. When the same kind of agent is back, one notice covers what changed.
+- **With a plain shell or another kind of agent there,** nothing is typed and the watch waits.
+- **When the terminal is removed from Herdr,** the watch ends, as today. Not being able to reach Herdr is not a removal.
+- **An agent the person removed from a ticket stays removed** after a restart.
+- **Send** still types only after the person's tap. Every other check on typing stays: never into a blocked agent, one try, and the result in the trail.
+- Watches that ended before this change don't come back by themselves. Herdr TUI terminals work as today.
+
+**Accepted risk:** a new conversation of the same kind of agent in that terminal inherits the tickets of the one before it, and can finish them. This was already so without a restart, because the process checked is the terminal's shell.
