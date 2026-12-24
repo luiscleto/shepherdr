@@ -128,3 +128,5 @@ The human approved the recommended choice, (a), for all five.
 3. **H3 [Interface] Finished questions answered after their asker closed.** (a) Don't move them; the new agent finds them with `ticket list --all`. (b) List them in the sheet too, unticked. *Recommend (a),* because section 24 covers unfinished tickets. Choose (b) if those answers matter in the stealthproj case.
 4. **H4 [Security] A terminal the person removed from a ticket.** (a) Moving it there lifts the removal, as **Assign** does, and the row says so. (b) The removal stays: that ticket isn't moved to it. *Recommend (a).* Picking it is the person's newer choice, and the row warns first.
 5. **H5 [Interface] The From line after a move.** (a) It keeps naming who wrote the ticket. (b) It names the new holder. *Recommend (a).* The trail and the cards show who holds it now.
+
+**Accepted risk** (decided by the human 2026-12-24): the tab shows only when two terminals have exactly the same place and tab name. A name with look-alike letters gets no tab hint, so the person could pick the wrong row. The tickets still go only to the row they tap.
