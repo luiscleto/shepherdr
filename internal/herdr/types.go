@@ -130,6 +130,9 @@ type LayoutInfo struct {
 }
 
 type Snapshot struct {
+	// CoreID is Herdr Core's own: it stays through its restarts. Its terminal IDs
+	// start with it. The Herdr TUI has none.
+	CoreID             string          `json:"-"`
 	Agents             []AgentInfo     `json:"agents"`
 	FocusedPaneID      string          `json:"focused_pane_id"`
 	FocusedTabID       string          `json:"focused_tab_id"`

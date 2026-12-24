@@ -131,9 +131,13 @@ func TestSendingFromThePage(t *testing.T) {
 		{name: "closed", gone: shares.ErrNoTerminal, typed: "none", what: tickets.NotSent, why: tickets.UnsentClosed},
 		{name: "a shell", gone: shares.ErrNoAgent, typed: "none", what: tickets.NotSent, why: tickets.UnsentNoAgent},
 		{name: "unreadable", gone: errors.New("no core"), typed: "none", what: tickets.NotSent, why: tickets.UnsentUnreachable},
-		{name: "another process", live: func(live *shares.LiveAgent) { live.Source.PID++ }, typed: "none", what: tickets.NotSent, why: tickets.UnsentClosed},
-		{name: "the same process ID later", live: func(live *shares.LiveAgent) { live.Source.Start++ }, typed: "none", what: tickets.NotSent, why: tickets.UnsentClosed},
+		// Herdr Core keeps a terminal's ID through restarts: with the same kind of
+		// agent, another process there is the same terminal.
+		{name: "another process", live: func(live *shares.LiveAgent) { live.Source.PID++ }, typed: "idle", what: tickets.Sent},
+		{name: "the same process ID later", live: func(live *shares.LiveAgent) { live.Source.Start++ }, typed: "idle", what: tickets.Sent},
 		{name: "another agent", live: func(live *shares.LiveAgent) { live.Source.Agent = "codex" }, typed: "none", what: tickets.NotSent, why: tickets.UnsentOtherAgent},
+		{name: "another agent in another process", live: func(live *shares.LiveAgent) { live.Source.PID, live.Source.Agent = live.Source.PID+1, "codex" }, typed: "none", what: tickets.NotSent, why: tickets.UnsentOtherAgent},
+		{name: "another core with the same address", live: func(live *shares.LiveAgent) { live.Source.PID, live.Source.TerminalID = live.Source.PID+1, "other:t5" }, typed: "none", what: tickets.NotSent, why: tickets.UnsentClosed},
 		{name: "core says blocked", err: &herdr.APIError{Code: "blocked"}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentBlocked},
 		{name: "core says it changed", err: &herdr.APIError{Code: "status_mismatch"}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentChanged},
 		{name: "core is too old", err: &herdr.MutationError{Err: herdr.ErrSendTooOld}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentOldCore},
@@ -148,7 +152,7 @@ func TestSendingFromThePage(t *testing.T) {
 		}
 		set(test.live, test.gone)
 		typer.err = test.err
-		if code, _, _ := post("answer", answer(number, asker.Handle(), text)); code != 200 {
+		if code, _, _ := post("answer", answer(number, tickets.Handle(asker), text)); code != 200 {
 			t.Fatalf("%s = %d", test.name, code)
 		}
 		what, why := result(number)
@@ -180,7 +184,7 @@ func TestSendingFromThePage(t *testing.T) {
 		number := ask(&asker)
 		set(status("done"), nil)
 		typer.at, typer.then = test.at, test.then
-		if code, _, _ := post("answer", answer(number, asker.Handle(), tickets.AnsweredLine(number))); code != 200 {
+		if code, _, _ := post("answer", answer(number, tickets.Handle(asker), tickets.AnsweredLine(number))); code != 200 {
 			t.Fatalf("%s = %d", test.name, code)
 		}
 		if what, why := result(number); what != test.what || why != test.why || len(typer.take()) != 1 {
@@ -195,9 +199,9 @@ func TestSendingFromThePage(t *testing.T) {
 	whole := tickets.AnswerText(number, day)
 	for name, request := range map[string]string{
 		"another terminal": answer(number, "x", whole),
-		"another text":     answer(number, asker.Handle(), whole+"!"),
-		"the one line":     answer(number, asker.Handle(), tickets.AnsweredLine(number)),
-		"another revision": strings.Replace(answer(number, asker.Handle(), whole), `"revision":1`, `"revision":2`, 1),
+		"another text":     answer(number, tickets.Handle(asker), whole+"!"),
+		"the one line":     answer(number, tickets.Handle(asker), tickets.AnsweredLine(number)),
+		"another revision": strings.Replace(answer(number, tickets.Handle(asker), whole), `"revision":1`, `"revision":2`, 1),
 	} {
 		if code, _, _ := post("answer", request); code != 409 {
 			t.Errorf("%s = %d", name, code)
@@ -210,7 +214,7 @@ func TestSendingFromThePage(t *testing.T) {
 	// Many taps and devices at once type once.
 	var taps sync.WaitGroup
 	for range 8 {
-		taps.Go(func() { post("answer", answer(number, asker.Handle(), whole)) })
+		taps.Go(func() { post("answer", answer(number, tickets.Handle(asker), whole)) })
 	}
 	taps.Wait()
 	if what, _ := result(number); what != tickets.Sent || len(typer.take()) != 1 {
@@ -226,7 +230,7 @@ func TestSendingFromThePage(t *testing.T) {
 	tui.Herdr = "tui"
 	for number, why := range map[int]tickets.Unsent{saved: "", ask(&tui): tickets.UnsentTUI} {
 		if number != saved {
-			post("answer", answer(number, tui.Handle(), tickets.AnswerText(number, day)))
+			post("answer", answer(number, tickets.Handle(tui), tickets.AnswerText(number, day)))
 		}
 		if _, got := result(number); got != why || len(typer.take()) != 0 {
 			t.Fatalf("#%d typed, or said %q", number, got)
@@ -322,7 +326,7 @@ func TestRemovingTheDeviceStopsItsSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]any{"number": 1, "revision": 1, "answer": "approved", "send": map[string]any{
-		"source": asker.Handle(), "text": tickets.AnswerText(1, tickets.Answer{Kind: tickets.Approved}),
+		"source": tickets.Handle(asker), "text": tickets.AnswerText(1, tickets.Answer{Kind: tickets.Approved}),
 	}})
 	request := httptest.NewRequest(http.MethodPost, "https://shepherdr.private"+ticketsPath+"answer", strings.NewReader(string(body)))
 	request.Header.Set("Origin", "https://shepherdr.private")
@@ -363,7 +367,7 @@ func TestDeletingTheTicketStopsItsSend(t *testing.T) {
 				return tickets.Ticket{}, 0, err
 			}
 			answer := tickets.Answer{Kind: tickets.Approved}
-			return store.Person().AnswerAndSend(1, 1, answer, "", tickets.Reply{Source: picked.Handle(), Text: tickets.AnswerText(1, answer), Now: tickets.Whole})
+			return store.Person().AnswerAndSend(1, 1, answer, "", tickets.Reply{Source: tickets.Handle(picked), Text: tickets.AnswerText(1, answer), Now: tickets.Whole})
 		}},
 		{"a new task", func(store *tickets.Store) (tickets.Ticket, int, error) {
 			return store.Person().NewAndSend(tickets.NewTask{Title: "Do it", Terminal: &picked}, "")
@@ -477,7 +481,7 @@ func TestDroppingOrReassigningEndsAHeldNewTicketLine(t *testing.T) {
 					}
 					if err == nil {
 						answer := tickets.Answer{Kind: tickets.Approved}
-						_, of, err = store.Person().AnswerAndSend(1, 1, answer, "", tickets.Reply{Source: picked.Handle(), Text: tickets.AnswerText(1, answer), Now: tickets.Whole})
+						_, of, err = store.Person().AnswerAndSend(1, 1, answer, "", tickets.Reply{Source: tickets.Handle(picked), Text: tickets.AnswerText(1, answer), Now: tickets.Whole})
 					}
 				} else {
 					_, of, err = store.Person().NewAndSend(tickets.NewTask{Title: "Do it", Terminal: &picked}, "")

@@ -330,7 +330,7 @@ type TicketView struct {
 func (w Who) view(caller Who) WhoView {
 	view := WhoView{Kind: w.Kind, Name: w.Name()}
 	if w.Terminal != nil {
-		view.ID, view.Me = w.Terminal.Handle(), w.is(caller)
+		view.ID, view.Me = Handle(*w.Terminal), w.is(caller)
 		view.Place, view.Tab, view.Agent = plainLine(w.Terminal.Place), plainLine(w.Terminal.Tab), plainLine(w.Terminal.Agent)
 	}
 	return view

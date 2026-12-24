@@ -202,7 +202,7 @@ func projectCore(read CoreRead, homeFolder string, repositories func(folder stri
 	}
 	sortByCreation(others)
 
-	snapshot := Snapshot{Version: read.Version, Workspaces: []WorkspaceInfo{}, Tabs: []TabInfo{}, Panes: []PaneInfo{}, Agents: []AgentInfo{}}
+	snapshot := Snapshot{CoreID: read.CoreID, Version: read.Version, Workspaces: []WorkspaceInfo{}, Tabs: []TabInfo{}, Panes: []PaneInfo{}, Agents: []AgentInfo{}}
 	home := Home{Workspaces: []Workspace{}}
 	// New space, New terminal and New tab work with the app window open or
 	// closed; Rename space and Rename tab only while it is open.

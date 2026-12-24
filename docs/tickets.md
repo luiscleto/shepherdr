@@ -16,7 +16,8 @@ Shepherdr keeps tickets on this machine until you delete them.
 - **Send** types your answer into the Herdr app terminal of the agent that asked, and presses Enter. This happens only after you tap it, and **What will be sent** shows the exact text first.
 - If that agent is **done**, Send types only a line saying how to read the answer.
 - Send can also submit text someone left unfinished in that terminal.
-- **Save only** types nothing. The agent reads the answer when it checks the ticket.
+- **Save only** types nothing and wakes nobody. The agent reads the answer when it checks the ticket.
+- When Send isn't available, for example because the agent is blocked or away, **Save** wakes the agents watching the ticket, the one that asked included, as described in [Waking agents](#waking-agents). The page says whom it wakes before you save.
 - The ticket says if an answer wasn't sent or couldn't be confirmed.
 
 ## Tasks
@@ -40,6 +41,13 @@ Shepherdr keeps tickets on this machine until you delete them.
 - Waking waits until an agent is **idle** or **done**. The agent a ticket is assigned to can also be woken while it is **working**, while the ticket is Open or Started.
 - A terminal is woken at most once a minute. If agents keep waking each other over one ticket, waking stops after 10 times until you answer or comment.
 - Turn waking off for every device in **Settings → Tickets**.
+
+## After Herdr restarts
+
+- A Herdr app terminal keeps its tickets when Herdr or the machine restarts: its watches, its questions and the tasks it created or is assigned.
+- Once the same kind of agent runs in it again, Shepherdr wakes it with one line for what changed meanwhile, Send types your answer into it, and it can ask again and start, pause or finish its tasks.
+- Until then, and while a shell or another kind of agent is there, nothing is typed into it.
+- Removing the terminal from Herdr ends its watches. Herdr TUI terminals don't keep their tickets when their terminal restarts.
 
 ## On a ticket
 

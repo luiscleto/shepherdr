@@ -91,7 +91,10 @@ func (s *Server) shownReply(asker tickets.Who) *ticketReply {
 	reply := ticketReply{}
 	if why := s.neverTyped(asker); why != "" {
 		reply = noReply(why)
-	} else if _, ok := s.sharedCurrentTarget(*asker.Terminal); !ok {
+	} else if !live(s.coreProjector.Current()) {
+		// Its terminal may well be there.
+		reply = noReply(tickets.UnsentUnreachable)
+	} else if _, ok := s.ticketTarget(*asker.Terminal); !ok {
 		reply = noReply(tickets.UnsentClosed)
 	} else {
 		state := s.coreProjector.Current()
@@ -116,10 +119,13 @@ func (s *Server) freshReply(ctx context.Context, asker tickets.Who) (ticketReply
 	switch {
 	case err != nil:
 		return noReply(goneReason(err)), ""
-	case live.Source.Key() != asker.Terminal.Key():
-		return noReply(tickets.UnsentClosed), ""
+	case tickets.SameTerminal(live.Source, *asker.Terminal):
+		return replyTo(*asker.Terminal, live.Source.Agent, live.Status), live.Status
+	case tickets.Reconnects(*asker.Terminal) && live.Source.TerminalID == asker.Terminal.TerminalID:
+		// Its terminal is there, after a restart, with another kind of agent.
+		return noReply(tickets.UnsentOtherAgent), ""
 	}
-	return replyTo(*asker.Terminal, live.Source.Agent, live.Status), live.Status
+	return noReply(tickets.UnsentClosed), ""
 }
 
 // goneReason is why a terminal read fresh has no agent to type to.
@@ -133,11 +139,16 @@ func goneReason(err error) tickets.Unsent {
 	return tickets.UnsentUnreachable
 }
 
-// answerTicket saves an answer, and with Send also starts to send it.
+// answerTicket saves an answer, and with Send also starts to send it. Saved
+// without Send, it wakes the watchers when Send isn't available by a fresh read.
 func (s *Server) answerTicket(r ticketRequest) (tickets.Ticket, error) {
 	answer := tickets.Answer{Kind: r.Answer, Option: r.Option, Note: r.Text}
-	if r.Send == nil {
+	switch {
+	case r.Send == nil && r.SendOffered == nil:
+		// A page from an older Shepherdr said that saving wakes nobody.
 		return s.tickets.Person().Answer(r.Number, r.Revision, answer, r.Key)
+	case r.Send == nil:
+		return s.tickets.Person().AnswerAndSave(r.Number, r.Revision, answer, r.Key, tickets.Saved{SendOffered: *r.SendOffered, Now: r.now})
 	}
 	reply := tickets.Reply{Source: r.Send.Source, Text: r.Send.Text, Now: r.now}
 	ticket, of, err := s.tickets.Person().AnswerAndSend(r.Number, r.Revision, answer, r.Key, reply)

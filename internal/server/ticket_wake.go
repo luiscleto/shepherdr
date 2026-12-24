@@ -36,13 +36,20 @@ func (s *Server) settingChange(set func(tickets.Person, bool) error) http.Handle
 }
 
 // canWake reports a watcher that a change wakes, at once or when its agent's
-// status allows it, by the Home the page has now.
+// status allows it, by the Home the page has now. A Herdr app terminal without
+// its agent now is woken once the same kind is back.
 func (s *Server) canWake(watcher shares.Source) bool {
 	reply := s.shownReply(tickets.Who{Kind: tickets.Terminal, Terminal: &watcher})
 	if reply.Form != tickets.Nothing {
 		return true
 	}
-	return reply.Why == tickets.UnsentBlocked || reply.Why == tickets.UnsentError || reply.Why == tickets.UnsentUnknown
+	switch reply.Why {
+	case tickets.UnsentBlocked, tickets.UnsentError, tickets.UnsentUnknown:
+		return true
+	case tickets.UnsentNoAgent, tickets.UnsentOtherAgent:
+		return tickets.Reconnects(watcher)
+	}
+	return false
 }
 
 // RunWakes wakes the watchers of tickets that changed, until ctx ends.
@@ -50,7 +57,7 @@ func (s *Server) RunWakes(ctx context.Context) {
 	if s.tickets == nil || s.ticketTyper == nil {
 		return
 	}
-	var busy sync.Map // the terminals being read or typed into, by key
+	var busy sync.Map // the terminals being read or typed into, by handle
 	ticker := time.NewTicker(wakeCheck)
 	defer ticker.Stop()
 	for {
@@ -60,11 +67,11 @@ func (s *Server) RunWakes(ctx context.Context) {
 			return
 		}
 		for _, to := range s.tickets.DueWakes() {
-			if _, already := busy.LoadOrStore(to.Key(), true); already {
+			if _, already := busy.LoadOrStore(tickets.Handle(to), true); already {
 				continue
 			}
 			go func() {
-				defer busy.Delete(to.Key())
+				defer busy.Delete(tickets.Handle(to))
 				s.wake(ctx, s.coreProjector.Current(), to)
 			}()
 		}
@@ -82,9 +89,10 @@ func (s *Server) waitsToWake(ticket tickets.Ticket, watcher shares.Source) bool 
 }
 
 // wake types the notice if the watcher's agent is idle or done, or working and the
-// ticket is Open or Started and assigned to it. It ends the wake of one that is
-// gone or that Herdr Core is too old for, and leaves any other to wait. state is
-// Herdr Core's Home.
+// ticket is Open or Started and assigned to it. It ends the wake of one that Herdr
+// Core is too old for, and leaves any other to wait, also while the terminal or its
+// agent is down or another is there: the watch ends once Herdr removed the
+// terminal. state is Herdr Core's Home.
 func (s *Server) wake(ctx context.Context, state herdr.State, to shares.Source) {
 	if coreTooOld(state) {
 		s.tickets.DropWake(to, tickets.UnsentOldCore)
@@ -97,9 +105,7 @@ func (s *Server) wake(ctx context.Context, state herdr.State, to shares.Source) 
 	readCtx, cancel := context.WithTimeout(ctx, terminalCheckTime)
 	reply, status := s.freshReply(readCtx, tickets.Who{Kind: tickets.Terminal, Terminal: &to})
 	cancel()
-	switch reply.Why {
-	case tickets.UnsentClosed, tickets.UnsentNoAgent, tickets.UnsentOtherAgent:
-		s.tickets.DropWake(to, reply.Why)
+	if reply.Form == tickets.Nothing {
 		return
 	}
 	onlyIf := herdr.Status(status)
@@ -140,15 +146,18 @@ func shownStatus(state herdr.State, terminal shares.Source) herdr.Status {
 	return ""
 }
 
-// worthReading reports a terminal in a live Home whose agent seems gone or at a
-// status to wake it at. At any other, or when Herdr can't be reached, its wake
+// worthReading reports a terminal in a live Home with the watcher's kind of agent,
+// at a status to wake it at. Otherwise, or when Herdr can't be reached, its wake
 // only waits.
 func worthReading(state herdr.State, to shares.Source, evenWorking bool) bool {
 	if !live(state) {
 		return false
 	}
+	if terminal, found := shareTerminal(state.Home, to.PaneID, true); !found || terminal.TerminalID != to.TerminalID || terminal.Agent != to.Agent {
+		return false
+	}
 	switch shownStatus(state, to) {
-	case "", herdr.StatusIdle, herdr.StatusDone:
+	case herdr.StatusIdle, herdr.StatusDone:
 		return true
 	case herdr.StatusWorking:
 		return evenWorking

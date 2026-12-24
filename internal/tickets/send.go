@@ -45,8 +45,8 @@ const (
 	UnsentDropped    Unsent = "dropped"
 	UnsentReassigned Unsent = "reassigned"
 	// These are only for wakes: the terminal stopped watching or was removed, the
-	// person turned waking off, the ticket had too many, or Shepherdr restarted
-	// first.
+	// person turned waking off, or the ticket had too many. UnsentRestarted is
+	// only in trails from before a wake waited through a restart.
 	UnsentUnwatched Unsent = "unwatched"
 	UnsentOff       Unsent = "off"
 	UnsentTooMany   Unsent = "too_many"
@@ -176,7 +176,7 @@ func assignedLine(number string) string {
 
 // Reply is what the person's page showed when they tapped to send their answer.
 type Reply struct {
-	// Source is the shares.Source handle of the terminal.
+	// Source is the Handle of the terminal.
 	Source string
 	Text   string
 	// Now is what may be typed there as of a fresh read.
@@ -200,10 +200,34 @@ func (r Reply) Form(number int, answer Answer) Form {
 func (r Reply) check(t *Ticket, answer Answer) error {
 	shown := r.Form(t.Number, answer)
 	asker := t.AnswersTo().Terminal
-	if asker == nil || asker.Handle() != r.Source || shown == "" || r.Now != Nothing && r.Now != shown {
+	if asker == nil || Handle(*asker) != r.Source || shown == "" || r.Now != Nothing && r.Now != shown {
 		return refuse(Differs, "what will be sent has changed; look at it again")
 	}
 	return nil
+}
+
+// Saved is what the person's page showed when they tapped to save their answer
+// without sending it. Whether Send is there is Shepherdr's own fresh read, Now.
+// The page's word only stops a save that would do something they weren't shown.
+type Saved struct {
+	// SendOffered says the page offered Send too, so the tap was Save only.
+	SendOffered bool
+	// Now is what may be typed into the terminal that gets the answer. Save only
+	// needs no read.
+	Now Form
+}
+
+// wakes reports an answer that can't be sent, which wakes the watchers. Save
+// only wakes nobody, as the page said, also once Send went away. A save whose
+// page showed no Send while Send is there is refused: the person may want it.
+func (s Saved) wakes() (bool, error) {
+	if s.SendOffered {
+		return false, nil
+	}
+	if s.Now != Nothing {
+		return false, refuse(Differs, "Send is available now. Choose Send or Save only.")
+	}
+	return true, nil
 }
 
 // Sending is one text of a ticket on its way to a terminal.

@@ -2,6 +2,7 @@ package tickets
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -169,13 +170,22 @@ func TestTheLatestActiveProject(t *testing.T) {
 	must(t)(art.Unwatch(2))
 	want("others' changes", "art", "Game")
 	want("watching", "engine", "Music")
-	// The same terminal with another process has no history.
-	later := terminal("art")
+	// After a restart the same kind of agent there keeps its history, and another
+	// kind has none.
+	later, other := terminal("art"), terminal("art")
 	later.Start++
+	other.Start, other.Agent = other.Start+1, "codex"
 	for _, one := range store.Groups().LatestProjects(store.List()) {
-		if one.Terminal.Key() == later.Key() {
-			t.Error("a later terminal has a history")
+		if SameTerminal(one.Terminal, *other) {
+			t.Error("another agent at the same terminal has a history")
 		}
+	}
+	if !slices.ContainsFunc(store.Groups().LatestProjects(store.List()), func(one TerminalProject) bool { return SameTerminal(one.Terminal, *later) }) {
+		t.Error("the same agent after a restart has no history")
+	}
+	must(t)(store.Agent(later).In(lantern).Comment(1, "back"))
+	if found := latest(); found["art"] != "Game" || len(store.Groups().LatestProjects(store.List())) != 2 {
+		t.Errorf("after a restart = %v", found)
 	}
 	// In several projects, or none, it has none.
 	two := project(t)(person.SaveProject("", 0, "Two", []string{store.Groups().Projects[0].Spaces[0]}))

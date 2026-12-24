@@ -165,7 +165,7 @@ func TestAnAgentCantBringBackARemovedTerminal(t *testing.T) {
 	art := store.Agent(terminal("art"))
 	must(t)(art.New(task("One"), ForNobody))
 	must(t)(art.Assign(1, *terminal("engine")))
-	must(t)(store.Person().RemoveWatcher(1, terminal("engine").Handle()))
+	must(t)(store.Person().RemoveWatcher(1, Handle(*terminal("engine"))))
 	must(t)(art.Take(1))
 	refused(t, NotAllowed)(art.Assign(1, *terminal("engine")))
 	// The person can, and then so can others.

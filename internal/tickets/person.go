@@ -22,9 +22,17 @@ var person = Who{Kind: ThePerson}
 // approval finishes the ticket; otherwise it is Open for its assignee. Asking
 // for changes always leaves it Open and needs a note. For the review of a task,
 // approval finishes it, and asking for changes makes it Started again. Sent again
-// with its key, an answer already made changes nothing.
+// with its key, an answer already made changes nothing. It wakes nobody, as the
+// page of an older Shepherdr says.
 func (p Person) Answer(number, revision int, answer Answer, key string) (Ticket, error) {
-	ticket, _, err := p.answer(number, revision, answer, key, nil)
+	ticket, _, err := p.answer(number, revision, answer, key, nil, nil)
+	return ticket, err
+}
+
+// AnswerAndSave is Answer from a page that said what saving does: Save only types
+// nothing anywhere, and an answer that can't be sent wakes the watchers.
+func (p Person) AnswerAndSave(number, revision int, answer Answer, key string, saved Saved) (Ticket, error) {
+	ticket, _, err := p.answer(number, revision, answer, key, nil, &saved)
 	return ticket, err
 }
 
@@ -33,10 +41,10 @@ func (p Person) Answer(number, revision int, answer Answer, key string) (Ticket,
 // needs, or 0 when there is nothing to send, also because this answer was made
 // before.
 func (p Person) AnswerAndSend(number, revision int, answer Answer, key string, reply Reply) (ticket Ticket, of int, err error) {
-	return p.answer(number, revision, answer, key, &reply)
+	return p.answer(number, revision, answer, key, &reply, nil)
 }
 
-func (p Person) answer(number, revision int, answer Answer, key string, reply *Reply) (ticket Ticket, of int, err error) {
+func (p Person) answer(number, revision int, answer Answer, key string, reply *Reply, saved *Saved) (ticket Ticket, of int, err error) {
 	note, err := personText("the note", answer.Note)
 	if err != nil {
 		return Ticket{}, 0, err
@@ -71,6 +79,13 @@ func (p Person) answer(number, revision int, answer Answer, key string, reply *R
 			}
 			of = len(t.Trail)
 		}
+		wakes := false
+		if saved != nil {
+			var err error
+			if wakes, err = saved.wakes(); err != nil {
+				return err
+			}
+		}
 		t.Answer = &answer
 		to := Finished
 		switch {
@@ -79,7 +94,7 @@ func (p Person) answer(number, revision int, answer Answer, key string, reply *R
 		case t.Kind != Task && (t.Assignee != nil || answer.Kind == Changes):
 			to = Open
 		}
-		t.move(to, Entry{Who: person, What: Answered, Answer: &answer, Key: key, Send: reply != nil})
+		t.move(to, Entry{Who: person, What: Answered, Answer: &answer, Key: key, Send: reply != nil, Wakes: wakes})
 		return nil
 	})
 	if err != nil {
@@ -223,7 +238,7 @@ func (p Person) assign(number int, to *Who) (Ticket, error) {
 
 // allow lets a terminal the person removed watch again.
 func (t *Ticket) allow(source shares.Source) {
-	t.Removed = slices.DeleteFunc(t.Removed, func(r shares.Source) bool { return r.Key() == source.Key() })
+	t.Removed = slices.DeleteFunc(t.Removed, func(r shares.Source) bool { return SameTerminal(r, source) })
 }
 
 // AddWatcher adds a terminal picked from the live list, checked with
@@ -235,11 +250,11 @@ func (p Person) AddWatcher(number int, source shares.Source) (Ticket, error) {
 	})
 }
 
-// RemoveWatcher removes the watcher with this shares.Source handle. It can't
+// RemoveWatcher removes the watcher with this Handle. It can't
 // add itself again.
 func (p Person) RemoveWatcher(number int, handle string) (Ticket, error) {
 	return p.store.change(number, func(t *Ticket) error {
-		index := slices.IndexFunc(t.Watchers, func(w Watcher) bool { return w.Terminal.Handle() == handle })
+		index := slices.IndexFunc(t.Watchers, func(w Watcher) bool { return Handle(w.Terminal) == handle })
 		if index < 0 {
 			return refuse(NotFound, "that terminal isn't watching #%d", number)
 		}

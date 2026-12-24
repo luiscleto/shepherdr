@@ -144,10 +144,12 @@ func (g Groups) Of(t Ticket) []Project {
 type TerminalProject struct {
 	Terminal shares.Source
 	Project  string
+	// At is when the terminal was last active on it.
+	At time.Time
 }
 
 // LatestProjects are the latest active projects of the terminals that have one:
-// the project of the ticket that exact terminal most recently created, changed,
+// the project of the ticket that terminal most recently created, changed,
 // commented on, started, finished or was assigned. A ticket in several projects
 // or none gives none.
 func (g Groups) LatestProjects(tickets []Ticket) []TerminalProject {
@@ -168,15 +170,18 @@ func (g Groups) LatestProjects(tickets []Ticket) []TerminalProject {
 					terminal = entry.Whom.Terminal
 				}
 			}
-			if terminal != nil && !entry.At.Before(latest[terminal.Key()].at) {
-				latest[terminal.Key()] = last{*terminal, ticket, entry.At}
+			if terminal == nil {
+				continue
+			}
+			if key := terminalKey(*terminal); !entry.At.Before(latest[key].at) {
+				latest[key] = last{*terminal, ticket, entry.At}
 			}
 		}
 	}
 	projects := make([]TerminalProject, 0, len(latest))
 	for _, key := range slices.Sorted(maps.Keys(latest)) {
 		if of := g.Of(latest[key].ticket); len(of) == 1 {
-			projects = append(projects, TerminalProject{latest[key].terminal, of[0].ID})
+			projects = append(projects, TerminalProject{latest[key].terminal, of[0].ID, latest[key].at})
 		}
 	}
 	return projects

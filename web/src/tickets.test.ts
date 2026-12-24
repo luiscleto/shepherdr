@@ -5,7 +5,7 @@ import test from "node:test";
 import { Window } from "happy-dom";
 
 import { emptyHomeState, type HomeSides, type HomeState } from "./home-model.ts";
-import type { SharedFile, SharedFrom } from "./shared-model.ts";
+import { parseSharedMessage, type SharedFile, type SharedFrom } from "./shared-model.ts";
 import {
   canWaitOn,
   linksText,
@@ -319,7 +319,7 @@ test("saving an answer sends the revision on the page and opens the next ticket"
   assert.equal(note.isConnected && note.value === "Keep the moon.", true);
   press(host, "Save");
   await settle();
-  assert.deepEqual(sent, [["answer", { answer: "choice", number: 1, option: "B. Night", revision: 1, text: "Keep the moon." }]]);
+  assert.deepEqual(sent, [["answer", { answer: "choice", number: 1, option: "B. Night", revision: 1, send_offered: false, text: "Keep the moon." }]]);
   assert.deepEqual(moves, ["replace #ticket=2"]);
   assert.match(host.querySelector(".tickets-open .t-saved")?.textContent ?? "", /^Your answer to #1 is saved\./);
 });
@@ -398,7 +398,7 @@ for (const [name, arrive] of arrivals) {
     host.querySelector<HTMLInputElement>(".t-opts input")!.click();
     press(host, "Save");
     await settle();
-    assert.deepEqual(sent.slice(before), [["answer", { answer: "choice", number: 1, option: "Yes", revision: 2, text: "My note" }]]);
+    assert.deepEqual(sent.slice(before), [["answer", { answer: "choice", number: 1, option: "Yes", revision: 2, send_offered: false, text: "My note" }]]);
   });
 }
 
@@ -630,9 +630,12 @@ test("a linked file says who linked it and who shared it, also when a picture is
   const picture = { id: "3".repeat(32), kind: "image" as const, name: "bay.png", size: 5, tag: "PNG" };
   const second = { ...picture, id: "4".repeat(32) };
   const kept = { seen: true, shared_at: 1 };
-  const value = ticket(1, { files: [song, own, picture, second].map((file) => ({ ...file, by })) });
+  // Shared files names a Herdr app agent by its process, and tickets by its
+  // terminal. When it linked a file it shared, the server gives it the file's.
+  const sharer = { ...art, source: "d".repeat(24) };
+  const value = ticket(1, { files: [song, own, picture, second].map((file) => ({ ...file, by: file === own ? { from: sharer, kind: "terminal" as const } : by })) });
   const { host, update } = page([value], {
-    files: [{ ...song, ...kept, from: music }, { ...own, ...kept, from: art }, { ...picture, ...kept }, { ...second, ...kept, from: music }], route: { number: 1 },
+    files: [{ ...song, ...kept, from: music }, { ...own, ...kept, from: sharer }, { ...picture, ...kept }, { ...second, ...kept, from: music }], route: { number: 1 },
   });
   await settle();
   assert.deepEqual(texts(host, ".t-file .shared-from"), [
@@ -1766,7 +1769,7 @@ test("a filter shows who tickets are assigned to, and names every terminal with 
 
   // From Terminal, with nothing assigned, or after it closed.
   const exact = { herdr: "core", paneID: "t9", terminalID: "core:t9" } as const;
-  update({ route: { filter: assignedItem(exact, true).filter }, terminals: new Map([...terminals, ...liveTerminals(home([{ label: "new", terminals: ["t9"] }], "harbour"))]) });
+  update({ route: { filter: assignedItem(exact, "claude-code").filter }, terminals: new Map([...terminals, ...liveTerminals(home([{ label: "new", terminals: ["t9"] }], "harbour"))]) });
   assert.deepEqual([filter(), host.querySelector(".shared-empty")?.textContent], ["Assigned to harbour · claude-code", "No tickets here"]);
   assert.equal(host.querySelector(".t-saved")?.textContent, "3 other tickets are for you.Show all");
   update({ terminals });
@@ -1782,8 +1785,8 @@ test("a filter shows who tickets are assigned to, and names every terminal with 
 
 test("a later terminal with the same IDs doesn't get the tickets of the one before", () => {
   const exact = { herdr: "core", paneID: "t1", terminalID: "core:t1" } as const;
-  const { filter, own } = assignedItem(exact, true);
-  assert.deepEqual([own, assignedItem(exact, false).own], ["Assigned to this agent", "Assigned to this terminal"]);
+  const { filter, own } = assignedItem(exact, "claude-code");
+  assert.deepEqual([own, assignedItem(exact, undefined).own], ["Assigned to this agent", "Assigned to this terminal"]);
   const numbers = (tickets: TicketDetail[], by = filter) => filterTickets(tickets, grouped, by).map(({ number }) => number);
   const before = [assigned(1, seat("a", "art", "t1")), assigned(2, seat("b", "art"))];
   assert.deepEqual(numbers(before), [1]);
@@ -2264,6 +2267,23 @@ test("the page builds the text the server types", () => {
   for (const { kind, name, note, number, option, text } of sentCases) assert.equal(answerText(number, { kind, note, option }), text, name);
 });
 
+// pageMessages are what the server sends, with every field it has set at least
+// once. The page reads each one strictly, so a field it doesn't know would make it
+// drop the whole list or ticket.
+const pageMessages = JSON.parse(readFileSync(new URL("../../internal/server/testdata/page-messages.json", import.meta.url), "utf8")) as
+  { shared: unknown; ticket: { ticket: unknown }; tickets: unknown };
+
+test("the page reads every field the server sends", () => {
+  const listed = parseTicketsMessage(pageMessages.tickets);
+  const ticket = parseTicketDetail(pageMessages.ticket.ticket);
+  const shared = parseSharedMessage(pageMessages.shared);
+  assert.deepEqual([listed?.tickets.length, ticket?.number, shared?.length], [1, 3, 1]);
+  assert.deepEqual([listed?.waking, listed?.assigning, listed?.oldCore, listed?.groups.unreadable], [true, true, true, true]);
+  const [summary] = listed?.tickets ?? [];
+  assert.deepEqual([summary?.files[0]?.by.from?.source, summary?.watchers[0]?.waiting, summary?.watchers[0]?.wakes, summary?.waits_on], ["a".repeat(24), true, true, [2]]);
+  assert.deepEqual([ticket?.full, ticket?.trail.length, ticket?.trail[1]?.ticket], [true, 2, 2]);
+});
+
 const whole = { reply: { form: "whole" as const } };
 // art shows its tab, as its space has another.
 const twoTabs = { terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }, { label: "engine", terminals: ["t2"] }])) };
@@ -2387,7 +2407,7 @@ test("Save only sends nothing to a terminal", async () => {
   host.querySelector<HTMLInputElement>(".t-opts input")!.click();
   press(host, "Save only");
   await settle();
-  assert.deepEqual(sent, [["answer", { answer: "choice", number: 1, option: "A. Day", revision: 1, text: "" }]]);
+  assert.deepEqual(sent, [["answer", { answer: "choice", number: 1, option: "A. Day", revision: 1, send_offered: true, text: "" }]]);
   assert.equal(host.querySelector(".t-saved p")?.textContent, "Your answer to #1 is saved. The agent sees it when it checks the ticket.");
 });
 
@@ -2402,10 +2422,10 @@ test("an agent that is done gets the one line, and the page shows that line", as
 });
 
 test("an answer that can't be sent says why before the tap, and has only Save", async () => {
-  const only = " Your answer will only be saved. The agent sees it when it checks this ticket.";
+  const only = " Waking is off, so saving your answer wakes nobody. Agents see it when they check this ticket.";
   for (const [why, text] of [
     ["tui", "Shepherdr doesn't type into Herdr TUI terminals."], ["closed", "The terminal that asked isn't there now."], ["no_agent", "lantern / art has no agent now."],
-    ["other_agent", "lantern / art has a different agent now."], ["blocked", "lantern / art is blocked, and typing there could answer its own question."],
+    ["other_agent", "A different agent is in lantern / art now."], ["blocked", "lantern / art is blocked, and typing there could answer its own question."],
     ["error", "lantern / art is in error."], ["unknown", "Shepherdr can't type into that terminal now."], ["unsupported", "Shepherdr can't type into that terminal now."],
     ["old_core", "Shepherdr needs Herdr Core 0.1.20 or newer to type into a terminal, and this one is older."],
   ] as const) {
@@ -2415,7 +2435,7 @@ test("an answer that can't be sent says why before the tap, and has only Save", 
     assert.deepEqual([footer(host), boxText(host), host.querySelector(".t-answer .t-hint")?.textContent], [["Save"], undefined, text + only], why);
     press(host, "Save");
     await settle();
-    assert.equal(sent[0]?.[1].send, undefined);
+    assert.deepEqual([sent[0]?.[1].send, sent[0]?.[1].send_offered], [undefined, false]);
   }
   const { host } = page([ticket(1, { asked_by: { kind: "outside" }, reply: { form: "nothing", why: "outside" }, trail: [], watchers: [] })], { route: { number: 1 }, ...twoTabs });
   await settle();
@@ -2545,6 +2565,95 @@ test("with waking on, the page says who an answer and a comment wake", async () 
   assert.equal(host.querySelector(".t-sending pre")!.textContent!.includes("wakes"), false);
   assert.equal(host.querySelector(".t-comment .t-hint")?.textContent, "A comment wakes lantern / art and lantern / music once they are idle or done. Others see it when they check.");
   assert.equal(watchersOf(host).querySelector(".t-hint")?.textContent, "Shepherdr wakes these agents when this ticket changes, once they are idle or done.");
+});
+
+test("while Herdr can't be reached, the page says the agents watching are woken once it is back", async () => {
+  // Shepherdr can't read Home, so no watcher shows as woken now.
+  const asked = { from: art, since: 1, why: "asked" as const };
+  const { host, update } = wakingPage({ reply: { form: "nothing", why: "unreachable" }, watchers: [asked, { from: musicHere, since: 1, why: "itself" }, { from: tuiThere, since: 1, why: "person" }] }, { herdrs: new Set(["tui"]), terminals: new Map() });
+  await settle();
+  host.querySelectorAll<HTMLInputElement>(".t-opts input")[0]!.click();
+  const hints = () => [host.querySelector(".t-answer .t-hint")?.textContent, host.querySelector(".t-comment .t-hint")?.textContent, texts(host, ".t-answer button").filter(Boolean)];
+  assert.deepEqual(hints(), [
+    "Herdr can't be reached now. Saving your answer wakes the agents watching it once Herdr is back.",
+    "Herdr can't be reached now. A comment wakes the agents watching this ticket once Herdr is back.",
+    ["Save"],
+  ]);
+  // Only Herdr TUI terminals watch, which nothing wakes: the page says so as before.
+  update({ tickets: [{ ...ticket(1, { reply: { form: "nothing", why: "unreachable" }, watchers: [{ from: tuiThere, since: 1, why: "person" }] }) }] });
+  await settle();
+  assert.deepEqual(hints(), [
+    "Herdr can't be reached now. Saving your answer wakes nobody now. Agents see it when they check this ticket.",
+    "A comment wakes nobody now. Agents see it when they check this ticket.",
+    ["Save"],
+  ]);
+  // Waking off: nobody is woken, also once Herdr is back.
+  update({ tickets: [{ ...ticket(1, { reply: { form: "nothing", why: "unreachable" }, watchers: [asked] }) }], waking: false });
+  await settle();
+  assert.equal(hints()[0]?.includes("once Herdr is back"), false);
+  assert.equal(hints()[1]?.includes("once Herdr is back"), false);
+});
+
+// otherKind is art's terminal with codex in it where claude-code was, or no
+// agent at all, and music as before.
+function otherKind(agent?: string): Map<string, LiveTerminal> {
+  const sides = home([{ label: "art", terminals: ["t1"] }, { label: "music", terminals: ["t2"] }]);
+  const terminal = sides.core.home!.workspaces[0]!.tabs[0]!.terminals[0]!;
+  if (agent) terminal.agent = { kind: agent, name: agent, status: "idle" };
+  else delete terminal.agent;
+  return liveTerminals(sides);
+}
+
+test("with another kind of agent in its terminal, a ticket names the agent it recorded and wakes that one once it is back", async () => {
+  const art1 = { from: art, since: 1, wakes: true as const, why: "asked" as const };
+  const music1 = { from: musicHere, since: 1, wakes: true as const, why: "itself" as const };
+  const assignee = { at: 1, by: { kind: "person" as const }, who: { from: art, kind: "terminal" as const } };
+  const value = ticket(1, { assignee, reply: { form: "nothing", why: "other_agent" }, watchers: [art1] });
+  const { host, update } = page([value], { route: { number: 1 }, terminals: otherKind("codex"), waking: true });
+  await settle();
+  host.querySelectorAll<HTMLInputElement>(".t-opts input")[0]!.click();
+  const full = "lantern / art · claude-code";
+  const shown = () => [
+    texts(host, ".t-page .t-by strong"), texts(host, ".t-people .who"), texts(host, ".t-people .why").map((why) => why.replace(/ at [^.]*\d\d:\d\d\./, " at T.")),
+    host.querySelector(".t-answer .t-hint")?.textContent, host.querySelector(".t-comment .t-hint")?.textContent, watchersOf(host).querySelector(".t-hint")?.textContent,
+  ];
+  assert.deepEqual(shown(), [[full], [full, "No project", full], ["A different agent is there now. Assigned by you at T. Gets the ticket once you choose.", "It has no space.", "Asked this · a different agent is there now"],
+    "A different agent is in lantern / art now. Saving your answer wakes lantern / art · claude-code once it is back and idle or done.",
+    "A comment wakes lantern / art · claude-code once it is back and idle or done.",
+    "Shepherdr wakes these agents when this ticket changes, once they are back and idle or done."]);
+  // The terminal is still there to open.
+  assert.equal(host.querySelectorAll(".t-terminal").length, 3);
+  // A shell without an agent keeps the live names.
+  update({ terminals: otherKind(), tickets: [{ ...value, reply: { form: "nothing", why: "no_agent" } }] });
+  assert.deepEqual(shown().slice(2), [["Assigned by you at T. Gets the ticket once you choose.", "It has no space.", "Asked this · no agent there now"],
+    "lantern / art has no agent now. Saving your answer wakes lantern / art · claude-code once it is back and idle or done.",
+    "A comment wakes lantern / art · claude-code once it is back and idle or done.",
+    "Shepherdr wakes these agents when this ticket changes, once they are back and idle or done."]);
+  // With music there too, only art waits for its agent.
+  update({ terminals: otherKind("codex"), tickets: [{ ...value, watchers: [art1, music1] }] });
+  assert.deepEqual(shown().slice(3), [
+    "A different agent is in lantern / art now. Saving your answer wakes lantern / art · claude-code (once it is back) and lantern / music once they are idle or done.",
+    "A comment wakes lantern / art · claude-code (once it is back) and lantern / music once they are idle or done.",
+    "Shepherdr wakes these agents when this ticket changes, once they are idle or done. An agent that isn't there now is woken once it is back."]);
+  // The list names it as it was recorded too.
+  update({ route: {} });
+  assert.equal(host.textContent?.includes(full), true);
+  assert.equal(host.textContent?.includes("codex"), false);
+});
+
+test("Add a watcher and Assigned to this agent go by the kind of agent, not only the terminal", async () => {
+  const { host } = page([ticket(1)], { route: { number: 1 }, terminals: otherKind("codex") });
+  await settle();
+  press(host, "Add a watcher");
+  // Claude asked in art, and codex there now can watch too.
+  assert.deepEqual(texts(host, ".t-pick button > span:first-child"), ["lantern / art · codex", "lantern / music · claude-code"]);
+  const exact = { herdr: "core", paneID: "t1", terminalID: "core:t1" } as const;
+  const claudes = [assigned(1, seat("a", "art", "t1"))];
+  for (const [agent, numbers] of [["codex", []], ["claude-code", [1]], [undefined, [1]]] as const) {
+    const { filter } = assignedItem(exact, agent);
+    assert.deepEqual(filterTickets(claudes, grouped, withSource(claudes, filter)).map(({ number }) => number), numbers, agent);
+    assert.deepEqual(parseTicketRoute(ticketHash({ filter })), { filter });
+  }
 });
 
 test("the page says that the assignee of an Open or Started ticket is woken right away", async () => {
@@ -2702,6 +2811,70 @@ function reviewed(number: number, more: Partial<TicketDetail> = {}): TicketDetai
   });
 }
 
+// saveHint is what the answer box says when the answer can't be sent.
+const saveHint = (host: HTMLElement) => host.querySelector(".t-answer .t-hint")?.textContent;
+
+test("an answer that can't be sent says whom saving it wakes, the terminal that asked included", async () => {
+  // The agent that asked is away for now, and comes back to the same terminal.
+  const away = wakingPage({ reply: { form: "nothing", why: "no_agent" } });
+  await settle();
+  away.host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  assert.deepEqual([footer(away.host), saveHint(away.host)], [["Save"],
+    "lantern / art has no agent now. Saving your answer wakes lantern / art and lantern / music once they are idle or done. Others see it when they check."]);
+  press(away.host, "Save");
+  await settle();
+  assert.deepEqual(away.sent, [["answer", { answer: "choice", number: 1, option: "A. Day", revision: 1, send_offered: false, text: "" }]]);
+  // Its terminal is gone, and another agent still watches.
+  const gone = wakingPage({ reply: { form: "nothing", why: "closed" }, watchers: [{ from: art, since: 1, why: "asked" }, { from: musicHere, since: 1, wakes: true, why: "itself" }] });
+  await settle();
+  assert.equal(saveHint(gone.host), "The terminal that asked isn't there now. Saving your answer wakes lantern / music once it is idle or done. Others see it when they check.");
+  // Nobody watches.
+  const nobody = wakingPage({ reply: { form: "nothing", why: "closed" }, watchers: [] });
+  await settle();
+  assert.equal(saveHint(nobody.host), "The terminal that asked isn't there now. Saving your answer wakes nobody now. Agents see it when they check this ticket.");
+  // A blocked agent's own question: it is woken once it is idle or done.
+  const blocked = wakingPage({ reply: { form: "nothing", why: "blocked" }, watchers: [{ from: art, since: 1, wakes: true, why: "asked" }] });
+  await settle();
+  assert.equal(saveHint(blocked.host), "lantern / art is blocked, and typing there could answer its own question. Saving your answer wakes lantern / art once it is idle or done.");
+  // Names an agent wrote stay text.
+  const named = wakingPage({ reply: { form: "nothing", why: "closed" }, watchers: [{ from: { ...musicHere, current: { pane_id: "t9", terminal_id: "core:t9", workspace_id: "lantern" }, source: "d".repeat(24), tab: hostile }, since: 1, wakes: true, why: "itself" }] });
+  await settle();
+  assert.equal(named.host.querySelectorAll(".t-answer img").length, 0);
+  assert.equal(saveHint(named.host)?.includes(hostile), true);
+});
+
+test("a task's review that can't be sent wakes its creator and the agent that asked for the review", async () => {
+  const { host, sent } = page([reviewed(1, { reply: { form: "nothing", why: "no_agent" } })], { route: { number: 1 }, ...twoTabs, waking: true });
+  await settle();
+  press(host, "Approve");
+  assert.deepEqual([footer(host), saveHint(host)], [["Save"],
+    "lantern / art has no agent now. Saving your answer wakes lantern / engine and lantern / art once they are idle or done."]);
+  press(host, "Save");
+  await settle();
+  assert.deepEqual(sent, [["answer", { answer: "approved", number: 1, revision: 1, send_offered: false, text: "" }]]);
+});
+
+test("a save says what the page showed when the person tapped, and a refusal says what changed", async (context) => {
+  let now = 1_000_000;
+  context.mock.method(Date, "now", () => now);
+  const { host, replies, sent, server, update } = wakingPage({ reply: { form: "nothing", why: "blocked" } });
+  await settle();
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  // Send came back just as the person tapped Save.
+  now += 1000;
+  replies.push({ ok: false, reason: "differs", text: "Send is available now. Choose Send or Save only.", ticket: { ...server.get(1)!, reply: { form: "whole" } } });
+  press(host, "Save");
+  await settle();
+  assert.equal(sent[0]?.[1].send_offered, false);
+  assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Send is available now. Choose Send or Save only.");
+  // Save only after that does as it says.
+  update({ tickets: [{ ...server.get(1)!, reply: { form: "whole" } }] });
+  now += 1000;
+  press(host, "Save only");
+  await settle();
+  assert.equal(sent[1]?.[1].send_offered, true);
+});
+
 test("reviews of tasks, waits and the switch parse strictly", () => {
   const value = reviewed(4, { waits_on: [2, 3] });
   const parsed = parseTicketsMessage({ ...message([wire(value), wire(ticket(5, { kind: "task", options: [], state: "paused" }))]), assigning: true });
@@ -2721,7 +2894,7 @@ test("reviews of tasks, waits and the switch parse strictly", () => {
 });
 
 test("a task's answer goes to the terminal that asked for the review, never to the one that created it", async () => {
-  const { host, sent, update } = page([reviewed(1)], { route: { number: 1 }, ...twoTabs });
+  const { host, sent, update } = page([reviewed(1)], { route: { number: 1 }, ...twoTabs, waking: true });
   await settle();
   assert.equal(host.querySelector(".t-answer")?.previousElementSibling?.previousElementSibling?.previousElementSibling?.textContent?.startsWith("lantern / art · claude-code asked you to review this · "), true);
   assert.equal(host.querySelector(".t-answer")?.previousElementSibling?.previousElementSibling?.previousElementSibling?.querySelector(".t-md")?.textContent,

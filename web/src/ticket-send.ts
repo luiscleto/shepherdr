@@ -1,6 +1,6 @@
 import { element } from "./dom";
-import { bold, liveFrom, nameNode, type Terminals } from "./ticket-names";
-import { placeText, type SharedFrom } from "./shared-model";
+import { away, bold, liveFrom, nameNode, type Terminals } from "./ticket-names";
+import { fullName, placeText, type SharedFrom } from "./shared-model";
 import type { LiveTerminal, TicketAnswer, TicketDelivery, TicketSummary, TicketUnsent, TicketWatcher } from "./tickets-model";
 
 // What Shepherdr types into a terminal when the person sends an answer or tells
@@ -134,20 +134,37 @@ export function wokenBy(watchers: readonly TicketWatcher[], except?: SharedFrom)
   return watchers.filter(({ from, wakes }) => wakes && from.source !== except?.source).map(({ from }) => from);
 }
 
-// whenWoken ends a sentence about waking one agent or several, with when. The
-// assignee of an Open or Started ticket is woken while it works too.
-export function whenWoken(ticket: TicketSummary, woken: readonly SharedFrom[], one: boolean): string {
-  const assignee = ticket.state === "open" || ticket.state === "started" ? ticket.assignee?.who.from?.source : undefined;
-  const working = assignee !== undefined && woken.some(({ source }) => source === assignee);
-  if (one) return working ? "once it is working, idle or done." : "once it is idle or done.";
-  return `once they are idle or done${working ? ", or right away for the agent assigned to it" : ""}.`;
+// wakesOnceBack says a change of the person's wakes some watcher once Herdr Core
+// can be reached again: Shepherdr wakes Herdr app agents then.
+export function wakesOnceBack(watchers: readonly TicketWatcher[]): boolean {
+  return watchers.some(({ from }) => from.herdr === "core" && from.agent !== undefined);
 }
 
-// wokenText names terminals in a sentence.
-export function wokenText(document: Document, woken: readonly SharedFrom[], terminals: Terminals): Array<Node | string> {
+// allAway says that none of the agents woken is in its terminal now.
+export function allAway(woken: readonly SharedFrom[], terminals: Terminals): boolean {
+  return woken.length > 0 && woken.every((from) => away(from, terminals));
+}
+
+// whenWoken ends a sentence about waking one agent or several, with when. The
+// assignee of an Open or Started ticket is woken while it works too. back says
+// none of them is there now.
+export function whenWoken(ticket: TicketSummary, woken: readonly SharedFrom[], one: boolean, back = false): string {
+  const assignee = ticket.state === "open" || ticket.state === "started" ? ticket.assignee?.who.from?.source : undefined;
+  const working = assignee !== undefined && woken.some(({ source }) => source === assignee);
+  const first = back ? "back and " : "";
+  if (one) return working ? `once it is ${first}working, idle or done.` : `once it is ${first}idle or done.`;
+  return `once they are ${first}idle or done${working ? back ? ", or working for the agent assigned to it" : ", or right away for the agent assigned to it" : ""}.`;
+}
+
+// wokenText names terminals in a sentence. An agent that isn't there now is
+// named with its kind, as that is who is woken, and markAway says that it is
+// woken once it is back.
+export function wokenText(document: Document, woken: readonly SharedFrom[], terminals: Terminals, markAway: boolean): Array<Node | string> {
   return woken.flatMap((from, index) => {
     const hint = liveFrom(from, terminals).live?.hint;
-    return [index === 0 ? "" : index === woken.length - 1 ? " and " : ", ", placeNode(document, from, terminals), hint ? ` (${hint})` : ""];
+    const gone = away(from, terminals);
+    return [index === 0 ? "" : index === woken.length - 1 ? " and " : ", ", gone ? bold(document, fullName(liveFrom(from, terminals).from)) : placeNode(document, from, terminals),
+      hint ? ` (${hint})` : "", gone && markAway ? " (once it is back)" : ""];
   });
 }
 
@@ -156,20 +173,20 @@ export function notSentText(document: Document, to: SharedFrom | undefined, why:
   return ["Not sent to ", to ? placeNode(document, to, terminals) : "the agent you picked", `: ${reasons[why]}`];
 }
 
-// whyOnlySaved says before the tap why an answer is only saved.
-export function whyOnlySaved(document: Document, asked: SharedFrom | undefined, why: TicketUnsent, terminals: Terminals): Array<Node | string> {
+// whyUnsendable says before the tap why an answer can't be sent.
+export function whyUnsendable(document: Document, asked: SharedFrom | undefined, why: TicketUnsent, terminals: Terminals): Array<Node | string> {
   const there = asked ? placeNode(document, asked, terminals) : "The terminal that asked";
-  const so = " Your answer will only be saved.";
   switch (why) {
-    case "outside": return ["This was asked from ", nameNode(document, { own: true, text: "Outside Herdr" }), ", so there is no terminal to send it to.", so];
-    case "tui": return ["Shepherdr doesn't type into Herdr TUI terminals.", so];
-    case "closed": return ["The terminal that asked isn't there now.", so];
-    case "no_agent": return [there, " has no agent now.", so];
-    case "other_agent": return [there, " has a different agent now.", so];
-    case "blocked": return [there, " is blocked, and typing there could answer its own question.", so];
-    case "error": return [there, " is in error.", so];
-    case "old_core": return ["Shepherdr needs Herdr Core 0.1.20 or newer to type into a terminal, and this one is older.", so];
-    default: return ["Shepherdr can't type into that terminal now.", so];
+    case "outside": return ["This was asked from ", nameNode(document, { own: true, text: "Outside Herdr" }), ", so there is no terminal to send it to."];
+    case "tui": return ["Shepherdr doesn't type into Herdr TUI terminals."];
+    case "closed": return ["The terminal that asked isn't there now."];
+    case "no_agent": return [there, " has no agent now."];
+    case "other_agent": return ["A different agent is in ", there, " now."];
+    case "blocked": return [there, " is blocked, and typing there could answer its own question."];
+    case "error": return [there, " is in error."];
+    case "old_core": return ["Shepherdr needs Herdr Core 0.1.20 or newer to type into a terminal, and this one is older."];
+    case "unreachable": return ["Herdr can't be reached now."];
+    default: return ["Shepherdr can't type into that terminal now."];
   }
 }
 

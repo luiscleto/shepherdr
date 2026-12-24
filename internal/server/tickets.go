@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/luiscleto/shepherdr/internal/access"
+	"github.com/luiscleto/shepherdr/internal/herdr"
 	"github.com/luiscleto/shepherdr/internal/shares"
 	"github.com/luiscleto/shepherdr/internal/tickets"
 )
@@ -34,6 +35,7 @@ type AgentTerminals func(ctx context.Context, herdr, paneID string) (shares.Live
 func (s *Server) SetTickets(store *tickets.Store, terminals AgentTerminals) {
 	s.tickets = store
 	s.agentTerminals = terminals
+	store.SetGone(s.ticketTerminalGone)
 }
 
 // ticketRoutes are the person's changes to a ticket, each a POST under
@@ -110,12 +112,15 @@ type ticketRequest struct {
 	Ticket int `json:"ticket"`
 	// Send is set when the person tapped to send too.
 	Send *ticketSend `json:"send"`
+	// SendOffered says whether the page offered Send when the person saved an
+	// answer without it. A page from an older Shepherdr leaves it out.
+	SendOffered *bool `json:"send_offered"`
 
 	terminal *shares.Source
 	in       *shares.Space
 	// unsent is why the picked terminal of a new ticket to send is gone.
 	unsent tickets.Unsent
-	// now is what may be typed into the terminal that asked.
+	// now is what may be typed into the terminal that asked, by a fresh read.
 	now     tickets.Form
 	session *access.SessionIdentity
 }
@@ -124,7 +129,7 @@ func (r ticketRequest) valid(name string) bool {
 	picks := name == "watchers/add" || r.To == "terminal" && (name == "assign" || name == newTicket)
 	sends := name == "answer" || name == newTicket && r.To == "terminal"
 	links := strings.HasPrefix(name, "waits-on/")
-	return (r.Ticket >= 1) == links && r.Ticket >= 0 && (r.Number >= 1) == (name != newTicket) && (r.Send == nil || sends) && r.Number >= 0 && (r.Terminal != nil) == picks &&
+	return (r.Ticket >= 1) == links && r.Ticket >= 0 && (r.Number >= 1) == (name != newTicket) && (r.Send == nil || sends) && (r.SendOffered == nil || name == "answer" && r.Send == nil) && r.Number >= 0 && (r.Terminal != nil) == picks &&
 		(r.Key == "" || ticketKey.MatchString(r.Key)) &&
 		(name != newTicket || slices.Contains([]string{"person", "nobody", "terminal"}, r.To))
 }
@@ -320,7 +325,7 @@ func (v ticketViews) from(source shares.Source) sharedFrom {
 	key := source.Key()
 	target, checked := v.current[key]
 	if !checked {
-		if found, ok := v.server.sharedCurrentTarget(source); ok {
+		if found, ok := v.server.ticketTarget(source); ok {
 			target = &found
 		}
 		v.current[key] = target
@@ -332,7 +337,7 @@ func (v ticketViews) from(source shares.Source) sharedFrom {
 
 // recordedFrom is a terminal by its names from that moment.
 func recordedFrom(source shares.Source) sharedFrom {
-	return sharedFrom{Herdr: source.Herdr, Handle: source.Handle(), Place: source.Place, Tab: source.Tab, Agent: source.Agent}
+	return sharedFrom{Herdr: source.Herdr, Handle: tickets.Handle(source), Place: source.Place, Tab: source.Tab, Agent: source.Agent}
 }
 
 func (v ticketViews) who(who tickets.Who) ticketWho {
@@ -402,7 +407,16 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 			Wakes: v.waking && v.server.canWake(watcher.Terminal), Waiting: v.server.waitsToWake(ticket, watcher.Terminal)})
 	}
 	for _, file := range ticket.Files {
-		view.Files = append(view.Files, ticketFile{ID: file.ShareID, Name: file.Name, Size: file.Size, Kind: file.Kind, Tag: shares.Tag(file.Name), By: v.who(file.By)})
+		linked := ticketFile{ID: file.ShareID, Name: file.Name, Size: file.Size, Kind: file.Kind, Tag: shares.Tag(file.Name), By: v.who(file.By)}
+		// Shared files names the process that shared a file, and tickets the
+		// terminal. When the terminal that linked it shared it too, it has the
+		// shared file's source, so the page can say so, from v0.10.1 on.
+		if from := linked.By.From; from != nil && v.server.shares != nil {
+			if record, kept := v.server.shares.Get(file.ShareID); kept && record.Source != nil && tickets.Handle(*record.Source) == from.Handle {
+				from.Handle = record.Source.Handle()
+			}
+		}
+		view.Files = append(view.Files, linked)
 	}
 	return view
 }
@@ -430,10 +444,24 @@ func (s *Server) ticketList() ticketsMessage {
 	for _, ticket := range list {
 		message.Tickets = append(message.Tickets, views.summary(ticket))
 	}
+	// Records of earlier agents of a terminal that is there now give way to the
+	// latest one.
+	latestAt := map[ticketLatest]time.Time{}
 	for _, latest := range views.groups.LatestProjects(list) {
-		if from := views.from(latest.Terminal); from.Current != nil {
-			message.Latest = append(message.Latest, ticketLatest{Herdr: from.Herdr, PaneID: from.Current.PaneID, TerminalID: from.Current.TerminalID, Project: latest.Project})
+		from := views.from(latest.Terminal)
+		if from.Current == nil {
+			continue
 		}
+		place := ticketLatest{Herdr: from.Herdr, PaneID: from.Current.PaneID, TerminalID: from.Current.TerminalID}
+		if at, seen := latestAt[place]; seen && at.After(latest.At) {
+			continue
+		}
+		latestAt[place] = latest.At
+		message.Latest = slices.DeleteFunc(message.Latest, func(other ticketLatest) bool {
+			return other.Herdr == place.Herdr && other.PaneID == place.PaneID && other.TerminalID == place.TerminalID
+		})
+		place.Project = latest.Project
+		message.Latest = append(message.Latest, place)
 	}
 	return message
 }
@@ -551,7 +579,9 @@ func (s *Server) ticketChange(name string) http.HandlerFunc {
 				err = nil
 			}
 		}
-		if name == "answer" && body.Send != nil {
+		// Save only types nothing and wakes nobody, so it needs no read of Herdr,
+		// which can be slow.
+		if name == "answer" && (body.Send != nil || body.SendOffered != nil && !*body.SendOffered) {
 			body.now = s.nowTyped(request.Context(), body.Number)
 		}
 		return withCommitAuthority(request, func() error {
@@ -659,4 +689,36 @@ func (s *Server) pickedTerminal(ctx context.Context, picked pickedTerminal) (sou
 		gone = goneReason(err)
 	}
 	return nil, nil, gone, &tickets.Refusal{Reason: tickets.NotFound, Text: "that agent isn't there now; pick another one"}
+}
+
+// ticketTarget is where a ticket's terminal is in Home now, while it is there.
+// One that reconnects (tickets.Reconnects) is there while its Herdr Core has
+// it, also while its agent is down or another kind is there; any other only
+// while its process is the one recorded, as on Shared files.
+func (s *Server) ticketTarget(source shares.Source) (sharedTarget, bool) {
+	if !tickets.Reconnects(source) {
+		return s.sharedCurrentTarget(source)
+	}
+	return s.paneTarget(source)
+}
+
+// ticketTerminalGone reports a terminal that closed for good, which ends its
+// watches. One that reconnects is gone once a live Home of its own Herdr Core
+// doesn't have it: Core never brings back a terminal that ended or was removed,
+// and lists the others again as soon as it answers after a restart. A Core that
+// can't be reached, or another Core, says nothing about it. Any other is gone
+// once its process ended, as before.
+func (s *Server) ticketTerminalGone(source shares.Source) bool {
+	if !tickets.Reconnects(source) {
+		return shares.Closed(source)
+	}
+	if s.coreProjector == nil {
+		return false
+	}
+	state := s.coreProjector.Current()
+	coreID := state.Snapshot.CoreID
+	if !live(state) || coreID == "" || !strings.HasPrefix(source.TerminalID, coreID+":") {
+		return false
+	}
+	return !slices.ContainsFunc(state.Snapshot.Panes, func(pane herdr.PaneInfo) bool { return pane.TerminalID == source.TerminalID })
 }

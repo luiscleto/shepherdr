@@ -1,11 +1,12 @@
 import { button, doubleTap, element, icon } from "./dom";
+import type { Herdr } from "./home-model";
 import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile, type SharedFrom } from "./shared-model";
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
 import { TicketFold } from "./ticket-fold";
 import { renderMarkdown } from "./ticket-markdown";
-import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, unconfirmedWhy, wakeWhy, whenWoken, whyOnlySaved, wokenBy, wokenText } from "./ticket-send";
-import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
+import { allAway, answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, unconfirmedWhy, wakeWhy, whenWoken, whyUnsendable, wakesOnceBack, wokenBy, wokenText } from "./ticket-send";
+import { away, bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   answerGoesTo,
   clockTime,
@@ -64,6 +65,8 @@ export interface TicketViewModel {
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
   groups: TicketGroups;
+  // herdrs are the Herdrs whose terminals are in terminals.
+  herdrs: ReadonlySet<Herdr>;
   // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
   oldCore: boolean;
   // saving is the person's change that is on its way.
@@ -676,13 +679,13 @@ export class TicketView {
     return this.#approval && { kind: this.#approval, note, option: "" };
   }
 
-  // #renderSending shows exactly what Send types and where, or why the answer is
-  // only saved.
+  // #renderSending shows exactly what Send types and where, or why the answer
+  // can't be sent and whom saving it wakes.
   #renderSending(): void {
     const model = this.#model;
     if (!model || model.ticket.state !== "for_you") return;
     const document = this.#document;
-    const { summary, terminals, ticket } = model;
+    const { herdrs, summary, terminals, ticket, waking } = model;
     const latest = this.#latest(summary, ticket);
     const asked = answerGoesTo(latest);
     const reply = latest.reply ?? { form: "nothing", why: "unreachable" };
@@ -690,7 +693,10 @@ export class TicketView {
     const to = asked && reply.form !== "nothing" ? asked : undefined;
     const text = to && picked ? reply.form === "whole" ? answerText(ticket.number, picked) : answeredLine(ticket.number) : undefined;
     const where = asked && liveFrom(asked, terminals);
-    const woken = wokenBy(latest.watchers, asked);
+    // An answer that can't be sent wakes the terminal that asked too.
+    const woken = waking ? wokenBy(latest.watchers, to) : [];
+    const back = allAway(woken, terminals);
+    const when = whenWoken(latest, woken, woken.length === 1, back);
     const offer = JSON.stringify([reply.form, to?.source]);
     if (offer !== this.#offer) {
       if (this.#offer !== undefined) this.#offered = Date.now();
@@ -700,10 +706,15 @@ export class TicketView {
     this.#send.replaceChildren(...(to ? ["Send to ", placeNode(document, to, terminals)] : []));
     this.#save.textContent = to ? "Save only" : "Save";
     this.#save.className = to ? "" : "home-action-primary";
-    this.#paint.paint(this.#sending, [reply, where, text, woken.map((from) => liveFrom(from, terminals))], () => {
+    const watching = latest.watchers.length;
+    // The wakes wait for Herdr Core.
+    const later = waking && !herdrs.has("core") && wakesOnceBack(latest.watchers);
+    this.#paint.paint(this.#sending, [reply, where, text, woken.map((from) => liveFrom(from, terminals)), waking, watching, when, later], () => {
+      if (!to && later) return [element(document, "p", "t-hint", "Herdr can't be reached now. Saving your answer wakes the agents watching it once Herdr is back.")];
       if (!to) return [element(document, "p", "t-hint")].map((hint) => {
-        hint.append(...whyOnlySaved(document, asked, reply.why ?? "unreachable", terminals),
-          ...(woken.length > 0 ? [" It wakes nobody."] : []), " The agent sees it when it checks this ticket.");
+        hint.append(...whyUnsendable(document, asked, reply.why ?? "unreachable", terminals), " ", ...(woken.length > 0
+          ? ["Saving your answer wakes ", ...wokenText(document, woken, terminals, !back), ` ${when}`, ...(woken.length < watching ? [" Others see it when they check."] : [])]
+          : [waking ? "Saving your answer wakes nobody now." : "Waking is off, so saving your answer wakes nobody.", " Agents see it when they check this ticket."]));
         return hint;
       });
       if (text === undefined || !where) return [];
@@ -714,7 +725,7 @@ export class TicketView {
       box.append(line, sentText(document, text));
       if (woken.length > 0) {
         const also = element(document, "p", "t-wakes");
-        also.append("Also wakes ", ...wokenText(document, woken, terminals), ".");
+        also.append("Also wakes ", ...wokenText(document, woken, terminals, true), ".");
         box.append(also);
       }
       return [element(document, "h3", undefined, "What will be sent"), box, ...(reply.form === "notice"
@@ -792,7 +803,7 @@ export class TicketView {
     this.#assigned.hidden = done && !assignee;
     const terminal = assignee?.who.from && liveFrom(assignee.who.from, terminals);
     // why holds sentences, whose names are shown as names.
-    const why: Array<Array<WhoName | string>> = terminal?.live?.hint ? [[terminal.live.hint]] : [];
+    const why: Array<Array<WhoName | string>> = [...terminal?.live?.hint ? [[terminal.live.hint]] : [], ...terminal?.other ? [["A different agent is there now"]] : []];
     if (assignee) {
       const itself = assignee.who.from && assignee.by.from?.source === assignee.who.from.source;
       const at = clockTime(assignee.at, new Date());
@@ -879,14 +890,17 @@ export class TicketView {
   }
 
   // #renderCommentHint says who a comment wakes.
-  #renderCommentHint({ summary, terminals, ticket, waking }: TicketViewModel): void {
+  #renderCommentHint({ herdrs, summary, terminals, ticket, waking }: TicketViewModel): void {
     const latest = this.#latest(summary, ticket);
     const { watchers } = latest;
     const woken = waking ? wokenBy(watchers) : [];
-    const when = whenWoken(latest, woken, woken.length === 1);
-    this.#paint.paint(this.#commentHint, [waking, watchers.length, when, woken.map((from) => liveFrom(from, terminals))], () => {
+    const back = allAway(woken, terminals);
+    const when = whenWoken(latest, woken, woken.length === 1, back);
+    const later = waking && !herdrs.has("core") && wakesOnceBack(watchers);
+    this.#paint.paint(this.#commentHint, [waking, watchers.length, when, woken.map((from) => liveFrom(from, terminals)), later], () => {
+      if (later) return ["Herdr can't be reached now. A comment wakes the agents watching this ticket once Herdr is back."];
       if (woken.length === 0) return [`${waking ? "A comment wakes nobody now. " : ""}Agents see it when they check this ticket.`];
-      return ["A comment wakes ", ...wokenText(this.#document, woken, terminals), ` ${when}`,
+      return ["A comment wakes ", ...wokenText(this.#document, woken, terminals, !back), ` ${when}`,
         ...(woken.length < watchers.length ? [" Others see it when they check."] : [])];
     });
   }
@@ -895,10 +909,13 @@ export class TicketView {
     const document = this.#document;
     const latest = this.#latest(summary, ticket);
     const stopped = waking && !oldCore && latest.waking_stopped === true;
+    const woken = wokenBy(latest.watchers);
+    const back = allAway(woken, terminals);
     const hint = !waking ? "Waking is off. These agents see changes when they check."
       : oldCore ? "Shepherdr doesn't wake these agents: that needs Herdr Core 0.1.20 or newer. They see changes when they check."
       : stopped ? "Waking stopped after 10 wakes. An answer or a comment from you starts it again."
-      : `Shepherdr wakes these agents when this ticket changes, ${whenWoken(latest, wokenBy(latest.watchers), false)}`;
+      : `Shepherdr wakes these agents when this ticket changes, ${whenWoken(latest, woken, false, back)}` +
+        (!back && woken.some((from) => away(from, terminals)) ? " An agent that isn't there now is woken once it is back." : "");
     const unwoken = ({ from, waiting, wakes }: TicketWatcher, live: LiveTerminal | undefined): string[] => {
       if (oldCore && from.herdr === "core") return []; // the hint says that it isn't woken
       if (waiting) return ["Waiting to wake it"];
@@ -908,9 +925,10 @@ export class TicketView {
     const watchers = latest.watchers.map((watcher) => ({ watcher, ...liveFrom(watcher.from, terminals) }));
     const now = new Date();
     const reason = { asked: () => ticket.kind === "task" ? "Created this" : "Asked this", assigned: () => "Assigned", itself: (since: number) => `Watching since ${clockTime(since, now)}`, person: () => "Added by you" };
-    const rows = watchers.map(({ from, live, watcher }) => ({
+    const rows = watchers.map(({ from, live, other, watcher }) => ({
       from, live, source: watcher.from.source,
-      why: [reason[watcher.why](watcher.since), ...(live?.hint ? [live.hint] : []), ...(live && !live.status ? ["no agent there now"] : []), ...unwoken(watcher, live)].join(" · "),
+      why: [reason[watcher.why](watcher.since), ...(live?.hint ? [live.hint] : []), ...(other ? ["a different agent is there now"] : live && !live.status ? ["no agent there now"] : []),
+        ...unwoken(watcher, live)].join(" · "),
     }));
     this.#paint.paint(this.#watchers, [rows, hint], () => {
       const add = button(document, "Add a watcher", () => this.#actions.addWatcher(), "t-add");
@@ -1060,7 +1078,9 @@ export class TicketView {
     if (send && (!shown || !source)) return;
     const result = await this.#run(this.#answerFeedback, "answer", {
       answer, revision: ticket.revision, text: this.#note.value, ...(ticket.kind === "decision" ? { option: this.#option } : {}),
-      ...(send ? { send: { source, text: shown } } : {}),
+      // Shepherdr checks whether Send is there and refuses a save that would do
+      // something other than what the page shows.
+      ...(send ? { send: { source, text: shown } } : { send_offered: !this.#send.hidden }),
     });
     if (result?.ok) {
       this.#note.value = "";

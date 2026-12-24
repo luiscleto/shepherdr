@@ -1631,7 +1631,7 @@ export class HomeView {
 
   // #assignedTicketsItem is Terminal's item for the tickets assigned to it.
   #assignedTicketsItem(nodes: WorkspaceMenuNodes, { agent, pane_id, terminal_id }: Terminal): Node {
-    return this.#ticketsItem(nodes, assignedItem({ herdr: this.#shownHerdr(), paneID: pane_id, terminalID: terminal_id }, agent !== undefined));
+    return this.#ticketsItem(nodes, assignedItem({ herdr: this.#shownHerdr(), paneID: pane_id, terminalID: terminal_id }, agent?.name));
   }
 
   #menuItem(nodes: WorkspaceMenuNodes, key: string, run: () => void, label: Array<Node | string>): HTMLButtonElement {

@@ -1,7 +1,7 @@
 import { fullName, type SharedFilter, type SharedTerminal } from "./shared-model";
 import type { Herdr } from "./home-model";
 import { liveFrom, type Terminals } from "./ticket-names";
-import { numberList, over, terminalKey, type AssignedTo, type TicketFilter, type TicketSummary } from "./tickets-model";
+import { numberList, over, plainLine, terminalKey, type AssignedTerminal, type AssignedTo, type TicketFilter, type TicketSummary } from "./tickets-model";
 
 export function assignedTo(ticket: TicketSummary, to: AssignedTo): boolean {
   const who = ticket.assignee?.who;
@@ -9,7 +9,9 @@ export function assignedTo(ticket: TicketSummary, to: AssignedTo): boolean {
   if (to === "you") return who?.kind === "person";
   const from = who?.from;
   if (to.source) return from?.source === to.source;
-  return from?.herdr === to.herdr && to.terminal !== undefined && from.current?.pane_id === to.terminal.paneID && from.current.terminal_id === to.terminal.terminalID;
+  // Another kind of agent in that terminal before isn't this one.
+  return from?.herdr === to.herdr && to.terminal !== undefined && from.current?.pane_id === to.terminal.paneID && from.current.terminal_id === to.terminal.terminalID &&
+    (to.agent === undefined || from.agent === to.agent);
 }
 
 // newestFirst are the tickets assigned to a terminal, the last assigned first: it
@@ -86,7 +88,10 @@ export function assignedRows(tickets: readonly TicketSummary[], terminals: Termi
   ];
 }
 
-// assignedItem is Terminal's menu item for the tickets assigned to it.
-export function assignedItem({ herdr, paneID, terminalID }: SharedTerminal, agent: boolean): { filter: TicketFilter; own: string } {
-  return { filter: { assigned: { herdr, terminal: { herdr, paneID, terminalID } } }, own: agent ? "Assigned to this agent" : "Assigned to this terminal" };
+// assignedItem is Terminal's menu item for the tickets assigned to it, or to its
+// agent, the kind Home names, when it has one.
+export function assignedItem({ herdr, paneID, terminalID }: SharedTerminal, agent: string | undefined): { filter: TicketFilter; own: string } {
+  const kind = plainLine(agent ?? "");
+  const to: AssignedTerminal = { herdr, terminal: { herdr, paneID, terminalID }, ...(kind ? { agent: kind } : {}) };
+  return { filter: { assigned: to }, own: agent !== undefined ? "Assigned to this agent" : "Assigned to this terminal" };
 }

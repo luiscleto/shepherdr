@@ -1,0 +1,114 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/luiscleto/shepherdr/internal/shares"
+	"github.com/luiscleto/shepherdr/internal/tickets"
+)
+
+var updatePageMessages = flag.Bool("update", false, "write testdata/page-messages.json again")
+
+// The page reads ticket lists, tickets and shared files strictly, so a field it
+// doesn't know makes it drop the whole message. testdata/page-messages.json is
+// what the server sends, with every field set at least once, and
+// web/src/tickets.test.ts reads it with the page's parsers. After changing what
+// the server sends, run go test ./internal/server -run TestWhatThePageReads
+// -update, and teach the page any new field.
+func TestWhatThePageReads(t *testing.T) {
+	key := func(digit string) string { return strings.Repeat(digit, 16) }
+	agent := sharedFrom{Herdr: "core", Handle: strings.Repeat("a", 24), Place: "lantern", Tab: "art", Agent: "claude-code",
+		Current: &sharedTarget{WorkspaceID: "w1", PaneID: "t5", TerminalID: "core:t5"}}
+	shell := sharedFrom{Herdr: "tui", Handle: strings.Repeat("b", 24), Place: "harbor"}
+	who := ticketWho{Kind: tickets.Terminal, From: &agent}
+	person := ticketWho{Kind: tickets.ThePerson}
+	answer := ticketAnswer{Kind: tickets.Choice, Option: "Blue", Note: "Keep the **old** one too.", At: 4}
+	summary := ticketSummary{
+		Number: 3, Kind: tickets.Decision, State: tickets.ForYou, Title: "Which colour?", Space: key("1"), Projects: []string{key("2")}, PutBy: &who,
+		AskedBy: who, AskedAt: 1, ChangedAt: 4, Assignee: &ticketAssignee{Who: who, By: who, At: 2},
+		Watchers:      []ticketWatcher{{From: agent, Why: tickets.WhyAsked, Since: 1, Wakes: true, Waiting: true}, {From: shell, Why: tickets.WhyPerson, Since: 2}},
+		WakingStopped: true, Options: []string{"Blue", "Green"}, Review: &ticketReview{By: who, At: 3, Text: "Look at the edges."}, Answer: &answer,
+		Files:   []ticketFile{{ID: strings.Repeat("c", 32), Name: "bay.png", Size: 2048, Kind: shares.KindImage, Tag: "PNG", By: who}},
+		WaitsOn: []int{2}, Revision: 5, Reply: &ticketReply{Form: tickets.Nothing, Why: tickets.UnsentOtherAgent},
+		Delivery: &ticketDelivery{Result: "not_sent", To: &agent, Why: tickets.UnsentBlocked}, Changes: 2,
+	}
+	detail := ticketDetail{ticketSummary: summary, Body: "Pick one.", Full: true, Trail: []ticketEntry{
+		{At: 1, Who: who, What: tickets.Asked},
+		{At: 4, Who: person, What: tickets.Answered, Whom: &who, Text: "Keep it", Answer: &answer, Ticket: 2},
+	}}
+	messages := map[string]any{
+		"tickets": ticketsMessage{Type: "tickets", Epoch: strings.Repeat("d", 32), Tickets: []ticketSummary{summary},
+			Projects:           []ticketProject{{ID: key("2"), Name: "Boats", Spaces: []string{key("1")}, By: who, Revision: 1}},
+			Spaces:             []ticketSpace{{Key: key("1"), Herdr: "core", ID: "w1", Name: "lantern", Closed: true, Parent: key("3")}},
+			Latest:             []ticketLatest{{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", Project: key("2")}},
+			ProjectsUnreadable: true, Waking: true, Assigning: true, OldCore: true},
+		"ticket": ticketResponse{Ticket: &detail, Reason: tickets.Stale, Text: "the ticket changed; look at it again"},
+		"shared": sharedMessage{Type: "shared", Epoch: strings.Repeat("d", 32), Files: []sharedFile{
+			{ID: strings.Repeat("c", 32), Name: "bay.png", Size: 2048, SharedAt: 1, Seen: true, Kind: shares.KindImage, Tag: "PNG", From: &agent},
+		}},
+	}
+	data, err := json.MarshalIndent(messages, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for name, message := range messages {
+		everyField(t, name, reflect.TypeOf(message), []any{decoded[name]})
+	}
+	const path = "testdata/page-messages.json"
+	if *updatePageMessages {
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if saved, err := os.ReadFile(path); err != nil || !bytes.Equal(saved, data) {
+		t.Fatalf("%s isn't what the server sends: run this test with -update (%v)", path, err)
+	}
+}
+
+// everyField fails for each field of the type, at any depth, that none of the
+// decoded values has, and for each list that is always empty.
+func everyField(t *testing.T, path string, of reflect.Type, values []any) {
+	for of.Kind() == reflect.Pointer {
+		of = of.Elem()
+	}
+	switch of.Kind() {
+	case reflect.Struct:
+		for _, field := range reflect.VisibleFields(of) {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if field.Anonymous || !field.IsExported() || name == "-" {
+				continue
+			}
+			var inner []any
+			for _, value := range values {
+				if item, set := value.(map[string]any)[name]; set {
+					inner = append(inner, item)
+				}
+			}
+			if len(inner) == 0 {
+				t.Errorf("%s.%s is never set", path, name)
+				continue
+			}
+			everyField(t, path+"."+name, field.Type, inner)
+		}
+	case reflect.Slice:
+		var inner []any
+		for _, value := range values {
+			inner = append(inner, value.([]any)...)
+		}
+		if len(inner) == 0 {
+			t.Errorf("%s is always empty", path)
+		}
+		everyField(t, path+"[]", of.Elem(), inner)
+	}
+}

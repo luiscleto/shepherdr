@@ -5,10 +5,24 @@ import { plainFrom, terminalKey, type LiveTerminal, type TicketWho } from "./tic
 export type Terminals = ReadonlyMap<string, LiveTerminal>;
 
 // liveFrom is a terminal as Home names it now, with its recorded names once it
-// is gone, and the live terminal while there is one.
-export function liveFrom(from: SharedFrom, terminals: Terminals): { from: SharedFrom; live?: LiveTerminal } {
+// is gone, and the live terminal while there is one. While another kind of
+// agent is in it, other is set: it keeps its recorded names, as that agent isn't
+// the one recorded, and its live terminal has no status.
+export function liveFrom(from: SharedFrom, terminals: Terminals): { from: SharedFrom; live?: LiveTerminal; other?: true } {
   const live = from.current ? terminals.get(terminalKey(from.herdr, from.current)) : undefined;
-  return live ? { from: keepAgent(live.from, from.agent), live } : { from };
+  if (!live) return { from };
+  if (live.from.agent && from.agent && live.from.agent !== from.agent) {
+    const { status: _status, ...rest } = live;
+    return { from, live: rest, other: true };
+  }
+  return { from: keepAgent(live.from, from.agent), live };
+}
+
+// away says the agent recorded for a terminal that is there isn't in it now: it
+// has no agent, or another kind.
+export function away(from: SharedFrom, terminals: Terminals): boolean {
+  const { live, other } = liveFrom(from, terminals);
+  return other === true || live !== undefined && live.status === undefined;
 }
 
 // WhoName is who in one line: a terminal, such as lantern / art · claude-code,

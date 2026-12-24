@@ -19,11 +19,10 @@ import (
 func TestWakingAWatcher(t *testing.T) {
 	watcher := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Start: 7, Place: "lantern", Tab: "art", Agent: "claude-code"}
 	home := func(status herdr.Status) herdr.State {
-		state := herdr.State{Connection: herdr.ConnectionLive, HerdrVersion: "0.1.20"}
-		if status != "" {
-			state.Snapshot.Agents = []herdr.AgentInfo{{PaneID: "t5", TerminalID: "core:t5", AgentStatus: status}}
+		if status == "" {
+			return coreHome("", "")
 		}
-		return state
+		return coreHome("claude-code", status)
 	}
 	notLive := home("idle")
 	notLive.LastKnown = true
@@ -63,8 +62,9 @@ func TestWakingAWatcher(t *testing.T) {
 		{name: "in error on it", started: true, home: home("error"), typed: "none", what: waits},
 		{name: "unknown on it", started: true, home: home("unknown"), typed: "none", what: waits},
 		{name: "working on it in an old core", started: true, home: oldWorking, typed: "none", what: tickets.NotWoken, why: tickets.UnsentOldCore},
-		{name: "working on it, then ended", started: true, home: home("working"), gone: shares.ErrNoAgent, typed: "none", what: tickets.NotWoken, why: tickets.UnsentNoAgent},
-		{name: "working on it as another agent", started: true, home: home("working"), live: func(l *shares.LiveAgent) { l.Source.Agent = "codex"; l.Status = "working" }, typed: "none", what: tickets.NotWoken, why: tickets.UnsentOtherAgent},
+		// Until Herdr removes the terminal, its wake waits for the same kind of agent.
+		{name: "working on it, then ended", started: true, home: home("working"), gone: shares.ErrNoAgent, typed: "none", what: waits},
+		{name: "working on it as another agent", started: true, home: home("working"), live: func(l *shares.LiveAgent) { l.Source.Agent = "codex"; l.Status = "working" }, typed: "none", what: waits},
 		{name: "blocked", home: home("blocked"), typed: "none", what: waits},
 		{name: "error", home: home("error"), typed: "none", what: waits},
 		{name: "unknown", home: home("unknown"), typed: "none", what: waits},
@@ -77,10 +77,17 @@ func TestWakingAWatcher(t *testing.T) {
 		{name: "an old core that may be updating", home: oldNotLive, typed: "none", what: waits},
 		{name: "replaced by an old core", home: home("idle"), err: &herdr.MutationError{Err: herdr.ErrSendTooOld}, typed: "idle", what: tickets.NotWoken, why: tickets.UnsentOldCore},
 		{name: "unreadable", home: home("idle"), gone: errors.New("no core"), typed: "none", what: waits},
-		{name: "closed", home: home(""), gone: shares.ErrNoTerminal, typed: "none", what: tickets.NotWoken, why: tickets.UnsentClosed},
-		{name: "a shell", home: home(""), gone: shares.ErrNoAgent, typed: "none", what: tickets.NotWoken, why: tickets.UnsentNoAgent},
-		{name: "another process", home: home("idle"), live: func(l *shares.LiveAgent) { l.Source.Start++ }, typed: "none", what: tickets.NotWoken, why: tickets.UnsentClosed},
-		{name: "another agent", home: home("idle"), live: func(l *shares.LiveAgent) { l.Source.Agent = "codex" }, typed: "none", what: tickets.NotWoken, why: tickets.UnsentOtherAgent},
+		{name: "not in Home", home: herdr.State{Connection: herdr.ConnectionLive, HasHome: true, HerdrVersion: "0.1.20", Snapshot: herdr.Snapshot{CoreID: "core"}}, gone: shares.ErrNoTerminal, typed: "none", what: waits},
+		{name: "not there by the fresh read", home: home("idle"), gone: shares.ErrNoTerminal, typed: "none", what: waits},
+		{name: "a shell", home: home(""), gone: shares.ErrNoAgent, typed: "none", what: waits},
+		{name: "a shell by the fresh read", home: home("idle"), gone: shares.ErrNoAgent, typed: "none", what: waits},
+		{name: "another agent in Home", home: coreHome("codex", "idle"), live: func(l *shares.LiveAgent) { l.Source.Agent, l.Source.Start = "codex", 8 }, typed: "none", what: waits},
+		{name: "another agent", home: home("idle"), live: func(l *shares.LiveAgent) { l.Source.Agent = "codex" }, typed: "none", what: waits},
+		{name: "another agent after a restart", home: home("idle"), live: func(l *shares.LiveAgent) { l.Source.Agent, l.Source.PID = "codex", 9 }, typed: "none", what: waits},
+		// Herdr Core keeps a terminal's ID through restarts, so the same kind of
+		// agent there is the same terminal, in its new process.
+		{name: "the same agent after a restart", home: home("idle"), live: func(l *shares.LiveAgent) { l.Source.PID, l.Source.Start = 9, 8 }, typed: "idle", what: tickets.Woke},
+		{name: "another core with the same address", home: home("idle"), live: func(l *shares.LiveAgent) { l.Source.TerminalID, l.Source.PID = "other:t5", 9 }, typed: "none", what: waits},
 		{name: "core says it changed", home: home("idle"), err: &herdr.APIError{Code: "status_mismatch"}, typed: "idle", what: tickets.NotWoken, why: tickets.UnsentChanged},
 		{name: "core says blocked", home: home("idle"), err: &herdr.APIError{Code: "blocked"}, typed: "idle", what: tickets.NotWoken, why: tickets.UnsentBlocked},
 		{name: "no reply", home: home("idle"), err: &herdr.MutationError{Err: context.DeadlineExceeded, Submitted: true}, typed: "idle", what: tickets.WakeUnconfirmed},
@@ -219,7 +226,7 @@ func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 		{name: "time is up", what: tickets.WakeUnconfirmed},
 		{name: "turned off", stop: func(store *tickets.Store, _ shares.Source) { _ = store.Person().SetWaking(false) }, what: tickets.NotWoken, why: tickets.UnsentOff},
 		{name: "removed", stop: func(store *tickets.Store, watcher shares.Source) {
-			_, _ = store.Person().RemoveWatcher(1, watcher.Handle())
+			_, _ = store.Person().RemoveWatcher(1, tickets.Handle(watcher))
 		}, what: tickets.NotWoken, why: tickets.UnsentUnwatched},
 		{name: "deleted", stop: func(store *tickets.Store, _ shares.Source) { _ = store.Person().Delete(1) }},
 		{name: "assigned to someone else", stop: func(store *tickets.Store, watcher shares.Source) {
@@ -243,7 +250,7 @@ func TestAWakeThatHerdrHoldsBackIsGivenUp(t *testing.T) {
 			_, _ = store.Person().Comment(1, "Hm", "")
 			started, ended := time.Now(), time.Time{}
 			go func() {
-				application.wake(t.Context(), herdr.State{Connection: herdr.ConnectionLive, HerdrVersion: "0.1.20"}, watcher)
+				application.wake(t.Context(), coreHome("claude-code", "idle"), watcher)
 				ended = time.Now()
 			}()
 			<-typer.started
@@ -304,4 +311,19 @@ func TestOnlyThePageChangesWaking(t *testing.T) {
 			}
 		}
 	}
+}
+
+// coreHome is a live Home of Herdr Core 0.1.20, whose ID is core, with its terminal
+// t5 and, unless agent is empty, that kind of agent there at status.
+func coreHome(agent string, status herdr.Status) herdr.State {
+	state := herdr.State{Connection: herdr.ConnectionLive, HasHome: true, HerdrVersion: "0.1.20"}
+	state.Snapshot.CoreID = "core"
+	state.Snapshot.Panes = []herdr.PaneInfo{{PaneID: "t5", TerminalID: "core:t5", WorkspaceID: "lantern"}}
+	terminal := herdr.Terminal{PaneID: "t5", TerminalID: "core:t5"}
+	if agent != "" {
+		terminal.Agent = &herdr.Agent{Kind: agent, Name: agent, Status: status}
+		state.Snapshot.Agents = []herdr.AgentInfo{{PaneID: "t5", TerminalID: "core:t5", AgentStatus: status}}
+	}
+	state.Home.Workspaces = []herdr.Workspace{{ID: "lantern", Label: "lantern", Tabs: []herdr.Tab{{Terminals: []herdr.Terminal{terminal}}}}}
+	return state
 }

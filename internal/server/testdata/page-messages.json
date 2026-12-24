@@ -1,0 +1,505 @@
+{
+  "shared": {
+    "type": "shared",
+    "epoch": "dddddddddddddddddddddddddddddddd",
+    "files": [
+      {
+        "id": "cccccccccccccccccccccccccccccccc",
+        "name": "bay.png",
+        "size": 2048,
+        "shared_at": 1,
+        "seen": true,
+        "kind": "image",
+        "tag": "PNG",
+        "from": {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        }
+      }
+    ]
+  },
+  "ticket": {
+    "ticket": {
+      "number": 3,
+      "kind": "decision",
+      "state": "for_you",
+      "title": "Which colour?",
+      "space": "1111111111111111",
+      "projects": [
+        "2222222222222222"
+      ],
+      "put_by": {
+        "kind": "terminal",
+        "from": {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        }
+      },
+      "asked_by": {
+        "kind": "terminal",
+        "from": {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        }
+      },
+      "asked_at": 1,
+      "changed_at": 4,
+      "assignee": {
+        "who": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "at": 2
+      },
+      "watchers": [
+        {
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          },
+          "why": "asked",
+          "since": 1,
+          "wakes": true,
+          "waiting": true
+        },
+        {
+          "from": {
+            "herdr": "tui",
+            "source": "bbbbbbbbbbbbbbbbbbbbbbbb",
+            "place": "harbor"
+          },
+          "why": "person",
+          "since": 2
+        }
+      ],
+      "waking_stopped": true,
+      "options": [
+        "Blue",
+        "Green"
+      ],
+      "review": {
+        "by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "at": 3,
+        "text": "Look at the edges."
+      },
+      "answer": {
+        "kind": "choice",
+        "option": "Blue",
+        "note": "Keep the **old** one too.",
+        "at": 4
+      },
+      "files": [
+        {
+          "id": "cccccccccccccccccccccccccccccccc",
+          "name": "bay.png",
+          "size": 2048,
+          "kind": "image",
+          "tag": "PNG",
+          "by": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          }
+        }
+      ],
+      "waits_on": [
+        2
+      ],
+      "revision": 5,
+      "reply": {
+        "form": "nothing",
+        "why": "other_agent"
+      },
+      "delivery": {
+        "result": "not_sent",
+        "to": {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        },
+        "why": "blocked"
+      },
+      "changes": 2,
+      "body": "Pick one.",
+      "trail": [
+        {
+          "at": 1,
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "what": "asked"
+        },
+        {
+          "at": 4,
+          "who": {
+            "kind": "person"
+          },
+          "what": "answered",
+          "whom": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "text": "Keep it",
+          "answer": {
+            "kind": "choice",
+            "option": "Blue",
+            "note": "Keep the **old** one too.",
+            "at": 4
+          },
+          "ticket": 2
+        }
+      ],
+      "full": true
+    },
+    "reason": "stale",
+    "text": "the ticket changed; look at it again"
+  },
+  "tickets": {
+    "type": "tickets",
+    "epoch": "dddddddddddddddddddddddddddddddd",
+    "tickets": [
+      {
+        "number": 3,
+        "kind": "decision",
+        "state": "for_you",
+        "title": "Which colour?",
+        "space": "1111111111111111",
+        "projects": [
+          "2222222222222222"
+        ],
+        "put_by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "asked_by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "asked_at": 1,
+        "changed_at": 4,
+        "assignee": {
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "by": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "at": 2
+        },
+        "watchers": [
+          {
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            },
+            "why": "asked",
+            "since": 1,
+            "wakes": true,
+            "waiting": true
+          },
+          {
+            "from": {
+              "herdr": "tui",
+              "source": "bbbbbbbbbbbbbbbbbbbbbbbb",
+              "place": "harbor"
+            },
+            "why": "person",
+            "since": 2
+          }
+        ],
+        "waking_stopped": true,
+        "options": [
+          "Blue",
+          "Green"
+        ],
+        "review": {
+          "by": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "at": 3,
+          "text": "Look at the edges."
+        },
+        "answer": {
+          "kind": "choice",
+          "option": "Blue",
+          "note": "Keep the **old** one too.",
+          "at": 4
+        },
+        "files": [
+          {
+            "id": "cccccccccccccccccccccccccccccccc",
+            "name": "bay.png",
+            "size": 2048,
+            "kind": "image",
+            "tag": "PNG",
+            "by": {
+              "kind": "terminal",
+              "from": {
+                "herdr": "core",
+                "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+                "place": "lantern",
+                "tab": "art",
+                "agent": "claude-code",
+                "current": {
+                  "workspace_id": "w1",
+                  "pane_id": "t5",
+                  "terminal_id": "core:t5"
+                }
+              }
+            }
+          }
+        ],
+        "waits_on": [
+          2
+        ],
+        "revision": 5,
+        "reply": {
+          "form": "nothing",
+          "why": "other_agent"
+        },
+        "delivery": {
+          "result": "not_sent",
+          "to": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          },
+          "why": "blocked"
+        },
+        "changes": 2
+      }
+    ],
+    "projects": [
+      {
+        "id": "2222222222222222",
+        "name": "Boats",
+        "spaces": [
+          "1111111111111111"
+        ],
+        "by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "revision": 1
+      }
+    ],
+    "spaces": [
+      {
+        "key": "1111111111111111",
+        "herdr": "core",
+        "id": "w1",
+        "name": "lantern",
+        "closed": true,
+        "parent": "3333333333333333"
+      }
+    ],
+    "latest": [
+      {
+        "herdr": "core",
+        "pane_id": "t5",
+        "terminal_id": "core:t5",
+        "project": "2222222222222222"
+      }
+    ],
+    "projects_unreadable": true,
+    "waking": true,
+    "assigning": true,
+    "old_core": true
+  }
+}
