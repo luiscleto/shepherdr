@@ -350,3 +350,13 @@ A Herdr app terminal keeps its tickets when Herdr or the machine restarts. This 
 - Watches that ended before this change don't come back by themselves. Herdr TUI terminals work as today.
 
 **Accepted risk:** a new conversation of the same kind of agent in that terminal inherits the tickets of the one before it, and can finish them. This was already so without a restart, because the process checked is the terminal's shell.
+
+## 23. Answers that can't be sent (decided by the human 2026-12-24)
+
+When **Send** isn't available for an answer, saving it wakes the agents watching the ticket, with the usual fixed notice and under the usual waking rules and limits. The page says who will be woken before the person saves. When Send is available, **Save only** still types nothing and wakes nobody. This changes "**Save only** records the answer and types nothing anywhere, so it wakes nobody" in docs/tracker-proposal.md only for answers that can't be sent.
+
+Together with section 22, an agent that asked and is only away for now is woken too, once it is back.
+
+## 24. Moving a closed terminal's tickets (decided by the human 2026-12-24)
+
+The person can move the unfinished tickets of a terminal that is really gone to a live terminal they pick. This covers questions it asked as well as tickets it created or is assigned. Shepherdr shows the tickets before anything changes. They keep their state, trail, files and dependencies, and the trail records the move. Only the person can do this, never an agent, and Shepherdr never picks or suggests a match by name. This is its own change, after sections 22 and 23.
