@@ -16,7 +16,8 @@ Shepherdr keeps tickets on this machine until you delete them.
 - **Send** types your answer into the Herdr app terminal of the agent that asked, and presses Enter. This happens only after you tap it, and **What will be sent** shows the exact text first.
 - If that agent is **done**, Send types only a line saying how to read the answer.
 - Send can also submit text someone left unfinished in that terminal.
-- **Save only** types nothing. The agent reads the answer when it checks the ticket.
+- **Save only** types nothing and wakes nobody. The agent reads the answer when it checks the ticket.
+- When Send isn't available, for example because the agent is blocked or away, **Save** wakes the agents watching the ticket, the one that asked included, as described in [Waking agents](#waking-agents). The page says whom it wakes before you save.
 - The ticket says if an answer wasn't sent or couldn't be confirmed.
 
 ## Tasks
