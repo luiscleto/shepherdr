@@ -18,7 +18,7 @@ Shepherdr keeps tickets on this machine until you delete them.
 - Send can also submit text someone left unfinished in that terminal.
 - **Save only** types nothing and wakes nobody. The agent reads the answer when it checks the ticket.
 - When Send isn't available, for example because the agent is blocked or away, **Save** wakes the agents watching the ticket, the one that asked included, as described in [Waking agents](#waking-agents). The page says whom it wakes before you save.
-- The ticket says if an answer wasn't sent or couldn't be confirmed. When Send typed nothing, Shepherdr wakes the agent that asked, as described in [Waking agents](#waking-agents). When it couldn't be confirmed, nothing more is typed there for that answer, because it may be there already. Shepherdr never sends an answer again on its own.
+- The ticket says if an answer wasn't sent or couldn't be confirmed. When the ticket says **Not sent**, Shepherdr wakes the agent that asked, as described in [Waking agents](#waking-agents). When it couldn't be confirmed, nothing more is typed there for that answer, because it may be there already. Shepherdr never sends an answer again on its own.
 
 ## Tasks
 
