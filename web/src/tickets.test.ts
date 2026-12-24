@@ -2827,20 +2827,25 @@ test("a task's review that can't be sent wakes its creator and the agent that as
   assert.deepEqual(sent, [["answer", { answer: "approved", number: 1, revision: 1, send_offered: false, text: "" }]]);
 });
 
-test("a save says what the page showed when the person tapped, and a refusal asks them to look again", async (context) => {
+test("a save says what the page showed when the person tapped, and a refusal says what changed", async (context) => {
   let now = 1_000_000;
   context.mock.method(Date, "now", () => now);
   const { host, replies, sent, server, update } = wakingPage({ reply: { form: "nothing", why: "blocked" } });
   await settle();
   host.querySelector<HTMLInputElement>(".t-opts input")!.click();
-  // Send came back while the page was open.
+  // Send came back just as the person tapped Save.
+  now += 1000;
+  replies.push({ ok: false, reason: "differs", text: "Send is available now. Choose Send or Save only.", ticket: { ...server.get(1)!, reply: { form: "whole" } } });
+  press(host, "Save");
+  await settle();
+  assert.equal(sent[0]?.[1].send_offered, false);
+  assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Send is available now. Choose Send or Save only.");
+  // Save only after that does as it says.
   update({ tickets: [{ ...server.get(1)!, reply: { form: "whole" } }] });
   now += 1000;
-  replies.push({ ok: false, reason: "differs", text: "Send isn't available now; look at it again", ticket: server.get(1)! });
   press(host, "Save only");
   await settle();
-  assert.equal(sent[0]?.[1].send_offered, true);
-  assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Send isn't available now; look at it again");
+  assert.equal(sent[1]?.[1].send_offered, true);
 });
 
 test("reviews of tasks, waits and the switch parse strictly", () => {
