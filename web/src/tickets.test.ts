@@ -3293,6 +3293,12 @@ test("a closed terminal's tickets move to the agent the person picks, and only t
   const { key, ...sent } = bodies[0]!;
   assert.deepEqual(sent, { gone: engine.source, numbers: [1], to: { agent: "codex", herdr: "core", pane_id: "t2", terminal_id: "core:t2" } });
   assert.match(String(key), /^[0-9a-f]{32}$/);
+  // The rest of a double tap sends nothing more.
+  move().click();
+  context.mock.timers.tick(1000);
+  move().click();
+  await settle();
+  assert.equal(bodies.length, 1);
   assert.equal(moveSheet(host), null);
   assert.equal(host.querySelector(".t-notice")?.textContent, "Moved 1 ticket to lantern / art · codex. #2 and #4 stayed with lantern / engine · claude-code.");
   assert.equal(host.ownerDocument.activeElement, host.querySelector(".t-notice"));
@@ -3310,7 +3316,7 @@ test("a refused move says why, the agent that isn't there leaves the list, and a
   context.mock.timers.tick(1000);
   press(host, "Move its tickets");
   const sheet = moveSheet(host)!;
-  assert.equal(texts(sheet, ".t-move-wake")[0], "The agent you pick watches them, and answers to its questions go to it. Waking is off, so it sees them when it checks.");
+  assert.equal(texts(sheet, ".t-move-wake")[0], "The agent you pick watches them, and answers to its questions go to it. Waking is off, so the agent sees them when it checks.");
   context.mock.timers.tick(1000);
   agentRows(host)[1]!.click();
   context.mock.timers.tick(1000);

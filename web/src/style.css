@@ -3992,11 +3992,9 @@ body:has(> .created-notice:not(.gone)) .notification-invitation {
   font-weight: 700;
 }
 
-.t-move-refused:not([hidden]) {
-  border-left: 4px solid var(--ink);
-  color: var(--ink);
-  font-weight: 600;
-  padding-left: 0.6rem;
+.t-move-refused {
+  color: var(--blocked);
+  font-weight: 650;
 }
 
 .t-move-refused:focus {

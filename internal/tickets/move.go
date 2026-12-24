@@ -40,7 +40,8 @@ type TerminalMove struct {
 }
 
 // MoveResult says which tickets moved and which didn't. Already says none moved
-// because another move of these tickets came first.
+// because another move of these tickets came first: nothing is left, even if
+// some of the others finished meanwhile.
 type MoveResult struct {
 	Moved   []int
 	Skipped []Skipped
@@ -155,7 +156,7 @@ func (p Person) MoveTerminal(move TerminalMove) (MoveResult, error) {
 		}
 		result.Moved = append(result.Moved, number)
 	}
-	result.Already = len(result.Moved) == 0 && before > 0 && before == len(result.Skipped)
+	result.Already = len(result.Moved) == 0 && before > 0
 	return result, nil
 }
 

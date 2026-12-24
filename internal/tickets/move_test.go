@@ -129,8 +129,9 @@ func TestAMoveIsMadeOnce(t *testing.T) {
 	if again, _ := os.ReadFile(filepath.Join(dir, "4.json")); !bytes.Equal(again, unlisted) {
 		t.Error("a ticket that wasn't listed changed")
 	}
+	// Another device finds nothing left, also when one it listed finished.
 	other := move
-	other.Key, other.Numbers = strings.Repeat("c", 32), []int{1}
+	other.Key = strings.Repeat("c", 32)
 	if result, err := store.Person().MoveTerminal(other); err != nil || len(result.Moved) != 0 || !result.Already {
 		t.Fatalf("another device: %+v, %v", result, err)
 	}

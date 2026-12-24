@@ -144,6 +144,8 @@ export class MoveSheet {
   // there before moves nothing.
   #changed = Date.now();
   #busy = false;
+  // done says the move was made, so the rest of a tap sends nothing more.
+  #done = false;
   // sent is the last move asked for, and its key, sent again if no reply came.
   #sent: { body: string; key: string } | undefined;
 
@@ -256,9 +258,10 @@ export class MoveSheet {
     const them = this.#rows.size === 1 ? "it" : "them";
     const where = picked ? picked.herdr : "core";
     this.#wake.textContent = `The agent you pick watches ${them}, and answers to its questions go to it. ` + (!this.#model.waking
-      ? `Waking is off, so it sees ${them} when it checks.`
-      : where === "tui" ? `Shepherdr doesn't wake Herdr TUI terminals, so it sees ${them} when it checks.`
-      : this.#model.wakes ? `Shepherdr wakes it once, with one line for all of ${them}.` : `It sees ${them} when it checks.`);
+      ? `Waking is off, so the agent sees ${them} when it checks.`
+      : where === "tui" ? `Shepherdr doesn't wake Herdr TUI terminals, so the agent sees ${them} when it checks.`
+      : !this.#model.wakes ? `The agent sees ${them} when it checks.`
+      : this.#rows.size === 1 ? "Shepherdr wakes it once." : "Shepherdr wakes it once, with one line for all of them.");
     for (const { removed, ticket } of this.#rows.values()) {
       removed.hidden = !picked || !(ticket.removed ?? []).some((from) => from.current !== undefined && !liveFrom(from, this.#model.terminals).other &&
         terminalKey(from.herdr, from.current) === terminalKey(picked.herdr, { pane_id: picked.paneID, terminal_id: picked.terminalID }));
@@ -273,7 +276,7 @@ export class MoveSheet {
   async #moveThem(): Promise<void> {
     const picked = this.#picked;
     const numbers = this.#ticked();
-    if (this.#busy || !picked || numbers.length === 0) return;
+    if (this.#busy || this.#done || !picked || numbers.length === 0) return;
     // What Move does just changed, so the tap, or a held key, was meant for what
     // was there before.
     if (Date.now() - this.#changed < doubleTap) {
@@ -290,9 +293,12 @@ export class MoveSheet {
     this.#setBusy(true);
     const result = await moveTickets({ ...request, key });
     this.#busy = false;
+    // The rest of a double tap that lands once the reply is in sends nothing.
+    this.#changed = Date.now();
     this.#setBusy(false);
     const reply = result.reply;
     if (result.ok && reply) {
+      this.#done = true;
       const left = Array.from(this.#rows.keys()).filter((number) => !numbers.includes(number)).sort((a, b) => a - b);
       this.#actions.done(movedText(this.#document, reply, picked.from, liveFrom(this.#model.gone, this.#model.terminals).from, left));
       return;
