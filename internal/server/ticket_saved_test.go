@@ -27,6 +27,8 @@ func TestSavingAnAnswerThatCantBeSent(t *testing.T) {
 	asker, music, engine := at("t5", "art"), at("t6", "music"), at("t7", "engine")
 	var mu sync.Mutex
 	now, gone := shares.LiveAgent{Source: asker, Status: "idle"}, error(nil)
+	// reads counts the fresh reads of the asker's terminal.
+	reads := 0
 	set := func(status string, err error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -43,6 +45,7 @@ func TestSavingAnAnswerThatCantBeSent(t *testing.T) {
 		if pane != asker.PaneID {
 			return shares.LiveAgent{Source: map[string]shares.Source{"t6": music, "t7": engine}[pane], Status: "idle"}, nil
 		}
+		reads++
 		return now, gone
 	})
 	typer := &testTyper{}
@@ -117,10 +120,13 @@ func TestSavingAnAnswerThatCantBeSent(t *testing.T) {
 		{name: "Save only", status: "idle", offered: true, code: 200},
 		{name: "Save only to an agent that is done", status: "done", offered: true, code: 200},
 		{name: "a review, Save only", status: "working", review: true, offered: true, code: 200},
-		// What the page showed no longer holds: look again.
+		// Send came back since the page showed Save: the person may want it.
 		{name: "Send came back", status: "idle", offered: false, code: 409},
-		{name: "Send went away", status: "blocked", offered: true, code: 409},
-		{name: "Send went away, the agent too", gone: shares.ErrNoAgent, offered: true, code: 409},
+		// Save only does as the page said, also when Send went away, or Herdr
+		// hangs.
+		{name: "Send went away", status: "blocked", offered: true, code: 200},
+		{name: "Send went away, the agent too", gone: shares.ErrNoAgent, offered: true, code: 200},
+		{name: "Herdr hangs", gone: context.DeadlineExceeded, offered: true, code: 200},
 		// A page from before wakes nobody, as it said.
 		{name: "a page from before, blocked", status: "blocked", code: 200},
 		{name: "a page from before, Send there", status: "idle", code: 200},
@@ -139,10 +145,18 @@ func TestSavingAnAnswerThatCantBeSent(t *testing.T) {
 		if test.review {
 			request["answer"], request["option"] = "approved", ""
 		}
+		mu.Lock()
+		before := reads
+		mu.Unlock()
 		code, _, _ := post("answer", body(request))
 		if code != test.code || woken(number) != test.woken || len(typer.take()) != 0 {
 			t.Errorf("%s: %d, woken %q", test.name, code, woken(number))
 		}
+		mu.Lock()
+		if read := reads > before; read != (test.offered == false) {
+			t.Errorf("%s: Herdr read: %v", test.name, read)
+		}
+		mu.Unlock()
 		if code == 409 && state(number) != tickets.ForYou {
 			t.Errorf("%s: a refused save was kept", test.name)
 		}

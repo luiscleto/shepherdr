@@ -778,11 +778,14 @@ func TestSavingAnAnswerThatCantBeSent(t *testing.T) {
 
 	// What the page showed no longer holds: nothing is saved, and nobody woken.
 	store := wakingStore(t)
-	refused(t, Differs)(store.Person().AnswerAndSave(1, 1, day, "k1", Saved{SendOffered: true, Now: Nothing}))
 	refused(t, Differs)(store.Person().AnswerAndSave(1, 1, day, "k1", Saved{Now: Whole}))
 	refused(t, Differs)(store.Person().AnswerAndSave(1, 1, day, "k1", Saved{Now: Notice}))
 	if ticket, _ := store.Get(1); ticket.Answer != nil || len(ticket.Wakes) != 0 {
 		t.Fatalf("after refusals = %+v", ticket)
+	}
+	// Save only saves and wakes nobody, as the page said, also once Send went away.
+	if saved := must(t)(wakingStore(t).Person().AnswerAndSave(1, 1, day, "k1", Saved{SendOffered: true})); saved.Answer == nil || len(saved.Wakes) != 0 {
+		t.Fatalf("Save only = %+v", saved)
 	}
 
 	// The person's own change: it doesn't count as one of maxWakes, and comes even

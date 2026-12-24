@@ -579,7 +579,9 @@ func (s *Server) ticketChange(name string) http.HandlerFunc {
 				err = nil
 			}
 		}
-		if name == "answer" && (body.Send != nil || body.SendOffered != nil) {
+		// Save only types nothing and wakes nobody, so it needs no read of Herdr,
+		// which can be slow.
+		if name == "answer" && (body.Send != nil || body.SendOffered != nil && !*body.SendOffered) {
 			body.now = s.nowTyped(request.Context(), body.Number)
 		}
 		return withCommitAuthority(request, func() error {

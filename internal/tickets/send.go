@@ -207,26 +207,27 @@ func (r Reply) check(t *Ticket, answer Answer) error {
 }
 
 // Saved is what the person's page showed when they tapped to save their answer
-// without sending it. Whether Send was there is Shepherdr's own fresh read, Now.
+// without sending it. Whether Send is there is Shepherdr's own fresh read, Now.
 // The page's word only stops a save that would do something they weren't shown.
 type Saved struct {
 	// SendOffered says the page offered Send too, so the tap was Save only.
 	SendOffered bool
-	// Now is what may be typed into the terminal that gets the answer.
+	// Now is what may be typed into the terminal that gets the answer. Save only
+	// needs no read.
 	Now Form
 }
 
-// wakes reports an answer that can't be sent, which wakes the watchers. It
-// refuses a save whose page showed Send when it isn't there, or no Send when it
-// is.
+// wakes reports an answer that can't be sent, which wakes the watchers. Save
+// only wakes nobody, as the page said, also once Send went away. A save whose
+// page showed no Send while Send is there is refused: the person may want it.
 func (s Saved) wakes() (bool, error) {
-	switch {
-	case s.SendOffered && s.Now == Nothing:
-		return false, refuse(Differs, "Send isn't available now; look at it again")
-	case !s.SendOffered && s.Now != Nothing:
+	if s.SendOffered {
+		return false, nil
+	}
+	if s.Now != Nothing {
 		return false, refuse(Differs, "Send is available now; look at it again")
 	}
-	return !s.SendOffered, nil
+	return true, nil
 }
 
 // Sending is one text of a ticket on its way to a terminal.
