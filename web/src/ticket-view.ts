@@ -5,7 +5,7 @@ import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
 import { TicketFold } from "./ticket-fold";
 import { renderMarkdown } from "./ticket-markdown";
-import { allAway, answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, unconfirmedWhy, wakeWhy, whenWoken, whyUnsendable, wakesOnceBack, wokenBy, wokenText } from "./ticket-send";
+import { allAway, answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, unconfirmedWhy, wakeWhy, whenWoken, whyUnsendable, wakesOnceBack, wakesText, wokenBy, wokenText } from "./ticket-send";
 import { away, bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   answerGoesTo,
@@ -713,7 +713,7 @@ export class TicketView {
       if (!to && later) return [element(document, "p", "t-hint", "Herdr can't be reached now. Saving your answer wakes the agents watching it once Herdr is back.")];
       if (!to) return [element(document, "p", "t-hint")].map((hint) => {
         hint.append(...whyUnsendable(document, asked, reply.why ?? "unreachable", terminals), " ", ...(woken.length > 0
-          ? ["Saving your answer wakes ", ...wokenText(document, woken, terminals, !back), ` ${when}`, ...(woken.length < watching ? [" Others see it when they check."] : [])]
+          ? ["Saving your answer wakes ", ...wakesText(document, latest, woken, terminals), ...(woken.length < watching ? [" Others see it when they check."] : [])]
           : [waking ? "Saving your answer wakes nobody now." : "Waking is off, so saving your answer wakes nobody.", " Agents see it when they check this ticket."]));
         return hint;
       });
@@ -900,7 +900,7 @@ export class TicketView {
     this.#paint.paint(this.#commentHint, [waking, watchers.length, when, woken.map((from) => liveFrom(from, terminals)), later], () => {
       if (later) return ["Herdr can't be reached now. A comment wakes the agents watching this ticket once Herdr is back."];
       if (woken.length === 0) return [`${waking ? "A comment wakes nobody now. " : ""}Agents see it when they check this ticket.`];
-      return ["A comment wakes ", ...wokenText(this.#document, woken, terminals, !back), ` ${when}`,
+      return ["A comment wakes ", ...wakesText(this.#document, latest, woken, terminals),
         ...(woken.length < watchers.length ? [" Others see it when they check."] : [])];
     });
   }

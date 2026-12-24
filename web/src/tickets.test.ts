@@ -2632,13 +2632,28 @@ test("with another kind of agent in its terminal, a ticket names the agent it re
   // With music there too, only art waits for its agent.
   update({ terminals: otherKind("codex"), tickets: [{ ...value, watchers: [art1, music1] }] });
   assert.deepEqual(shown().slice(3), [
-    "A different agent is in lantern / art now. Saving your answer wakes lantern / art · claude-code (once it is back) and lantern / music once they are idle or done.",
-    "A comment wakes lantern / art · claude-code (once it is back) and lantern / music once they are idle or done.",
+    "A different agent is in lantern / art now. Saving your answer wakes lantern / music once it is idle or done. lantern / art · claude-code is woken once it is back.",
+    "A comment wakes lantern / music once it is idle or done. lantern / art · claude-code is woken once it is back.",
     "Shepherdr wakes these agents when this ticket changes, once they are idle or done. An agent that isn't there now is woken once it is back."]);
   // The list names it as it was recorded too.
   update({ route: {} });
   assert.equal(host.textContent?.includes(full), true);
   assert.equal(host.textContent?.includes("codex"), false);
+});
+
+test("agents that are away are named after those that are there, in their own sentence", async () => {
+  const sides = home([{ label: "art", terminals: ["t1"] }, { label: "music", terminals: ["t2"] }, { label: "engine", terminals: ["t3"] }]);
+  const [first, second] = sides.core.home!.workspaces[0]!.tabs.map((tab) => tab.terminals[0]!);
+  first!.agent = { kind: "codex", name: "codex", status: "idle" };
+  delete second!.agent;
+  const watchers = [seat("a", "art", "t1"), seat("b", "music", "t2"), seat("c", "engine", "t3")].map((from) => ({ from, since: 1, wakes: true as const, why: "itself" as const }));
+  const { host } = page([ticket(1, { reply: { form: "nothing", why: "outside" }, watchers })], { route: { number: 1 }, terminals: liveTerminals(sides), waking: true });
+  await settle();
+  host.querySelectorAll<HTMLInputElement>(".t-opts input")[0]!.click();
+  assert.deepEqual([host.querySelector(".t-answer .t-hint")?.textContent, host.querySelector(".t-comment .t-hint")?.textContent], [
+    "This was asked from Outside Herdr, so there is no terminal to send it to. Saving your answer wakes lantern / engine once it is idle or done. " +
+      "lantern / art · claude-code and lantern / music · claude-code are woken once they are back.",
+    "A comment wakes lantern / engine once it is idle or done. lantern / art · claude-code and lantern / music · claude-code are woken once they are back."]);
 });
 
 test("Add a watcher and Assigned to this agent go by the kind of agent, not only the terminal", async () => {

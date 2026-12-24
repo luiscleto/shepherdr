@@ -168,6 +168,16 @@ export function wokenText(document: Document, woken: readonly SharedFrom[], term
   });
 }
 
+// wakesText names who a change wakes, and when. Agents that are there come
+// first, and those that aren't follow in their own sentence.
+export function wakesText(document: Document, ticket: TicketSummary, woken: readonly SharedFrom[], terminals: Terminals): Array<Node | string> {
+  const gone = woken.filter((from) => away(from, terminals));
+  if (gone.length === woken.length) return [...wokenText(document, woken, terminals, false), ` ${whenWoken(ticket, woken, woken.length === 1, true)}`];
+  const here = woken.filter((from) => !away(from, terminals));
+  return [...wokenText(document, here, terminals, false), ` ${whenWoken(ticket, here, here.length === 1)}`,
+    ...(gone.length > 0 ? [" ", ...wokenText(document, gone, terminals, false), gone.length === 1 ? " is woken once it is back." : " are woken once they are back."] : [])];
+}
+
 // notSentText says what wasn't sent to whom, and why.
 export function notSentText(document: Document, to: SharedFrom | undefined, why: TicketUnsent, terminals: Terminals): Array<Node | string> {
   return ["Not sent to ", to ? placeNode(document, to, terminals) : "the agent you picked", `: ${reasons[why]}`];
