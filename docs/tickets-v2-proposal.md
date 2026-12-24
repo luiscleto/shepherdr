@@ -357,6 +357,8 @@ When **Send** isn't available for an answer, saving it wakes the agents watching
 
 Together with section 22, an agent that asked and is only away for now is woken too, once it is back.
 
+**When a tapped Send fails** (decided by the human 2026-12-24): if the answer was **Not sent**, the agent that asked is woken like the other watchers, with the usual fixed notice, once it is idle or done. This replaces "an answer that wasn't sent is not followed by a wake to that terminal" in docs/tracker-proposal.md. Shepherdr still never sends the answer itself again. After **Couldn't confirm**, nothing more is typed to that terminal for this answer, as today, because the answer may already be there.
+
 ## 24. Moving a closed terminal's tickets (decided by the human 2026-12-24)
 
 The person can move the unfinished tickets of a terminal that is really gone to a live terminal they pick. This covers questions it asked as well as tickets it created or is assigned. Shepherdr shows the tickets before anything changes. They keep their state, trail, files and dependencies, and the trail records the move. Only the person can do this, never an agent, and Shepherdr never picks or suggests a match by name. This is its own change, after sections 22 and 23.
