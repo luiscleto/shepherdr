@@ -183,10 +183,8 @@ type ticketFile struct {
 	Size int64       `json:"size"`
 	Kind shares.Kind `json:"kind"`
 	Tag  string      `json:"tag"`
-	// By is who linked it. Who shared it is in the list of shared files, and
-	// SharedBy is that terminal's handle as By has it, while the file is kept.
-	By       ticketWho `json:"by"`
-	SharedBy string    `json:"shared_by,omitempty"`
+	// By is who linked it. Who shared it is in the list of shared files.
+	By ticketWho `json:"by"`
 }
 
 type ticketAnswer struct {
@@ -410,9 +408,12 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 	}
 	for _, file := range ticket.Files {
 		linked := ticketFile{ID: file.ShareID, Name: file.Name, Size: file.Size, Kind: file.Kind, Tag: shares.Tag(file.Name), By: v.who(file.By)}
-		if v.server.shares != nil {
-			if record, kept := v.server.shares.Get(file.ShareID); kept && record.Source != nil {
-				linked.SharedBy = tickets.Handle(*record.Source)
+		// Shared files names the process that shared a file, and tickets the
+		// terminal. When the terminal that linked it shared it too, it has the
+		// shared file's source, so the page can say so, from v0.10.1 on.
+		if from := linked.By.From; from != nil && v.server.shares != nil {
+			if record, kept := v.server.shares.Get(file.ShareID); kept && record.Source != nil && tickets.Handle(*record.Source) == from.Handle {
+				from.Handle = record.Source.Handle()
 			}
 		}
 		view.Files = append(view.Files, linked)

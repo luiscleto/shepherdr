@@ -489,7 +489,7 @@ export class TicketView {
   #linkedBy(linked: TicketFile, file: SharedFile | undefined, terminals: Terminals): Array<WhoName | string> {
     const by = whoName(linked.by, terminals);
     if (!file) return ["Linked by ", by];
-    if (file.from && linked.shared_by !== undefined && linked.shared_by === linked.by.from?.source) return ["Linked and shared by ", by];
+    if (file.from && file.from.source === linked.by.from?.source) return ["Linked and shared by ", by];
     return ["Linked by ", by, ", shared by ", sharedBy(file.from, terminals)];
   }
 

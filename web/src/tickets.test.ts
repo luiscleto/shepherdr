@@ -5,7 +5,7 @@ import test from "node:test";
 import { Window } from "happy-dom";
 
 import { emptyHomeState, type HomeSides, type HomeState } from "./home-model.ts";
-import type { SharedFile, SharedFrom } from "./shared-model.ts";
+import { parseSharedMessage, type SharedFile, type SharedFrom } from "./shared-model.ts";
 import {
   canWaitOn,
   linksText,
@@ -501,7 +501,7 @@ for (const word of ["You", "you", "Shepherdr", "Outside Herdr"]) {
       const from: SharedFrom = { herdr: "core", place: word, source: "b".repeat(24), ...(agent ? { agent } : {}) };
       const it = { from, kind: "terminal" as const };
       const person = { kind: "person" as const };
-      const file = { by: it, id: "f".repeat(32), kind: "pdf" as const, name: "a.pdf", shared_by: from.source, size: 1, tag: "PDF" };
+      const file = { by: it, id: "f".repeat(32), kind: "pdf" as const, name: "a.pdf", size: 1, tag: "PDF" };
       const trail = [
         { at: 1, text: "", what: "asked" as const, who: it }, { at: 2, text: "Fine.", what: "commented" as const, who: it },
         { at: 3, text: "", what: "watched" as const, who: person, whom: it }, { at: 4, text: "", what: "assigned" as const, who: person, whom: it },
@@ -511,7 +511,7 @@ for (const word of ["You", "you", "Shepherdr", "Outside Herdr"]) {
         asked_by: it, assignee: { at: 4, by: { from: { ...from, source: "c".repeat(24) }, kind: "terminal" }, who: it }, files: [file], trail,
         watchers: [{ from, since: 1, why: "itself" }],
       });
-      const { by: _by, shared_by: _sharedBy, ...kept } = file;
+      const { by: _by, ...kept } = file;
       const shared: SharedFile = { ...kept, from, seen: true, shared_at: 1 };
       const { host, update } = page([value], { files: [shared], route: { file: file.id, number: 1 } });
       await settle();
@@ -630,12 +630,12 @@ test("a linked file says who linked it and who shared it, also when a picture is
   const picture = { id: "3".repeat(32), kind: "image" as const, name: "bay.png", size: 5, tag: "PNG" };
   const second = { ...picture, id: "4".repeat(32) };
   const kept = { seen: true, shared_at: 1 };
-  // The server says who shared each file as the ticket names terminals. Shared
-  // files names a Herdr app agent by its process, so its source there differs.
-  const sharedBy = [music.source, art.source, undefined, music.source];
-  const value = ticket(1, { files: [song, own, picture, second].map((file, index) => ({ ...file, by, ...(sharedBy[index] ? { shared_by: sharedBy[index] } : {}) })) });
+  // Shared files names a Herdr app agent by its process, and tickets by its
+  // terminal. When it linked a file it shared, the server gives it the file's.
+  const sharer = { ...art, source: "d".repeat(24) };
+  const value = ticket(1, { files: [song, own, picture, second].map((file) => ({ ...file, by: file === own ? { from: sharer, kind: "terminal" as const } : by })) });
   const { host, update } = page([value], {
-    files: [{ ...song, ...kept, from: music }, { ...own, ...kept, from: { ...art, source: "d".repeat(24) } }, { ...picture, ...kept }, { ...second, ...kept, from: music }], route: { number: 1 },
+    files: [{ ...song, ...kept, from: music }, { ...own, ...kept, from: sharer }, { ...picture, ...kept }, { ...second, ...kept, from: music }], route: { number: 1 },
   });
   await settle();
   assert.deepEqual(texts(host, ".t-file .shared-from"), [
@@ -2265,6 +2265,23 @@ const sentCases = JSON.parse(readFileSync(new URL("../../internal/tickets/testda
 test("the page builds the text the server types", () => {
   assert.equal(sentCases.length > 0, true);
   for (const { kind, name, note, number, option, text } of sentCases) assert.equal(answerText(number, { kind, note, option }), text, name);
+});
+
+// pageMessages are what the server sends, with every field it has set at least
+// once. The page reads each one strictly, so a field it doesn't know would make it
+// drop the whole list or ticket.
+const pageMessages = JSON.parse(readFileSync(new URL("../../internal/server/testdata/page-messages.json", import.meta.url), "utf8")) as
+  { shared: unknown; ticket: { ticket: unknown }; tickets: unknown };
+
+test("the page reads every field the server sends", () => {
+  const listed = parseTicketsMessage(pageMessages.tickets);
+  const ticket = parseTicketDetail(pageMessages.ticket.ticket);
+  const shared = parseSharedMessage(pageMessages.shared);
+  assert.deepEqual([listed?.tickets.length, ticket?.number, shared?.length], [1, 3, 1]);
+  assert.deepEqual([listed?.waking, listed?.assigning, listed?.oldCore, listed?.groups.unreadable], [true, true, true, true]);
+  const [summary] = listed?.tickets ?? [];
+  assert.deepEqual([summary?.files[0]?.by.from?.source, summary?.watchers[0]?.waiting, summary?.watchers[0]?.wakes, summary?.waits_on], ["a".repeat(24), true, true, [2]]);
+  assert.deepEqual([ticket?.full, ticket?.trail.length, ticket?.trail[1]?.ticket], [true, 2, 2]);
 });
 
 const whole = { reply: { form: "whole" as const } };

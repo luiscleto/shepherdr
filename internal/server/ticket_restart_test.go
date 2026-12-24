@@ -79,8 +79,9 @@ func TestATerminalCoreIsStartingAgain(t *testing.T) {
 	}
 }
 
-// A file shared and then linked by the same agent says so after a restart too.
-// Shared files keep naming the process that shared it.
+// A file shared and then linked by the same agent says so after a restart too,
+// also on a page from v0.10.1. Shared files keep naming the process that shared
+// it.
 func TestWhoSharedALinkedFileIsNamedAsTicketsNameIt(t *testing.T) {
 	store, err := shares.Open(filepath.Join(t.TempDir(), "shared"), uploads.Limit{Unlimited: true}, uploads.Limit{Unlimited: true}, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -112,12 +113,24 @@ func TestWhoSharedALinkedFileIsNamedAsTicketsNameIt(t *testing.T) {
 	if ticket, err = ticketStore.Agent(&after).LinkFile(ticket.Number, record); err != nil {
 		t.Fatal(err)
 	}
-	file := application.ticketDetail(ticket).Files[0]
-	if file.SharedBy == "" || file.SharedBy != file.By.From.Handle || file.SharedBy == before.Handle() {
-		t.Fatalf("shared by %q, linked by %q", file.SharedBy, file.By.From.Handle)
-	}
-	if shared := application.sharedList().Files[0].From; shared.Handle != before.Handle() {
+	shared := application.sharedList().Files[0].From
+	if shared.Handle != before.Handle() {
 		t.Fatalf("Shared files names %q", shared.Handle)
+	}
+	if linked := application.ticketDetail(ticket).Files[0].By.From.Handle; linked != shared.Handle {
+		t.Fatalf("linked by %q", linked)
+	}
+	// Another kind of agent there now didn't share it.
+	other := after
+	other.Agent = "codex"
+	if ticket, err = ticketStore.Agent(&other).Ask(tickets.Question{Title: new("Which?"), Options: []string{"A", "B"}}); err != nil {
+		t.Fatal(err)
+	}
+	if ticket, err = ticketStore.Agent(&other).LinkFile(ticket.Number, record); err != nil {
+		t.Fatal(err)
+	}
+	if linked := application.ticketDetail(ticket).Files[0].By.From.Handle; linked != tickets.Handle(other) {
+		t.Fatalf("codex linked it as %q", linked)
 	}
 }
 
