@@ -1149,10 +1149,12 @@ export class TicketsPage {
     cancel.focus();
   }
 
-  // #agents are the live agent terminals except those already taken.
+  // #agents are the live agent terminals except those already taken. Another kind
+  // of agent in a taken terminal before isn't this one.
   #agents(taken: ReadonlyArray<TicketSummary["watchers"][number]["from"]>): LiveTerminal[] {
-    const keys = new Set(taken.flatMap((from) => from.current ? [terminalKey(from.herdr, from.current)] : []));
-    return Array.from(this.#model?.terminals ?? []).filter(([key, live]) => live.status !== undefined && !keys.has(key)).map(([, live]) => live);
+    const terminals = this.#model?.terminals ?? new Map<string, LiveTerminal>();
+    const keys = new Set(taken.flatMap((from) => from.current && !liveFrom(from, terminals).other ? [terminalKey(from.herdr, from.current)] : []));
+    return Array.from(terminals).filter(([key, live]) => live.status !== undefined && !keys.has(key)).map(([, live]) => live);
   }
 
   #pickWatcher(): void {

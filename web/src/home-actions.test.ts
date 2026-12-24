@@ -2047,7 +2047,8 @@ test("each terminal's menu offers the tickets assigned to that exact terminal, a
   const render = () => view.render({ actionsAvailable: true, herdr: "core", mode: "all", reachability: "current", state: state(structuredClone(home)), suggestedFolders: [] });
   assert.equal(menuItemTexts(menuTrigger(app, "Actions for One")).join(), "Close terminal,Close space");
   view.setTicketGroups({ projects: [], spaces: ["sp-core", "sp-one"].map((id, n) => ({ closed: false, herdr: "core" as const, id, key: `${n + 1}`.repeat(16), name: id })), unreadable: false });
-  const exact = (paneID: string, terminalID = `core:${paneID}`) => ({ assigned: { herdr: "core", terminal: { herdr: "core", paneID, terminalID } } });
+  // An agent's are by its kind too, as another kind there before isn't this one.
+  const exact = (paneID: string, agent?: string, terminalID = `core:${paneID}`) => ({ assigned: { herdr: "core", terminal: { herdr: "core", paneID, terminalID }, ...(agent ? { agent } : {}) } });
   const choose = (label: string, name: string) => {
     pass(600);
     menuTrigger(app, label).click();
@@ -2057,9 +2058,9 @@ test("each terminal's menu offers the tickets assigned to that exact terminal, a
   // A row that stands for its space, a tab's row, and a split tab's terminals.
   assert.deepEqual(menuItemTexts(menuTrigger(app, "Actions for One")),
     ["Close terminal", "New ticket", "New project", "Assigned to this agent", "Tickets for this space", "Close space"]);
-  assert.deepEqual(choose("Actions for One", "Assigned to this agent"), exact("t20"));
+  assert.deepEqual(choose("Actions for One", "Assigned to this agent"), exact("t20", "Codex"));
   assert.deepEqual(menuItemTexts(menuTrigger(app, "Actions for 2")), ["Close terminal", "New ticket", "Assigned to this agent"]);
-  assert.deepEqual(choose("Actions for 2", "Assigned to this agent"), exact("t5"));
+  assert.deepEqual(choose("Actions for 2", "Assigned to this agent"), exact("t5", "Codex"));
   // The rest of a double tap on the item presses nothing that came under it.
   const under = window.document.createElement("button");
   let pressed = 0;
@@ -2075,7 +2076,7 @@ test("each terminal's menu offers the tickets assigned to that exact terminal, a
   assert.equal(pressed, 1);
   requiredMatchingElement<HTMLButtonElement>(app, "button", (node) => node.querySelector(".terminal-count-badge") !== null).click();
   assert.deepEqual(menuItemTexts(menuTrigger(app, "Actions for Claude")), ["Close terminal", "New ticket", "Assigned to this agent"]);
-  assert.deepEqual(choose("Actions for Claude", "Assigned to this agent"), exact("t3"));
+  assert.deepEqual(choose("Actions for Claude", "Assigned to this agent"), exact("t3", "Claude"));
   assert.deepEqual(menuItemTexts(menuTrigger(app, "Actions for Worker <b>")), ["Close terminal", "Assigned to this terminal"]);
   assert.deepEqual(choose("Actions for Worker <b>", "Assigned to this terminal"), exact("t9"));
   // The space's own menu is for no terminal.
@@ -2086,7 +2087,7 @@ test("each terminal's menu offers the tickets assigned to that exact terminal, a
   assert.deepEqual(choose("Actions for 2", "Assigned to this terminal"), exact("t5"));
   single!.terminals[0]!.terminal_id = "core:later";
   render();
-  assert.deepEqual(choose("Actions for 2", "Assigned to this terminal"), exact("t5", "core:later"));
+  assert.deepEqual(choose("Actions for 2", "Assigned to this terminal"), exact("t5", undefined, "core:later"));
   window.close();
 });
 

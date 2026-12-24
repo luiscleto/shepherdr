@@ -1769,7 +1769,7 @@ test("a filter shows who tickets are assigned to, and names every terminal with 
 
   // From Terminal, with nothing assigned, or after it closed.
   const exact = { herdr: "core", paneID: "t9", terminalID: "core:t9" } as const;
-  update({ route: { filter: assignedItem(exact, true).filter }, terminals: new Map([...terminals, ...liveTerminals(home([{ label: "new", terminals: ["t9"] }], "harbour"))]) });
+  update({ route: { filter: assignedItem(exact, "claude-code").filter }, terminals: new Map([...terminals, ...liveTerminals(home([{ label: "new", terminals: ["t9"] }], "harbour"))]) });
   assert.deepEqual([filter(), host.querySelector(".shared-empty")?.textContent], ["Assigned to harbour · claude-code", "No tickets here"]);
   assert.equal(host.querySelector(".t-saved")?.textContent, "3 other tickets are for you.Show all");
   update({ terminals });
@@ -1785,8 +1785,8 @@ test("a filter shows who tickets are assigned to, and names every terminal with 
 
 test("a later terminal with the same IDs doesn't get the tickets of the one before", () => {
   const exact = { herdr: "core", paneID: "t1", terminalID: "core:t1" } as const;
-  const { filter, own } = assignedItem(exact, true);
-  assert.deepEqual([own, assignedItem(exact, false).own], ["Assigned to this agent", "Assigned to this terminal"]);
+  const { filter, own } = assignedItem(exact, "claude-code");
+  assert.deepEqual([own, assignedItem(exact, undefined).own], ["Assigned to this agent", "Assigned to this terminal"]);
   const numbers = (tickets: TicketDetail[], by = filter) => filterTickets(tickets, grouped, by).map(({ number }) => number);
   const before = [assigned(1, seat("a", "art", "t1")), assigned(2, seat("b", "art"))];
   assert.deepEqual(numbers(before), [1]);
@@ -2425,7 +2425,7 @@ test("an answer that can't be sent says why before the tap, and has only Save", 
   const only = " Waking is off, so saving your answer wakes nobody. Agents see it when they check this ticket.";
   for (const [why, text] of [
     ["tui", "Shepherdr doesn't type into Herdr TUI terminals."], ["closed", "The terminal that asked isn't there now."], ["no_agent", "lantern / art has no agent now."],
-    ["other_agent", "lantern / art has a different agent now."], ["blocked", "lantern / art is blocked, and typing there could answer its own question."],
+    ["other_agent", "A different agent is in lantern / art now."], ["blocked", "lantern / art is blocked, and typing there could answer its own question."],
     ["error", "lantern / art is in error."], ["unknown", "Shepherdr can't type into that terminal now."], ["unsupported", "Shepherdr can't type into that terminal now."],
     ["old_core", "Shepherdr needs Herdr Core 0.1.20 or newer to type into a terminal, and this one is older."],
   ] as const) {
@@ -2565,6 +2565,68 @@ test("with waking on, the page says who an answer and a comment wake", async () 
   assert.equal(host.querySelector(".t-sending pre")!.textContent!.includes("wakes"), false);
   assert.equal(host.querySelector(".t-comment .t-hint")?.textContent, "A comment wakes lantern / art and lantern / music once they are idle or done. Others see it when they check.");
   assert.equal(watchersOf(host).querySelector(".t-hint")?.textContent, "Shepherdr wakes these agents when this ticket changes, once they are idle or done.");
+});
+
+// otherKind is art's terminal with codex in it where claude-code was, or no
+// agent at all, and music as before.
+function otherKind(agent?: string): Map<string, LiveTerminal> {
+  const sides = home([{ label: "art", terminals: ["t1"] }, { label: "music", terminals: ["t2"] }]);
+  const terminal = sides.core.home!.workspaces[0]!.tabs[0]!.terminals[0]!;
+  if (agent) terminal.agent = { kind: agent, name: agent, status: "idle" };
+  else delete terminal.agent;
+  return liveTerminals(sides);
+}
+
+test("with another kind of agent in its terminal, a ticket names the agent it recorded and wakes that one once it is back", async () => {
+  const art1 = { from: art, since: 1, wakes: true as const, why: "asked" as const };
+  const music1 = { from: musicHere, since: 1, wakes: true as const, why: "itself" as const };
+  const assignee = { at: 1, by: { kind: "person" as const }, who: { from: art, kind: "terminal" as const } };
+  const value = ticket(1, { assignee, reply: { form: "nothing", why: "other_agent" }, watchers: [art1] });
+  const { host, update } = page([value], { route: { number: 1 }, terminals: otherKind("codex"), waking: true });
+  await settle();
+  host.querySelectorAll<HTMLInputElement>(".t-opts input")[0]!.click();
+  const full = "lantern / art · claude-code";
+  const shown = () => [
+    texts(host, ".t-page .t-by strong"), texts(host, ".t-people .who"), texts(host, ".t-people .why").map((why) => why.replace(/ at [^.]*\d\d:\d\d\./, " at T.")),
+    host.querySelector(".t-answer .t-hint")?.textContent, host.querySelector(".t-comment .t-hint")?.textContent, watchersOf(host).querySelector(".t-hint")?.textContent,
+  ];
+  assert.deepEqual(shown(), [[full], [full, "No project", full], ["A different agent is there now. Assigned by you at T. Gets the ticket once you choose.", "It has no space.", "Asked this · a different agent is there now"],
+    "A different agent is in lantern / art now. Saving your answer wakes lantern / art · claude-code once it is back and idle or done.",
+    "A comment wakes lantern / art · claude-code once it is back and idle or done.",
+    "Shepherdr wakes these agents when this ticket changes, once they are back and idle or done."]);
+  // The terminal is still there to open.
+  assert.equal(host.querySelectorAll(".t-terminal").length, 3);
+  // A shell without an agent keeps the live names.
+  update({ terminals: otherKind(), tickets: [{ ...value, reply: { form: "nothing", why: "no_agent" } }] });
+  assert.deepEqual(shown().slice(2), [["Assigned by you at T. Gets the ticket once you choose.", "It has no space.", "Asked this · no agent there now"],
+    "lantern / art has no agent now. Saving your answer wakes lantern / art · claude-code once it is back and idle or done.",
+    "A comment wakes lantern / art · claude-code once it is back and idle or done.",
+    "Shepherdr wakes these agents when this ticket changes, once they are back and idle or done."]);
+  // With music there too, only art waits for its agent.
+  update({ terminals: otherKind("codex"), tickets: [{ ...value, watchers: [art1, music1] }] });
+  assert.deepEqual(shown().slice(3), [
+    "A different agent is in lantern / art now. Saving your answer wakes lantern / art · claude-code (once it is back) and lantern / music once they are idle or done.",
+    "A comment wakes lantern / art · claude-code (once it is back) and lantern / music once they are idle or done.",
+    "Shepherdr wakes these agents when this ticket changes, once they are idle or done. An agent that isn't there now is woken once it is back."]);
+  // The list names it as it was recorded too.
+  update({ route: {} });
+  assert.equal(host.textContent?.includes(full), true);
+  assert.equal(host.textContent?.includes("codex"), false);
+});
+
+test("Add a watcher and Assigned to this agent go by the kind of agent, not only the terminal", async () => {
+  const { host } = page([ticket(1)], { route: { number: 1 }, terminals: otherKind("codex") });
+  await settle();
+  press(host, "Add a watcher");
+  // Claude asked in art, and codex there now can watch too.
+  assert.deepEqual(texts(host, ".t-pick button > span:first-child"), ["lantern / art · codex", "lantern / music · claude-code"]);
+  const exact = { herdr: "core", paneID: "t1", terminalID: "core:t1" } as const;
+  const claudes = [assigned(1, seat("a", "art", "t1"))];
+  for (const [agent, numbers] of [["codex", []], ["claude-code", [1]], [undefined, [1]]] as const) {
+    const { filter } = assignedItem(exact, agent);
+    assert.deepEqual(filterTickets(claudes, grouped, withSource(claudes, filter)).map(({ number }) => number), numbers, agent);
+    assert.deepEqual(parseTicketRoute(ticketHash({ filter })), { filter });
+  }
 });
 
 test("the page says that the assignee of an Open or Started ticket is woken right away", async () => {

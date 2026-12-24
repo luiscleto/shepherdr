@@ -680,8 +680,13 @@ export function clockTime(at: number, now: Date): string {
 }
 
 // AssignedTo is whose tickets are shown: the person's, nobody's, or one exact
-// terminal's, by its opaque source once known, else by its current IDs.
-export type AssignedTo = "you" | "nobody" | SharedFilter;
+// terminal's, by its opaque source once known, else by its current IDs and, for
+// an agent's, its kind.
+export type AssignedTo = "you" | "nobody" | AssignedTerminal;
+
+export interface AssignedTerminal extends SharedFilter {
+  agent?: string;
+}
 
 // TicketFilter is the one project or space whose tickets are shown: its ID or
 // key, or "none" for no project and "closed" for every closed space. Or it is who
@@ -697,15 +702,18 @@ function parseAssigned(parameters: URLSearchParams): TicketFilter | undefined {
   const paneID = parameters.get("pane");
   const terminalID = parameters.get("terminal_id");
   const source = parameters.get("source") ?? "";
-  const to: SharedFilter = { herdr, ...(/^[0-9a-f]{24}$/.test(source) ? { source } : {}), ...(paneID && terminalID ? { terminal: { herdr, paneID, terminalID } } : {}) };
+  const agent = plainLine(parameters.get("agent") ?? "");
+  const to: AssignedTerminal = {
+    herdr, ...(/^[0-9a-f]{24}$/.test(source) ? { source } : {}), ...(paneID && terminalID ? { terminal: { herdr, paneID, terminalID }, ...(agent ? { agent } : {}) } : {}),
+  };
   return to.source || to.terminal ? { assigned: to } : undefined;
 }
 
 function assignedParameters(to: AssignedTo): string {
   if (typeof to === "string") return `&assigned=${to}`;
-  const { herdr, source, terminal } = to;
+  const { agent, herdr, source, terminal } = to;
   return `&${new URLSearchParams({
-    assigned: herdr, ...(source ? { source } : {}), ...(terminal ? { pane: terminal.paneID, terminal_id: terminal.terminalID } : {}),
+    assigned: herdr, ...(source ? { source } : {}), ...(terminal ? { pane: terminal.paneID, terminal_id: terminal.terminalID, ...(agent ? { agent } : {}) } : {}),
   })}`;
 }
 

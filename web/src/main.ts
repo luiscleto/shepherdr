@@ -568,7 +568,7 @@ function renderTerminalTickets(): void {
   const { herdr, paneID } = terminalPage;
   const entry = findTerminal(sides[herdr].home, paneID);
   const space = entry && openSpace(ticketGroups, herdr, entry.workspace.id);
-  terminalPage.setTickets(space && [assignedItem(terminalPage, entry.terminal.agent !== undefined), ...spaceTicketsItems(ticketGroups, space, spaceWord(herdr))]);
+  terminalPage.setTickets(space && [assignedItem(terminalPage, entry.terminal.agent?.name), ...spaceTicketsItems(ticketGroups, space, spaceWord(herdr))]);
 }
 
 // newTicketFromTerminal is New ticket on the open Terminal page: for its agent,
