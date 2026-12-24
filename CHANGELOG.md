@@ -4,14 +4,16 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-24
+
 ### Added
 
-- When a terminal that holds unfinished tickets closes for good, **Move its tickets** gives them to an agent that is running now, in one move.
+- When a terminal closes for good, **Move its tickets** on any of its unfinished tickets gives them all to a running agent you pick.
 
 ### Fixed
 
-- A Herdr app terminal keeps its tickets when Herdr or the machine restarts: once the same kind of agent runs in it again, it is woken, gets your answers and works on its tasks as before.
-- When an answer can't be sent, saving it now wakes the agents watching the ticket, the one that asked included, and the page says whom it wakes, before and after you save. When **Send** ends as **Not sent**, the agent that asked is woken too.
+- Agents in the Herdr app keep their tickets when Herdr or the machine restarts. Once the same kind of agent runs in the terminal again, it can be woken, get your answers and carry on with its tasks. Update before your next Herdr restart: in v0.10.1, a restart ends the agents' watches for good.
+- When an answer can't be sent, saving it now wakes the agents watching the ticket, and the page says who. If **Send** ends as **Not sent**, the agent that asked is woken too.
 
 ## [0.10.1] - 2026-12-21
 
@@ -387,7 +389,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Works with Herdr 0.8.0 through 0.8.2. Older versions do not start; newer versions start with a warning that they have not been tested.
 - macOS downloads are unsigned and not notarized, so macOS may show a system warning before the first run.
 
-[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/luiscleto/shepherdr/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/luiscleto/shepherdr/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/luiscleto/shepherdr/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/luiscleto/shepherdr/compare/v0.8.6...v0.9.0
