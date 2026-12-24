@@ -1,10 +1,10 @@
 # Moving a closed terminal's tickets: proposal
 
-Status: **proposal, awaiting the human.** Nothing here is approved or built.
+Status: **approved by the human 2026-12-24** (ticket #104), with every recommendation in section 13. Not built yet.
 
 Base: `49d6b50`. It designs `docs/tickets-v2-proposal.md` section 24 and keeps what that section already decided: only the person moves, only from a terminal that is really gone, to a live terminal the person picks, with no suggestion by name, the tickets shown first, questions moving with tasks, and state, trail, files and dependencies kept. It comes from reading the code. Mocks are static pages built from the real Tickets page markup and `web/src/style.css`, with made-up names; they aren't in the repository. Shepherdr has no dark theme, so the dark shots use Chromium's automatic dark mode.
 
-Mocks, each light and dark at 390 and 1280 pixels wide, in `/tmp/shepherdr-move-design/mocks/`: 01 where the person finds it, 02 the sheet, 03 an agent picked and one ticket left out, 04 and 04b the ticket and its trail after the move, 05 a refusal.
+Mocks, at 390 and 1280 pixels wide (kept outside the repository): 01 where the person finds it, 02 the sheet, 03 an agent picked and one ticket left out, 04 and 04b the ticket and its trail after the move, 05 a refusal.
 
 ## 1. Summary
 
@@ -21,7 +21,7 @@ The server decides, from its own reads, never from the page or from ticket text.
 | Herdr app (Herdr Core) | Shepherdr's live Home of the same Herdr Core, by its Core ID, has no terminal with that terminal ID. Core never gives an ID back. This is the check that already ends watches (`ticketTerminalGone`), used here for every Core record, with or without an agent. | Core can't be reached, Home isn't live, or Core has another ID (its state was wiped, or it is another Core) |
 | Herdr TUI | Its process ended (process ID and start time). The TUI reuses IDs and gives new ones on restart, so its tickets never follow a terminal (approved). | Never: the check is local |
 
-When Shepherdr can't tell, the page shows nothing new and the tickets stay as they are. Today's actions still work on each ticket: change the assignee, drop, finish, answer and save. A wiped Core is human question H2.
+When Shepherdr can't tell, the page shows nothing new and the tickets stay as they are. Today's actions still work on each ticket: change the assignee, drop, finish, answer and save. For a wiped Core, see H2.
 
 ## 3. Where the person finds it (question 2)
 
@@ -35,6 +35,8 @@ Three taps: **Move its tickets**, an agent, then the button. The sheet is the co
 - **Give them to**: every live agent terminal of both Herdrs in Home's order, with its agent kind and status. Nothing is chosen at first, and no row is marked or ordered by name. Terminals without an agent aren't listed. When two terminals have the same place and tab name, each shows its tab ("Tab 2", "Tab 3") even if their agent kinds differ; today that hint appears only when the agent kind matches too.
 - **Tickets (20 of 20)**: each unfinished ticket where the gone terminal is the asker, the creator, the asker of a review, or the assignee, grouped as the list groups them, with state, number, title and its roles ("Asked you", "Created · Assigned"). All are ticked.
 - A line saying who is woken, then **Move N tickets to NAME**, disabled until an agent is picked, and **Cancel**.
+
+The whole sheet scrolls as one page on a phone. The ticket list doesn't scroll inside it, unlike in the mocks.
 
 The person can leave tickets out. They stay with the gone terminal and keep the button, so its work can be split between the two "02 World Art" agents in two moves.
 
@@ -50,7 +52,7 @@ The person can leave tickets out. They stay with the gone terminal and keep the 
 - Only the roles it held move. If it only created a ticket that Production is assigned, Production stays the assignee.
 - **Assigned by** and its time don't change: the move fixes who holds the ticket and doesn't decide who gave it. Who may reassign stays as it was. The card adds "Moved here by you at 09:21." (mock 04).
 - **Watches.** The gone terminal's watches ended when it closed. The picked terminal watches every moved ticket, as an asker, creator or assignee does. One that already watches or is already assigned gets nothing twice.
-- **Removed by the person.** If the person removed the picked terminal from a ticket's watchers, moving it there lifts that removal, as **Assign** already does. Once an agent is picked, that row says so (mock 03). Human question H4.
+- **Removed by the person.** If the person removed the picked terminal from a ticket's watchers, moving it there lifts that removal, as **Assign** already does. Once an agent is picked, that row says so (mock 03). See H4.
 - **Who wrote it.** The trail keeps every author. The ticket's **From** line and the list rows name who wrote the title and details, which the list takes from the ticket's first trail line, so the new agent never appears as the writer of the old agent's words.
 - The limits of 50 created tasks and 20 waiting questions bind agents, not this move. A terminal over a limit just can't add more until it is under.
 
@@ -60,7 +62,7 @@ The picked agent is woken with the existing fixed notice, once for all moved tic
 
 ## 7. Saved answers the gone agent never saw (question 6)
 
-A moved question with a saved answer (**Save only**, **Not sent**, or answered after it closed) is in that one notice, and `ticket show` prints the answer. Shepherdr never types the saved answer again by itself. A question still **For you** is answered later as usual, and **Send** goes to the new asker. Finished questions don't move (section 24 covers unfinished tickets), so an answer that finished a question after its asker closed reaches nobody unless the person tells the new agent. Human question H3.
+A moved question with a saved answer (**Save only**, **Not sent**, or answered after it closed) is in that one notice, and `ticket show` prints the answer. Shepherdr never types the saved answer again by itself. A question still **For you** is answered later as usual, and **Send** goes to the new asker. Finished questions don't move (section 24 covers unfinished tickets), so an answer that finished a question after its asker closed reaches nobody unless the person tells the new agent. See H3.
 
 ## 8. Between showing and tapping (question 7)
 
@@ -117,7 +119,9 @@ These use the production build, an isolated Herdr Core, its own Shepherdr, and s
 - An agent command, a typed "Move and send", and notices to the person.
 - Anything new on Home, a new filter, page or setting, and enforcing the task and question limits on a move.
 
-## 13. Questions for the human
+## 13. Decided by the human 2026-12-24
+
+The human approved the recommended choice, (a), for all five.
 
 1. **H1 [Interface] Is the sheet enough confirmation?** (a) Yes: one sheet whose button names the count and the target with its tab. (b) Add a second "Move 19 tickets to …?" step. *Recommend (a).* It matches Send, and the list shown is already the check. (b) adds a tap for a move that can't easily be undone.
 2. **H2 [Interface] A Herdr Core whose state was wiped.** (a) Never offer the move: Shepherdr can't tell a wiped Core from another one. (b) Offer it once the person confirms the old Core is gone for good. *Recommend (a) for now.* (b) means a new kind of confirmation, and the real case doesn't need it.
