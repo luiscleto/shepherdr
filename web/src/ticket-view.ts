@@ -4,7 +4,7 @@ import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
 import { TicketFold } from "./ticket-fold";
 import { renderMarkdown } from "./ticket-markdown";
-import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, unconfirmedWhy, wakeWhy, whenWoken, whyOnlySaved, wokenBy, wokenText } from "./ticket-send";
+import { answeredLine, answerText, deliveryText, markedText, notSentText, placeNode, sentText, unconfirmedWhy, wakeWhy, whenWoken, whyUnsendable, wokenBy, wokenText } from "./ticket-send";
 import { bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, type Terminals, type WhoName } from "./ticket-names";
 import {
   answerGoesTo,
@@ -676,13 +676,13 @@ export class TicketView {
     return this.#approval && { kind: this.#approval, note, option: "" };
   }
 
-  // #renderSending shows exactly what Send types and where, or why the answer is
-  // only saved.
+  // #renderSending shows exactly what Send types and where, or why the answer
+  // can't be sent and whom saving it wakes.
   #renderSending(): void {
     const model = this.#model;
     if (!model || model.ticket.state !== "for_you") return;
     const document = this.#document;
-    const { summary, terminals, ticket } = model;
+    const { summary, terminals, ticket, waking } = model;
     const latest = this.#latest(summary, ticket);
     const asked = answerGoesTo(latest);
     const reply = latest.reply ?? { form: "nothing", why: "unreachable" };
@@ -690,7 +690,9 @@ export class TicketView {
     const to = asked && reply.form !== "nothing" ? asked : undefined;
     const text = to && picked ? reply.form === "whole" ? answerText(ticket.number, picked) : answeredLine(ticket.number) : undefined;
     const where = asked && liveFrom(asked, terminals);
-    const woken = wokenBy(latest.watchers, asked);
+    // An answer that can't be sent wakes the terminal that asked too.
+    const woken = waking ? wokenBy(latest.watchers, to) : [];
+    const when = whenWoken(latest, woken, woken.length === 1);
     const offer = JSON.stringify([reply.form, to?.source]);
     if (offer !== this.#offer) {
       if (this.#offer !== undefined) this.#offered = Date.now();
@@ -700,10 +702,12 @@ export class TicketView {
     this.#send.replaceChildren(...(to ? ["Send to ", placeNode(document, to, terminals)] : []));
     this.#save.textContent = to ? "Save only" : "Save";
     this.#save.className = to ? "" : "home-action-primary";
-    this.#paint.paint(this.#sending, [reply, where, text, woken.map((from) => liveFrom(from, terminals))], () => {
+    const watching = latest.watchers.length;
+    this.#paint.paint(this.#sending, [reply, where, text, woken.map((from) => liveFrom(from, terminals)), waking, watching, when], () => {
       if (!to) return [element(document, "p", "t-hint")].map((hint) => {
-        hint.append(...whyOnlySaved(document, asked, reply.why ?? "unreachable", terminals),
-          ...(woken.length > 0 ? [" It wakes nobody."] : []), " The agent sees it when it checks this ticket.");
+        hint.append(...whyUnsendable(document, asked, reply.why ?? "unreachable", terminals), " ", ...(woken.length > 0
+          ? ["Saving your answer wakes ", ...wokenText(document, woken, terminals), ` ${when}`, ...(woken.length < watching ? [" Others see it when they check."] : [])]
+          : [waking ? "Saving your answer wakes nobody now." : "Waking is off, so saving your answer wakes nobody.", " Agents see it when they check this ticket."]));
         return hint;
       });
       if (text === undefined || !where) return [];
@@ -1060,7 +1064,9 @@ export class TicketView {
     if (send && (!shown || !source)) return;
     const result = await this.#run(this.#answerFeedback, "answer", {
       answer, revision: ticket.revision, text: this.#note.value, ...(ticket.kind === "decision" ? { option: this.#option } : {}),
-      ...(send ? { send: { source, text: shown } } : {}),
+      // Shepherdr checks whether Send is there and refuses a save that would do
+      // something other than what the page shows.
+      ...(send ? { send: { source, text: shown } } : { send_offered: !this.#send.hidden }),
     });
     if (result?.ok) {
       this.#note.value = "";

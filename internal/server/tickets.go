@@ -112,12 +112,15 @@ type ticketRequest struct {
 	Ticket int `json:"ticket"`
 	// Send is set when the person tapped to send too.
 	Send *ticketSend `json:"send"`
+	// SendOffered says whether the page offered Send when the person saved an
+	// answer without it. A page from an older Shepherdr leaves it out.
+	SendOffered *bool `json:"send_offered"`
 
 	terminal *shares.Source
 	in       *shares.Space
 	// unsent is why the picked terminal of a new ticket to send is gone.
 	unsent tickets.Unsent
-	// now is what may be typed into the terminal that asked.
+	// now is what may be typed into the terminal that asked, by a fresh read.
 	now     tickets.Form
 	session *access.SessionIdentity
 }
@@ -126,7 +129,7 @@ func (r ticketRequest) valid(name string) bool {
 	picks := name == "watchers/add" || r.To == "terminal" && (name == "assign" || name == newTicket)
 	sends := name == "answer" || name == newTicket && r.To == "terminal"
 	links := strings.HasPrefix(name, "waits-on/")
-	return (r.Ticket >= 1) == links && r.Ticket >= 0 && (r.Number >= 1) == (name != newTicket) && (r.Send == nil || sends) && r.Number >= 0 && (r.Terminal != nil) == picks &&
+	return (r.Ticket >= 1) == links && r.Ticket >= 0 && (r.Number >= 1) == (name != newTicket) && (r.Send == nil || sends) && (r.SendOffered == nil || name == "answer" && r.Send == nil) && r.Number >= 0 && (r.Terminal != nil) == picks &&
 		(r.Key == "" || ticketKey.MatchString(r.Key)) &&
 		(name != newTicket || slices.Contains([]string{"person", "nobody", "terminal"}, r.To))
 }
@@ -575,7 +578,7 @@ func (s *Server) ticketChange(name string) http.HandlerFunc {
 				err = nil
 			}
 		}
-		if name == "answer" && body.Send != nil {
+		if name == "answer" && (body.Send != nil || body.SendOffered != nil) {
 			body.now = s.nowTyped(request.Context(), body.Number)
 		}
 		return withCommitAuthority(request, func() error {

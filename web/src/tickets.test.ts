@@ -319,7 +319,7 @@ test("saving an answer sends the revision on the page and opens the next ticket"
   assert.equal(note.isConnected && note.value === "Keep the moon.", true);
   press(host, "Save");
   await settle();
-  assert.deepEqual(sent, [["answer", { answer: "choice", number: 1, option: "B. Night", revision: 1, text: "Keep the moon." }]]);
+  assert.deepEqual(sent, [["answer", { answer: "choice", number: 1, option: "B. Night", revision: 1, send_offered: false, text: "Keep the moon." }]]);
   assert.deepEqual(moves, ["replace #ticket=2"]);
   assert.match(host.querySelector(".tickets-open .t-saved")?.textContent ?? "", /^Your answer to #1 is saved\./);
 });
@@ -398,7 +398,7 @@ for (const [name, arrive] of arrivals) {
     host.querySelector<HTMLInputElement>(".t-opts input")!.click();
     press(host, "Save");
     await settle();
-    assert.deepEqual(sent.slice(before), [["answer", { answer: "choice", number: 1, option: "Yes", revision: 2, text: "My note" }]]);
+    assert.deepEqual(sent.slice(before), [["answer", { answer: "choice", number: 1, option: "Yes", revision: 2, send_offered: false, text: "My note" }]]);
   });
 }
 
@@ -2390,7 +2390,7 @@ test("Save only sends nothing to a terminal", async () => {
   host.querySelector<HTMLInputElement>(".t-opts input")!.click();
   press(host, "Save only");
   await settle();
-  assert.deepEqual(sent, [["answer", { answer: "choice", number: 1, option: "A. Day", revision: 1, text: "" }]]);
+  assert.deepEqual(sent, [["answer", { answer: "choice", number: 1, option: "A. Day", revision: 1, send_offered: true, text: "" }]]);
   assert.equal(host.querySelector(".t-saved p")?.textContent, "Your answer to #1 is saved. The agent sees it when it checks the ticket.");
 });
 
@@ -2405,7 +2405,7 @@ test("an agent that is done gets the one line, and the page shows that line", as
 });
 
 test("an answer that can't be sent says why before the tap, and has only Save", async () => {
-  const only = " Your answer will only be saved. The agent sees it when it checks this ticket.";
+  const only = " Waking is off, so saving your answer wakes nobody. Agents see it when they check this ticket.";
   for (const [why, text] of [
     ["tui", "Shepherdr doesn't type into Herdr TUI terminals."], ["closed", "The terminal that asked isn't there now."], ["no_agent", "lantern / art has no agent now."],
     ["other_agent", "lantern / art has a different agent now."], ["blocked", "lantern / art is blocked, and typing there could answer its own question."],
@@ -2418,7 +2418,7 @@ test("an answer that can't be sent says why before the tap, and has only Save", 
     assert.deepEqual([footer(host), boxText(host), host.querySelector(".t-answer .t-hint")?.textContent], [["Save"], undefined, text + only], why);
     press(host, "Save");
     await settle();
-    assert.equal(sent[0]?.[1].send, undefined);
+    assert.deepEqual([sent[0]?.[1].send, sent[0]?.[1].send_offered], [undefined, false]);
   }
   const { host } = page([ticket(1, { asked_by: { kind: "outside" }, reply: { form: "nothing", why: "outside" }, trail: [], watchers: [] })], { route: { number: 1 }, ...twoTabs });
   await settle();
@@ -2705,6 +2705,65 @@ function reviewed(number: number, more: Partial<TicketDetail> = {}): TicketDetai
   });
 }
 
+// saveHint is what the answer box says when the answer can't be sent.
+const saveHint = (host: HTMLElement) => host.querySelector(".t-answer .t-hint")?.textContent;
+
+test("an answer that can't be sent says whom saving it wakes, the terminal that asked included", async () => {
+  // The agent that asked is away for now, and comes back to the same terminal.
+  const away = wakingPage({ reply: { form: "nothing", why: "no_agent" } });
+  await settle();
+  away.host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  assert.deepEqual([footer(away.host), saveHint(away.host)], [["Save"],
+    "lantern / art has no agent now. Saving your answer wakes lantern / art and lantern / music once they are idle or done. Others see it when they check."]);
+  press(away.host, "Save");
+  await settle();
+  assert.deepEqual(away.sent, [["answer", { answer: "choice", number: 1, option: "A. Day", revision: 1, send_offered: false, text: "" }]]);
+  // Its terminal is gone, and another agent still watches.
+  const gone = wakingPage({ reply: { form: "nothing", why: "closed" }, watchers: [{ from: art, since: 1, why: "asked" }, { from: musicHere, since: 1, wakes: true, why: "itself" }] });
+  await settle();
+  assert.equal(saveHint(gone.host), "The terminal that asked isn't there now. Saving your answer wakes lantern / music once it is idle or done. Others see it when they check.");
+  // Nobody watches.
+  const nobody = wakingPage({ reply: { form: "nothing", why: "closed" }, watchers: [] });
+  await settle();
+  assert.equal(saveHint(nobody.host), "The terminal that asked isn't there now. Saving your answer wakes nobody now. Agents see it when they check this ticket.");
+  // A blocked agent's own question: it is woken once it is idle or done.
+  const blocked = wakingPage({ reply: { form: "nothing", why: "blocked" }, watchers: [{ from: art, since: 1, wakes: true, why: "asked" }] });
+  await settle();
+  assert.equal(saveHint(blocked.host), "lantern / art is blocked, and typing there could answer its own question. Saving your answer wakes lantern / art once it is idle or done.");
+  // Names an agent wrote stay text.
+  const named = wakingPage({ reply: { form: "nothing", why: "closed" }, watchers: [{ from: { ...musicHere, current: { pane_id: "t9", terminal_id: "core:t9", workspace_id: "lantern" }, source: "d".repeat(24), tab: hostile }, since: 1, wakes: true, why: "itself" }] });
+  await settle();
+  assert.equal(named.host.querySelectorAll(".t-answer img").length, 0);
+  assert.equal(saveHint(named.host)?.includes(hostile), true);
+});
+
+test("a task's review that can't be sent wakes its creator and the agent that asked for the review", async () => {
+  const { host, sent } = page([reviewed(1, { reply: { form: "nothing", why: "no_agent" } })], { route: { number: 1 }, ...twoTabs, waking: true });
+  await settle();
+  press(host, "Approve");
+  assert.deepEqual([footer(host), saveHint(host)], [["Save"],
+    "lantern / art has no agent now. Saving your answer wakes lantern / engine and lantern / art once they are idle or done."]);
+  press(host, "Save");
+  await settle();
+  assert.deepEqual(sent, [["answer", { answer: "approved", number: 1, revision: 1, send_offered: false, text: "" }]]);
+});
+
+test("a save says what the page showed when the person tapped, and a refusal asks them to look again", async (context) => {
+  let now = 1_000_000;
+  context.mock.method(Date, "now", () => now);
+  const { host, replies, sent, server, update } = wakingPage({ reply: { form: "nothing", why: "blocked" } });
+  await settle();
+  host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  // Send came back while the page was open.
+  update({ tickets: [{ ...server.get(1)!, reply: { form: "whole" } }] });
+  now += 1000;
+  replies.push({ ok: false, reason: "differs", text: "Send isn't available now; look at it again", ticket: server.get(1)! });
+  press(host, "Save only");
+  await settle();
+  assert.equal(sent[0]?.[1].send_offered, true);
+  assert.equal(host.querySelector(".t-answer .t-feedback")?.textContent, "Send isn't available now; look at it again");
+});
+
 test("reviews of tasks, waits and the switch parse strictly", () => {
   const value = reviewed(4, { waits_on: [2, 3] });
   const parsed = parseTicketsMessage({ ...message([wire(value), wire(ticket(5, { kind: "task", options: [], state: "paused" }))]), assigning: true });
@@ -2724,7 +2783,7 @@ test("reviews of tasks, waits and the switch parse strictly", () => {
 });
 
 test("a task's answer goes to the terminal that asked for the review, never to the one that created it", async () => {
-  const { host, sent, update } = page([reviewed(1)], { route: { number: 1 }, ...twoTabs });
+  const { host, sent, update } = page([reviewed(1)], { route: { number: 1 }, ...twoTabs, waking: true });
   await settle();
   assert.equal(host.querySelector(".t-answer")?.previousElementSibling?.previousElementSibling?.previousElementSibling?.textContent?.startsWith("lantern / art · claude-code asked you to review this · "), true);
   assert.equal(host.querySelector(".t-answer")?.previousElementSibling?.previousElementSibling?.previousElementSibling?.querySelector(".t-md")?.textContent,

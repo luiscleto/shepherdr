@@ -136,11 +136,16 @@ func goneReason(err error) tickets.Unsent {
 	return tickets.UnsentUnreachable
 }
 
-// answerTicket saves an answer, and with Send also starts to send it.
+// answerTicket saves an answer, and with Send also starts to send it. Saved
+// without Send, it wakes the watchers when Send isn't available by a fresh read.
 func (s *Server) answerTicket(r ticketRequest) (tickets.Ticket, error) {
 	answer := tickets.Answer{Kind: r.Answer, Option: r.Option, Note: r.Text}
-	if r.Send == nil {
+	switch {
+	case r.Send == nil && r.SendOffered == nil:
+		// A page from an older Shepherdr said that saving wakes nobody.
 		return s.tickets.Person().Answer(r.Number, r.Revision, answer, r.Key)
+	case r.Send == nil:
+		return s.tickets.Person().AnswerAndSave(r.Number, r.Revision, answer, r.Key, tickets.Saved{SendOffered: *r.SendOffered, Now: r.now})
 	}
 	reply := tickets.Reply{Source: r.Send.Source, Text: r.Send.Text, Now: r.now}
 	ticket, of, err := s.tickets.Person().AnswerAndSend(r.Number, r.Revision, answer, r.Key, reply)

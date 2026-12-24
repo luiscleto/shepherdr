@@ -1,7 +1,9 @@
 package tickets
 
 import (
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -79,6 +81,19 @@ func TestWhoAChangeWakes(t *testing.T) {
 			return ticket, err
 		}, "engine music"},
 		{"an answer that is only saved", nil, func(s *Store) (Ticket, error) { return s.Person().Answer(1, 1, day, "") }, ""},
+		{"Save only", nil, func(s *Store) (Ticket, error) {
+			return s.Person().AnswerAndSave(1, 1, day, "", Saved{SendOffered: true, Now: Whole})
+		}, ""},
+		{"Save only to an agent that is done", nil, func(s *Store) (Ticket, error) {
+			return s.Person().AnswerAndSave(1, 1, day, "", Saved{SendOffered: true, Now: Notice})
+		}, ""},
+		{"an answer that can't be sent", nil, func(s *Store) (Ticket, error) {
+			return s.Person().AnswerAndSave(1, 1, day, "", Saved{Now: Nothing})
+		}, "art engine music"},
+		{"a Send tapped once it can't be sent", nil, func(s *Store) (Ticket, error) {
+			ticket, _, err := s.Person().AnswerAndSend(1, 1, day, "", Reply{Source: Handle(*terminal("art")), Text: AnswerText(1, day), Now: Nothing})
+			return ticket, err
+		}, "engine music"},
 		{"the person's comment", nil, func(s *Store) (Ticket, error) { return s.Person().Comment(1, "Hm", "") }, "art engine music"},
 		{"a watcher's comment", nil, func(s *Store) (Ticket, error) { return music(s).Comment(1, "Hm") }, "art engine"},
 		{"somebody else's comment", nil, func(s *Store) (Ticket, error) { return s.Agent(terminal("other")).Comment(1, "Hm") }, "art engine music"},
@@ -755,4 +770,107 @@ func TestWakingOthersDoesntEndAWait(t *testing.T) {
 			t.Fatal("a comment doesn't count as a change")
 		}
 	})
+}
+
+func TestSavingAnAnswerThatCantBeSent(t *testing.T) {
+	day := Answer{Kind: Choice, Option: "A. Day"}
+	cant := Saved{Now: Nothing}
+
+	// What the page showed no longer holds: nothing is saved, and nobody woken.
+	store := wakingStore(t)
+	refused(t, Differs)(store.Person().AnswerAndSave(1, 1, day, "k1", Saved{SendOffered: true, Now: Nothing}))
+	refused(t, Differs)(store.Person().AnswerAndSave(1, 1, day, "k1", Saved{Now: Whole}))
+	refused(t, Differs)(store.Person().AnswerAndSave(1, 1, day, "k1", Saved{Now: Notice}))
+	if ticket, _ := store.Get(1); ticket.Answer != nil || len(ticket.Wakes) != 0 {
+		t.Fatalf("after refusals = %+v", ticket)
+	}
+
+	// The person's own change: it doesn't count as one of maxWakes, and comes even
+	// after waking stopped.
+	answered := must(t)(store.Person().AnswerAndSave(1, 1, day, "k1", cant))
+	if answered.State != Finished || len(answered.Wakes) != 3 || slices.ContainsFunc(answered.Wakes, func(w Wake) bool { return !w.ByPerson }) {
+		t.Fatalf("answered = %+v", answered)
+	}
+	// A second tap, also once Send is back, changes nothing and wakes nobody again.
+	again := must(t)(store.Person().AnswerAndSave(1, 1, day, "k1", Saved{SendOffered: true, Now: Whole}))
+	if len(again.Trail) != len(answered.Trail) || len(again.Wakes) != 3 {
+		t.Fatalf("again = %+v", again)
+	}
+	if lines := wakeAll(store, Sent); len(lines) != 0 {
+		t.Fatalf("woken before the changes were gathered: %q", lines)
+	}
+	store.mu.Lock()
+	for index := range store.tickets[1].Wakes {
+		store.tickets[1].Wakes[index].Since = now().Add(-gatherTime)
+	}
+	store.mu.Unlock()
+	if lines := wakeAll(store, Sent); len(lines) != 3 || !strings.HasSuffix(lines[0], WakeLine([]int{1})) {
+		t.Fatalf("woken = %q", lines)
+	}
+	ticket := must(t)(store.Get(1))
+	if got := whats(ticket); got != "asked watched watched watched answered woke woke woke" {
+		t.Fatalf("trail = %s", got)
+	}
+
+	// The file keeps the v0.10.1 form: nothing on the answer says it woke anybody.
+	data, err := os.ReadFile(filepath.Join(store.dir, fileName(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Trail []map[string]any `json:"trail"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	entry := file.Trail[4]
+	keys := slices.Sorted(maps.Keys(entry))
+	if entry["what"] != "answered" || !slices.Equal(keys, []string{"answer", "at", "from", "key", "to", "what", "who"}) {
+		t.Fatalf("saved answer = %v", entry)
+	}
+
+	// With waking off, it wakes nobody.
+	off := wakingStore(t)
+	if err := off.Person().SetWaking(false); err != nil {
+		t.Fatal(err)
+	}
+	if ticket := must(t)(off.Person().AnswerAndSave(1, 1, day, "", cant)); len(ticket.Wakes) != 0 {
+		t.Fatalf("with waking off = %+v", ticket.Wakes)
+	}
+
+	// Nobody watches a question asked from outside Herdr.
+	outside := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	must(t)(outside.Agent(nil).Ask(decision("Which?")))
+	if ticket := must(t)(outside.Person().AnswerAndSave(1, 1, day, "", cant)); ticket.State != Finished || len(ticket.Wakes) != 0 {
+		t.Fatalf("from outside = %+v", ticket)
+	}
+
+	// The terminal that asked is gone, and another agent still watches.
+	gone := wakingStore(t)
+	gone.dropClosed(func(source shares.Source) bool { return source.Tab == "art" })
+	if ticket := must(t)(gone.Person().AnswerAndSave(1, 1, day, "", cant)); waiting(gone, 1) != "engine music" {
+		t.Fatalf("with the asker gone = %+v", ticket.Wakes)
+	}
+
+	// A task's review wakes its creator and the agent that asked for it.
+	task := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	art, _ := startedTask(t, task)
+	must(t)(art.AskAgain(1, review("Look at the sail.")))
+	// Asking for the review woke the creator already.
+	task.DropWake(*terminal("engine"), UnsentClosed)
+	approved := Answer{Kind: Approved}
+	refused(t, Differs)(task.Person().AnswerAndSave(1, 2, approved, "", Saved{Now: Whole}))
+	must(t)(task.Person().AnswerAndSave(1, 2, approved, "", cant))
+	if got := waiting(task, 1); got != "art engine" {
+		t.Fatalf("the review wakes %q", got)
+	}
+	// Save only of a review, or asking for changes, wakes nobody.
+	quiet := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	art, _ = startedTask(t, quiet)
+	must(t)(art.AskAgain(1, review("Look at the sail.")))
+	quiet.DropWake(*terminal("engine"), UnsentClosed)
+	must(t)(quiet.Person().AnswerAndSave(1, 2, Answer{Kind: Changes, Note: "Bigger"}, "", Saved{SendOffered: true, Now: Whole}))
+	if got := waiting(quiet, 1); got != "" {
+		t.Fatalf("Save only of a review wakes %q", got)
+	}
 }

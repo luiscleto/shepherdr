@@ -156,20 +156,19 @@ export function notSentText(document: Document, to: SharedFrom | undefined, why:
   return ["Not sent to ", to ? placeNode(document, to, terminals) : "the agent you picked", `: ${reasons[why]}`];
 }
 
-// whyOnlySaved says before the tap why an answer is only saved.
-export function whyOnlySaved(document: Document, asked: SharedFrom | undefined, why: TicketUnsent, terminals: Terminals): Array<Node | string> {
+// whyUnsendable says before the tap why an answer can't be sent.
+export function whyUnsendable(document: Document, asked: SharedFrom | undefined, why: TicketUnsent, terminals: Terminals): Array<Node | string> {
   const there = asked ? placeNode(document, asked, terminals) : "The terminal that asked";
-  const so = " Your answer will only be saved.";
   switch (why) {
-    case "outside": return ["This was asked from ", nameNode(document, { own: true, text: "Outside Herdr" }), ", so there is no terminal to send it to.", so];
-    case "tui": return ["Shepherdr doesn't type into Herdr TUI terminals.", so];
-    case "closed": return ["The terminal that asked isn't there now.", so];
-    case "no_agent": return [there, " has no agent now.", so];
-    case "other_agent": return [there, " has a different agent now.", so];
-    case "blocked": return [there, " is blocked, and typing there could answer its own question.", so];
-    case "error": return [there, " is in error.", so];
-    case "old_core": return ["Shepherdr needs Herdr Core 0.1.20 or newer to type into a terminal, and this one is older.", so];
-    default: return ["Shepherdr can't type into that terminal now.", so];
+    case "outside": return ["This was asked from ", nameNode(document, { own: true, text: "Outside Herdr" }), ", so there is no terminal to send it to."];
+    case "tui": return ["Shepherdr doesn't type into Herdr TUI terminals."];
+    case "closed": return ["The terminal that asked isn't there now."];
+    case "no_agent": return [there, " has no agent now."];
+    case "other_agent": return [there, " has a different agent now."];
+    case "blocked": return [there, " is blocked, and typing there could answer its own question."];
+    case "error": return [there, " is in error."];
+    case "old_core": return ["Shepherdr needs Herdr Core 0.1.20 or newer to type into a terminal, and this one is older."];
+    default: return ["Shepherdr can't type into that terminal now."];
   }
 }
 

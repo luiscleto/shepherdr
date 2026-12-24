@@ -85,9 +85,9 @@ func (e Entry) wakes(t *Ticket, source shares.Source) bool {
 	}
 	switch e.What {
 	case Answered:
-		// The terminal that asked gets the answer itself. An answer that is only
-		// saved types nothing anywhere.
-		return e.Send && !t.AnswersTo().is(watcher)
+		// The terminal that asked gets the answer itself. Save only types nothing
+		// anywhere, but an answer that couldn't be sent wakes every watcher.
+		return e.Wakes || e.Send && !t.AnswersTo().is(watcher)
 	case Assigned:
 		return e.Whom != nil && e.Whom.is(watcher)
 	case Commented, QuestionChanged, AskedAgain, ReviewAsked, ReviewWithdrawn, TaskChanged, StartedIt, PausedIt, FinishedIt, DroppedIt:

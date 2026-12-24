@@ -250,6 +250,9 @@ type Entry struct {
 	Send bool `json:"send,omitempty"`
 	// Of is the place in the trail of the entry with Send that this one is about.
 	Of int `json:"of,omitempty"`
+	// Wakes says an answer that is only saved wakes the watchers, because it
+	// couldn't be sent. Only the change that adds it reads it, so it isn't kept.
+	Wakes bool `json:"-"`
 	// ByPerson says a wake was for the person's own change. It doesn't count as
 	// one of maxWakes.
 	ByPerson bool `json:"by_person,omitempty"`
