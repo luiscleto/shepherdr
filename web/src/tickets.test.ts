@@ -2567,6 +2567,33 @@ test("with waking on, the page says who an answer and a comment wake", async () 
   assert.equal(watchersOf(host).querySelector(".t-hint")?.textContent, "Shepherdr wakes these agents when this ticket changes, once they are idle or done.");
 });
 
+test("while Herdr can't be reached, the page says the agents watching are woken once it is back", async () => {
+  // Shepherdr can't read Home, so no watcher shows as woken now.
+  const asked = { from: art, since: 1, why: "asked" as const };
+  const { host, update } = wakingPage({ reply: { form: "nothing", why: "unreachable" }, watchers: [asked, { from: musicHere, since: 1, why: "itself" }, { from: tuiThere, since: 1, why: "person" }] }, { herdrs: new Set(["tui"]), terminals: new Map() });
+  await settle();
+  host.querySelectorAll<HTMLInputElement>(".t-opts input")[0]!.click();
+  const hints = () => [host.querySelector(".t-answer .t-hint")?.textContent, host.querySelector(".t-comment .t-hint")?.textContent, texts(host, ".t-answer button").filter(Boolean)];
+  assert.deepEqual(hints(), [
+    "Herdr can't be reached now. Saving your answer wakes the agents watching it once Herdr is back.",
+    "Herdr can't be reached now. A comment wakes the agents watching this ticket once Herdr is back.",
+    ["Save"],
+  ]);
+  // Only Herdr TUI terminals watch, which nothing wakes: the page says so as before.
+  update({ tickets: [{ ...ticket(1, { reply: { form: "nothing", why: "unreachable" }, watchers: [{ from: tuiThere, since: 1, why: "person" }] }) }] });
+  await settle();
+  assert.deepEqual(hints(), [
+    "Herdr can't be reached now. Saving your answer wakes nobody now. Agents see it when they check this ticket.",
+    "A comment wakes nobody now. Agents see it when they check this ticket.",
+    ["Save"],
+  ]);
+  // Waking off: nobody is woken, also once Herdr is back.
+  update({ tickets: [{ ...ticket(1, { reply: { form: "nothing", why: "unreachable" }, watchers: [asked] }) }], waking: false });
+  await settle();
+  assert.equal(hints()[0]?.includes("once Herdr is back"), false);
+  assert.equal(hints()[1]?.includes("once Herdr is back"), false);
+});
+
 // otherKind is art's terminal with codex in it where claude-code was, or no
 // agent at all, and music as before.
 function otherKind(agent?: string): Map<string, LiveTerminal> {

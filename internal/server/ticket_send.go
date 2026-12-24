@@ -91,6 +91,9 @@ func (s *Server) shownReply(asker tickets.Who) *ticketReply {
 	reply := ticketReply{}
 	if why := s.neverTyped(asker); why != "" {
 		reply = noReply(why)
+	} else if !live(s.coreProjector.Current()) {
+		// Its terminal may well be there.
+		reply = noReply(tickets.UnsentUnreachable)
 	} else if _, ok := s.ticketTarget(*asker.Terminal); !ok {
 		reply = noReply(tickets.UnsentClosed)
 	} else {

@@ -62,6 +62,22 @@ func TestWhenATicketsTerminalIsGone(t *testing.T) {
 	if _, current := live.sharedCurrentTarget(record("t5", "core", "claude-code")); current {
 		t.Error("a shared file's terminal is current with another process")
 	}
+	// The page says the terminal that asked isn't there only when Core said so.
+	// While Core can't be reached, its terminal may well be there.
+	for _, test := range []struct {
+		server *Server
+		source shares.Source
+		why    tickets.Unsent
+	}{
+		{live, record("t9", "core", "claude-code"), tickets.UnsentClosed},
+		{unreachable, record("t5", "core", "claude-code"), tickets.UnsentUnreachable},
+		{unreachable, record("t9", "core", "claude-code"), tickets.UnsentUnreachable},
+	} {
+		test.server.SetTicketTyper(&testTyper{})
+		if why := test.server.shownReply(tickets.Who{Kind: tickets.Terminal, Terminal: &test.source}).Why; why != test.why {
+			t.Errorf("%s: why = %q, want %q", test.source.PaneID, why, test.why)
+		}
+	}
 }
 
 // While Herdr Core starts a terminal again it lists it without a process: it is

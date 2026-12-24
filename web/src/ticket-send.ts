@@ -134,6 +134,12 @@ export function wokenBy(watchers: readonly TicketWatcher[], except?: SharedFrom)
   return watchers.filter(({ from, wakes }) => wakes && from.source !== except?.source).map(({ from }) => from);
 }
 
+// wakesOnceBack says a change of the person's wakes some watcher once Herdr Core
+// can be reached again: Shepherdr wakes Herdr app agents then.
+export function wakesOnceBack(watchers: readonly TicketWatcher[]): boolean {
+  return watchers.some(({ from }) => from.herdr === "core" && from.agent !== undefined);
+}
+
 // allAway says that none of the agents woken is in its terminal now.
 export function allAway(woken: readonly SharedFrom[], terminals: Terminals): boolean {
   return woken.length > 0 && woken.every((from) => away(from, terminals));
@@ -179,6 +185,7 @@ export function whyUnsendable(document: Document, asked: SharedFrom | undefined,
     case "blocked": return [there, " is blocked, and typing there could answer its own question."];
     case "error": return [there, " is in error."];
     case "old_core": return ["Shepherdr needs Herdr Core 0.1.20 or newer to type into a terminal, and this one is older."];
+    case "unreachable": return ["Herdr can't be reached now."];
     default: return ["Shepherdr can't type into that terminal now."];
   }
 }

@@ -617,7 +617,7 @@ export class TicketsPage {
     this.#renderMissing(number, gone);
     if (this.#view) {
       this.#view.element.hidden = !ticket;
-      if (ticket) this.#view.update({ files: model.files, groups: model.groups, oldCore: model.oldCore, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, tickets: tickets ?? [], unsaved: this.#unsaved.get(number), waking: model.waking });
+      if (ticket) this.#view.update({ files: model.files, groups: model.groups, herdrs: model.herdrs, oldCore: model.oldCore, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, tickets: tickets ?? [], unsaved: this.#unsaved.get(number), waking: model.waking });
     }
     this.#renderViewer(model, ticket);
   }
