@@ -264,4 +264,72 @@ func TestAMovedReviewNamesWhoAskedForIt(t *testing.T) {
 			t.Errorf("#%d review = %+v", number, review)
 		}
 	}
+	// Once the agent it moved to takes the review back and asks again, the review
+	// is its own.
+	again := store.Agent(&codex)
+	if _, err := again.Start(1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := again.AskAgain(1, tickets.Question{Review: true, Body: new("Look again.")}); err != nil {
+		t.Fatal(err)
+	}
+	ticket, _ := store.Get(1)
+	if review := application.ticketViews().summary(ticket).Review; review == nil || review.WrittenBy.From.Handle != tickets.Handle(codex) {
+		t.Errorf("#1 review asked again = %+v", review)
+	}
+}
+
+// Send on a moved decision types the answer into the agent that has it now, and
+// never into the closed one that wrote it.
+func TestAMovedDecisionIsSentToItsHolder(t *testing.T) {
+	store := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	record := func(pane, agent string) shares.Source {
+		return shares.Source{Herdr: "core", PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Start: 7, Place: "harbor", Tab: pane, Agent: agent}
+	}
+	engine, codex := record("t9", "claude-code"), record("t6", "codex")
+	application.SetTickets(store, func(_ context.Context, _, pane string) (shares.LiveAgent, error) {
+		if pane != codex.PaneID {
+			return shares.LiveAgent{}, shares.ErrNoTerminal
+		}
+		return shares.LiveAgent{Source: codex, Status: "idle"}, nil
+	})
+	typer := &testTyper{}
+	application.SetTicketTyper(typer)
+	post := postTicket(t, signInOffServer(t, application))
+	asked, err := store.Agent(&engine).Ask(tickets.Question{Title: new("Which?"), Options: []string{"A. Day", "B. Night"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Person().MoveTerminal(tickets.TerminalMove{Gone: tickets.Handle(engine), To: codex, Numbers: []int{asked.Number}, Key: strings.Repeat("a", 32)}); err != nil {
+		t.Fatal(err)
+	}
+	day := tickets.Answer{Kind: tickets.Choice, Option: "A. Day", Note: "Go."}
+	text := tickets.AnswerText(asked.Number, day)
+	answer := func(source string) string {
+		data, _ := json.Marshal(map[string]any{"number": asked.Number, "revision": 1, "answer": "choice", "option": day.Option, "text": day.Note,
+			"send": map[string]any{"source": source, "text": text}})
+		return string(data)
+	}
+	if code, _, _ := post("answer", answer(tickets.Handle(engine))); code != 409 {
+		t.Fatalf("sent to the closed writer: %d", code)
+	}
+	if code, _, _ := post("answer", answer(tickets.Handle(codex))); code != 200 {
+		t.Fatalf("send to the holder = %d", code)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		ticket, _ := store.Get(asked.Number)
+		if delivery := ticket.Delivery(); delivery != nil && delivery.Result != "" {
+			if delivery.Result != tickets.Sent {
+				t.Fatalf("delivery = %+v", delivery)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("still sending")
+		}
+	}
+	if got := typer.take(); !slices.Equal(got, []string{"t6 if idle: " + text}) {
+		t.Fatalf("typed %q", got)
+	}
 }
