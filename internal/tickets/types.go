@@ -389,12 +389,15 @@ func (t *Ticket) watch(source shares.Source, why Why, by Who) error {
 	return nil
 }
 
-// unwatch ends a watch, and with it a wake that waits.
+// unwatch ends a watch, and with it every wake that waits for that terminal,
+// also one for another kind of agent in the same process.
 func (t *Ticket) unwatch(source shares.Source, by Who, what What) {
-	if what == WatcherClosed {
-		t.wakeResult(source, false, NotWoken, UnsentClosed)
+	for _, wake := range slices.Clone(t.Wakes) {
+		if !wake.Tried && SameTerminal(wake.Terminal, source) && what == WatcherClosed {
+			t.wakeResult(wake.Terminal, false, NotWoken, UnsentClosed)
+		}
 	}
-	t.Wakes = slices.DeleteFunc(t.Wakes, func(w Wake) bool { return w.waitsFor(source) })
+	t.Wakes = slices.DeleteFunc(t.Wakes, func(w Wake) bool { return !w.Tried && SameTerminal(w.Terminal, source) })
 	t.Watchers = slices.DeleteFunc(t.Watchers, func(w Watcher) bool { return SameTerminal(w.Terminal, source) })
 	whom := terminalWho(source)
 	t.add(Entry{Who: by, What: what, Whom: &whom})

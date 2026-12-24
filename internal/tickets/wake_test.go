@@ -743,6 +743,109 @@ func TestAClosedWatcherIsntWoken(t *testing.T) {
 	}
 }
 
+// A watch ends for every agent in that terminal, also for another kind of agent
+// in the same shell process, and so do the wakes that wait for it.
+func TestAnEndedWatchEndsEveryWakeOfItsTerminal(t *testing.T) {
+	claude := *terminal("music")
+	codex := claude
+	codex.Agent = "codex"
+	for name, leave := range map[string]func(*Store){
+		"unwatched from the same shell": func(s *Store) { must(t)(s.Agent(&codex).Unwatch(1)) },
+		"removed by the person":         func(s *Store) { must(t)(s.Person().RemoveWatcher(1, Handle(claude))) },
+		"terminal removed":              func(s *Store) { s.dropClosed(func(source shares.Source) bool { return source.Tab == "music" }) },
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			store := wakingStore(t)
+			must(t)(store.Person().Comment(1, "Hm", ""))
+			leave(store)
+			if got := waiting(store, 1); got != "art engine" {
+				t.Fatalf("%s: waiting %q", name, got)
+			}
+			time.Sleep(gatherTime)
+			// The other watchers are still woken.
+			if got := wakeAll(store, Sent); !slices.Equal(got, []string{"art " + WakeLine([]int{1}), "engine " + WakeLine([]int{1})}) {
+				t.Fatalf("%s: woke %q", name, got)
+			}
+			if ticket, _ := store.Get(1); len(ticket.Wakes) != 0 {
+				t.Fatalf("%s: wakes = %+v", name, ticket.Wakes)
+			}
+		})
+	}
+}
+
+// Nor is the line Herdr holds back for it typed.
+func TestUnwatchingFromTheSameShellStopsTheLineHerdrHoldsBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := wakingStore(t)
+		codex := *terminal("music")
+		codex.Agent = "codex"
+		must(t)(store.Person().Comment(1, "Hm", ""))
+		time.Sleep(gatherTime)
+		waker := store.StartWake(*terminal("music"), false)
+		must(t)(store.Agent(&codex).Unwatch(1))
+		if waker.Context.Err() == nil {
+			t.Fatal("the line Herdr holds back isn't stopped")
+		}
+		store.EndWake(waker, NotSent, UnsentStopped)
+		if ticket, _ := store.Get(1); lastReasons(ticket) != "music not_woken unwatched" {
+			t.Fatalf("trail = %s", lastReasons(ticket))
+		}
+	})
+}
+
+// A wake that an earlier Shepherdr kept after its terminal stopped watching is
+// dropped rather than typed.
+func TestAWakeForATerminalThatDoesntWatchIsDropped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := wakingStore(t)
+		must(t)(store.Person().Comment(1, "Hm", ""))
+		store.mu.Lock()
+		ticket := store.tickets[1].clone()
+		ticket.Watchers = slices.DeleteFunc(ticket.Watchers, func(w Watcher) bool { return w.Terminal.Tab == "music" })
+		if err := store.write(fileName(1), ticket); err != nil {
+			t.Fatal(err)
+		}
+		store.mu.Unlock()
+		store.Close()
+		store = openStore(t, store.dir)
+		if got := waiting(store, 1); got != "art engine music" {
+			t.Fatalf("waiting %q", got)
+		}
+		time.Sleep(gatherTime)
+		if got := wakeAll(store, Sent); len(got) != 2 || slices.ContainsFunc(got, func(line string) bool { return strings.HasPrefix(line, "music") }) {
+			t.Fatalf("woke %q", got)
+		}
+		if store.StartWake(*terminal("music"), false) != nil {
+			t.Fatal("music can still be woken")
+		}
+		if ticket, _ := store.Get(1); lastReasons(ticket) != "art woke , engine woke , music not_woken unwatched" {
+			t.Fatalf("trail = %s", lastReasons(ticket))
+		}
+	})
+}
+
+// Review repro: claude watched #1 in a shell and quit; codex runs in the same
+// shell process and unwatches #1. claude's waiting wake mustn't be left behind.
+func TestReviewUnwatchByOtherKindSameProcess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := wakingStore(t)
+		claude := terminal("music")
+		codex := *claude
+		codex.Agent = "codex"
+		must(t)(store.Person().Comment(1, "Hm", ""))
+		if w := waiting(store, 1); w != "art engine music" {
+			t.Fatalf("waiting %q", w)
+		}
+		must(t)(store.Agent(&codex).Unwatch(1))
+		time.Sleep(gatherTime)
+		for _, l := range wakeAll(store, Sent) {
+			if strings.HasPrefix(l, "music") {
+				t.Errorf("music (claude) woken for #1 after its terminal unwatched it: %q", l)
+			}
+		}
+	})
+}
+
 // wait --change is for changes to the ticket. Waking others isn't one.
 func TestWakingOthersDoesntEndAWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

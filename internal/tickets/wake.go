@@ -339,11 +339,12 @@ func (s *Store) DueWakes() []shares.Source {
 		return nil
 	}
 	s.eachWaking(func(t *Ticket) {
-		if !t.tooMany() {
-			return
-		}
 		for _, wake := range slices.Clone(t.Wakes) {
-			if wake.gathered() && !wake.ByPerson {
+			switch {
+			// Kept by an earlier Shepherdr after its terminal stopped watching.
+			case !wake.Tried && !t.watching(wake.Terminal):
+				t.wakeResult(wake.Terminal, false, NotWoken, UnsentUnwatched)
+			case t.tooMany() && wake.gathered() && !wake.ByPerson:
 				t.wakeResult(wake.Terminal, false, NotWoken, UnsentTooMany)
 			}
 		}
@@ -435,7 +436,14 @@ func (s *Store) stopWakes(before Ticket, added []Entry) {
 		default:
 			continue
 		}
-		if waker := s.wakerFor(*whom.Terminal); waker != nil && slices.Contains(waker.numbers, before.Number) {
+		waker := s.wakerFor(*whom.Terminal)
+		if entry.What != Assigned {
+			// A watch ends for every agent of that terminal.
+			if waker = s.wakers[place(*whom.Terminal)]; waker != nil && !SameTerminal(waker.To, *whom.Terminal) {
+				waker = nil
+			}
+		}
+		if waker != nil && slices.Contains(waker.numbers, before.Number) {
 			waker.end(before.Number, why)
 		}
 	}
@@ -457,7 +465,7 @@ func (s *Store) StartWake(to shares.Source, working bool) *Waker {
 		ticket := s.tickets[number]
 		// More than one show can print wait for the next wake.
 		index := slices.IndexFunc(ticket.Wakes, func(w Wake) bool { return w.waitsFor(to) })
-		if index < 0 || working && !ticket.evenWorking(ticket.Wakes[index]) || ticket.tooMany() && !ticket.Wakes[index].ByPerson || len(waker.numbers) == maxShow {
+		if index < 0 || !ticket.watching(ticket.Wakes[index].Terminal) || working && !ticket.evenWorking(ticket.Wakes[index]) || ticket.tooMany() && !ticket.Wakes[index].ByPerson || len(waker.numbers) == maxShow {
 			continue
 		}
 		next := ticket.clone()
