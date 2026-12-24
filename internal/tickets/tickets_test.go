@@ -197,7 +197,7 @@ func TestAddingATerminalThatWatchesIsRefused(t *testing.T) {
 	for _, source := range []shares.Source{*terminal("art"), codex} {
 		_, err := store.Person().AddWatcher(1, source)
 		var refusal *Refusal
-		if !errors.As(err, &refusal) || refusal.Reason != Invalid || refusal.Text != "That terminal already watches #1." {
+		if !errors.As(err, &refusal) || refusal.Reason != Invalid || refusal.Text != "that terminal already watches #1" {
 			t.Fatalf("%s: %v", source.Agent, err)
 		}
 	}
