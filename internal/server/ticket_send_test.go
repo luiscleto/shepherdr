@@ -143,6 +143,12 @@ func TestSendingFromThePage(t *testing.T) {
 		{name: "core is too old", err: &herdr.MutationError{Err: herdr.ErrSendTooOld}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentOldCore},
 		{name: "no reply", err: &herdr.MutationError{Err: context.DeadlineExceeded, Submitted: true}, typed: "idle", what: tickets.Unconfirmed},
 		{name: "not reached", err: &herdr.MutationError{Err: errors.New("refused")}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentUnreachable},
+		{name: "core can't send", err: &herdr.MutationError{Err: herdr.ErrSendUnsupported}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentUnsupported},
+		{name: "core says it isn't there", err: &herdr.APIError{Code: "not_found"}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentClosed},
+		{name: "core says it finished", err: &herdr.APIError{Code: "finished"}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentClosed},
+		{name: "core refuses the request", err: &herdr.APIError{Code: "invalid_params"}, typed: "idle", what: tickets.NotSent, why: tickets.UnsentUnsupported},
+		{name: "core gives up holding it back", err: &herdr.APIError{Code: herdr.SendCancelled}, typed: "idle", what: tickets.Unconfirmed},
+		{name: "core fails after it was asked", err: &herdr.MutationError{Err: errors.New("reset"), Submitted: true}, typed: "idle", what: tickets.Unconfirmed},
 	} {
 		set(nil, nil)
 		number := ask(&asker)
@@ -162,6 +168,10 @@ func TestSendingFromThePage(t *testing.T) {
 		}
 		if got := strings.Join(typer.take(), "\n---\n"); got != want || what != test.what || why != test.why {
 			t.Errorf("%s: typed %q, %s %s", test.name, got, what, why)
+		}
+		// Only an answer that typed nothing is followed by a wake to the asker.
+		if ticket, _ := store.Get(number); ticket.Waking(asker) != (what == tickets.NotSent) {
+			t.Errorf("%s: %s %s, and the asker waits to be woken: %v", test.name, what, why, ticket.Waking(asker))
 		}
 	}
 	typer.err = nil
@@ -189,6 +199,9 @@ func TestSendingFromThePage(t *testing.T) {
 		}
 		if what, why := result(number); what != test.what || why != test.why || len(typer.take()) != 1 {
 			t.Errorf("%s: %s %s", test.name, what, why)
+		}
+		if ticket, _ := store.Get(number); ticket.Waking(asker) {
+			t.Errorf("%s: the asker waits to be woken", test.name)
 		}
 	}
 	typer.at, typer.then = nil, nil
@@ -279,6 +292,10 @@ func TestSendingFromThePage(t *testing.T) {
 		if got := strings.Join(typer.take(), "\n---\n"); got != want || what != test.what || why != test.why {
 			t.Errorf("create %d: typed %q, %s %s", index, got, what, why)
 		}
+		// The line about a new task isn't an answer: nothing follows it.
+		if ticket, _ := store.Get(number); ticket.Waking(asker) {
+			t.Errorf("create %d: its agent waits to be woken", index)
+		}
 	}
 	set(nil, nil)
 	only := strings.Repeat("f", 32)
@@ -350,6 +367,10 @@ func TestRemovingTheDeviceStopsItsSend(t *testing.T) {
 			t.Fatalf("delivery = %+v", delivery)
 		}
 		time.Sleep(time.Millisecond)
+	}
+	// Herdr held it back, so it may be typed with what somebody was typing.
+	if ticket, _ := store.Get(1); ticket.Waking(asker) {
+		t.Fatal("the asker waits to be woken")
 	}
 }
 
