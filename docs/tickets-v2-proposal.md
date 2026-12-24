@@ -361,4 +361,4 @@ Together with section 22, an agent that asked and is only away for now is woken 
 
 ## 24. Moving a closed terminal's tickets (decided by the human 2026-12-24)
 
-The person can move the unfinished tickets of a terminal that is really gone to a live terminal they pick. This covers questions it asked as well as tickets it created or is assigned. Shepherdr shows the tickets before anything changes. They keep their state, trail, files and dependencies, and the trail records the move. Only the person can do this, never an agent, and Shepherdr never picks or suggests a match by name. This is its own change, after sections 22 and 23.
+The person can move the unfinished tickets of a terminal that is really gone to a live terminal they pick. This covers questions it asked as well as tickets it created or is assigned. Shepherdr shows the tickets before anything changes. They keep their state, trail, files and dependencies, and the trail records the move. Only the person can do this, never an agent, and Shepherdr never picks or suggests a match by name. This is its own change, after sections 22 and 23. The approved design is docs/move-tickets-proposal.md.
