@@ -2474,6 +2474,7 @@ test("an answer that can't be sent says why before the tap, and has only Save", 
     press(host, "Save");
     await settle();
     assert.deepEqual([sent[0]?.[1].send, sent[0]?.[1].send_offered], [undefined, false]);
+    assert.equal(host.querySelector(".t-saved p")?.textContent, "Your answer to #1 is saved. Waking is off, so Shepherdr wakes nobody. Agents see it when they check this ticket.");
   }
   const { host } = page([ticket(1, { asked_by: { kind: "outside" }, reply: { form: "nothing", why: "outside" }, trail: [], watchers: [] })], { route: { number: 1 }, ...twoTabs });
   await settle();
@@ -2617,6 +2618,12 @@ test("while Herdr can't be reached, the page says the agents watching are woken 
     "Herdr can't be reached now. A comment wakes the agents watching this ticket once Herdr is back.",
     ["Save"],
   ]);
+  press(host, "Save");
+  await settle();
+  assert.equal(host.querySelector(".t-saved p")?.textContent, "Your answer to #1 is saved. Herdr can't be reached now. Shepherdr wakes the agents watching it once Herdr is back.");
+  update({ route: { number: 1 } });
+  await settle();
+  host.querySelectorAll<HTMLInputElement>(".t-opts input")[0]!.click();
   // Only Herdr TUI terminals watch, which nothing wakes: the page says so as before.
   update({ tickets: [{ ...ticket(1, { reply: { form: "nothing", why: "unreachable" }, watchers: [{ from: tuiThere, since: 1, why: "person" }] }) }] });
   await settle();
@@ -2877,6 +2884,9 @@ test("an answer that can't be sent says whom saving it wakes, the terminal that 
   press(away.host, "Save");
   await settle();
   assert.deepEqual(away.sent, [["answer", { answer: "choice", number: 1, option: "A. Day", revision: 1, send_offered: false, text: "" }]]);
+  // Once saved, the notice says it as the page did.
+  const savedText = (host: HTMLElement) => host.querySelector(".t-saved p")?.textContent;
+  assert.equal(savedText(away.host), "Your answer to #1 is saved. Shepherdr wakes lantern / art and lantern / music once they are idle or done. Others see it when they check.");
   // Its terminal is gone, and another agent still watches.
   const gone = wakingPage({ reply: { form: "nothing", why: "closed" }, watchers: [{ from: art, since: 1, why: "asked" }, { from: musicHere, since: 1, wakes: true, why: "itself" }] });
   await settle();
@@ -2885,6 +2895,10 @@ test("an answer that can't be sent says whom saving it wakes, the terminal that 
   const nobody = wakingPage({ reply: { form: "nothing", why: "closed" }, watchers: [] });
   await settle();
   assert.equal(saveHint(nobody.host), "The terminal that asked isn't there now. Saving your answer wakes nobody now. Agents see it when they check this ticket.");
+  nobody.host.querySelector<HTMLInputElement>(".t-opts input")!.click();
+  press(nobody.host, "Save");
+  await settle();
+  assert.equal(savedText(nobody.host), "Your answer to #1 is saved. Shepherdr wakes nobody now. Agents see it when they check this ticket.");
   // A blocked agent's own question: it is woken once it is idle or done.
   const blocked = wakingPage({ reply: { form: "nothing", why: "blocked" }, watchers: [{ from: art, since: 1, wakes: true, why: "asked" }] });
   await settle();

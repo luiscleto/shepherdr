@@ -11,7 +11,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 ### Fixed
 
 - A Herdr app terminal keeps its tickets when Herdr or the machine restarts: once the same kind of agent runs in it again, it is woken, gets your answers and works on its tasks as before.
-- When an answer can't be sent, saving it now wakes the agents watching the ticket, the one that asked included, and the page says whom it wakes first. When **Send** ends as **Not sent**, the agent that asked is woken too.
+- When an answer can't be sent, saving it now wakes the agents watching the ticket, the one that asked included, and the page says whom it wakes, before and after you save. When **Send** ends as **Not sent**, the agent that asked is woken too.
 
 ## [0.10.1] - 2026-12-21
 

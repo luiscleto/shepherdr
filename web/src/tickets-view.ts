@@ -201,7 +201,7 @@ export class TicketsPage {
   #failed: { tickets: readonly TicketSummary[] | undefined } | undefined;
   // saved is the ticket just answered, as it was then, and the one that opened
   // after it.
-  #saved: { changes: number; delivery: TicketDelivery | undefined; number: number; on: number | undefined } | undefined;
+  #saved: { after: Array<Node | string> | undefined; changes: number; delivery: TicketDelivery | undefined; number: number; on: number | undefined } | undefined;
   #shown: number | "list" | undefined;
   // appeared is when the open ticket first showed, if it opened by itself.
   #appeared: number | undefined;
@@ -404,7 +404,7 @@ export class TicketsPage {
     const early = () => Date.now() - this.#entered < doubleTap || sheetJustClosed(this.#document);
     this.#view = new TicketView(this.#document, number, {
       addWatcher: () => this.#pickWatcher(),
-      answered: () => this.#answered(number),
+      answered: (after) => this.#answered(number, after),
       assign: () => this.#pickAssignee(),
       change: async (change, body) => sheetJustClosed(this.#document) ? undefined : this.#change(number, change, body),
       early,
@@ -558,7 +558,7 @@ export class TicketsPage {
 
   // #answered opens the next ticket for the person, or the list. Someone who
   // has left the answered ticket meanwhile stays where they are.
-  #answered(number: number): void {
+  #answered(number: number, after?: Array<Node | string>): void {
     const view = this.#view?.number === number ? this.#view : undefined;
     // A comment they haven't sent is still there when they come back.
     const draft = view?.draft() ?? this.#drafts.get(number);
@@ -566,7 +566,7 @@ export class TicketsPage {
     else this.#drafts.delete(number);
     if (!view) return;
     const next = nextForYou(this.#filtered(), { asked_at: this.#detail?.asked_at ?? 0, number });
-    this.#saved = { changes: this.#detail?.changes ?? 0, delivery: this.#detail?.delivery, number, on: next };
+    this.#saved = { after, changes: this.#detail?.changes ?? 0, delivery: this.#detail?.delivery, number, on: next };
     // The next ticket has nothing chosen, even from an earlier visit, so only a
     // choice made now can be saved.
     const kept = next === undefined ? undefined : this.#drafts.get(next);
@@ -650,7 +650,8 @@ export class TicketsPage {
       box.setAttribute("role", "status");
       const text = element(this.#document, "p");
       text.append(element(this.#document, "strong", undefined, `Your answer to #${saved.number} is saved.`), " ",
-        ...(delivery ? deliveryText(this.#document, delivery, terminals) : ["The agent sees it when it checks the ticket."]));
+        ...(delivery ? deliveryText(this.#document, delivery, terminals)
+          : saved.after?.map((part) => typeof part === "string" ? part : part.cloneNode(true)) ?? ["The agent sees it when it checks the ticket."]));
       const show = button(this.#document, "Show", () => this.#go({ number: saved.number }));
       show.setAttribute("aria-label", `Show ticket #${saved.number}`);
       box.append(text, show);

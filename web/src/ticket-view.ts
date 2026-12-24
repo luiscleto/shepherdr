@@ -44,7 +44,8 @@ export interface TicketDraft {
 
 export interface TicketViewActions {
   addWatcher(): void;
-  answered(): void;
+  // after says what saving did, when it can wake agents.
+  answered(after?: Array<Node | string>): void;
   assign(): void;
   // change is undefined when it was ignored, because another one is on its way
   // or the ticket has only just opened by itself.
@@ -213,6 +214,8 @@ export class TicketView {
   // changed while the person was looking.
   #offer: string | undefined;
   #offered = -Infinity;
+  // savedWords say after a save without Send what the page said saving does.
+  #savedWords: (() => Array<Node | string>) | undefined;
 
   constructor(document: Document, number: number, actions: TicketViewActions, draft: TicketDraft | undefined) {
     this.number = number;
@@ -742,12 +745,14 @@ export class TicketView {
     const watching = latest.watchers.length;
     // The wakes wait for Herdr Core.
     const later = waking && !herdrs.has("core") && wakesOnceBack(latest.watchers);
+    // wakes says whom saving the answer wakes, with who as the one that does it.
+    const wakes = (who: string, so = who): Array<Node | string> => later ? [`Herdr can't be reached now. ${who} wakes the agents watching it once Herdr is back.`]
+      : woken.length > 0 ? [`${who} wakes `, ...wakesText(document, latest, woken, terminals), ...(woken.length < watching ? [" Others see it when they check."] : [])]
+      : [waking ? `${who} wakes nobody now.` : `Waking is off, so ${so} wakes nobody.`, " Agents see it when they check this ticket."];
+    this.#savedWords = to ? undefined : () => wakes("Shepherdr");
     this.#paint.paint(this.#sending, [reply, where, text, woken.map((from) => liveFrom(from, terminals)), waking, watching, when, later], () => {
-      if (!to && later) return [element(document, "p", "t-hint", "Herdr can't be reached now. Saving your answer wakes the agents watching it once Herdr is back.")];
       if (!to) return [element(document, "p", "t-hint")].map((hint) => {
-        hint.append(...whyUnsendable(document, asked, reply.why ?? "unreachable", terminals), " ", ...(woken.length > 0
-          ? ["Saving your answer wakes ", ...wakesText(document, latest, woken, terminals), ...(woken.length < watching ? [" Others see it when they check."] : [])]
-          : [waking ? "Saving your answer wakes nobody now." : "Waking is off, so saving your answer wakes nobody.", " Agents see it when they check this ticket."]));
+        hint.append(...later ? [] : [...whyUnsendable(document, asked, reply.why ?? "unreachable", terminals), " "], ...wakes("Saving your answer", "saving your answer"));
         return hint;
       });
       if (text === undefined || !where) return [];
@@ -1154,6 +1159,8 @@ export class TicketView {
     const shown = this.#sending.querySelector("pre")?.textContent;
     const source = answerGoesTo(ticket)?.source;
     if (send && (!shown || !source)) return;
+    // Saving without Send wakes whom the page said, as it said it when tapped.
+    const after = send ? undefined : this.#savedWords?.();
     const result = await this.#run(this.#answerFeedback, "answer", {
       answer, revision: ticket.revision, text: this.#note.value, ...(ticket.kind === "decision" ? { option: this.#option } : {}),
       // Shepherdr checks whether Send is there and refuses a save that would do
@@ -1162,7 +1169,7 @@ export class TicketView {
     });
     if (result?.ok) {
       this.#note.value = "";
-      this.#actions.answered();
+      this.#actions.answered(after);
     }
   }
 
