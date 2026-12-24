@@ -187,6 +187,25 @@ func TestAgentsAssignOnlyThemselvesAndThePerson(t *testing.T) {
 	}
 }
 
+// The person can't add a terminal that already watches, also with another kind
+// of agent in the same shell, which is that terminal too.
+func TestAddingATerminalThatWatchesIsRefused(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	must(t)(store.Agent(terminal("art")).Ask(decision("Q")))
+	codex := *terminal("art")
+	codex.Agent = "codex"
+	for _, source := range []shares.Source{*terminal("art"), codex} {
+		_, err := store.Person().AddWatcher(1, source)
+		var refusal *Refusal
+		if !errors.As(err, &refusal) || refusal.Reason != Invalid || refusal.Text != "That terminal already watches #1." {
+			t.Fatalf("%s: %v", source.Agent, err)
+		}
+	}
+	if ticket := must(t)(store.Get(1)); len(ticket.Watchers) != 1 || whats(ticket) != "asked watched" {
+		t.Fatalf("watchers = %+v, trail %s", ticket.Watchers, whats(ticket))
+	}
+}
+
 func TestARemovedTerminalCantWatchAgain(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
 	art, engine, person := store.Agent(terminal("art")), store.Agent(terminal("engine")), store.Person()

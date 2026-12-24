@@ -245,6 +245,10 @@ func (t *Ticket) allow(source shares.Source) {
 // shares.Herdrs.AgentTerminal.
 func (p Person) AddWatcher(number int, source shares.Source) (Ticket, error) {
 	return p.store.change(number, func(t *Ticket) error {
+		// Another kind of agent in the same shell is that terminal too.
+		if t.watching(source) {
+			return refuse(Invalid, "That terminal already watches #%d.", number)
+		}
 		t.allow(source)
 		return t.watch(source, WhyPerson, person)
 	})
