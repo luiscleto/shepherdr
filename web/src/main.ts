@@ -134,6 +134,8 @@ let waking = false;
 let assigning = false;
 // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
 let oldCore = false;
+// goneTerminals are the terminals that closed for good and still hold tickets.
+let goneTerminals: ReadonlySet<string> = new Set();
 // The list this browser last chose.
 let ticketList = readTicketList(() => window.localStorage);
 let ticketsPage: TicketsPage | undefined;
@@ -287,7 +289,7 @@ function webSocketURL(endpoint: string): URL {
 }
 
 function createHomeSocket(): WebSocket {
-  return new WebSocket(webSocketURL("/api/home?tickets=3"));
+  return new WebSocket(webSocketURL("/api/home?tickets=4"));
 }
 
 function activateHomeSocket(socket: WebSocket): void {
@@ -326,7 +328,7 @@ function activateHomeSocket(socket: WebSocket): void {
       if (listed) {
         homeConnections.recordValidFrame(socket);
         lastValidHomeFrameAt = now;
-        ({ assigning, groups: ticketGroups, latest: latestProjects, oldCore, tickets, waking } = listed);
+        ({ assigning, gone: goneTerminals, groups: ticketGroups, latest: latestProjects, oldCore, tickets, waking } = listed);
         renderTickets();
         renderShared();
         scheduleHomeCheck();
@@ -599,7 +601,7 @@ function renderTickets(): void {
       route.filter = filter;
       history.replaceState(history.state, "", ticketHash(route));
     }
-    ticketsPage.update({ back: Boolean(cameFrom()), files: sharedFiles, groups: ticketGroups, herdrs: liveHerdrs(sides), list: route.list ?? ticketList, oldCore, route, scroll: leftAt() ?? 0, terminals, tickets, waking, word: placeWord() });
+    ticketsPage.update({ back: Boolean(cameFrom()), files: sharedFiles, gone: goneTerminals, groups: ticketGroups, herdrs: liveHerdrs(sides), list: route.list ?? ticketList, oldCore, route, scroll: leftAt() ?? 0, terminals, tickets, waking, word: placeWord() });
   }
 }
 

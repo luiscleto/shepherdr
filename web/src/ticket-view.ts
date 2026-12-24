@@ -1,6 +1,6 @@
 import { button, doubleTap, element, icon } from "./dom";
 import type { Herdr } from "./home-model";
-import { formatShared, formatSize, fullName, sharedFileURL, sharedThumbnailURL, type SharedFile, type SharedFrom } from "./shared-model";
+import { formatShared, formatSize, fullName, herdrNames, sharedFileURL, sharedThumbnailURL, type SharedFile, type SharedFrom } from "./shared-model";
 import { downloadShared, readSharedText, sharedAudio } from "./shared-viewer";
 import { findSpace, ticketProjects, ticketSpace } from "./projects-model";
 import { TicketFold } from "./ticket-fold";
@@ -11,6 +11,8 @@ import {
   answerGoesTo,
   clockTime,
   over,
+  rolesOf,
+  ticketsOf,
   ticketKindLabels,
   ticketStateLabels,
   unblocks,
@@ -53,6 +55,8 @@ export interface TicketViewActions {
   // moved says that what is on the ticket moved under the person's finger.
   moved(): void;
   move(): void;
+  // moveTerminal opens Move tickets for a terminal that closed for good.
+  moveTerminal(from: SharedFrom): void;
   openFile(id: string): void;
   // openLink asks before it opens an address from the ticket.
   openLink(address: string): void;
@@ -64,6 +68,9 @@ export interface TicketViewActions {
 export interface TicketViewModel {
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
+  // gone are the sources of the terminals that closed for good and still hold
+  // unfinished tickets.
+  gone: ReadonlySet<string>;
   groups: TicketGroups;
   // herdrs are the Herdrs whose terminals are in terminals.
   herdrs: ReadonlySet<Herdr>;
@@ -305,10 +312,18 @@ export class TicketView {
     };
   }
 
-  // notify says something about the ticket above it, until it is replaced.
-  notify(text: string | undefined): void {
+  // notify says something about the ticket above it, until it is replaced. Names
+  // in it are nodes.
+  notify(text: string | ReadonlyArray<Node | string> | undefined): void {
     this.#notice.hidden = text === undefined;
-    this.#notice.textContent = text ?? "";
+    this.#notice.replaceChildren(...typeof text === "string" ? [text] : text ?? []);
+  }
+
+  // focusNotice takes the focus to what the notice says.
+  focusNotice(): void {
+    if (this.#notice.hidden) return;
+    this.#notice.scrollIntoView({ block: "nearest" });
+    this.#notice.focus({ preventScroll: true });
   }
 
   // lookAgain clears the choice, because it was made before the question was
@@ -440,23 +455,34 @@ export class TicketView {
     return node;
   }
 
-  #renderHead({ groups, summary, terminals, ticket }: TicketViewModel): void {
+  #renderHead(model: TicketViewModel): void {
+    const { groups, summary, terminals, ticket } = model;
     const document = this.#document;
-    const kind = aboutText(this.#latest(summary, ticket), groups);
-    const asked = summary?.asked_by ?? ticket.asked_by;
+    const latest = this.#latest(summary, ticket);
+    const kind = aboutText(latest, groups);
+    // The From line names who wrote the ticket, also after it moved to another
+    // terminal.
+    const asked = latest.written_by;
     const from = asked.kind === "person" ? you : whoName(asked, terminals);
     const terminal = asked.from && liveFrom(asked.from, terminals);
+    const holder = latest.asked_by.from;
+    const moved = holder && holder.source !== asked.from?.source ? whoName(latest.asked_by, terminals) : undefined;
+    const gone = this.#goneHere(model, holder, "head");
     // A task's own time is when it was created, not when a review was asked for.
     const when = formatShared(ticket.kind === "task" ? ticket.trail[0]?.at ?? ticket.asked_at : ticket.asked_at, new Date());
     const full = ticket.full && !over(ticket);
-    this.#paint.paint(this.#head, [ticket.state, kind, ticket.title, from, terminal, when], () => {
+    this.#paint.paint(this.#head, [ticket.state, kind, ticket.title, from, terminal, when, gone && [gone.shows, moved]], () => {
       const about = element(document, "div", "t-by");
       about.append(stateTag(document, ticket.state), element(document, "bdi", undefined, kind));
       const by = element(document, "div", "t-by");
       const line = element(document, "span");
       line.append("From ", nameNode(document, from), ` · ${when}`);
       by.append(line, ...this.#openTerminal(terminal, "asker"));
-      return [about, this.#words("h2", ticket.title), by];
+      if (!gone) return [about, this.#words("h2", ticket.title), by];
+      // Who has it now is said only when it closed too, as nowhere else names it.
+      const closed = element(document, "p", "t-closed");
+      closed.append(...moved ? ["Moved to ", nameNode(document, moved), `, which was closed in ${herdrNames[holder!.herdr]}.`] : [gone.reason]);
+      return [about, this.#words("h2", ticket.title), by, closed, ...gone.nodes()];
     });
     // Apart from the time above, which moves on, so a link keeps the focus and a
     // wide table stays where it was scrolled to.
@@ -471,17 +497,20 @@ export class TicketView {
   }
 
   // #renderReview says who wants the person to review a task, and what to look at.
-  #renderReview({ summary, terminals, ticket }: TicketViewModel): void {
+  #renderReview(model: TicketViewModel): void {
+    const { summary, terminals, ticket } = model;
     const document = this.#document;
     const review = ticket.kind === "task" && ticket.state === "for_you" ? this.#latest(summary, ticket).review : undefined;
     const when = review ? formatShared(review.at, new Date()) : "";
     const by = review && whoName(review.by, terminals);
+    const gone = review ? this.#goneHere(model, review.by.from, "review") : undefined;
     this.#review.hidden = !review;
-    this.#paint.paint(this.#reviewBy, [by, when], () => {
+    this.#paint.paint(this.#reviewBy, [by, when, gone?.shows], () => {
       if (!by) return [];
       const words = element(document, "span");
       words.append(nameNode(document, by), ` asked you to review this · ${when.charAt(0).toLowerCase()}${when.slice(1)}`);
-      return [words];
+      if (gone) words.append(` · ${gone.reason}`);
+      return [words, ...gone?.nodes() ?? []];
     });
     // Apart from the line above, whose time moves on, so a link keeps the focus
     // and a wide table stays where it was scrolled to.
@@ -796,14 +825,19 @@ export class TicketView {
     return [open];
   }
 
-  #renderAssigned({ summary, terminals, ticket }: TicketViewModel): void {
+  #renderAssigned(model: TicketViewModel): void {
+    const { summary, terminals, ticket } = model;
     const document = this.#document;
     const assignee = this.#latest(summary, ticket).assignee;
     const done = over(ticket);
     this.#assigned.hidden = done && !assignee;
     const terminal = assignee?.who.from && liveFrom(assignee.who.from, terminals);
+    const gone = this.#goneHere(model, assignee?.who.from, "assigned");
     // why holds sentences, whose names are shown as names.
     const why: Array<Array<WhoName | string>> = [...terminal?.live?.hint ? [[terminal.live.hint]] : [], ...terminal?.other ? [["A different agent is there now"]] : []];
+    if (gone) why.unshift([gone.reason.slice(0, -1)]);
+    const movedAt = assignee && this.#movedHere(ticket, assignee.who);
+    if (movedAt !== undefined) why.push([`Moved here by you at ${clockTime(movedAt, new Date())}`]);
     if (assignee) {
       const itself = assignee.who.from && assignee.by.from?.source === assignee.who.from.source;
       const at = clockTime(assignee.at, new Date());
@@ -815,7 +849,7 @@ export class TicketView {
     } else if (ticket.state === "for_you") {
       why.push([ticket.kind === "decision" ? "Your answer finishes this ticket" : "Approving it finishes this ticket"]);
     }
-    this.#paint.paint(this.#assigned, [assignee, terminal, why, done], () => {
+    this.#paint.paint(this.#assigned, [assignee, terminal, why, done, gone?.shows], () => {
       const row = element(document, "li");
       const words = element(document, "span");
       const name = element(document, "span", "who");
@@ -839,8 +873,46 @@ export class TicketView {
       }
       const list = element(document, "ul", "t-people");
       list.append(row);
-      return [element(document, "h3", undefined, "Assigned to"), list];
+      return [element(document, "h3", undefined, "Assigned to"), list, ...gone?.nodes() ?? []];
     });
+  }
+
+  // #movedHere is when the person last moved the ticket to its assignee, unless
+  // it was assigned again since.
+  #movedHere(ticket: TicketDetail, who: TicketWho): number | undefined {
+    for (const entry of [...ticket.trail].reverse()) {
+      if (entry.what === "assigned") return undefined;
+      if (entry.what === "terminal_moved" && who.from && entry.whom?.from?.source === who.from.source) return entry.at;
+    }
+    return undefined;
+  }
+
+  // #goneHere is what a place on the ticket that names a terminal says once that
+  // terminal closed for good and still holds the ticket: why, and beneath the
+  // first such place, how many of its tickets aren't finished, with Move its
+  // tickets.
+  #goneHere({ gone, summary, ticket, tickets }: TicketViewModel, from: SharedFrom | undefined, place: "head" | "review" | "assigned"):
+    { nodes: () => HTMLElement[]; reason: string; shows: unknown } | undefined {
+    const latest = this.#latest(summary, ticket);
+    if (!from || !gone.has(from.source) || rolesOf(latest, from.source).length === 0) return undefined;
+    const reason = `Closed in ${herdrNames[from.herdr]}.`;
+    const first = (["head", "review", "assigned"] as const).find((other) => other === "head" ? latest.asked_by.from?.source === from.source
+      : other === "review" ? latest.kind === "task" && latest.state === "for_you" && latest.review?.by.from?.source === from.source
+      : latest.assignee?.who.from?.source === from.source);
+    if (first !== place) return { nodes: () => [], reason, shows: reason };
+    const count = ticketsOf(tickets, from.source).length;
+    return {
+      nodes: () => {
+        const hint = element(this.#document, "p", "t-hint t-move-hint", count === 1
+          ? "This is its only unfinished ticket. You can give it to an agent that is running now."
+          : `${count} of its tickets aren't finished. You can give them to an agent that is running now.`);
+        const move = button(this.#document, "Move its tickets", () => this.#actions.moveTerminal(from), "t-add");
+        move.setAttribute("aria-haspopup", "dialog");
+        move.dataset.keep = `move ${place}`;
+        return [hint, move];
+      },
+      reason, shows: [reason, count],
+    };
   }
 
   // #renderLinks shows what a task waits on, and what waits on this ticket.
@@ -1016,6 +1088,8 @@ export class TicketView {
         if (!whom) return [name(entry.who), mine ? " assigned this to nobody" : " gave this up"];
         if (same) return [name(entry.who), " took this"];
         return [name(entry.who), " assigned this to ", whom.kind === "person" ? nameNode(document, you) : name(whom)];
+      case "terminal_moved":
+        return [name(entry.who), " moved this from ", ...(entry.was ? [name(entry.was)] : []), " to ", ...(whom ? [name(whom)] : [])];
       case "moved":
         if (entry.text) return [name(entry.who), " moved this to the project ", bold(document, entry.text)];
         return [name(entry.who), ticket.space ? " made this follow its space again" : " took this out of its project"];

@@ -36,7 +36,7 @@ func TestWhatThePageReads(t *testing.T) {
 	answer := ticketAnswer{Kind: tickets.Choice, Option: "Blue", Note: "Keep the **old** one too.", At: 4}
 	summary := ticketSummary{
 		Number: 3, Kind: tickets.Decision, State: tickets.ForYou, Title: "Which colour?", Space: key("1"), Projects: []string{key("2")}, PutBy: &who,
-		AskedBy: who, AskedAt: 1, ChangedAt: 4, Assignee: &ticketAssignee{Who: who, By: who, At: 2},
+		AskedBy: who, WrittenBy: who, AskedAt: 1, ChangedAt: 4, Assignee: &ticketAssignee{Who: who, By: who, At: 2}, Removed: []sharedFrom{agent},
 		Watchers:      []ticketWatcher{{From: agent, Why: tickets.WhyAsked, Since: 1, Wakes: true, Waiting: true}, {From: shell, Why: tickets.WhyPerson, Since: 2}},
 		WakingStopped: true, Options: []string{"Blue", "Green"}, Review: &ticketReview{By: who, At: 3, Text: "Look at the edges."}, Answer: &answer,
 		Files:   []ticketFile{{ID: strings.Repeat("c", 32), Name: "bay.png", Size: 2048, Kind: shares.KindImage, Tag: "PNG", By: who}},
@@ -52,11 +52,12 @@ func TestWhatThePageReads(t *testing.T) {
 	kinds := constants(t, "Kind")
 	for index, state := range constants(t, "State") {
 		listed = append(listed, ticketSummary{Number: 4 + index, Kind: tickets.Kind(kinds[index%len(kinds)]), State: tickets.State(state), Title: "Boats",
-			AskedBy: person, Projects: []string{}, Watchers: []ticketWatcher{}, Files: []ticketFile{}, WaitsOn: []int{}})
+			AskedBy: person, WrittenBy: person, Projects: []string{}, Watchers: []ticketWatcher{}, Files: []ticketFile{}, WaitsOn: []int{}})
 	}
 	whoKinds := constants(t, "WhoKind")
 	detail := ticketDetail{ticketSummary: summary, Body: "Pick one.", Full: true, Trail: []ticketEntry{
 		{At: 4, Who: person, What: tickets.Answered, Whom: &who, Text: "Keep it", Answer: &answer, Ticket: 2},
+		{At: 5, Who: person, What: tickets.TerminalMoved, Whom: &who, Was: &who},
 	}}
 	for index, what := range constants(t, "What") {
 		by := ticketWho{Kind: tickets.WhoKind(whoKinds[index%len(whoKinds)])}
@@ -67,11 +68,12 @@ func TestWhatThePageReads(t *testing.T) {
 	}
 	messages := map[string]any{
 		"tickets": ticketsMessage{Type: "tickets", Epoch: strings.Repeat("d", 32), Tickets: listed,
-			Projects:           []ticketProject{{ID: key("2"), Name: "Boats", Spaces: []string{key("1")}, By: who, Revision: 1}},
-			Spaces:             []ticketSpace{{Key: key("1"), Herdr: "core", ID: "w1", Name: "lantern", Closed: true, Parent: key("3")}},
-			Latest:             []ticketLatest{{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", Project: key("2")}},
+			Projects: []ticketProject{{ID: key("2"), Name: "Boats", Spaces: []string{key("1")}, By: who, Revision: 1}},
+			Spaces:   []ticketSpace{{Key: key("1"), Herdr: "core", ID: "w1", Name: "lantern", Closed: true, Parent: key("3")}},
+			Latest:   []ticketLatest{{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", Project: key("2")}}, Gone: []string{shell.Handle},
 			ProjectsUnreadable: true, Waking: true, Assigning: true, OldCore: true},
 		"ticket": ticketResponse{Ticket: &detail, Reason: tickets.Stale, Text: "the ticket changed; look at it again"},
+		"move":   ticketMoveResponse{Moved: []int{3}, Skipped: moveSkips(t), Reason: moveAlready, Text: "these tickets were already moved"},
 		"shared": sharedMessage{Type: "shared", Epoch: strings.Repeat("d", 32), Files: []sharedFile{
 			{ID: strings.Repeat("c", 32), Name: "bay.png", Size: 2048, SharedAt: 1, Seen: true, Kind: shares.KindImage, Tag: "PNG", From: &agent},
 		}},
@@ -97,6 +99,15 @@ func TestWhatThePageReads(t *testing.T) {
 	if saved, err := os.ReadFile(path); err != nil || !bytes.Equal(saved, data) {
 		t.Fatalf("%s isn't what the server sends: run this test with -update (%v)", path, err)
 	}
+}
+
+// moveSkips are a skipped ticket for every reason the server can give.
+func moveSkips(t *testing.T) []ticketSkipped {
+	var skipped []ticketSkipped
+	for index, why := range constants(t, "Skip") {
+		skipped = append(skipped, ticketSkipped{Number: 4 + index, Why: tickets.Skip(why)})
+	}
+	return skipped
 }
 
 // everyField fails for each field of the type, at any depth, that none of the

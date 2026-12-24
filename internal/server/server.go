@@ -150,6 +150,7 @@ func (s *Server) Handler() http.Handler {
 			mux.HandleFunc("POST "+ticketsPath+name, s.projectChange(name))
 		}
 		mux.HandleFunc("POST "+ticketEditPath, s.ticketEdit())
+		mux.HandleFunc("POST "+ticketMovePath, s.ticketMove())
 		mux.HandleFunc("POST "+wakingPath, s.settingChange(tickets.Person.SetWaking))
 		mux.HandleFunc("POST "+assigningPath, s.settingChange(tickets.Person.SetAssigning))
 	}
@@ -409,7 +410,8 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 	}
 	// A page from before tickets, or from before this form of their list, would
 	// take it for a broken connection, so only a page that asks for it gets it.
-	showTickets := s.tickets != nil && request.URL.Query().Get("tickets") == "3"
+	// A page from before moving a closed terminal's tickets gets none.
+	showTickets := s.tickets != nil && request.URL.Query().Get("tickets") == "4"
 	var ticketChanges <-chan struct{}
 	var lastShared, lastTickets []byte
 	writeList := func(list any, last *[]byte) error {

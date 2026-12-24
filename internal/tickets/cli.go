@@ -962,7 +962,13 @@ func printTicket(out io.Writer, t TicketView, names names) {
 	} else {
 		fmt.Fprintf(out, "Assigned to %s by %s, %s.\n", names.of(t.Assignee.WhoView), names.again(t.Assignee.By, t.Assignee.WhoView), clock(t.Assignee.At))
 	}
-	fmt.Fprintf(out, "\n%s, written by %s:\n", words, names.of(t.AskedBy))
+	// After the person moved the ticket, its asker or creator is another terminal
+	// than the one that wrote it.
+	writer, reviewer := t.AskedBy, t.Review
+	if len(t.Trail) > 0 {
+		writer = t.Trail[0].Who
+	}
+	fmt.Fprintf(out, "\n%s, written by %s:\n", words, names.of(writer))
 	quote(out, "  ", t.Title)
 	if t.Body != "" {
 		quote(out, "  ", "\n"+t.Body)
@@ -974,7 +980,14 @@ func printTicket(out io.Writer, t TicketView, names names) {
 	if t.Review != nil {
 		fmt.Fprintf(out, "\nReview asked for by %s, %s.\n", names.of(t.Review.By), clock(t.Review.At))
 		if t.Review.Text != "" {
-			fmt.Fprintf(out, "What to look at, written by %s:\n", names.of(t.Review.By))
+			by := reviewer.By
+			for _, entry := range slices.Backward(t.Trail) {
+				if entry.What == ReviewAsked {
+					by = entry.Who
+					break
+				}
+			}
+			fmt.Fprintf(out, "What to look at, written by %s:\n", names.of(by))
 			quote(out, "  ", t.Review.Text)
 		}
 	}
@@ -1084,6 +1097,8 @@ func printTrail(out io.Writer, trail []EntryView, names names) {
 			did = "stopped watching"
 		case WatcherRemoved:
 			did = "removed " + whom + " as a watcher"
+		case TerminalMoved:
+			did = "moved the ticket from " + names.of(*entry.Was) + " to " + names.again(*entry.Whom, entry.Who)
 		case Moved:
 			did = "moved the ticket to the project " + quoted(entry.Text)
 			if entry.Text == "" {

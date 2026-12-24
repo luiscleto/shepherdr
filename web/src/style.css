@@ -3947,6 +3947,76 @@ body:has(> .created-notice:not(.gone)) .notification-invitation {
   accent-color: var(--ink);
 }
 
+/* Move tickets: the running agents, the picked one marked, and the closed
+   terminal's tickets. On a phone the whole sheet scrolls as one page. */
+.t-move-heading {
+  font-size: 1rem;
+  margin: 1rem 0 0;
+}
+
+.t-move.t-pick {
+  max-height: none;
+  overflow: visible;
+}
+
+.t-move button[aria-pressed="true"] {
+  background: var(--paper-recessed);
+  box-shadow: inset 4px 0 var(--ink);
+}
+
+.t-move.t-ticks {
+  border: 1px solid var(--line);
+}
+
+.t-move.t-ticks label {
+  align-items: start;
+}
+
+.t-move.t-ticks input {
+  margin-top: 0.15rem;
+}
+
+.t-move-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.45rem;
+}
+
+.t-move-line .t-number {
+  color: var(--ink-muted);
+  font-weight: 700;
+}
+
+.t-move-line .t-title {
+  font-weight: 700;
+}
+
+.t-move-refused:not([hidden]) {
+  border-left: 4px solid var(--ink);
+  color: var(--ink);
+  font-weight: 600;
+  padding-left: 0.6rem;
+}
+
+.t-move-refused:focus {
+  outline: 0;
+}
+
+@media (min-width: 521px) {
+  .t-move.t-ticks {
+    max-height: min(20rem, 40dvh);
+    overflow: auto;
+  }
+}
+
+.t-closed {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
 .home-action-form .home-action-help,
 .home-action-form .home-action-warning {
   margin: 0;

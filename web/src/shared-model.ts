@@ -34,7 +34,7 @@ export interface SharedFile {
 
 export const sharedKinds: ReadonlySet<SharedKind> = new Set<SharedKind>(["image", "video", "audio", "text", "pdf", "other"]);
 export const sharedIDPattern = /^[0-9a-f]{32}$/;
-const sourcePattern = /^[0-9a-f]{24}$/;
+export const sourcePattern = /^[0-9a-f]{24}$/;
 export const serverEpochPattern = /^[0-9a-f]{32}$/;
 
 export function record(value: unknown): Record<string, unknown> | undefined {

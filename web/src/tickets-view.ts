@@ -1,7 +1,8 @@
 import { assignedRows } from "./assigned-filter";
 import { CountAction } from "./count-action";
 import { button, doubleTap, element, escapeCloses, focusSheet, icon, ignoreRest, ignoreTaps, openSheet, sheetJustClosed, tapsIgnored } from "./dom";
-import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile } from "./shared-model";
+import { formatShared, sharedFileURL, sharedThumbnailURL, type SharedFile, type SharedFrom } from "./shared-model";
+import { MoveSheet } from "./move-sheet";
 import type { Herdr } from "./home-model";
 import { SharedViewer } from "./shared-viewer";
 import { LinkSheet } from "./terminal/link-sheet";
@@ -125,6 +126,9 @@ export interface TicketsPageModel {
   back: boolean;
   // files is undefined until the shared files list arrives.
   files: readonly SharedFile[] | undefined;
+  // gone are the sources of the terminals that closed for good and still hold
+  // unfinished tickets.
+  gone: ReadonlySet<string>;
   groups: TicketGroups;
   // herdrs are the Herdrs whose terminals are in terminals.
   herdrs: ReadonlySet<Herdr>;
@@ -405,6 +409,7 @@ export class TicketsPage {
       change: async (change, body) => sheetJustClosed(this.#document) ? undefined : this.#change(number, change, body),
       early,
       move: () => this.#pickProject(),
+      moveTerminal: (from) => { if (!early()) this.#moveTerminal(from); },
       moved: () => { this.#moved = Date.now(); },
       openFile: (id) => this.#go({ file: id, number }),
       openLink: (address) => {
@@ -617,7 +622,7 @@ export class TicketsPage {
     this.#renderMissing(number, gone);
     if (this.#view) {
       this.#view.element.hidden = !ticket;
-      if (ticket) this.#view.update({ files: model.files, groups: model.groups, herdrs: model.herdrs, oldCore: model.oldCore, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, tickets: tickets ?? [], unsaved: this.#unsaved.get(number), waking: model.waking });
+      if (ticket) this.#view.update({ files: model.files, gone: model.gone, groups: model.groups, herdrs: model.herdrs, oldCore: model.oldCore, saving: this.#saving.get(number), summary, terminals: model.terminals, ticket, tickets: tickets ?? [], unsaved: this.#unsaved.get(number), waking: model.waking });
     }
     this.#renderViewer(model, ticket);
   }
@@ -692,7 +697,7 @@ export class TicketsPage {
       const picture = ticket.files.map((linked) => model.files?.find((file) => file.id === linked.id)).find((file) => file?.kind === "image");
       const review = ticket.kind === "task" && ticket.state === "for_you" ? ticket.review : undefined;
       const when = formatShared(review?.at ?? ticket.asked_at, now);
-      const from = review?.by ?? ticket.asked_by;
+      const from = review?.by ?? ticket.written_by;
       // Tickets in the person's own hands need no answer, so they always carry
       // their state.
       const mine = assignedToPerson(ticket) && ticket.state !== "for_you" && !over(ticket);
@@ -1172,6 +1177,27 @@ export class TicketsPage {
     this.#pick("Assign to", `Whoever ${ticket.kind === "task" ? "does this task" : "acts on the answer"}. An agent you pick also watches the ticket${this.#wakes() ? ", and Shepherdr wakes it to say so, unless it is in the Herdr TUI" : ""}.${ticket.kind === "task" && ticket.state === "for_you" ? " Assigning it to someone else ends the request for your review." : ""}`,
       this.#agents(who?.from ? [who.from] : []), "assign",
       [...(who?.kind === "person" ? [] : [["You", "person"] as [string, string]]), ...(who ? [["Nobody", "nobody"] as [string, string]] : [])]);
+  }
+
+  // #moveTerminal opens Move tickets for a terminal that closed for good. What
+  // the move did shows above the ticket it was opened from.
+  #moveTerminal(gone: SharedFrom): void {
+    const model = this.#model;
+    const number = model?.route.number;
+    if (!model || number === undefined || this.#saving.has(number)) return;
+    const document = this.#document;
+    const sheet = new MoveSheet(document, { gone, terminals: model.terminals, tickets: model.tickets ?? [], wakes: this.#wakes(), waking: model.waking }, {
+      cancel: () => this.#closeSheet(),
+      done: (text) => {
+        if (this.#sheet === close) this.#closeSheet();
+        if (this.#view?.number !== number) return;
+        this.#view.notify(text);
+        this.#view.focusNotice();
+      },
+    });
+    const close = openSheet(this.#layer, "Move tickets", sheet.content, () => this.#closeSheet(), document.activeElement as HTMLElement | null);
+    this.#sheet = close;
+    focusSheet(this.#layer);
   }
 
   // #wakes says whether Shepherdr wakes agents now.

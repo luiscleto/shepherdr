@@ -193,7 +193,7 @@ func classifyProtectedRoute(path, method string) protectedRoute {
 			"/api/tickets/comment", "/api/tickets/finish", "/api/tickets/drop", "/api/tickets/delete",
 			"/api/tickets/move", "/api/tickets/projects/save", "/api/tickets/projects/delete",
 			"/api/tickets/waking", "/api/tickets/edit",
-			"/api/tickets/waits-on/add", "/api/tickets/waits-on/remove", "/api/tickets/assigning":
+			"/api/tickets/waits-on/add", "/api/tickets/waits-on/remove", "/api/tickets/assigning", "/api/tickets/move-tickets":
 			if method == http.MethodPost || path == "/api/notifications/settings" && method == http.MethodDelete {
 				return routeProtected
 			}

@@ -88,6 +88,9 @@ func (t TicketView) everyone() []WhoView {
 		if entry.Whom != nil {
 			list = append(list, *entry.Whom)
 		}
+		if entry.Was != nil {
+			list = append(list, *entry.Was)
+		}
 	}
 	return list
 }

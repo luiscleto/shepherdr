@@ -214,6 +214,9 @@ type ticketSummary struct {
 	// PutBy is who put it in its project, or nil when it follows its space.
 	PutBy   *ticketWho `json:"put_by,omitempty"`
 	AskedBy ticketWho  `json:"asked_by"`
+	// WrittenBy is who wrote its title and details: who made its first trail
+	// line. After the person moved the ticket, AskedBy is another terminal.
+	WrittenBy ticketWho `json:"written_by"`
 	// AskedAt is when it last became For you, or a task was created.
 	AskedAt int64 `json:"asked_at"`
 	// ChangedAt is when someone last did anything to it. Shepherdr ending the
@@ -221,6 +224,9 @@ type ticketSummary struct {
 	ChangedAt int64           `json:"changed_at"`
 	Assignee  *ticketAssignee `json:"assignee,omitempty"`
 	Watchers  []ticketWatcher `json:"watchers"`
+	// Removed are the terminals the person removed from its watchers. Moving the
+	// ticket to one of them lets it watch again.
+	Removed []sharedFrom `json:"removed,omitempty"`
 	// WakingStopped says it woke agents too often, so it wakes nobody until the
 	// person answers or comments.
 	WakingStopped bool     `json:"waking_stopped,omitempty"`
@@ -243,10 +249,12 @@ type ticketSummary struct {
 }
 
 type ticketEntry struct {
-	At     int64         `json:"at"`
-	Who    ticketWho     `json:"who"`
-	What   tickets.What  `json:"what"`
-	Whom   *ticketWho    `json:"whom,omitempty"`
+	At   int64        `json:"at"`
+	Who  ticketWho    `json:"who"`
+	What tickets.What `json:"what"`
+	Whom *ticketWho   `json:"whom,omitempty"`
+	// Was is the terminal that closed, whose roles the person moved to Whom.
+	Was    *ticketWho    `json:"was,omitempty"`
 	Text   string        `json:"text,omitempty"`
 	Answer *ticketAnswer `json:"answer,omitempty"`
 	// Ticket is the other ticket the entry is about.
@@ -294,6 +302,9 @@ type ticketsMessage struct {
 	Spaces   []ticketSpace   `json:"spaces"`
 	// Latest are the latest active projects of the current terminals.
 	Latest []ticketLatest `json:"latest"`
+	// Gone are the handles of the terminals that hold a role in an unfinished
+	// ticket and that Shepherdr knows closed for good, by its own read.
+	Gone []string `json:"gone"`
 	// ProjectsUnreadable says projects can't be shown or changed.
 	ProjectsUnreadable bool `json:"projects_unreadable,omitempty"`
 	// Waking is Wake watching agents, and Assigning is Let agents assign tickets to
@@ -368,7 +379,7 @@ func answerView(answer *tickets.Answer) *ticketAnswer {
 func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 	view := ticketSummary{
 		Number: ticket.Number, Kind: ticket.Kind, State: ticket.State, Title: ticket.Title, Space: ticket.Space, Projects: []string{},
-		AskedBy: v.who(ticket.AskedBy), Options: ticket.Options, Answer: answerView(ticket.Answer),
+		AskedBy: v.who(ticket.AskedBy), WrittenBy: v.who(ticket.Trail[0].Who), Options: ticket.Options, Answer: answerView(ticket.Answer),
 		Revision: ticket.Revision, Changes: len(ticket.Trail), WakingStopped: ticket.WakingStopped(),
 		Watchers: make([]ticketWatcher, 0, len(ticket.Watchers)), Files: make([]ticketFile, 0, len(ticket.Files)),
 		WaitsOn: v.links.WaitsOn(ticket),
@@ -406,6 +417,9 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 		view.Watchers = append(view.Watchers, ticketWatcher{From: v.from(watcher.Terminal), Why: watcher.Why, Since: watcher.Since.UnixMilli(),
 			Wakes: v.waking && v.server.canWake(watcher.Terminal), Waiting: v.server.waitsToWake(ticket, watcher.Terminal)})
 	}
+	for _, source := range ticket.Removed {
+		view.Removed = append(view.Removed, v.from(source))
+	}
 	for _, file := range ticket.Files {
 		linked := ticketFile{ID: file.ShareID, Name: file.Name, Size: file.Size, Kind: file.Kind, Tag: shares.Tag(file.Name), By: v.who(file.By)}
 		// Shared files names the process that shared a file, and tickets the
@@ -427,7 +441,7 @@ func (s *Server) ticketViews() ticketViews {
 
 func (s *Server) ticketList() ticketsMessage {
 	views := s.ticketViews()
-	message := ticketsMessage{Type: "tickets", Epoch: s.epoch, Tickets: []ticketSummary{}, Projects: []ticketProject{}, Spaces: []ticketSpace{}, Latest: []ticketLatest{},
+	message := ticketsMessage{Type: "tickets", Epoch: s.epoch, Tickets: []ticketSummary{}, Projects: []ticketProject{}, Spaces: []ticketSpace{}, Latest: []ticketLatest{}, Gone: s.goneHolders(),
 		ProjectsUnreadable: views.groups.Unreadable, Waking: views.waking, Assigning: s.tickets.Assigning(), OldCore: s.ticketTyper != nil && coreTooOld(s.coreProjector.Current())}
 	for _, project := range views.groups.Projects {
 		message.Projects = append(message.Projects, ticketProject{ID: project.ID, Name: project.Name, Spaces: append([]string{}, project.Spaces...),
@@ -475,6 +489,10 @@ func (s *Server) ticketDetail(ticket tickets.Ticket) ticketDetail {
 		if entry.Whom != nil {
 			whom := recordedWho(*entry.Whom)
 			line.Whom = &whom
+		}
+		if entry.Was != nil {
+			was := recordedWho(*entry.Was)
+			line.Was = &was
 		}
 		view.Trail = append(view.Trail, line)
 	}
@@ -712,6 +730,12 @@ func (s *Server) ticketTerminalGone(source shares.Source) bool {
 	if !tickets.Reconnects(source) {
 		return shares.Closed(source)
 	}
+	return s.removedFromCore(source)
+}
+
+// removedFromCore reports a Herdr Core terminal that a live Home of its own Core
+// doesn't have.
+func (s *Server) removedFromCore(source shares.Source) bool {
 	if s.coreProjector == nil {
 		return false
 	}

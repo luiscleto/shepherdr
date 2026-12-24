@@ -206,6 +206,9 @@ const (
 	// Moved is the person putting the ticket in a project, named by Text, or
 	// without Text letting it follow its space again.
 	Moved What = "moved"
+	// TerminalMoved is the person giving Whom every role on the ticket that Was, a
+	// terminal that closed, held.
+	TerminalMoved What = "terminal_moved"
 	// Sent, NotSent and Unconfirmed say how typing an answer, or the line about
 	// a new task, into Whom's terminal went. Text is why it wasn't typed.
 	Sent        What = "sent"
@@ -235,6 +238,9 @@ type Entry struct {
 	To   State `json:"to,omitempty"`
 	// Whom is the assignee or watcher the entry is about.
 	Whom *Who `json:"whom,omitempty"`
+	// Was is the terminal that closed, whose roles a TerminalMoved gave to Whom.
+	// Shepherdr v0.10.1 doesn't read a ticket with it and leaves its file alone.
+	Was *Who `json:"was,omitempty"`
 	// Text is the comment, the linked file's name, the parts of a question or
 	// task that changed, why a terminal started to watch, why nothing was typed, or
 	// UnsentClosed when the ticket was left to nobody because its terminal closed.

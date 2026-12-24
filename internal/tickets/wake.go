@@ -92,7 +92,7 @@ func (e Entry) wakes(t *Ticket, source shares.Source) bool {
 		// nothing. Save only types nothing anywhere, but an answer that couldn't be
 		// sent wakes every watcher.
 		return e.Wakes || e.Send && !t.AnswersTo().is(watcher)
-	case Assigned:
+	case Assigned, TerminalMoved:
 		return e.Whom != nil && e.Whom.is(watcher)
 	case Commented, QuestionChanged, AskedAgain, ReviewAsked, ReviewWithdrawn, TaskChanged, StartedIt, PausedIt, FinishedIt, DroppedIt:
 		return true

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { Window } from "happy-dom";
 
@@ -37,6 +37,7 @@ import { NewTicketSheet, type NewTicketFrom, type NewTicketModel } from "./new-t
 import { ProjectSheets } from "./projects-view.ts";
 import { answeredLine, answerText, assignedPreview, sentText } from "./ticket-send.ts";
 import { TicketsPage, type TicketsPageModel } from "./tickets-view.ts";
+import { parseMoveReply } from "./move-sheet.ts";
 
 const epoch = "0123456789abcdef0123456789abcdef";
 const art: SharedFrom = {
@@ -46,12 +47,14 @@ const art: SharedFrom = {
 const hostile = "<img src=x onerror=alert(1)> **bold** [x](javascript:alert(1))";
 
 function ticket(number: number, overrides: Partial<TicketDetail> = {}): TicketDetail {
-  return {
+  const value: Omit<TicketDetail, "written_by"> = {
     asked_at: number * 1000, asked_by: { from: art, kind: "terminal" }, body: "", changed_at: number * 1000, changes: 1, files: [], full: false,
     kind: "decision", number, options: ["A. Day", "B. Night"], projects: [], revision: 1, space: "", state: "for_you", title: `Question ${number}`, waits_on: [],
     trail: [{ at: number * 1000, text: "", what: "asked", who: { from: art, kind: "terminal" } }],
     watchers: [{ from: art, since: number * 1000, why: "asked" }], ...overrides,
   };
+  // Until the person moves it, who wrote it is who asked or created it.
+  return { ...value, written_by: overrides.written_by ?? value.asked_by };
 }
 
 function wire(value: TicketDetail): Record<string, unknown> {
@@ -77,7 +80,7 @@ const grouped: TicketGroups = {
 };
 
 function message(tickets: unknown[], groups: TicketGroups = grouped): Record<string, unknown> {
-  return { epoch, latest: [], projects: groups.projects, spaces: groups.spaces, tickets, type: "tickets" };
+  return { epoch, gone: [], latest: [], projects: groups.projects, spaces: groups.spaces, tickets, type: "tickets" };
 }
 
 // home has one space whose tabs each hold the named terminals.
@@ -119,7 +122,7 @@ function page(tickets: TicketDetail[], model: Partial<TicketsPageModel> = {}) {
   const keys: unknown[] = [];
   const moves: string[] = [];
   const replies: Array<TicketResult | Promise<TicketResult>> = [];
-  let current: TicketsPageModel = { back: false, files: [], groups: noGroups, herdrs: new Set(["core"]), list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), oldCore: false, scroll: 0, tickets, waking: false, word: "space", ...model };
+  let current: TicketsPageModel = { back: false, files: [], gone: new Set(), groups: noGroups, herdrs: new Set(["core"]), list: "for_you", route: {}, terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }])), oldCore: false, scroll: 0, tickets, waking: false, word: "space", ...model };
   const view = new TicketsPage(host, {
     back: () => {
       moves.push("back");
@@ -2288,7 +2291,8 @@ test("the page builds the text the server types", () => {
 // ticket's state and kind, why an agent watches, and who did something.
 type Sent = { kind: string; state: string; watchers: Array<{ why: string }> };
 const pageMessages = JSON.parse(readFileSync(new URL("../../internal/server/testdata/page-messages.json", import.meta.url), "utf8")) as
-  { shared: unknown; ticket: { ticket: Sent & { trail: Array<{ what: string; who: { kind: string } }> } }; tickets: { tickets: Sent[] } };
+  { move: { skipped: Array<{ why: string }> }; shared: unknown; ticket: { ticket: Sent & { trail: Array<{ what: string; who: { kind: string } }> } };
+    tickets: { gone: string[]; tickets: Sent[] } };
 
 test("the page reads every field and value the server sends", () => {
   const listed = parseTicketsMessage(pageMessages.tickets);
@@ -2304,6 +2308,11 @@ test("the page reads every field and value the server sends", () => {
   const [summary] = listed?.tickets ?? [];
   assert.deepEqual([summary?.files[0]?.by.from?.source, summary?.watchers[0]?.waiting, summary?.watchers[0]?.wakes, summary?.waits_on], ["a".repeat(24), true, true, [2]]);
   assert.deepEqual([ticket?.full, ticket?.trail[0]?.ticket], [true, 2]);
+  const moved = ticket?.trail.find((entry) => entry.what === "terminal_moved");
+  assert.deepEqual([[...listed?.gone ?? []], summary?.written_by.kind, summary?.removed?.length, moved?.was?.kind, moved?.whom?.kind],
+    [pageMessages.tickets.gone, "terminal", 1, "terminal", "terminal"]);
+  const reply = parseMoveReply(pageMessages.move);
+  assert.deepEqual([reply?.moved, reply?.reason, reply?.skipped.map(({ why }) => why)], [[3], "already_moved", pageMessages.move.skipped.map(({ why }) => why)]);
 });
 
 const whole = { reply: { form: "whole" as const } };
@@ -3197,4 +3206,145 @@ test("the person edits only a task they created, and what they wrote outlasts a 
   pass(600);
   edit();
   assert.equal(title().value, "Task 1");
+});
+
+// moveHome has two tabs called art in lantern, with different agents, and a
+// shell that runs no agent.
+function moveHome(): HomeSides {
+  const sides = home([{ label: "art", terminals: ["t1"] }, { label: "art", terminals: ["t2", "t3"] }]);
+  const tabs = (sides.core.home as unknown as { workspaces: Array<{ tabs: Array<{ terminals: Array<{ agent?: unknown }> }> }> }).workspaces[0]!.tabs;
+  tabs[1]!.terminals[0]!.agent = { kind: "codex", name: "codex", status: "working" };
+  delete tabs[1]!.terminals[1]!.agent;
+  return sides;
+}
+
+const engine: SharedFrom = { agent: "claude-code", current: { pane_id: "t9", terminal_id: "core:t9", workspace_id: "lantern" }, herdr: "core", place: "lantern", source: "e".repeat(24), tab: "engine" };
+const byEngine = { from: engine, kind: "terminal" as const };
+const artTwo: SharedFrom = { agent: "codex", current: { pane_id: "t2", terminal_id: "core:t2", workspace_id: "lantern" }, herdr: "core", place: "lantern", source: "b".repeat(24), tab: "art" };
+
+// movable are the gone engine's tickets: it asked #1, the person assigned #2 to it
+// and it created #3, which finished, and #4, from whose watchers the person had
+// removed art's codex.
+function movable(): TicketDetail[] {
+  const me = { kind: "person" as const };
+  return [
+    ticket(1, { asked_by: byEngine, trail: [{ at: 1000, text: "", what: "asked", who: byEngine }], watchers: [{ from: engine, since: 1000, why: "asked" }] }),
+    ticket(2, { asked_by: me, assignee: { at: 2000, by: me, who: byEngine }, kind: "task", options: [], state: "started", title: "Light the harbour", trail: [{ at: 2000, text: "", what: "created", who: me }] }),
+    ticket(3, { asked_by: byEngine, kind: "task", options: [], state: "finished", title: "Done already", trail: [{ at: 3000, text: "", what: "created", who: byEngine }] }),
+    ticket(4, { asked_by: byEngine, kind: "task", options: [], removed: [artTwo], state: "open", title: "\u202eevil\u202c <b>bold</b>", trail: [{ at: 4000, text: "", what: "created", who: byEngine }] }),
+  ];
+}
+
+function fetches(context: TestContext, answer: (body: Record<string, unknown>) => Response | undefined) {
+  const real = globalThis.fetch;
+  context.after(() => { globalThis.fetch = real; });
+  const bodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = ((path: string, options: RequestInit) => {
+    assert.equal(path, "/api/tickets/move-tickets");
+    const body = JSON.parse(String(options.body)) as Record<string, unknown>;
+    bodies.push(body);
+    const reply = answer(body);
+    return reply ? Promise.resolve(reply) : new Promise<Response>((_, reject) => options.signal!.addEventListener("abort", () => reject(options.signal!.reason)));
+  }) as typeof fetch;
+  return bodies;
+}
+
+const moveSheet = (host: HTMLElement) => host.querySelector<HTMLElement>(".home-action-panel");
+const agentRows = (host: HTMLElement) => [...host.querySelectorAll<HTMLButtonElement>(".home-action-panel .t-move[role=group] > button")];
+
+test("a closed terminal's tickets move to the agent the person picks, and only those still ticked", async (context) => {
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const bodies = fetches(context, () => Response.json({ moved: [1], skipped: [] }));
+  const { host } = page(movable(), { gone: new Set([engine.source]), route: { number: 1 }, terminals: liveTerminals(moveHome()), waking: true });
+  await settle();
+  context.mock.timers.tick(1000);
+  assert.deepEqual([texts(host, ".t-closed"), texts(host, ".t-move-hint")], [["Closed in Herdr Core."], ["3 of its tickets aren't finished. You can give them to an agent that is running now."]]);
+  press(host, "Move its tickets");
+  const sheet = moveSheet(host)!;
+  assert.equal(sheet.querySelector("h2, h3")?.textContent, "Move tickets");
+  // The running agents in Home's order, the shell left out, the same place told apart.
+  assert.deepEqual(agentRows(host).map((row) => row.textContent), ["lantern / art · claude-codeTab 1idle", "lantern / art · codexTab 2working"]);
+  assert.deepEqual(agentRows(host).map((row) => row.getAttribute("aria-pressed")), ["false", "false"]);
+  // Finished #3 isn't there, and each row says what the closed terminal held.
+  assert.deepEqual(texts(sheet, ".t-move-ticket .t-number"), ["#1", "#4", "#2"]);
+  assert.deepEqual(texts(sheet, ".t-move-ticket small:not([hidden])"), ["Asked you", "Created", "Assigned"]);
+  assert.equal(sheet.querySelector(".t-move-ticket .t-title b"), null);
+  const move = () => [...sheet.querySelectorAll<HTMLButtonElement>(".home-action-buttons button")][0]!;
+  assert.deepEqual([move().textContent, move().disabled], ["Move 3 tickets", true]);
+  // The rest of the tap that opened the sheet picks nothing.
+  agentRows(host)[1]!.click();
+  assert.equal(move().disabled, true);
+  context.mock.timers.tick(1000);
+  agentRows(host)[1]!.click();
+  assert.deepEqual([move().textContent, move().disabled], ["Move 3 tickets to lantern / art · codex (Tab 2)", false]);
+  assert.deepEqual(texts(sheet, ".t-move-ticket small:not([hidden])"), ["Asked you", "Created", "You had removed this agent from its watchers. Moving adds it back.", "Assigned"]);
+  assert.equal(texts(sheet, ".t-move-wake")[0], "The agent you pick watches them, and answers to its questions go to it. Shepherdr wakes it once, with one line for all of them.");
+  const boxes = [...sheet.querySelectorAll<HTMLInputElement>(".t-move-ticket input")];
+  boxes[1]!.click();
+  boxes[2]!.click();
+  assert.deepEqual([move().textContent, texts(sheet, ".t-move-heading")[1]], ["Move 1 ticket to lantern / art · codex (Tab 2)", "Tickets (1 of 3)"]);
+  // A tap at once after what Move does changed moves nothing.
+  move().click();
+  await settle();
+  assert.equal(bodies.length, 0);
+  context.mock.timers.tick(1000);
+  move().click();
+  await settle();
+  const { key, ...sent } = bodies[0]!;
+  assert.deepEqual(sent, { gone: engine.source, numbers: [1], to: { agent: "codex", herdr: "core", pane_id: "t2", terminal_id: "core:t2" } });
+  assert.match(String(key), /^[0-9a-f]{32}$/);
+  assert.equal(moveSheet(host), null);
+  assert.equal(host.querySelector(".t-notice")?.textContent, "Moved 1 ticket to lantern / art · codex. #2 and #4 stayed with lantern / engine · claude-code.");
+  assert.equal(host.ownerDocument.activeElement, host.querySelector(".t-notice"));
+});
+
+test("a refused move says why, the agent that isn't there leaves the list, and a move without a reply is sent again with its key", async (context) => {
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const answers: Array<Response | undefined> = [Response.json({ moved: [], reason: "target_gone", skipped: [] }, { status: 409 }), undefined,
+    Response.json({ moved: [1, 2], skipped: [{ number: 4, why: "finished" }] })];
+  const bodies = fetches(context, () => answers.shift());
+  const { host } = page(movable(), { gone: new Set([engine.source]), route: { number: 2 }, terminals: liveTerminals(moveHome()), waking: false });
+  await settle();
+  // On #2 the closed terminal is its assignee, so the Assigned card says so.
+  assert.deepEqual(texts(host, ".t-closed"), []);
+  context.mock.timers.tick(1000);
+  press(host, "Move its tickets");
+  const sheet = moveSheet(host)!;
+  assert.equal(texts(sheet, ".t-move-wake")[0], "The agent you pick watches them, and answers to its questions go to it. Waking is off, so it sees them when it checks.");
+  context.mock.timers.tick(1000);
+  agentRows(host)[1]!.click();
+  context.mock.timers.tick(1000);
+  press(sheet, "Move 3 tickets to lantern / art · codex (Tab 2)");
+  await settle();
+  assert.equal(sheet.querySelector(".t-move-refused")?.textContent, "lantern / art · codex isn't there now, so nothing moved. Pick another agent.");
+  assert.equal(host.ownerDocument.activeElement, sheet.querySelector(".t-move-refused"));
+  assert.deepEqual(agentRows(host).map((row) => row.textContent), ["lantern / art · claude-codeTab 1idle"]);
+  assert.equal([...sheet.querySelectorAll<HTMLButtonElement>(".home-action-buttons button")][0]!.disabled, true);
+  agentRows(host)[0]!.click();
+  context.mock.timers.tick(1000);
+  press(sheet, "Move 3 tickets to lantern / art · claude-code (Tab 1)");
+  await settle();
+  context.mock.timers.tick(15_000);
+  await settle();
+  assert.match(sheet.querySelector(".t-move-refused")?.textContent ?? "", /may have moved already/);
+  context.mock.timers.tick(1000);
+  press(sheet, "Move 3 tickets to lantern / art · claude-code (Tab 1)");
+  await settle();
+  assert.deepEqual([bodies.length, bodies[2]!.key === bodies[1]!.key, bodies[1]!.key === bodies[0]!.key], [3, true, false]);
+  assert.equal(host.querySelector(".t-notice")?.textContent, "Moved 2 tickets to lantern / art · claude-code. #4 had finished, so it didn't move.");
+});
+
+test("the trail says who moved a ticket from where to where, and the Assigned card when", async () => {
+  const me = { kind: "person" as const };
+  const art = { from: artTwo, kind: "terminal" as const };
+  const moved = ticket(2, {
+    asked_by: me, assignee: { at: 2000, by: me, who: art }, kind: "task", options: [], state: "started",
+    trail: [{ at: 2000, text: "", what: "created", who: me }, { at: 2000, text: "", what: "assigned", who: me, whom: byEngine },
+      { at: 9000, text: "", was: byEngine, what: "terminal_moved", who: me, whom: art }],
+  });
+  const { host } = page([moved], { route: { number: 2 }, terminals: liveTerminals(moveHome()) });
+  await settle();
+  assert.ok(texts(host, ".t-trail > *").some((line) => line.endsWith("You moved this from lantern / engine · claude-code to lantern / art · codex")));
+  assert.match(texts(host, ".t-people")[0] ?? "", /Moved here by you at /);
+  assert.equal(parseTicketDetail({ ...wire(moved), trail: moved.trail })?.trail[2]?.was?.from?.source, engine.source);
 });

@@ -8,10 +8,12 @@ import {
   herdrNames,
   months,
   parseFrom,
+  placeText,
   record,
   sameDay,
   serverEpochPattern,
   sharedIDPattern,
+  sourcePattern,
   sharedKinds,
   terminalFrom,
   type SharedFilter,
@@ -117,6 +119,8 @@ export interface TicketSummary {
   projects: string[];
   // put_by is who put it in its project, unless it follows its space.
   put_by?: TicketWho;
+  // removed are the terminals the person removed from its watchers.
+  removed?: SharedFrom[];
   // reply is there while the question waits for the person.
   reply?: TicketReply;
   // review is there while a task waits for the person's review.
@@ -134,6 +138,9 @@ export interface TicketSummary {
   // person answers it or comments.
   waking_stopped?: true;
   watchers: TicketWatcher[];
+  // written_by is who wrote its title and details. After the person moved the
+  // ticket, asked_by is another terminal.
+  written_by: TicketWho;
 }
 
 // TicketProject is a name and the spaces linked to it. Its name is untrusted.
@@ -171,7 +178,7 @@ export interface TicketGroups {
 
 export type TicketEntryKind = "created" | "asked" | "question_changed" | "asked_again" | "answered" | "commented" | "file_linked" | "assigned" |
   "started" | "finished" | "dropped" | "watched" | "unwatched" | "watcher_removed" | "watcher_closed" | "moved" | "sent" | "not_sent" | "unconfirmed" |
-  "woke" | "not_woken" | "wake_unconfirmed" | "review_asked" | "review_withdrawn" | "task_changed" | "paused" | LinkEntryKind;
+  "woke" | "not_woken" | "wake_unconfirmed" | "review_asked" | "review_withdrawn" | "task_changed" | "paused" | "terminal_moved" | LinkEntryKind;
 
 // LinkEntryKind are the entries about another ticket.
 type LinkEntryKind = "waits_on" | "waits_on_removed" | "unblocked";
@@ -182,6 +189,8 @@ export interface TicketEntry {
   text: string;
   // ticket is the number of the other ticket, in entries about one.
   ticket?: number;
+  // was is the terminal that closed, whose roles the person moved to whom.
+  was?: TicketWho;
   what: TicketEntryKind;
   who: TicketWho;
   whom?: TicketWho;
@@ -208,7 +217,7 @@ export const ticketKindLabels: Record<TicketKind, string> = { decision: "Decisio
 
 const entryKinds = new Set<TicketEntryKind>(["created", "asked", "question_changed", "asked_again", "answered", "commented", "file_linked", "assigned",
   "started", "finished", "dropped", "watched", "unwatched", "watcher_removed", "watcher_closed", "moved", "sent", "not_sent", "unconfirmed",
-  "woke", "not_woken", "wake_unconfirmed", "review_asked", "review_withdrawn", "task_changed", "paused", "waits_on", "waits_on_removed", "unblocked"]);
+  "woke", "not_woken", "wake_unconfirmed", "review_asked", "review_withdrawn", "task_changed", "paused", "terminal_moved", "waits_on", "waits_on_removed", "unblocked"]);
 const linkEntryKinds = new Set<unknown>(["waits_on", "waits_on_removed", "unblocked"] satisfies LinkEntryKind[]);
 
 // Characters that take up room but draw nothing: the Hangul fillers, the empty
@@ -347,8 +356,8 @@ function parseKey(value: unknown): string | undefined {
   return typeof value === "string" && keyPattern.test(value) ? value : undefined;
 }
 
-const summaryKeys = ["asked_at", "asked_by", "changed_at", "changes", "files", "kind", "number", "projects", "revision", "state", "title", "watchers"] as const;
-const optionalSummaryKeys = ["answer", "assignee", "delivery", "options", "put_by", "reply", "review", "space", "waits_on", "waking_stopped"] as const;
+const summaryKeys = ["asked_at", "asked_by", "changed_at", "changes", "files", "kind", "number", "projects", "revision", "state", "title", "watchers", "written_by"] as const;
+const optionalSummaryKeys = ["answer", "assignee", "delivery", "options", "put_by", "removed", "reply", "review", "space", "waits_on", "waking_stopped"] as const;
 
 function parseSummary(value: unknown, required: readonly string[] = [], optional: readonly string[] = []): TicketSummary | undefined {
   const ticket = record(value);
@@ -357,6 +366,8 @@ function parseSummary(value: unknown, required: readonly string[] = [], optional
     typeof ticket.kind !== "string" || !Object.hasOwn(ticketKindLabels, ticket.kind) || typeof ticket.state !== "string" || !Object.hasOwn(ticketStateLabels, ticket.state) ||
     !boundedString(ticket.title)) return undefined;
   const askedBy = parseWho(ticket.asked_by);
+  const writtenBy = parseWho(ticket.written_by);
+  const removed = parseAll(ticket.removed ?? [], (from) => { const parsed = parseFrom(from); return parsed && plainFrom(parsed); });
   const files = parseAll(ticket.files, parseFile);
   const watchers = parseAll(ticket.watchers, parseWatcher);
   const options = parseAll(ticket.options ?? [], (option) => boundedString(option) ? option : undefined);
@@ -370,11 +381,12 @@ function parseSummary(value: unknown, required: readonly string[] = [], optional
   const review = Object.hasOwn(ticket, "review") ? parseReview(ticket.review) : undefined;
   const waitsOn = parseAll(ticket.waits_on ?? [], ticketNumber);
   if (!waitsOn || Object.hasOwn(ticket, "review") && !review || Object.hasOwn(ticket, "reply") && !reply || Object.hasOwn(ticket, "delivery") && !delivery) return undefined;
-  if (!askedBy || !files || !watchers || !options || !projects || space === undefined || Object.hasOwn(ticket, "put_by") && !putBy ||
+  if (!askedBy || !writtenBy || !removed || !files || !watchers || !options || !projects || space === undefined || Object.hasOwn(ticket, "put_by") && !putBy ||
     Object.hasOwn(ticket, "answer") && !answer || Object.hasOwn(ticket, "assignee") && !assignee) return undefined;
   return {
     asked_at: ticket.asked_at, asked_by: askedBy, changed_at: ticket.changed_at, changes: ticket.changes, files, kind: ticket.kind as TicketKind, number: ticket.number,
-    options, projects, revision: ticket.revision, space, state: ticket.state as TicketState, title: ticket.title, waits_on: waitsOn, watchers,
+    options, projects, revision: ticket.revision, space, state: ticket.state as TicketState, title: ticket.title, waits_on: waitsOn, watchers, written_by: writtenBy,
+    ...(removed.length > 0 ? { removed } : {}),
     ...(answer ? { answer } : {}), ...(assignee ? { assignee } : {}), ...(putBy ? { put_by: putBy } : {}),
     ...(reply ? { reply } : {}), ...(review ? { review } : {}), ...(delivery ? { delivery } : {}), ...(ticket.waking_stopped === true ? { waking_stopped: true } : {}),
   };
@@ -418,6 +430,9 @@ function parseLatest(value: unknown): [string, string] | undefined {
 export interface TicketsMessage {
   // assigning is Let agents assign tickets to each other, for every device.
   assigning: boolean;
+  // gone are the sources of the terminals that closed for good and still hold
+  // unfinished tickets, by Shepherdr's own read.
+  gone: ReadonlySet<string>;
   groups: TicketGroups;
   latest: LatestProjects;
   // oldCore says Herdr Core is too old for Shepherdr to type into its terminals.
@@ -431,31 +446,33 @@ export interface TicketsMessage {
 // sends, or undefined for any other or malformed message.
 export function parseTicketsMessage(value: unknown): TicketsMessage | undefined {
   const message = record(value);
-  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "latest", "projects", "spaces", "tickets", "type"], ["assigning", "old_core", "projects_unreadable", "waking"]) ||
+  if (!message || message.type !== "tickets" || !exactKeys(message, ["epoch", "gone", "latest", "projects", "spaces", "tickets", "type"], ["assigning", "old_core", "projects_unreadable", "waking"]) ||
     typeof message.epoch !== "string" || !serverEpochPattern.test(message.epoch)) return undefined;
   const tickets = parseAll(message.tickets, (ticket) => parseSummary(ticket));
   const projects = parseAll(message.projects, parseProject);
   const spaces = parseAll(message.spaces, parseSpace);
   const latest = parseAll(message.latest, parseLatest);
-  return tickets && projects && spaces && latest && {
-    assigning: message.assigning === true,
+  const gone = parseAll(message.gone, (source) => typeof source === "string" && sourcePattern.test(source) ? source : undefined);
+  return tickets && projects && spaces && latest && gone && {
+    assigning: message.assigning === true, gone: new Set(gone),
     groups: { projects, spaces, unreadable: message.projects_unreadable === true }, latest: new Map(latest), oldCore: message.old_core === true, tickets, waking: message.waking === true,
   };
 }
 
 function parseEntry(value: unknown): TicketEntry | undefined {
   const entry = record(value);
-  if (!entry || !exactKeys(entry, ["at", "what", "who"], ["answer", "text", "ticket", "whom"]) || !whole(entry.at) ||
+  if (!entry || !exactKeys(entry, ["at", "what", "who"], ["answer", "text", "ticket", "was", "whom"]) || !whole(entry.at) ||
     !entryKinds.has(entry.what as TicketEntryKind)) return undefined;
   const who = parseWho(entry.who);
   const whom = Object.hasOwn(entry, "whom") ? parseWho(entry.whom) : undefined;
+  const was = Object.hasOwn(entry, "was") ? parseWho(entry.was) : undefined;
   const answer = Object.hasOwn(entry, "answer") ? parseAnswer(entry.answer) : undefined;
   const text = entry.text ?? "";
   const ticket = ticketNumber(entry.ticket);
   if (ticket === undefined && (Object.hasOwn(entry, "ticket") || linkEntryKinds.has(entry.what))) return undefined;
-  if (!who || !boundedString(text, 16384) || Object.hasOwn(entry, "whom") && !whom || Object.hasOwn(entry, "answer") && !answer) return undefined;
+  if (!who || !boundedString(text, 16384) || Object.hasOwn(entry, "whom") && !whom || Object.hasOwn(entry, "was") && !was || Object.hasOwn(entry, "answer") && !answer) return undefined;
   // A linked file's entry has the file's name, and a move the project's.
-  return { at: entry.at, text: entry.what === "file_linked" ? plainFileName(text) : entry.what === "moved" ? plainLine(text) : text, what: entry.what as TicketEntryKind, who, ...(ticket ? { ticket } : {}), ...(whom ? { whom } : {}), ...(answer ? { answer } : {}) };
+  return { at: entry.at, text: entry.what === "file_linked" ? plainFileName(text) : entry.what === "moved" ? plainLine(text) : text, what: entry.what as TicketEntryKind, who, ...(ticket ? { ticket } : {}), ...(whom ? { whom } : {}), ...(was ? { was } : {}), ...(answer ? { answer } : {}) };
 }
 
 export function parseTicketDetail(value: unknown): TicketDetail | undefined {
@@ -480,6 +497,28 @@ export function assignedToPerson(ticket: TicketSummary): boolean {
 // the one that created the task, which must never get it.
 export function answerGoesTo(ticket: TicketSummary): SharedFrom | undefined {
   return ticket.kind === "task" ? ticket.review?.by.from : ticket.asked_by.from;
+}
+
+// TicketRole is a place on a ticket where a terminal holds it, and the only
+// places a move gives to another terminal.
+export type TicketRole = "asked" | "created" | "review" | "assigned";
+
+export const ticketRoleLabels: Record<TicketRole, string> = { asked: "Asked you", assigned: "Assigned", created: "Created", review: "Asked for a review" };
+
+// rolesOf are the roles the terminal with this source holds in an unfinished
+// ticket.
+export function rolesOf(ticket: TicketSummary, source: string): TicketRole[] {
+  if (over(ticket)) return [];
+  const roles: TicketRole[] = [];
+  if (ticket.asked_by.from?.source === source) roles.push(ticket.kind === "task" ? "created" : "asked");
+  if (ticket.review?.by.from?.source === source) roles.push("review");
+  if (ticket.assignee?.who.from?.source === source) roles.push("assigned");
+  return roles;
+}
+
+// ticketsOf are the unfinished tickets in which that terminal holds a role.
+export function ticketsOf(tickets: readonly TicketSummary[], source: string): TicketSummary[] {
+  return tickets.filter((ticket) => rolesOf(ticket, source).length > 0);
 }
 
 // waitsOn are the tickets that this one waits on, and unblocks those that wait on
@@ -607,8 +646,10 @@ export function numberList(numbers: readonly number[]): string {
 export interface LiveTerminal {
   from: SharedFrom;
   herdr: Herdr;
-  // hint tells terminals with the same shown name apart.
+  // hint tells terminals with the same shown name apart, and placeHint those in
+  // the same place and tab, whatever their agents.
   hint?: string;
+  placeHint?: string;
   paneID: string;
   status?: AgentStatus;
   terminalID: string;
@@ -629,10 +670,11 @@ export function liveHerdrs(sides: HomeSides): Set<Herdr> {
 }
 
 // liveTerminals are the terminals of both Herdrs as Home names them, by
-// terminalKey. Terminals that show the same name each get a hint: their Herdr
-// and their place in Home's order, as far as those differ.
+// terminalKey. Terminals that show the same name each get a hint, and those in
+// the same place and tab a placeHint.
 export function liveTerminals(sides: HomeSides): Map<string, LiveTerminal> {
   const groups = new Map<string, Array<{ entry: TerminalEntry; live: LiveTerminal }>>();
+  const places = new Map<string, Array<{ entry: TerminalEntry; live: LiveTerminal }>>();
   const result = new Map<string, LiveTerminal>();
   for (const herdr of liveHerdrs(sides)) {
     for (const entry of allTerminals(sides[herdr].home)) {
@@ -644,27 +686,34 @@ export function liveTerminals(sides: HomeSides): Map<string, LiveTerminal> {
       result.set(terminalKey(herdr, { pane_id, terminal_id }), live);
       const name = fullName(live.from);
       groups.set(name, [...groups.get(name) ?? [], { entry, live }]);
+      // Only agents are picked by their place, so only they are told apart there.
+      const place = placeText(live.from);
+      if (agent) places.set(place, [...places.get(place) ?? [], { entry, live }]);
     }
   }
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    const hints = group.map((self) => {
-      const { entry, live } = self;
-      const parts: string[] = [];
-      if (group.some((other) => other.live.herdr !== live.herdr)) parts.push(herdrNames[live.herdr]);
-      if (group.some((other) => other.entry.tab.id !== entry.tab.id)) parts.push(`tab ${entry.tab.number}`);
-      if (group.some((other) => other !== self && other.entry.tab.id === entry.tab.id)) {
-        parts.push(`terminal ${entry.tab.terminals.indexOf(entry.terminal) + 1}`);
-      }
-      return parts.join(", ");
-    });
-    group.forEach(({ live }, index) => {
-      const hint = hints[index]!;
-      const unique = hint !== "" && hints.filter((other) => other === hint).length === 1;
-      live.hint = capital(unique ? hint : `${hint ? `${hint}, ` : ""}${index + 1} of ${group.length} in Home's order`);
-    });
-  }
+  for (const group of groups.values()) for (const [index, hint] of sameNameHints(group).entries()) group[index]!.live.hint = hint;
+  for (const group of places.values()) for (const [index, hint] of sameNameHints(group).entries()) group[index]!.live.placeHint = hint;
   return result;
+}
+
+// sameNameHints tell apart terminals that show the same name: their Herdr and
+// their place in Home's order, as far as those differ. One alone needs none.
+function sameNameHints(group: ReadonlyArray<{ entry: TerminalEntry; live: LiveTerminal }>): string[] {
+  if (group.length < 2) return [];
+  const hints = group.map((self) => {
+    const { entry, live } = self;
+    const parts: string[] = [];
+    if (group.some((other) => other.live.herdr !== live.herdr)) parts.push(herdrNames[live.herdr]);
+    if (group.some((other) => other.entry.tab.id !== entry.tab.id)) parts.push(`tab ${entry.tab.number}`);
+    if (group.some((other) => other !== self && other.entry.tab.id === entry.tab.id)) {
+      parts.push(`terminal ${entry.tab.terminals.indexOf(entry.terminal) + 1}`);
+    }
+    return parts.join(", ");
+  });
+  return hints.map((hint, index) => {
+    const unique = hint !== "" && hints.filter((other) => other === hint).length === 1;
+    return capital(unique ? hint : `${hint ? `${hint}, ` : ""}${index + 1} of ${group.length} in Home's order`);
+  });
 }
 
 export function capital(text: string): string {

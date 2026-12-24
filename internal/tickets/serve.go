@@ -283,14 +283,16 @@ type FileView struct {
 }
 
 type EntryView struct {
-	At     time.Time `json:"at"`
-	Who    WhoView   `json:"who"`
-	What   What      `json:"what"`
-	From   State     `json:"from,omitempty"`
-	To     State     `json:"to,omitempty"`
-	Whom   *WhoView  `json:"whom,omitempty"`
-	Text   string    `json:"text,omitempty"`
-	Answer *Answer   `json:"answer,omitempty"`
+	At   time.Time `json:"at"`
+	Who  WhoView   `json:"who"`
+	What What      `json:"what"`
+	From State     `json:"from,omitempty"`
+	To   State     `json:"to,omitempty"`
+	Whom *WhoView  `json:"whom,omitempty"`
+	// Was is the terminal that closed, whose roles the person moved to Whom.
+	Was    *WhoView `json:"was,omitempty"`
+	Text   string   `json:"text,omitempty"`
+	Answer *Answer  `json:"answer,omitempty"`
 	// Ticket is the other ticket the entry is about.
 	Ticket int `json:"ticket,omitempty"`
 }
@@ -380,6 +382,10 @@ func trailView(t Ticket, caller Who) []EntryView {
 		if entry.Whom != nil {
 			whom := entry.Whom.view(caller)
 			line.Whom = &whom
+		}
+		if entry.Was != nil {
+			was := entry.Was.view(caller)
+			line.Was = &was
 		}
 		trail = append(trail, line)
 	}

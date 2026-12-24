@@ -1,4 +1,29 @@
 {
+  "move": {
+    "moved": [
+      3
+    ],
+    "skipped": [
+      {
+        "number": 4,
+        "why": "finished"
+      },
+      {
+        "number": 5,
+        "why": "dropped"
+      },
+      {
+        "number": 6,
+        "why": "deleted"
+      },
+      {
+        "number": 7,
+        "why": "changed"
+      }
+    ],
+    "reason": "already_moved",
+    "text": "these tickets were already moved"
+  },
   "shared": {
     "type": "shared",
     "epoch": "dddddddddddddddddddddddddddddddd",
@@ -52,6 +77,21 @@
         }
       },
       "asked_by": {
+        "kind": "terminal",
+        "from": {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        }
+      },
+      "written_by": {
         "kind": "terminal",
         "from": {
           "herdr": "core",
@@ -194,6 +234,20 @@
           "since": 3
         }
       ],
+      "removed": [
+        {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        }
+      ],
       "waking_stopped": true,
       "options": [
         "Blue",
@@ -304,6 +358,43 @@
             "at": 4
           },
           "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "person"
+          },
+          "what": "terminal_moved",
+          "whom": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "was": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          }
         },
         {
           "at": 5,
@@ -542,13 +633,21 @@
               }
             }
           },
-          "what": "sent",
+          "what": "terminal_moved",
           "ticket": 2
         },
         {
           "at": 5,
           "who": {
             "kind": "outside"
+          },
+          "what": "sent",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "person"
           },
           "what": "not_sent",
           "ticket": 2
@@ -556,7 +655,7 @@
         {
           "at": 5,
           "who": {
-            "kind": "person"
+            "kind": "shepherdr"
           },
           "what": "unconfirmed",
           "ticket": 2
@@ -564,7 +663,19 @@
         {
           "at": 5,
           "who": {
-            "kind": "shepherdr"
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
           },
           "what": "woke",
           "ticket": 2
@@ -572,19 +683,7 @@
         {
           "at": 5,
           "who": {
-            "kind": "terminal",
-            "from": {
-              "herdr": "core",
-              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
-              "place": "lantern",
-              "tab": "art",
-              "agent": "claude-code",
-              "current": {
-                "workspace_id": "w1",
-                "pane_id": "t5",
-                "terminal_id": "core:t5"
-              }
-            }
+            "kind": "outside"
           },
           "what": "not_woken",
           "ticket": 2
@@ -592,7 +691,7 @@
         {
           "at": 5,
           "who": {
-            "kind": "outside"
+            "kind": "person"
           },
           "what": "wake_unconfirmed",
           "ticket": 2
@@ -600,17 +699,9 @@
         {
           "at": 5,
           "who": {
-            "kind": "person"
-          },
-          "what": "waits_on",
-          "ticket": 2
-        },
-        {
-          "at": 5,
-          "who": {
             "kind": "shepherdr"
           },
-          "what": "waits_on_removed",
+          "what": "waits_on",
           "ticket": 2
         },
         {
@@ -629,6 +720,14 @@
                 "terminal_id": "core:t5"
               }
             }
+          },
+          "what": "waits_on_removed",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "outside"
           },
           "what": "unblocked",
           "ticket": 2
@@ -668,6 +767,21 @@
           }
         },
         "asked_by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "written_by": {
           "kind": "terminal",
           "from": {
             "herdr": "core",
@@ -810,6 +924,20 @@
             "since": 3
           }
         ],
+        "removed": [
+          {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        ],
         "waking_stopped": true,
         "options": [
           "Blue",
@@ -899,6 +1027,9 @@
         "asked_by": {
           "kind": "person"
         },
+        "written_by": {
+          "kind": "person"
+        },
         "asked_at": 0,
         "changed_at": 0,
         "watchers": [],
@@ -914,6 +1045,9 @@
         "title": "Boats",
         "projects": [],
         "asked_by": {
+          "kind": "person"
+        },
+        "written_by": {
           "kind": "person"
         },
         "asked_at": 0,
@@ -933,6 +1067,9 @@
         "asked_by": {
           "kind": "person"
         },
+        "written_by": {
+          "kind": "person"
+        },
         "asked_at": 0,
         "changed_at": 0,
         "watchers": [],
@@ -948,6 +1085,9 @@
         "title": "Boats",
         "projects": [],
         "asked_by": {
+          "kind": "person"
+        },
+        "written_by": {
           "kind": "person"
         },
         "asked_at": 0,
@@ -967,6 +1107,9 @@
         "asked_by": {
           "kind": "person"
         },
+        "written_by": {
+          "kind": "person"
+        },
         "asked_at": 0,
         "changed_at": 0,
         "watchers": [],
@@ -982,6 +1125,9 @@
         "title": "Boats",
         "projects": [],
         "asked_by": {
+          "kind": "person"
+        },
+        "written_by": {
           "kind": "person"
         },
         "asked_at": 0,
@@ -1035,6 +1181,9 @@
         "terminal_id": "core:t5",
         "project": "2222222222222222"
       }
+    ],
+    "gone": [
+      "bbbbbbbbbbbbbbbbbbbbbbbb"
     ],
     "projects_unreadable": true,
     "waking": true,

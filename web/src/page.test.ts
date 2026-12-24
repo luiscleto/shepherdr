@@ -27,13 +27,13 @@ async function openPage(t: TestContext) {
   const who = { kind: "person" };
   const summary = {
     asked_at: 1, asked_by: who, changed_at: 1, changes: 1, files: [], kind: "decision", number: 1, options: ["A", "B"], projects: [], revision: 1,
-    state: "for_you", title: "Which?", watchers: [],
+    state: "for_you", title: "Which?", watchers: [], written_by: who,
   };
   const project = { by: who, id: "a".repeat(16), name: "Game", revision: 1, spaces: [] };
   const saves: Array<(reply: Response) => void> = [];
   let signedIn = true;
   const sockets: Socket[] = [];
-  const list = (spaces: unknown[], more: object = {}) => new MessageEvent("message", { data: JSON.stringify({ epoch, latest: [], projects: [project], spaces, tickets: [{ ...summary, ...more }], type: "tickets" }) });
+  const list = (spaces: unknown[], more: object = {}) => new MessageEvent("message", { data: JSON.stringify({ epoch, gone: [], latest: [], projects: [project], spaces, tickets: [{ ...summary, ...more }], type: "tickets" }) });
   class Socket extends EventTarget {
     readyState = 1;
     constructor() {

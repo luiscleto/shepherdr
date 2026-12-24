@@ -191,6 +191,9 @@ func (t *Ticket) check(number int) error {
 		if entry.Whom != nil {
 			whos = append(whos, *entry.Whom)
 		}
+		if entry.Was != nil {
+			whos = append(whos, *entry.Was)
+		}
 	}
 	if t.Version != version || t.Number != number || t.State.Label() == "" || len(t.Trail) == 0 ||
 		slices.ContainsFunc(whos, func(who Who) bool { return (who.Kind == Terminal) != (who.Terminal != nil) }) {

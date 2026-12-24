@@ -15,13 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/luiscleto/shepherdr/internal/herdr"
 	"github.com/luiscleto/shepherdr/internal/shares"
 	"github.com/luiscleto/shepherdr/internal/tickets"
 )
 
 func changeRoutes() []string {
-	return append(slices.AppendSeq(slices.Collect(maps.Keys(ticketRoutes)), maps.Keys(projectRoutes)), "waking", "assigning", "edit")
+	return append(slices.AppendSeq(slices.Collect(maps.Keys(ticketRoutes)), maps.Keys(projectRoutes)), "waking", "assigning", "edit", "move-tickets")
 }
 
 func TestTicketRoutesAreInTheProtectedInventory(t *testing.T) {
@@ -142,10 +143,13 @@ func TestThePersonsChangesToATicket(t *testing.T) {
 	}
 
 	// The list has no body or trail, and only for a page that asks for it.
-	connection := signInOffDial(t, server.URL, "/api/home?tickets=3")
+	connection := signInOffDial(t, server.URL, "/api/home?tickets=4")
 	defer connection.Close()
 	older := signInOffDial(t, server.URL, "/api/home")
 	defer older.Close()
+	// A page from before tickets moved gets none, rather than ones it can't read.
+	beforeMoving := signInOffDial(t, server.URL, "/api/home?tickets=3")
+	defer beforeMoving.Close()
 	for {
 		_ = connection.SetReadDeadline(time.Now().Add(2 * time.Second))
 		_, data, err := connection.ReadMessage()
@@ -162,14 +166,16 @@ func TestThePersonsChangesToATicket(t *testing.T) {
 		}
 		break
 	}
-	for range 2 {
-		_ = older.SetReadDeadline(time.Now().Add(5 * time.Second))
-		_, data, err := older.ReadMessage()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(data), `"tickets"`) {
-			t.Fatalf("an older page got %s", data)
+	for _, page := range []*websocket.Conn{older, beforeMoving} {
+		for range 2 {
+			_ = page.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_, data, err := page.ReadMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), `"tickets"`) {
+				t.Fatalf("an older page got %s", data)
+			}
 		}
 	}
 
