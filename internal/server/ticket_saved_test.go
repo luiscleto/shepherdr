@@ -166,7 +166,7 @@ func TestSavingAnAnswerThatCantBeSent(t *testing.T) {
 	set("idle", nil)
 	number := ask(&asker, false)
 	request, _ := json.Marshal(save(number, map[string]any{"send_offered": false}))
-	if refusal := postRefusal(t, server, string(request)); refusal != "Send is available now. Choose Send or Save only." {
+	if refusal := postRefusal(t, server, string(request)); refusal != "Send is available now. Choose Send or Save only" {
 		t.Errorf("refusal = %q", refusal)
 	}
 

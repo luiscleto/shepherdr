@@ -860,6 +860,20 @@ test("a request without a reply ends after a while, and a later reply is never r
   }
 });
 
+// The page writes the server's refusal as a sentence: it adds the capital and the
+// full stop.
+test("a refusal from the server reads as one sentence", async (context) => {
+  const real = globalThis.fetch;
+  context.after(() => { globalThis.fetch = real; });
+  for (const [reason, text, shown] of [
+    ["differs", "Send is available now. Choose Send or Save only", "Send is available now. Choose Send or Save only."],
+    ["invalid", "that terminal already watches #1", "That terminal already watches #1."],
+  ]) {
+    globalThis.fetch = (() => Promise.resolve(Response.json({ reason, text }, { status: 409 }))) as typeof fetch;
+    assert.deepEqual(await ticketRequest("answer", { number: 1 }), { ok: false, reason, text: shown });
+  }
+});
+
 const noReply: TicketResult = { ok: false, text: "Shepherdr took too long to answer, so this may not be saved. Try again.", unsure: true };
 
 test("an answer without a reply unlocks the ticket, keeps what was written, and is the same one when sent again", async () => {

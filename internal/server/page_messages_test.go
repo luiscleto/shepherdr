@@ -184,3 +184,43 @@ func constants(t *testing.T, typeName string) []string {
 	}
 	return values
 }
+
+// The page writes a refusal as a sentence, with its own capital and full stop,
+// so no refusal's text may end in one.
+func TestRefusalsLeaveTheFullStopToThePage(t *testing.T) {
+	files := token.NewFileSet()
+	for _, folder := range []string{".", "../tickets"} {
+		paths, err := filepath.Glob(filepath.Join(folder, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range paths {
+			if strings.HasSuffix(path, "_test.go") {
+				continue
+			}
+			file, err := parser.ParseFile(files, path, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ast.Inspect(file, func(node ast.Node) bool {
+				var text ast.Expr
+				switch node := node.(type) {
+				case *ast.CallExpr:
+					if name, named := node.Fun.(*ast.Ident); named && name.Name == "refuse" && len(node.Args) > 1 {
+						text = node.Args[1]
+					}
+				case *ast.KeyValueExpr:
+					if key, named := node.Key.(*ast.Ident); named && key.Name == "Text" {
+						text = node.Value
+					}
+				}
+				if literal, isLiteral := text.(*ast.BasicLit); isLiteral && literal.Kind == token.STRING {
+					if value, err := strconv.Unquote(literal.Value); err == nil && strings.HasSuffix(value, ".") {
+						t.Errorf("%s: %q ends in a full stop", files.Position(literal.Pos()), value)
+					}
+				}
+				return true
+			})
+		}
+	}
+}

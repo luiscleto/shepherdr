@@ -225,7 +225,7 @@ func (s Saved) wakes() (bool, error) {
 		return false, nil
 	}
 	if s.Now != Nothing {
-		return false, refuse(Differs, "Send is available now. Choose Send or Save only.")
+		return false, refuse(Differs, "Send is available now. Choose Send or Save only")
 	}
 	return true, nil
 }
