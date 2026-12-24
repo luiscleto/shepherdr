@@ -47,11 +47,11 @@ Shepherdr keeps tickets on this machine until you delete them.
 - A Herdr app terminal keeps its tickets when Herdr or the machine restarts: its watches, its questions and the tasks it created or is assigned.
 - Once the same kind of agent runs in it again, Shepherdr wakes it with one line for what changed meanwhile, Send types your answer into it, and it can ask again and start, pause or finish its tasks.
 - Until then, and while a shell or another kind of agent is there, nothing is typed into it.
-- Removing the terminal from Herdr ends its watches. Herdr TUI terminals don't keep their tickets when their terminal restarts.
+- Closing the terminal in Herdr Core ends its watches. Herdr TUI terminals don't keep their tickets when their terminal restarts.
 
 ## Moving a closed terminal's tickets
 
-- When a terminal that holds unfinished tickets is removed from Herdr Core, or its Herdr TUI terminal ends, its tickets say **Closed in Herdr Core** or **Closed in Herdr TUI**, with **Move its tickets**.
+- When a terminal that holds unfinished tickets closes in Herdr Core, or its Herdr TUI terminal ends, its tickets say **Closed in Herdr Core** or **Closed in Herdr TUI**, with **Move its tickets**.
 - Pick an agent that is running now and untick any ticket that should stay. The button names how many tickets move and the exact agent, with its tab when two share a name.
 - The agent you pick takes only the places the closed terminal held: who asked, who created the task, who asked for its review and who it is assigned to. It watches them and gets answers to their questions. State, comments, files, links, projects and other agents stay as they were.
 - Shepherdr wakes it once, with one line for all of them, under the usual rules. Answers already saved aren't typed again.

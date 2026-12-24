@@ -6,7 +6,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ### Added
 
-- When a terminal that holds unfinished tickets closes for good, **Move its tickets** gives them to an agent that is running now, in one step.
+- When a terminal that holds unfinished tickets closes for good, **Move its tickets** gives them to an agent that is running now, in one move.
 
 ### Fixed
 
