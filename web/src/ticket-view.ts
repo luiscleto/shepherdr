@@ -848,7 +848,9 @@ export class TicketView {
     const movedAt = assignee && this.#movedHere(ticket, assignee.who);
     if (movedAt !== undefined) why.push([`Moved here by you at ${clockTime(movedAt, new Date())}`]);
     if (assignee) {
-      const itself = assignee.who.from && assignee.by.from?.source === assignee.who.from.source;
+      // A ticket moved here was given by whoever assigned it, also when that is
+      // the terminal that has it now.
+      const itself = movedAt === undefined && assignee.who.from && assignee.by.from?.source === assignee.who.from.source;
       const at = clockTime(assignee.at, new Date());
       why.push(itself ? [`Took it at ${at}`] : ["Assigned by ", assignee.by.kind === "person" ? you : whoName(assignee.by, terminals), ` at ${at}`]);
       if (assignee.who.kind === "terminal" && ticket.state === "for_you") {

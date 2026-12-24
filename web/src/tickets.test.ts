@@ -3374,6 +3374,16 @@ test("the trail says who moved a ticket from where to where, and the Assigned ca
   assert.ok(texts(host, ".t-trail > *").some((line) => line.endsWith("You moved this from lantern / engine · claude-code to lantern / art · codex")));
   assert.match(texts(host, ".t-people")[0] ?? "", /Moved here by you at /);
   assert.equal(parseTicketDetail({ ...wire(moved), trail: moved.trail })?.trail[2]?.was?.from?.source, engine.source);
+  // Codex created a task for engine, and it moved back to codex: codex never took it.
+  const back = ticket(3, {
+    asked_by: art, assignee: { at: 2000, by: art, who: art }, kind: "task", options: [], state: "open",
+    trail: [{ at: 2000, text: "", what: "created", who: art }, { at: 2000, text: "", what: "assigned", who: art, whom: byEngine },
+      { at: 9000, text: "", was: byEngine, what: "terminal_moved", who: me, whom: art }],
+  });
+  const other = page([back], { route: { number: 3 }, terminals: liveTerminals(moveHome()) });
+  await settle();
+  const card = texts(other.host, ".t-people .why")[0] ?? "";
+  assert.match(card, /^Moved here by you at [^.]*\. Assigned by lantern \/ art · [a-z-]+ at [^.]*\.$/);
 });
 
 // writtenAndHeld are the gone engine's review of #5, which the person assigned to
