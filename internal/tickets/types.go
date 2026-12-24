@@ -135,6 +135,9 @@ const (
 	WhyAssigned Why = "assigned"
 	WhyItself   Why = "itself"
 	WhyPerson   Why = "person"
+	// WhyMoved is a watch that came with a move: the terminal holds the roles of
+	// one that closed, and wrote nothing itself.
+	WhyMoved Why = "moved"
 )
 
 type Watcher struct {

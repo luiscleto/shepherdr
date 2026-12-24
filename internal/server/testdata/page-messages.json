@@ -232,6 +232,22 @@
           },
           "why": "person",
           "since": 3
+        },
+        {
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          },
+          "why": "moved",
+          "since": 4
         }
       ],
       "removed": [
@@ -937,6 +953,22 @@
             },
             "why": "person",
             "since": 3
+          },
+          {
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            },
+            "why": "moved",
+            "since": 4
           }
         ],
         "removed": [

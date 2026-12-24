@@ -104,6 +104,66 @@ func TestMovingAClosedTerminalsTickets(t *testing.T) {
 	}
 }
 
+// The picked terminal watches what it got as moved there, never as its asker or
+// creator, through every move and after it asks again itself. A watch it already
+// had keeps its reason, also as the real creator.
+func TestAMovedWatchSaysItWasMoved(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	engine, codex := moveTickets(t, store)
+	production, dock := *terminal("production"), *terminal("dock")
+	must(t)(store.Agent(&codex).Watch(3))
+	why := func(number int, source shares.Source) Why {
+		ticket, _ := store.Get(number)
+		for _, watcher := range ticket.Watchers {
+			if SameTerminal(watcher.Terminal, source) {
+				return watcher.Why
+			}
+		}
+		return ""
+	}
+	moveAll := func(from, to shares.Source, key string) {
+		t.Helper()
+		store.dropClosed(func(source shares.Source) bool { return SameTerminal(source, from) })
+		result, err := store.Person().MoveTerminal(TerminalMove{Gone: Handle(from), To: to, Numbers: []int{1, 2, 3, 4}, Key: strings.Repeat(key, 32)})
+		if err != nil || len(result.Moved) != 4 {
+			t.Fatalf("move to %s = %+v, %v", to.Tab, result, err)
+		}
+	}
+	type watch struct {
+		number int
+		why    Why
+	}
+	check := func(source shares.Source, want ...watch) {
+		t.Helper()
+		for _, w := range want {
+			if got := why(w.number, source); got != w.why {
+				t.Errorf("%s watches #%d as %q, want %q", source.Tab, w.number, got, w.why)
+			}
+		}
+	}
+	moveAll(engine, codex, "a")
+	check(codex, watch{1, WhyMoved}, watch{2, WhyMoved}, watch{3, WhyItself}, watch{4, WhyMoved})
+	if ticket, _ := store.Get(1); ticket.Trail[len(ticket.Trail)-1].Text != string(WhyMoved) {
+		t.Errorf("#1 trail ends %+v", ticket.Trail[len(ticket.Trail)-1])
+	}
+	// Production created #3 and is assigned #2, so it watches them already.
+	moveAll(codex, production, "b")
+	check(production, watch{1, WhyMoved}, watch{2, WhyAssigned}, watch{3, WhyAsked}, watch{4, WhyMoved})
+	must(t)(store.Agent(&production).AskAgain(1, Question{Title: text("Which one?")}))
+	check(production, watch{1, WhyMoved})
+	moveAll(production, dock, "c")
+	check(dock, watch{1, WhyMoved}, watch{2, WhyMoved}, watch{3, WhyMoved}, watch{4, WhyMoved})
+	// What the agent reads says so too.
+	ticket, _ := store.Get(1)
+	view := Service{Store: store, File: func(string) (shares.Record, bool) { return shares.Record{}, false }}.view(ticket, terminalWho(dock), store.Groups(), store.Links())
+	view.Trail = trailView(ticket, terminalWho(dock))
+	var out bytes.Buffer
+	printTicket(&out, view, namesOf(view.everyone()))
+	if !strings.Contains(out.String(), "this terminal, moved here by the person\n") || strings.Contains(out.String(), "this terminal, asked the question") {
+		t.Errorf("show:\n%s", out.String())
+	}
+}
+
 // The same tap again moves nothing more, and another device finds nothing left.
 // A ticket that finished, was dropped or deleted, or wasn't listed, stays.
 func TestAMoveIsMadeOnce(t *testing.T) {

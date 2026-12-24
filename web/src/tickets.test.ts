@@ -1888,6 +1888,13 @@ test("when projects can't be read, tickets keep their space's name and nothing o
   assert.deepEqual(spaceTicketsItems({ ...grouped, unreadable: true }, grouped.spaces[0], "space"), []);
 });
 
+test("when projects can't be read, a moved ticket keeps the space name of who wrote it", async () => {
+  const harbor = { from: { ...artTwo, place: "harbor" }, kind: "terminal" as const };
+  const { host } = page([ticket(1, { asked_by: harbor, space: id("9"), written_by: { from: art, kind: "terminal" } })], { groups: { ...noGroups, unreadable: true }, route: { number: 1 } });
+  await settle();
+  assert.equal(host.querySelector(".t-sub")?.textContent, "#1 · Decision · lantern");
+});
+
 test("spaces with the same name are told apart, and a worktree is in its workspace's projects", () => {
   const shop = space("4", "shop", { herdr: "tui" });
   const tree = space("5", "shop-fix", { herdr: "tui", parent: id("4") });
@@ -3366,10 +3373,11 @@ function writtenAndHeld(): TicketDetail[] {
     review: { at: 9000, by, text: "Look at the edges.", written_by: byEngine }, title: `Review ${number}`,
     trail: [{ at: 1000, text: "", what: "created", who: me }, { at: 2000, text: "", what: "assigned", who: me, whom: byEngine },
       { at: 9000, text: "", what: "review_asked", who: byEngine }, ...more],
-    watchers: [{ from: by.from, since: 2000, why: "assigned" }],
+    watchers: [{ from: by.from, since: 2000, why: by === codex ? "moved" : "assigned" }],
   });
   return [review(5, byEngine), review(6, codex, [moved]), ticket(7, {
-    asked_by: codex, written_by: byEngine, trail: [{ at: 7000, text: "", what: "asked", who: byEngine }, moved], watchers: [{ from: artTwo, since: 12_000, why: "asked" }],
+    asked_by: codex, reply: { form: "whole" }, written_by: byEngine, trail: [{ at: 7000, text: "", what: "asked", who: byEngine }, moved],
+    watchers: [{ from: artTwo, since: 12_000, why: "moved" }],
   })];
 }
 
@@ -3385,11 +3393,20 @@ test("after a move, a review and a question still name the agent that wrote them
   const fromLine = () => texts(host, "div.t-by > span").find((line) => line.startsWith("From ")) ?? "";
   assert.match(reviewLine(), /^lantern \/ engine · claude-code asked you to review this · /);
   assert.equal(host.querySelector(".t-move-hint"), null);
+  // The agent it moved to watches it as moved there, and never as who asked it.
+  const watching = () => texts(watchersOf(host), ".why");
+  assert.deepEqual(watching(), ["Moved here by you"]);
   update({ route: { number: 7 } });
   await settle();
   assert.match(fromLine(), /^From lantern \/ engine · claude-code · /);
+  assert.deepEqual(watching(), ["Moved here by you"]);
+  // Send goes to the agent that has it now.
+  assert.deepEqual(texts(host, "button.home-action-primary").filter((label) => label.startsWith("Send to ")), ["Send to lantern / art"]);
   // Once the agent it moved to closed too, the line says where it went.
-  update({ gone: new Set([artTwo.source]), route: { number: 6 } });
+  update({ gone: new Set([artTwo.source]) });
+  await settle();
+  assert.deepEqual(texts(host, ".t-closed"), ["Moved to lantern / art · codex, which was closed in Herdr Core."]);
+  update({ route: { number: 6 } });
   await settle();
   assert.match(reviewLine(), /^lantern \/ engine · claude-code asked you to review this · .* · Moved to lantern \/ art · codex, which was closed in Herdr Core\.$/);
   // Engine still asks for #5's review, which is its only unfinished ticket.
@@ -3402,4 +3419,9 @@ test("after a move, a review and a question still name the agent that wrote them
   const sheet = moveSheet(host)!;
   assert.deepEqual([texts(sheet, ".t-move-ticket .t-number"), texts(sheet, ".t-move-ticket small:not([hidden])")], [["#5"], ["Asked for a review · Assigned"]]);
   assert.match(texts(sheet, ".t-move-wake")[0] ?? "", /^The agent you pick watches it, and the ticket's answers go to it\. /);
+  // A review always says who wrote it.
+  const sent = writtenAndHeld()[1]!;
+  const { written_by: _writer, ...unwritten } = sent.review!;
+  assert.deepEqual([parseTicketDetail({ ...wire(sent), trail: sent.trail })?.review?.written_by.from?.source, parseTicketDetail({ ...wire(sent), review: unwritten, trail: sent.trail })],
+    [engine.source, undefined]);
 });

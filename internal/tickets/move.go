@@ -179,7 +179,6 @@ func (t *Ticket) takeRoles(move TerminalMove) {
 	}
 	to := terminalWho(move.To)
 	var was Who
-	why := WhyAsked
 	for _, role := range t.roles() {
 		if role.Terminal == nil || Handle(*role.Terminal) != move.Gone {
 			continue
@@ -187,15 +186,13 @@ func (t *Ticket) takeRoles(move TerminalMove) {
 		if was.Terminal == nil {
 			was = *role
 		}
-		if t.Assignee != nil && role == &t.Assignee.Who {
-			why = WhyAssigned
-		}
 		*role = to
 	}
 	t.add(Entry{Who: person, What: TerminalMoved, Whom: &to, Was: &was, Key: move.Key})
 	t.allow(move.To)
 	if !t.watching(move.To) {
-		t.Watchers = append(t.Watchers, Watcher{Terminal: move.To, Why: why, Since: now()})
-		t.add(Entry{Who: Who{Kind: Shepherdr}, What: Watched, Whom: &to, Text: string(why)})
+		// Not as an asker or creator: it holds the roles, and wrote nothing.
+		t.Watchers = append(t.Watchers, Watcher{Terminal: move.To, Why: WhyMoved, Since: now()})
+		t.add(Entry{Who: Who{Kind: Shepherdr}, What: Watched, Whom: &to, Text: string(WhyMoved)})
 	}
 }

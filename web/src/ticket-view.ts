@@ -1000,7 +1000,7 @@ export class TicketView {
     };
     const watchers = latest.watchers.map((watcher) => ({ watcher, ...liveFrom(watcher.from, terminals) }));
     const now = new Date();
-    const reason = { asked: () => ticket.kind === "task" ? "Created this" : "Asked this", assigned: () => "Assigned", itself: (since: number) => `Watching since ${clockTime(since, now)}`, person: () => "Added by you" };
+    const reason = { asked: () => ticket.kind === "task" ? "Created this" : "Asked this", assigned: () => "Assigned", itself: (since: number) => `Watching since ${clockTime(since, now)}`, person: () => "Added by you", moved: () => "Moved here by you" };
     const rows = watchers.map(({ from, live, other, watcher }) => ({
       from, live, source: watcher.from.source,
       why: [reason[watcher.why](watcher.since), ...(live?.hint ? [live.hint] : []), ...(other ? ["a different agent is there now"] : live && !live.status ? ["no agent there now"] : []),

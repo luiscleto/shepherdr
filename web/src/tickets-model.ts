@@ -48,7 +48,8 @@ export interface TicketWatcher {
   // watchers would wake it now.
   waiting?: true;
   wakes?: true;
-  why: "asked" | "assigned" | "itself" | "person";
+  // moved is a watch that came with a move: it holds a closed terminal's roles.
+  why: "asked" | "assigned" | "itself" | "person" | "moved";
 }
 
 export interface TicketFile {
@@ -329,7 +330,7 @@ function parseWatcher(value: unknown): TicketWatcher | undefined {
   if (!watcher || !exactKeys(watcher, ["from", "since", "why"], ["waiting", "wakes"]) || !whole(watcher.since)) return undefined;
   const from = parseFrom(watcher.from);
   const why = watcher.why;
-  if (!from || why !== "asked" && why !== "assigned" && why !== "itself" && why !== "person") return undefined;
+  if (!from || why !== "asked" && why !== "assigned" && why !== "itself" && why !== "person" && why !== "moved") return undefined;
   return { from: plainFrom(from), since: watcher.since, why, ...(watcher.waiting === true ? { waiting: true } : {}), ...(watcher.wakes === true ? { wakes: true } : {}) };
 }
 

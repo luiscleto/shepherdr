@@ -1020,7 +1020,7 @@ func printTicket(out io.Writer, t TicketView, names names) {
 	if len(t.Watchers) > 0 {
 		fmt.Fprintln(out, "\nWatchers:")
 		for _, watcher := range t.Watchers {
-			why := map[Why]string{WhyAsked: first, WhyAssigned: "was assigned", WhyItself: "chose to watch", WhyPerson: "added by the person"}[watcher.Why]
+			why := map[Why]string{WhyAsked: first, WhyAssigned: "was assigned", WhyItself: "chose to watch", WhyPerson: "added by the person", WhyMoved: "moved here by the person"}[watcher.Why]
 			fmt.Fprintf(out, "  %s, %s\n", names.of(watcher.WhoView), why)
 		}
 	}
