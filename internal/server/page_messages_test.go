@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,12 +43,30 @@ func TestWhatThePageReads(t *testing.T) {
 		WaitsOn: []int{2}, Revision: 5, Reply: &ticketReply{Form: tickets.Nothing, Why: tickets.UnsentOtherAgent},
 		Delivery: &ticketDelivery{Result: "not_sent", To: &agent, Why: tickets.UnsentBlocked}, Changes: 2,
 	}
+	// Every value the server can send for these is in the messages too, so the page
+	// can't drop a ticket for one it doesn't know.
+	for index, why := range constants(t, "Why") {
+		summary.Watchers = append(summary.Watchers, ticketWatcher{From: agent, Why: tickets.Why(why), Since: int64(index)})
+	}
+	listed := []ticketSummary{summary}
+	kinds := constants(t, "Kind")
+	for index, state := range constants(t, "State") {
+		listed = append(listed, ticketSummary{Number: 4 + index, Kind: tickets.Kind(kinds[index%len(kinds)]), State: tickets.State(state), Title: "Boats",
+			AskedBy: person, Projects: []string{}, Watchers: []ticketWatcher{}, Files: []ticketFile{}, WaitsOn: []int{}})
+	}
+	whoKinds := constants(t, "WhoKind")
 	detail := ticketDetail{ticketSummary: summary, Body: "Pick one.", Full: true, Trail: []ticketEntry{
-		{At: 1, Who: who, What: tickets.Asked},
 		{At: 4, Who: person, What: tickets.Answered, Whom: &who, Text: "Keep it", Answer: &answer, Ticket: 2},
 	}}
+	for index, what := range constants(t, "What") {
+		by := ticketWho{Kind: tickets.WhoKind(whoKinds[index%len(whoKinds)])}
+		if by.Kind == tickets.Terminal {
+			by = who
+		}
+		detail.Trail = append(detail.Trail, ticketEntry{At: 5, Who: by, What: tickets.What(what), Ticket: 2})
+	}
 	messages := map[string]any{
-		"tickets": ticketsMessage{Type: "tickets", Epoch: strings.Repeat("d", 32), Tickets: []ticketSummary{summary},
+		"tickets": ticketsMessage{Type: "tickets", Epoch: strings.Repeat("d", 32), Tickets: listed,
 			Projects:           []ticketProject{{ID: key("2"), Name: "Boats", Spaces: []string{key("1")}, By: who, Revision: 1}},
 			Spaces:             []ticketSpace{{Key: key("1"), Herdr: "core", ID: "w1", Name: "lantern", Closed: true, Parent: key("3")}},
 			Latest:             []ticketLatest{{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", Project: key("2")}},
@@ -111,4 +134,53 @@ func everyField(t *testing.T, path string, of reflect.Type, values []any) {
 		}
 		everyField(t, path+"[]", of.Elem(), inner)
 	}
+}
+
+// constants are the values of every constant of the named type in
+// internal/tickets, read from its source, so that a new one is in the messages
+// without a change here.
+func constants(t *testing.T, typeName string) []string {
+	t.Helper()
+	paths, err := filepath.Glob("../tickets/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values []string
+	files := token.NewFileSet()
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(files, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, declaration := range file.Decls {
+			group, isGroup := declaration.(*ast.GenDecl)
+			if !isGroup || group.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range group.Specs {
+				constant := spec.(*ast.ValueSpec)
+				if name, named := constant.Type.(*ast.Ident); !named || name.Name != typeName {
+					continue
+				}
+				for _, value := range constant.Values {
+					literal, isLiteral := value.(*ast.BasicLit)
+					if !isLiteral || literal.Kind != token.STRING {
+						t.Fatalf("%s: a %s that isn't a plain string", files.Position(value.Pos()), typeName)
+					}
+					text, err := strconv.Unquote(literal.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					values = append(values, text)
+				}
+			}
+		}
+	}
+	if len(values) == 0 {
+		t.Fatalf("internal/tickets has no %s", typeName)
+	}
+	return values
 }

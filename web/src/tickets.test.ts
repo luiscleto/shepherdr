@@ -2270,18 +2270,26 @@ test("the page builds the text the server types", () => {
 // pageMessages are what the server sends, with every field it has set at least
 // once. The page reads each one strictly, so a field it doesn't know would make it
 // drop the whole list or ticket.
+// It also has every value the server can send for a trail entry's kind, a
+// ticket's state and kind, why an agent watches, and who did something.
+type Sent = { kind: string; state: string; watchers: Array<{ why: string }> };
 const pageMessages = JSON.parse(readFileSync(new URL("../../internal/server/testdata/page-messages.json", import.meta.url), "utf8")) as
-  { shared: unknown; ticket: { ticket: unknown }; tickets: unknown };
+  { shared: unknown; ticket: { ticket: Sent & { trail: Array<{ what: string; who: { kind: string } }> } }; tickets: { tickets: Sent[] } };
 
-test("the page reads every field the server sends", () => {
+test("the page reads every field and value the server sends", () => {
   const listed = parseTicketsMessage(pageMessages.tickets);
   const ticket = parseTicketDetail(pageMessages.ticket.ticket);
   const shared = parseSharedMessage(pageMessages.shared);
-  assert.deepEqual([listed?.tickets.length, ticket?.number, shared?.length], [1, 3, 1]);
+  const sent = pageMessages.ticket.ticket;
+  assert.deepEqual([listed?.tickets.length, ticket?.number, ticket?.trail.length, shared?.length], [pageMessages.tickets.tickets.length, 3, sent.trail.length, 1]);
+  const values = (tickets: readonly Sent[] = [], trail: ReadonlyArray<{ what: string; who: { kind: string } }> = []) =>
+    [tickets.map(({ state }) => state), tickets.map(({ kind }) => kind), tickets.flatMap(({ watchers }) => watchers.map(({ why }) => why)),
+      trail.map(({ what }) => what), trail.map(({ who }) => who.kind)].map((list) => [...new Set(list)].sort());
+  assert.deepEqual(values(listed?.tickets, ticket?.trail), values(pageMessages.tickets.tickets, sent.trail));
   assert.deepEqual([listed?.waking, listed?.assigning, listed?.oldCore, listed?.groups.unreadable], [true, true, true, true]);
   const [summary] = listed?.tickets ?? [];
   assert.deepEqual([summary?.files[0]?.by.from?.source, summary?.watchers[0]?.waiting, summary?.watchers[0]?.wakes, summary?.waits_on], ["a".repeat(24), true, true, [2]]);
-  assert.deepEqual([ticket?.full, ticket?.trail.length, ticket?.trail[1]?.ticket], [true, 2, 2]);
+  assert.deepEqual([ticket?.full, ticket?.trail[0]?.ticket], [true, 2]);
 });
 
 const whole = { reply: { form: "whole" as const } };
