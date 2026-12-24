@@ -49,6 +49,15 @@ Shepherdr keeps tickets on this machine until you delete them.
 - Until then, and while a shell or another kind of agent is there, nothing is typed into it.
 - Removing the terminal from Herdr ends its watches. Herdr TUI terminals don't keep their tickets when their terminal restarts.
 
+## Moving a closed terminal's tickets
+
+- When a terminal that holds unfinished tickets is removed from Herdr Core, or its Herdr TUI terminal ends, its tickets say **Closed in Herdr Core** or **Closed in Herdr TUI**, with **Move its tickets**.
+- Pick an agent that is running now and untick any ticket that should stay. The button names how many tickets move and the exact agent, with its tab when two share a name.
+- The agent you pick takes only the places the closed terminal held: who asked, who created the task, who asked for its review and who it is assigned to. It watches them and gets answers to their questions. State, comments, files, links, projects and other agents stay as they were.
+- Shepherdr wakes it once, with one line for all of them, under the usual rules. Answers already saved aren't typed again.
+- Only you can move tickets, from the page. Nothing moves if Shepherdr can't reach Herdr, if the terminal is still there, or if the picked agent closed or another agent runs there now. A ticket that finished meanwhile stays put, and the page says so.
+- The ticket's trail records who moved it, and from where to where.
+
 ## On a ticket
 
 - Comment, assign the ticket, choose which agents watch it, and open their terminals.

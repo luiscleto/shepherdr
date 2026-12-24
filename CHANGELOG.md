@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- When a terminal that holds unfinished tickets closes for good, **Move its tickets** gives them to an agent that is running now, in one step.
+
 ### Fixed
 
 - A Herdr app terminal keeps its tickets when Herdr or the machine restarts: once the same kind of agent runs in it again, it is woken, gets your answers and works on its tasks as before.
