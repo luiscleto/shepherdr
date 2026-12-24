@@ -188,13 +188,13 @@ func (g Groups) LatestProjects(tickets []Ticket) []TerminalProject {
 }
 
 // SpaceName is the name of a ticket's space, or empty for none. When the
-// projects can't be read, it is the name the asker's space had.
+// projects can't be read, it is the name the space of whoever wrote it had.
 func (g Groups) SpaceName(t Ticket) string {
 	if space, found := g.Space(t.Space); found {
 		return space.ShownName()
 	}
-	if g.Unreadable && t.AskedBy.Terminal != nil {
-		return plainLine(t.AskedBy.Terminal.Place)
+	if writer := t.Trail[0].Who; g.Unreadable && writer.Terminal != nil {
+		return plainLine(writer.Terminal.Place)
 	}
 	return ""
 }
@@ -742,14 +742,14 @@ func (p Person) Move(number int, id string) (Ticket, error) {
 }
 
 // PutBy is who put the ticket in its project: the person who last moved it, or
-// whoever chose one for a new ticket.
+// whoever made the ticket with one.
 func (t Ticket) PutBy() Who {
 	for _, entry := range slices.Backward(t.Trail) {
 		if entry.What == Moved {
 			return entry.Who
 		}
 	}
-	return t.AskedBy
+	return t.Trail[0].Who
 }
 
 // shown is a name on one line of at most limit characters, or otherwise if

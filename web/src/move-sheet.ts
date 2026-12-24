@@ -90,10 +90,11 @@ function tickets(count: number): string {
   return `${count} ${count === 1 ? "ticket" : "tickets"}`;
 }
 
-// movedText says what a move did, with the names it shows as names. left are
-// the tickets the person unticked.
-export function movedText(document: Document, reply: MoveReply, to: SharedFrom, gone: SharedFrom, left: readonly number[]): Array<Node | string> {
-  const parts: Array<Node | string> = reply.moved.length > 0 ? ["Moved ", tickets(reply.moved.length), " to ", bold(document, fullName(to)), "."] : ["Nothing moved."];
+// movedText says what a move did, with the names it shows as names, and the
+// agent's tab as Move named it. left are the tickets the person unticked.
+export function movedText(document: Document, reply: MoveReply, to: SharedFrom, hint: string | undefined, gone: SharedFrom, left: readonly number[]): Array<Node | string> {
+  const parts: Array<Node | string> = reply.moved.length > 0
+    ? ["Moved ", tickets(reply.moved.length), " to ", bold(document, fullName(to)), hint ? ` (${hint}).` : "."] : ["Nothing moved."];
   if (left.length > 0) parts.push(` ${numberList(left)} stayed with `, bold(document, fullName(gone)), ".");
   const words: Record<MoveSkip, (one: boolean) => string> = {
     changed: () => "changed meanwhile", deleted: (one) => `${one ? "was" : "were"} deleted`, dropped: (one) => `${one ? "was" : "were"} dropped`, finished: () => "had finished",
@@ -257,7 +258,7 @@ export class MoveSheet {
     this.#move.disabled = this.#busy || !picked || ticked.length === 0;
     const them = this.#rows.size === 1 ? "it" : "them";
     const where = picked ? picked.herdr : "core";
-    this.#wake.textContent = `The agent you pick watches ${them}, and answers to its questions go to it. ` + (!this.#model.waking
+    this.#wake.textContent = `The agent you pick watches ${them}, and ${them === "it" ? "the ticket's answers" : "answers to their questions"} go to it. ` + (!this.#model.waking
       ? `Waking is off, so the agent sees ${them} when it checks.`
       : where === "tui" ? `Shepherdr doesn't wake Herdr TUI terminals, so the agent sees ${them} when it checks.`
       : !this.#model.wakes ? `The agent sees ${them} when it checks.`
@@ -300,7 +301,7 @@ export class MoveSheet {
     if (result.ok && reply) {
       this.#done = true;
       const left = Array.from(this.#rows.keys()).filter((number) => !numbers.includes(number)).sort((a, b) => a - b);
-      this.#actions.done(movedText(this.#document, reply, picked.from, liveFrom(this.#model.gone, this.#model.terminals).from, left));
+      this.#actions.done(movedText(this.#document, reply, picked.from, picked.placeHint ?? picked.hint, liveFrom(this.#model.gone, this.#model.terminals).from, left));
       return;
     }
     const name = bold(this.#document, fullName(picked.from));

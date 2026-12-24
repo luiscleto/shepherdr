@@ -697,7 +697,7 @@ export class TicketsPage {
       const picture = ticket.files.map((linked) => model.files?.find((file) => file.id === linked.id)).find((file) => file?.kind === "image");
       const review = ticket.kind === "task" && ticket.state === "for_you" ? ticket.review : undefined;
       const when = formatShared(review?.at ?? ticket.asked_at, now);
-      const from = review?.by ?? ticket.written_by;
+      const from = review?.written_by ?? ticket.written_by;
       // Tickets in the person's own hands need no answer, so they always carry
       // their state.
       const mine = assignedToPerson(ticket) && ticket.state !== "for_you" && !over(ticket);

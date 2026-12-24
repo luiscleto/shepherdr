@@ -622,6 +622,14 @@ func liveCore(t *testing.T, version, status string) *herdr.Projector {
 // status.
 func oneAgentCore(t *testing.T, version, status string) string {
 	t.Helper()
+	path, _ := stoppableCore(t, version, status)
+	return path
+}
+
+// stoppableCore is oneAgentCore with a stop that closes it and every connection
+// to it.
+func stoppableCore(t *testing.T, version, status string) (string, func()) {
+	t.Helper()
 	path := shortSocketPath(t)
 	listener, err := net.Listen("unix", path)
 	if err != nil {
@@ -635,12 +643,17 @@ func oneAgentCore(t *testing.T, version, status string) string {
 		"doc.get":          map[string]any{"value": nil},
 		"events.subscribe": map[string]any{"seq": 1},
 	}
+	var mu sync.Mutex
+	var conns []net.Conn
 	go func() {
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
 			go func() {
 				defer conn.Close()
 				var request struct {
@@ -653,5 +666,12 @@ func oneAgentCore(t *testing.T, version, status string) string {
 			}()
 		}
 	}()
-	return path
+	return path, func() {
+		listener.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range conns {
+			conn.Close()
+		}
+	}
 }

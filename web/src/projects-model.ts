@@ -89,9 +89,9 @@ export function filterName({ groups, herdrs, terminals, tickets, word }: FilterN
 }
 
 // ticketSpace is the name of a ticket's space, or empty for none. When projects
-// can't be read, it is the name the asker's space had.
+// can't be read, it is the name the space of whoever wrote it had.
 export function ticketSpace(ticket: TicketSummary, groups: TicketGroups): string {
-  return findSpace(groups, ticket.space)?.name ?? (groups.unreadable ? ticket.asked_by.from?.place ?? "" : "");
+  return findSpace(groups, ticket.space)?.name ?? (groups.unreadable ? ticket.written_by.from?.place ?? "" : "");
 }
 
 export function ticketProjects(ticket: TicketSummary, groups: TicketGroups): TicketProject[] {

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/luiscleto/shepherdr/internal/herdr"
 	"github.com/luiscleto/shepherdr/internal/shares"
@@ -143,5 +145,123 @@ func TestMovingAClosedTerminalsTicketsFromThePage(t *testing.T) {
 	tui := shares.Source{Herdr: "tui", PaneID: "w1:p1", TerminalID: "tui-1", PID: 1 << 22, Start: 7, Agent: "claude-code"}
 	if reason, _ := unreachable.confirmGone(t.Context(), tui); reason != "" || !unreachable.terminalClosed(tui) {
 		t.Fatalf("a Herdr TUI terminal whose process ended: %q", reason)
+	}
+}
+
+// Nothing is gone, and nothing moves, unless Shepherdr's own reads agree: not a
+// Herdr TUI terminal whose process runs, not one a fresh read of Core still
+// finds, not while Home isn't live, and not while Core doesn't answer. The
+// picked terminal must have the terminal ID the sheet showed.
+func TestWhatAMoveChecksFirst(t *testing.T) {
+	record := func(pane string) shares.Source {
+		return shares.Source{Herdr: "core", PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Start: 7, Place: "harbor", Agent: "codex"}
+	}
+	socket, stop := stoppableCore(t, "0.1.23", "idle")
+	core := herdr.NewCoreProjector(herdr.NewCoreClient(socket, nil), "/home/user")
+	updates, unsubscribe := core.Subscribe()
+	defer unsubscribe()
+	go core.Run(t.Context())
+	waitFor := func(want bool) {
+		t.Helper()
+		for deadline := time.After(5 * time.Second); live(core.Current()) != want; {
+			select {
+			case <-updates:
+			case <-deadline:
+				t.Fatalf("Core live = %v, want %v: %+v", !want, want, core.Current())
+			}
+		}
+	}
+	waitFor(true)
+	application := New(nil, herdr.NewProjector(nil), core, nil)
+	var answer error
+	application.SetTickets(openTickets(t), func(_ context.Context, herdrName, pane string) (shares.LiveAgent, error) {
+		switch {
+		case answer != nil:
+			return shares.LiveAgent{}, answer
+		case herdrName == "core" && pane == "t6":
+			return shares.LiveAgent{Source: record("t6"), Status: "idle"}, nil
+		}
+		return shares.LiveAgent{}, shares.ErrNoTerminal
+	})
+	// Home has only t5.
+	if reason, _ := application.confirmGone(t.Context(), record("t9")); reason != "" {
+		t.Fatalf("t9, in neither = %q", reason)
+	}
+	if reason, _ := application.confirmGone(t.Context(), record("t6")); reason != moveNotGone {
+		t.Errorf("t6, which Home lacks and a fresh read finds = %q", reason)
+	}
+	// A picked terminal whose ID isn't the one shown, as an older Core's t6.
+	picked := movedTo{pickedTerminal: pickedTerminal{Herdr: "core", PaneID: "t6", TerminalID: "old:t6"}, Agent: "codex"}
+	if _, reason, _ := application.moveTarget(t.Context(), picked); reason != moveTargetGone {
+		t.Errorf("a picked terminal with another ID = %q", reason)
+	}
+	picked.TerminalID = "core:t6"
+	if to, reason, _ := application.moveTarget(t.Context(), picked); reason != "" || to.TerminalID != "core:t6" {
+		t.Errorf("the picked terminal = %q %+v", reason, to)
+	}
+	// A Herdr TUI terminal whose process runs: this one.
+	running, err := shares.Herdrs{Core: func(context.Context, string) (shares.Terminal, bool, error) {
+		return shares.Terminal{PID: os.Getpid(), PaneID: "t5", TerminalID: "core:t5", Place: "lantern", Agent: "claude-code"}, true, nil
+	}}.AgentTerminal(t.Context(), "core", "t5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tui := running.Source
+	tui.Herdr, tui.PaneID, tui.TerminalID = "tui", "w1:p1", "tui-1"
+	if reason, _ := application.confirmGone(t.Context(), tui); reason != moveNotGone || application.terminalClosed(tui) {
+		t.Errorf("a Herdr TUI terminal whose process runs = %q", reason)
+	}
+	// Core doesn't answer, as while it hangs, though Home is still live.
+	answer = context.DeadlineExceeded
+	if reason, _ := application.confirmGone(t.Context(), record("t9")); reason != moveUnreachable {
+		t.Errorf("while Core doesn't answer = %q", reason)
+	}
+	answer = nil
+	// Home isn't live, though the last one it had lacks t9.
+	stop()
+	waitFor(false)
+	if state := core.Current(); state.Snapshot.CoreID != "core" || len(state.Snapshot.Panes) == 0 {
+		t.Fatalf("the last Home is gone: %+v", state)
+	}
+	if reason, _ := application.confirmGone(t.Context(), record("t9")); reason != moveUnreachable || application.removedFromCore(record("t9")) {
+		t.Errorf("while Home isn't live = %q", reason)
+	}
+}
+
+// After a move, the review still names the agent that asked for it, as its
+// writer, and the agent that has it now as By. A review never moved names one
+// agent for both.
+func TestAMovedReviewNamesWhoAskedForIt(t *testing.T) {
+	store := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+	application.SetTickets(store, func(context.Context, string, string) (shares.LiveAgent, error) {
+		return shares.LiveAgent{}, shares.ErrNoTerminal
+	})
+	record := func(pane, agent string) shares.Source {
+		return shares.Source{Herdr: "core", PaneID: pane, TerminalID: "core:" + pane, PID: 1 << 22, Start: 7, Place: "harbor", Tab: pane, Agent: agent}
+	}
+	engine, codex := record("t9", "claude-code"), record("t6", "codex")
+	for number := 1; number <= 2; number++ {
+		agent := store.Agent(&engine)
+		if _, err := agent.New(tickets.Question{Title: new("Lamp")}, tickets.ForItself); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.Start(number); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.AskAgain(number, tickets.Question{Review: true, Body: new("Look at the edges.")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Person().MoveTerminal(tickets.TerminalMove{Gone: tickets.Handle(engine), To: codex, Numbers: []int{1}, Key: strings.Repeat("a", 32)}); err != nil {
+		t.Fatal(err)
+	}
+	views := application.ticketViews()
+	for number, want := range map[int][2]string{1: {tickets.Handle(codex), tickets.Handle(engine)}, 2: {tickets.Handle(engine), tickets.Handle(engine)}} {
+		ticket, _ := store.Get(number)
+		review := views.summary(ticket).Review
+		if review == nil || review.By.From.Handle != want[0] || review.WrittenBy.From.Handle != want[1] {
+			t.Errorf("#%d review = %+v", number, review)
+		}
 	}
 }

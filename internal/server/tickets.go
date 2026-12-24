@@ -196,9 +196,12 @@ type ticketAnswer struct {
 
 // ticketReview is who asked for the review of a task, and what to look at.
 type ticketReview struct {
-	By   ticketWho `json:"by"`
-	At   int64     `json:"at"`
-	Text string    `json:"text,omitempty"`
+	By ticketWho `json:"by"`
+	// WrittenBy is who wrote the latest request for this review. After the
+	// person moved the ticket, By is another terminal.
+	WrittenBy ticketWho `json:"written_by"`
+	At        int64     `json:"at"`
+	Text      string    `json:"text,omitempty"`
 }
 
 // ticketSummary is a ticket in the list: everything but its body and trail.
@@ -385,7 +388,14 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 		WaitsOn: v.links.WaitsOn(ticket),
 	}
 	if review := ticket.Review; review != nil {
-		view.Review = &ticketReview{By: v.who(review.By), At: review.At.UnixMilli(), Text: review.Text}
+		writer := review.By
+		for _, entry := range slices.Backward(ticket.Trail) {
+			if entry.What == tickets.ReviewAsked {
+				writer = entry.Who
+				break
+			}
+		}
+		view.Review = &ticketReview{By: v.who(review.By), WrittenBy: v.who(writer), At: review.At.UnixMilli(), Text: review.Text}
 	}
 	if ticket.State == tickets.ForYou {
 		view.Reply = v.server.shownReply(ticket.AnswersTo())

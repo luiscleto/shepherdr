@@ -269,6 +269,21 @@
             }
           }
         },
+        "written_by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
         "at": 3,
         "text": "Look at the edges."
       },
@@ -945,6 +960,21 @@
         ],
         "review": {
           "by": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "written_by": {
             "kind": "terminal",
             "from": {
               "herdr": "core",

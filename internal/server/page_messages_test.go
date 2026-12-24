@@ -38,7 +38,7 @@ func TestWhatThePageReads(t *testing.T) {
 		Number: 3, Kind: tickets.Decision, State: tickets.ForYou, Title: "Which colour?", Space: key("1"), Projects: []string{key("2")}, PutBy: &who,
 		AskedBy: who, WrittenBy: who, AskedAt: 1, ChangedAt: 4, Assignee: &ticketAssignee{Who: who, By: who, At: 2}, Removed: []sharedFrom{agent},
 		Watchers:      []ticketWatcher{{From: agent, Why: tickets.WhyAsked, Since: 1, Wakes: true, Waiting: true}, {From: shell, Why: tickets.WhyPerson, Since: 2}},
-		WakingStopped: true, Options: []string{"Blue", "Green"}, Review: &ticketReview{By: who, At: 3, Text: "Look at the edges."}, Answer: &answer,
+		WakingStopped: true, Options: []string{"Blue", "Green"}, Review: &ticketReview{By: who, WrittenBy: who, At: 3, Text: "Look at the edges."}, Answer: &answer,
 		Files:   []ticketFile{{ID: strings.Repeat("c", 32), Name: "bay.png", Size: 2048, Kind: shares.KindImage, Tag: "PNG", By: who}},
 		WaitsOn: []int{2}, Revision: 5, Reply: &ticketReply{Form: tickets.Nothing, Why: tickets.UnsentOtherAgent},
 		Delivery: &ticketDelivery{Result: "not_sent", To: &agent, Why: tickets.UnsentBlocked}, Changes: 2,

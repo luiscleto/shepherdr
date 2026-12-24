@@ -138,7 +138,8 @@ func (s *Server) confirmGone(ctx context.Context, gone shares.Source) (reason, t
 		return "", ""
 	case err == nil, errors.Is(err, shares.ErrNoAgent):
 		return moveNotGone, "that terminal is still in Herdr Core, so nothing moved"
-	case !live(s.coreProjector.Current()):
+	case !errors.Is(err, shares.ErrNoTerminal), !live(s.coreProjector.Current()):
+		// Core didn't answer, as while it hangs, or Home isn't live.
 		return moveUnreachable, "Shepherdr can't reach Herdr Core now, so nothing moved. Try again once it's running"
 	}
 	// Another Core, or a Core whose state was wiped, says nothing about it.

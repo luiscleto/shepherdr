@@ -502,14 +502,18 @@ export class TicketView {
     const document = this.#document;
     const review = ticket.kind === "task" && ticket.state === "for_you" ? this.#latest(summary, ticket).review : undefined;
     const when = review ? formatShared(review.at, new Date()) : "";
-    const by = review && whoName(review.by, terminals);
-    const gone = review ? this.#goneHere(model, review.by.from, "review") : undefined;
+    // It names who wrote the request, also after it moved to another terminal.
+    const by = review && whoName(review.written_by, terminals);
+    const holder = review?.by.from;
+    const gone = review ? this.#goneHere(model, holder, "review") : undefined;
+    const moved = gone && holder!.source !== review!.written_by.from?.source ? whoName(review!.by, terminals) : undefined;
     this.#review.hidden = !review;
-    this.#paint.paint(this.#reviewBy, [by, when, gone?.shows], () => {
+    this.#paint.paint(this.#reviewBy, [by, when, gone && [gone.shows, moved]], () => {
       if (!by) return [];
       const words = element(document, "span");
       words.append(nameNode(document, by), ` asked you to review this · ${when.charAt(0).toLowerCase()}${when.slice(1)}`);
-      if (gone) words.append(` · ${gone.reason}`);
+      // Who has it now is said only when it closed too, as in the head.
+      if (gone) words.append(...moved ? [" · Moved to ", nameNode(document, moved), `, which was closed in ${herdrNames[holder!.herdr]}.`] : [` · ${gone.reason}`]);
       return [words, ...gone?.nodes() ?? []];
     });
     // Apart from the line above, whose time moves on, so a link keeps the focus

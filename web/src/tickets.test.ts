@@ -2309,8 +2309,8 @@ test("the page reads every field and value the server sends", () => {
   assert.deepEqual([summary?.files[0]?.by.from?.source, summary?.watchers[0]?.waiting, summary?.watchers[0]?.wakes, summary?.waits_on], ["a".repeat(24), true, true, [2]]);
   assert.deepEqual([ticket?.full, ticket?.trail[0]?.ticket], [true, 2]);
   const moved = ticket?.trail.find((entry) => entry.what === "terminal_moved");
-  assert.deepEqual([[...listed?.gone ?? []], summary?.written_by.kind, summary?.removed?.length, moved?.was?.kind, moved?.whom?.kind],
-    [pageMessages.tickets.gone, "terminal", 1, "terminal", "terminal"]);
+  assert.deepEqual([[...listed?.gone ?? []], summary?.written_by.kind, summary?.review?.written_by.from?.source, summary?.removed?.length, moved?.was?.kind, moved?.whom?.kind],
+    [pageMessages.tickets.gone, "terminal", "a".repeat(24), 1, "terminal", "terminal"]);
   const reply = parseMoveReply(pageMessages.move);
   assert.deepEqual([reply?.moved, reply?.reason, reply?.skipped.map(({ why }) => why)], [[3], "already_moved", pageMessages.move.skipped.map(({ why }) => why)]);
 });
@@ -2851,7 +2851,7 @@ const me = { kind: "person" as const };
 function reviewed(number: number, more: Partial<TicketDetail> = {}): TicketDetail {
   return ticket(number, {
     asked_at: 9000, asked_by: from(engineHere), assignee: { at: 2000, by: from(engineHere), who: from(art) }, kind: "task", options: [], reply: { form: "whole" },
-    review: { at: 9000, by: from(art), text: `Check the lamp ${hostile}` }, title: "Fix the lamp",
+    review: { at: 9000, by: from(art), text: `Check the lamp ${hostile}`, written_by: from(art) }, title: "Fix the lamp",
     trail: [{ at: 1000, text: "", what: "created", who: from(engineHere) }, { at: 9000, text: "", what: "review_asked", who: from(art) }],
     watchers: [{ from: engineHere, since: 1, wakes: true, why: "asked" }, { from: art, since: 2, wakes: true, why: "assigned" }], ...more,
   });
@@ -2970,7 +2970,7 @@ test("a task's answer goes to the terminal that asked for the review, never to t
 test("what to look at in a review shows Markdown, its link opens only after the address is seen, and raw HTML stays text", async (t) => {
   const pass = passing(t);
   const text = "Check **the lamp**:\n\n- the wire\n- the bulb\n\n[the plan](https://evil.example)\n\n<b onclick=alert(1)>loud</b>";
-  const { host, update } = page([reviewed(1, { review: { at: 9000, by: from(art), text } })], { route: { number: 1 }, ...twoTabs });
+  const { host, update } = page([reviewed(1, { review: { at: 9000, by: from(art), text, written_by: from(art) } })], { route: { number: 1 }, ...twoTabs });
   await settle();
   pass(600);
   const note = host.querySelector(".t-answer")?.previousElementSibling?.previousElementSibling?.previousElementSibling?.querySelector(".t-md");
@@ -2984,7 +2984,7 @@ test("what to look at in a review shows Markdown, its link opens only after the 
   press(sheet, "Cancel");
   // A new time for the same note leaves the link where it is.
   link.focus();
-  update({ tickets: [reviewed(1, { review: { at: 9000 + 2 * 86_400_000, by: from(art), text } })] });
+  update({ tickets: [reviewed(1, { review: { at: 9000 + 2 * 86_400_000, by: from(art), text, written_by: from(art) } })] });
   await settle();
   assert.deepEqual([host.ownerDocument.activeElement === link, link.isConnected], [true, true]);
 });
@@ -3278,7 +3278,7 @@ test("a closed terminal's tickets move to the agent the person picks, and only t
   agentRows(host)[1]!.click();
   assert.deepEqual([move().textContent, move().disabled], ["Move 3 tickets to lantern / art · codex (Tab 2)", false]);
   assert.deepEqual(texts(sheet, ".t-move-ticket small:not([hidden])"), ["Asked you", "Created", "You had removed this agent from its watchers. Moving adds it back.", "Assigned"]);
-  assert.equal(texts(sheet, ".t-move-wake")[0], "The agent you pick watches them, and answers to its questions go to it. Shepherdr wakes it once, with one line for all of them.");
+  assert.equal(texts(sheet, ".t-move-wake")[0], "The agent you pick watches them, and answers to their questions go to it. Shepherdr wakes it once, with one line for all of them.");
   const boxes = [...sheet.querySelectorAll<HTMLInputElement>(".t-move-ticket input")];
   boxes[1]!.click();
   boxes[2]!.click();
@@ -3300,7 +3300,7 @@ test("a closed terminal's tickets move to the agent the person picks, and only t
   await settle();
   assert.equal(bodies.length, 1);
   assert.equal(moveSheet(host), null);
-  assert.equal(host.querySelector(".t-notice")?.textContent, "Moved 1 ticket to lantern / art · codex. #2 and #4 stayed with lantern / engine · claude-code.");
+  assert.equal(host.querySelector(".t-notice")?.textContent, "Moved 1 ticket to lantern / art · codex (Tab 2). #2 and #4 stayed with lantern / engine · claude-code.");
   assert.equal(host.ownerDocument.activeElement, host.querySelector(".t-notice"));
 });
 
@@ -3316,7 +3316,7 @@ test("a refused move says why, the agent that isn't there leaves the list, and a
   context.mock.timers.tick(1000);
   press(host, "Move its tickets");
   const sheet = moveSheet(host)!;
-  assert.equal(texts(sheet, ".t-move-wake")[0], "The agent you pick watches them, and answers to its questions go to it. Waking is off, so the agent sees them when it checks.");
+  assert.equal(texts(sheet, ".t-move-wake")[0], "The agent you pick watches them, and answers to their questions go to it. Waking is off, so the agent sees them when it checks.");
   context.mock.timers.tick(1000);
   agentRows(host)[1]!.click();
   context.mock.timers.tick(1000);
@@ -3337,7 +3337,7 @@ test("a refused move says why, the agent that isn't there leaves the list, and a
   press(sheet, "Move 3 tickets to lantern / art · claude-code (Tab 1)");
   await settle();
   assert.deepEqual([bodies.length, bodies[2]!.key === bodies[1]!.key, bodies[1]!.key === bodies[0]!.key], [3, true, false]);
-  assert.equal(host.querySelector(".t-notice")?.textContent, "Moved 2 tickets to lantern / art · claude-code. #4 had finished, so it didn't move.");
+  assert.equal(host.querySelector(".t-notice")?.textContent, "Moved 2 tickets to lantern / art · claude-code (Tab 1). #4 had finished, so it didn't move.");
 });
 
 test("the trail says who moved a ticket from where to where, and the Assigned card when", async () => {
@@ -3353,4 +3353,53 @@ test("the trail says who moved a ticket from where to where, and the Assigned ca
   assert.ok(texts(host, ".t-trail > *").some((line) => line.endsWith("You moved this from lantern / engine · claude-code to lantern / art · codex")));
   assert.match(texts(host, ".t-people")[0] ?? "", /Moved here by you at /);
   assert.equal(parseTicketDetail({ ...wire(moved), trail: moved.trail })?.trail[2]?.was?.from?.source, engine.source);
+});
+
+// writtenAndHeld are the gone engine's review of #5, which the person assigned to
+// it, and #6 and #7, a review and a question that engine wrote and the person
+// moved to art's codex.
+function writtenAndHeld(): TicketDetail[] {
+  const codex = from(artTwo);
+  const moved = { at: 12_000, text: "", was: byEngine, what: "terminal_moved" as const, who: me, whom: codex };
+  const review = (number: number, by: typeof codex | typeof byEngine, more: TicketDetail["trail"] = []) => ticket(number, {
+    asked_at: 9000, asked_by: me, assignee: { at: 2000, by: me, who: by }, kind: "task", options: [], reply: { form: "whole" },
+    review: { at: 9000, by, text: "Look at the edges.", written_by: byEngine }, title: `Review ${number}`,
+    trail: [{ at: 1000, text: "", what: "created", who: me }, { at: 2000, text: "", what: "assigned", who: me, whom: byEngine },
+      { at: 9000, text: "", what: "review_asked", who: byEngine }, ...more],
+    watchers: [{ from: by.from, since: 2000, why: "assigned" }],
+  });
+  return [review(5, byEngine), review(6, codex, [moved]), ticket(7, {
+    asked_by: codex, written_by: byEngine, trail: [{ at: 7000, text: "", what: "asked", who: byEngine }, moved], watchers: [{ from: artTwo, since: 12_000, why: "asked" }],
+  })];
+}
+
+test("after a move, a review and a question still name the agent that wrote them, and the sheet names a review it asked for", async (context) => {
+  context.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  fetches(context, () => undefined);
+  const { host, update } = page(writtenAndHeld(), { gone: new Set([engine.source]), route: { number: 6 }, terminals: liveTerminals(moveHome()) });
+  await settle();
+  // The For you list names who wrote each, never the agent that has it now.
+  const rows = texts(host, ".t-row");
+  assert.deepEqual([rows.filter((row) => /From lantern \/ engine/.test(row)).length, rows.filter((row) => /From lantern \/ art/.test(row)).length], [3, 0]);
+  const reviewLine = () => host.querySelector("p.t-by > span")?.textContent ?? "";
+  const fromLine = () => texts(host, "div.t-by > span").find((line) => line.startsWith("From ")) ?? "";
+  assert.match(reviewLine(), /^lantern \/ engine · claude-code asked you to review this · /);
+  assert.equal(host.querySelector(".t-move-hint"), null);
+  update({ route: { number: 7 } });
+  await settle();
+  assert.match(fromLine(), /^From lantern \/ engine · claude-code · /);
+  // Once the agent it moved to closed too, the line says where it went.
+  update({ gone: new Set([artTwo.source]), route: { number: 6 } });
+  await settle();
+  assert.match(reviewLine(), /^lantern \/ engine · claude-code asked you to review this · .* · Moved to lantern \/ art · codex, which was closed in Herdr Core\.$/);
+  // Engine still asks for #5's review, which is its only unfinished ticket.
+  update({ gone: new Set([engine.source]), route: { number: 5 } });
+  await settle();
+  assert.match(reviewLine(), /· Closed in Herdr Core\.$/);
+  assert.deepEqual(texts(host, ".t-move-hint"), ["This is its only unfinished ticket. You can give it to an agent that is running now."]);
+  context.mock.timers.tick(1000);
+  press(host, "Move its tickets");
+  const sheet = moveSheet(host)!;
+  assert.deepEqual([texts(sheet, ".t-move-ticket .t-number"), texts(sheet, ".t-move-ticket small:not([hidden])")], [["#5"], ["Asked for a review · Assigned"]]);
+  assert.match(texts(sheet, ".t-move-wake")[0] ?? "", /^The agent you pick watches it, and the ticket's answers go to it\. /);
 });

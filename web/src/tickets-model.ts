@@ -75,6 +75,9 @@ export interface TicketReview {
   by: TicketWho;
   // text is what the agent wrote to look at.
   text: string;
+  // written_by is who wrote the latest request for this review. After the person
+  // moved the ticket, by is another terminal.
+  written_by: TicketWho;
 }
 
 // TicketUnsent is why nothing is typed into a terminal. The last five are only for
@@ -291,10 +294,11 @@ function parseReply(value: unknown): TicketReply | undefined {
 
 function parseReview(value: unknown): TicketReview | undefined {
   const review = record(value);
-  if (!review || !exactKeys(review, ["at", "by"], ["text"]) || !whole(review.at)) return undefined;
+  if (!review || !exactKeys(review, ["at", "by", "written_by"], ["text"]) || !whole(review.at)) return undefined;
   const by = parseWho(review.by);
+  const writtenBy = parseWho(review.written_by);
   const text = review.text ?? "";
-  return by && boundedString(text, 16384) ? { at: review.at, by, text } : undefined;
+  return by && writtenBy && boundedString(text, 16384) ? { at: review.at, by, text, written_by: writtenBy } : undefined;
 }
 
 // ticketNumber reads another ticket's number.

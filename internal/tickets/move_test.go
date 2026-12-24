@@ -38,6 +38,7 @@ func TestMovingAClosedTerminalsTickets(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tickets")
 	store := openStore(t, dir)
 	engine, codex := moveTickets(t, store)
+	codex.Place = "harbor"
 	production := *terminal("production")
 	must(t)(store.Agent(&engine).WaitOn(4, []int{1}))
 	// The person removed codex from #1's watchers before.
@@ -81,6 +82,10 @@ func TestMovingAClosedTerminalsTickets(t *testing.T) {
 		if was.Assignee != nil && was.Assignee.Who.is(to) || was.Review != nil && was.Review.By.is(to) {
 			t.Errorf("#%d: the ticket handed out before changed", number)
 		}
+	}
+	// Who chose its project, and the space it was asked in, stay the writer's.
+	if got := moved(1); !got.PutBy().is(terminalWho(engine)) || (Groups{Unreadable: true}).SpaceName(got) != "lantern" {
+		t.Errorf("#1 put by %+v, in %q", got.PutBy(), Groups{Unreadable: true}.SpaceName(got))
 	}
 	// What agents read names who wrote each ticket, not the terminal that has it now.
 	view := Service{Store: store, File: func(string) (shares.Record, bool) { return shares.Record{}, false }}.view(moved(4), to, store.Groups(), store.Links())
