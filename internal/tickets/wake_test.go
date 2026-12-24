@@ -980,3 +980,262 @@ func TestSavingAnAnswerThatCantBeSent(t *testing.T) {
 		t.Fatalf("Save only of a review wakes %q", got)
 	}
 }
+
+// gather makes every wake of a ticket gathered long enough.
+func gather(store *Store, number int) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for index := range store.tickets[number].Wakes {
+		store.tickets[number].Wakes[index].Since = now().Add(-gatherTime)
+	}
+}
+
+// failedSends are a decision, a review and a task's review, each asked by art and
+// answered with Send. Each returns its store, with ticket 1 and where the answer
+// is in its trail. Before the result, the other watchers wait already.
+var failedSends = map[string]func(*testing.T) (*Store, int){
+	"a decision": func(t *testing.T) (*Store, int) {
+		store := wakingStore(t)
+		day := Answer{Kind: Choice, Option: "A. Day"}
+		_, of, err := store.Person().AnswerAndSend(1, 1, day, "", Reply{Source: Handle(*terminal("art")), Text: AnswerText(1, day), Now: Whole})
+		if err != nil || of == 0 || waiting(store, 1) != "engine music" {
+			t.Fatalf("sent = %d %v, %q wait", of, err, waiting(store, 1))
+		}
+		return store, of
+	},
+	"a review": func(t *testing.T) (*Store, int) {
+		store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+		must(t)(store.Agent(terminal("art")).Ask(Question{Title: text("The theme"), Review: true}))
+		must(t)(store.Agent(terminal("music")).Watch(1))
+		changes := Answer{Kind: Changes, Note: "Louder"}
+		_, of, err := store.Person().AnswerAndSend(1, 1, changes, "", Reply{Source: Handle(*terminal("art")), Text: AnswerText(1, changes), Now: Whole})
+		if err != nil || of == 0 || waiting(store, 1) != "music" {
+			t.Fatalf("sent = %d %v, %q wait", of, err, waiting(store, 1))
+		}
+		return store, of
+	},
+	"a task's review": func(t *testing.T) (*Store, int) {
+		store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+		art, _ := startedTask(t, store)
+		must(t)(art.AskAgain(1, review("Look at the sail.")))
+		// Asking for the review woke the creator already.
+		store.DropWake(*terminal("engine"), UnsentClosed)
+		approved := Answer{Kind: Approved}
+		_, of, err := store.Person().AnswerAndSend(1, 2, approved, "", Reply{Source: Handle(*terminal("art")), Text: AnswerText(1, approved), Now: Whole})
+		if err != nil || of == 0 || waiting(store, 1) != "engine" {
+			t.Fatalf("sent = %d %v, %q wait", of, err, waiting(store, 1))
+		}
+		return store, of
+	},
+}
+
+func TestAFailedSendWakesTheAgentThatAsked(t *testing.T) {
+	notSent := []Unsent{UnsentBlocked, UnsentError, UnsentUnknown, UnsentClosed, UnsentNoAgent, UnsentOtherAgent, UnsentChanged,
+		UnsentUnreachable, UnsentUnsupported, UnsentOldCore, UnsentSignedOut}
+	for name, sent := range failedSends {
+		first, _ := sent(t)
+		others := waiting(first, 1)
+		// Nothing was typed: the terminal that asked is woken too, for the person's
+		// own change, so it doesn't count as one of maxWakes.
+		for _, why := range notSent {
+			store, of := sent(t)
+			if err := store.SendResult(1, of, NotSent, why); err != nil {
+				t.Fatal(err)
+			}
+			ticket := must(t)(store.Get(1))
+			index := slices.IndexFunc(ticket.Wakes, func(w Wake) bool { return sameAgent(w.Terminal, *terminal("art")) })
+			if index < 0 || !ticket.Wakes[index].ByPerson || ticket.Wakes[index].Tried || waiting(store, 1) != strings.TrimSpace("art "+others) {
+				t.Errorf("%s, not sent because %s: %+v", name, why, ticket.Wakes)
+			}
+		}
+		// The answer may be there, or it is.
+		for _, result := range []struct {
+			what What
+			why  Unsent
+		}{{Unconfirmed, ""}, {Unconfirmed, UnsentNoAgent}, {Unconfirmed, UnsentClosed}, {Sent, ""}} {
+			store, of := sent(t)
+			if err := store.SendResult(1, of, result.what, result.why); err != nil {
+				t.Fatal(err)
+			}
+			if got := waiting(store, 1); got != others {
+				t.Errorf("%s, %s %s wakes %q", name, result.what, result.why, got)
+			}
+		}
+	}
+}
+
+// ticketFile is a ticket's file, as a store that opens it reads it.
+func ticketFile(t *testing.T, store *Store, number int) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(store.dir, fileName(number)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestAFailedSendWakesUnderTheUsualRules(t *testing.T) {
+	for name, sent := range failedSends {
+		// With waking off, nobody.
+		store, of := sent(t)
+		if err := store.Person().SetWaking(false); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SendResult(1, of, NotSent, UnsentBlocked); err != nil {
+			t.Fatal(err)
+		}
+		if got := waiting(store, 1); got != "" {
+			t.Errorf("%s with waking off wakes %q", name, got)
+		}
+
+		// Only a terminal that still watches.
+		store, of = sent(t)
+		must(t)(store.Agent(terminal("art")).Unwatch(1))
+		if err := store.SendResult(1, of, NotSent, UnsentBlocked); err != nil {
+			t.Fatal(err)
+		}
+		if got := waiting(store, 1); strings.Contains(got, "art") {
+			t.Errorf("%s wakes a terminal that stopped watching: %q", name, got)
+		}
+
+		// Only that terminal and its kind of agent: another kind there after a restart
+		// watches as itself, and isn't woken.
+		store, of = sent(t)
+		codex := *terminal("art")
+		codex.PID, codex.Agent = codex.PID+1, "codex"
+		must(t)(store.Person().AddWatcher(1, codex))
+		if err := store.SendResult(1, of, NotSent, UnsentOtherAgent); err != nil {
+			t.Fatal(err)
+		}
+		ticket := must(t)(store.Get(1))
+		if ticket.Waking(codex) || !ticket.Waking(*terminal("art")) {
+			t.Errorf("%s wakes %+v", name, ticket.Wakes)
+		}
+
+		// A Herdr TUI terminal never.
+		tuiStore := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+		tui := *terminal("art")
+		tui.Herdr = "tui"
+		must(t)(tuiStore.Agent(&tui).Ask(decision("Which?")))
+		day := Answer{Kind: Choice, Option: "A. Day"}
+		_, tuiOf, err := tuiStore.Person().AnswerAndSend(1, 1, day, "", Reply{Source: Handle(tui), Text: AnswerText(1, day), Now: Nothing})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tuiStore.SendResult(1, tuiOf, NotSent, UnsentTUI); err != nil {
+			t.Fatal(err)
+		}
+		if got := waiting(tuiStore, 1); got != "" {
+			t.Errorf("a Herdr TUI asker wakes %q", got)
+		}
+	}
+}
+
+// One notice, also after a second result and across restarts. The answer itself
+// is never typed again.
+func TestAFailedSendWakesOnce(t *testing.T) {
+	for name, sent := range failedSends {
+		store, of := sent(t)
+		if err := store.SendResult(1, of, NotSent, UnsentBlocked); err != nil {
+			t.Fatal(err)
+		}
+		// A restart keeps the wake that waits, as it is, and in v0.10.1's form.
+		before := ticketFile(t, store, 1)
+		store.Close()
+		store = openStore(t, store.dir)
+		if after := ticketFile(t, store, 1); string(after) != string(before) {
+			t.Errorf("%s: a restart changed the file:\n%s\n%s", name, before, after)
+		}
+		if !strings.Contains(waiting(store, 1), "art") {
+			t.Fatalf("%s: after a restart %q wait", name, waiting(store, 1))
+		}
+		// Not before the changes were gathered, then once.
+		if lines := wakeAll(store, Sent); len(lines) != 0 {
+			t.Fatalf("%s woke at once: %q", name, lines)
+		}
+		gather(store, 1)
+		var art []string
+		for _, line := range wakeAll(store, Sent) {
+			if strings.HasPrefix(line, "art ") {
+				art = append(art, line)
+			}
+		}
+		if len(art) != 1 || art[0] != "art "+WakeLine([]int{1}) {
+			t.Fatalf("%s woke art with %q", name, art)
+		}
+		// Nothing makes another one: a second result, a restart, an hour.
+		if err := store.SendResult(1, of, NotSent, UnsentClosed); err != nil {
+			t.Fatal(err)
+		}
+		store.Close()
+		store = openStore(t, store.dir)
+		gather(store, 1)
+		ticket := must(t)(store.Get(1))
+		if lines := wakeAll(store, Sent); len(lines) != 0 || len(ticket.Wakes) != 0 {
+			t.Fatalf("%s woke again: %q %+v", name, lines, ticket.Wakes)
+		}
+		results, woke := 0, 0
+		for _, entry := range ticket.Trail {
+			switch {
+			case entry.Of == of:
+				results++
+			case entry.What == Woke && entry.Whom.is(terminalWho(*terminal("art"))):
+				woke++
+			}
+		}
+		if results != 1 || woke != 1 || ticket.Delivery().Result != NotSent {
+			t.Fatalf("%s: trail %s", name, whats(ticket))
+		}
+
+		// Stopped while the notice was being typed: it is never typed again.
+		store, of = sent(t)
+		if err := store.SendResult(1, of, NotSent, UnsentBlocked); err != nil {
+			t.Fatal(err)
+		}
+		gather(store, 1)
+		if waker := store.StartWake(*terminal("art"), false); waker == nil {
+			t.Fatalf("%s: nothing to wake", name)
+		}
+		store.Close()
+		store = openStore(t, store.dir)
+		gather(store, 1)
+		for _, line := range wakeAll(store, Sent) {
+			if strings.HasPrefix(line, "art ") {
+				t.Fatalf("%s woke art again after a restart: %q", name, line)
+			}
+		}
+		if ticket := must(t)(store.Get(1)); !strings.Contains(whats(ticket), "wake_unconfirmed") {
+			t.Fatalf("%s: trail %s", name, whats(ticket))
+		}
+	}
+}
+
+// Shepherdr stopped while the answer was on its way: it may be there, so nothing
+// follows it.
+func TestASendThatAShepherdrLeftWakesNobodyMore(t *testing.T) {
+	for name, sent := range failedSends {
+		store, _ := sent(t)
+		others := waiting(store, 1)
+		store.Close()
+		store = openStore(t, store.dir)
+		ticket := must(t)(store.Get(1))
+		if ticket.Delivery().Result != Unconfirmed || waiting(store, 1) != others {
+			t.Errorf("%s after a restart: %+v, %q wait", name, ticket.Delivery(), waiting(store, 1))
+		}
+	}
+}
+
+// The line about a new task that typed nothing wakes nobody: it isn't an answer.
+func TestANewTaskThatWasntSentWakesNobody(t *testing.T) {
+	store := wakingStore(t)
+	task, of, err := store.Person().NewAndSend(NewTask{Title: "Fix it", Terminal: terminal("pb"), Key: "k"}, "")
+	if err != nil || of == 0 {
+		t.Fatal(err)
+	}
+	if err := store.SendResult(task.Number, of, NotSent, UnsentBlocked); err != nil {
+		t.Fatal(err)
+	}
+	if got := waiting(store, task.Number); got != "" {
+		t.Errorf("wakes %q", got)
+	}
+}

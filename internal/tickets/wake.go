@@ -80,13 +80,17 @@ func WakeLine(numbers []int) string {
 // may be a watcher's own.
 func (e Entry) wakes(t *Ticket, source shares.Source) bool {
 	watcher := terminalWho(source)
+	if e.What == NotSent {
+		return e.answerNotSent(t) && e.Whom.is(watcher)
+	}
 	if e.Who.Kind != Terminal && e.Who.Kind != ThePerson || e.Who.is(watcher) {
 		return false
 	}
 	switch e.What {
 	case Answered:
-		// The terminal that asked gets the answer itself. Save only types nothing
-		// anywhere, but an answer that couldn't be sent wakes every watcher.
+		// The terminal that asked gets the answer itself, or a wake once Send typed
+		// nothing. Save only types nothing anywhere, but an answer that couldn't be
+		// sent wakes every watcher.
 		return e.Wakes || e.Send && !t.AnswersTo().is(watcher)
 	case Assigned:
 		return e.Whom != nil && e.Whom.is(watcher)
@@ -97,6 +101,17 @@ func (e Entry) wakes(t *Ticket, source shares.Source) bool {
 	}
 	return false
 }
+
+// answerNotSent reports the result of a tapped Send that typed nothing: Herdr
+// refused it or was never asked. It wakes the terminal that asked, as an answer
+// that couldn't be sent does. The answer itself is never sent again. After
+// Unconfirmed nothing more goes there, as the answer may be there already.
+func (e Entry) answerNotSent(t *Ticket) bool {
+	return e.What == NotSent && e.Who.Kind == Shepherdr && e.Of > 0 && e.Of < len(t.Trail) && t.Trail[e.Of].What == Answered && e.Whom != nil
+}
+
+// byPerson reports a change the person made, or the result of their Send.
+func (e Entry) byPerson(t *Ticket) bool { return e.Who.Kind == ThePerson || e.answerNotSent(t) }
 
 // aboutWaking reports an entry that says how a wake went. It isn't a change to
 // the ticket.
@@ -116,8 +131,8 @@ func (t *Ticket) queueWakes(added []Entry) {
 		byAgent, byPerson, wasStarted, byAssigning := false, false, false, true
 		for _, entry := range added {
 			if entry.wakes(t, source) {
-				byPerson = byPerson || entry.Who.Kind == ThePerson
-				byAgent = byAgent || entry.Who.Kind != ThePerson
+				byPerson = byPerson || entry.byPerson(t)
+				byAgent = byAgent || !entry.byPerson(t)
 				// Assigning a Started ticket makes it Open, which doesn't end it.
 				wasStarted = wasStarted || entry.From.wakesWorking() && entry.What != Assigned && t.assignedTo(source)
 				byAssigning = byAssigning && entry.What == Assigned && entry.Who.Kind == Terminal
