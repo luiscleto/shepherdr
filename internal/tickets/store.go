@@ -56,13 +56,13 @@ type Store struct {
 	changed chan struct{}
 	observe func(Change)
 	// waking ends when the person turns Wake watching agents off, and is nil
-	// while it is off. woken is when each terminal was last woken, by its key.
+	// while it is off. woken is when each terminal was last woken, by its place.
 	waking     context.Context
 	stopWaking context.CancelFunc
 	woken      map[string]time.Time
 	// assigning is Let agents assign tickets to each other.
 	assigning bool
-	// wakers are the tries now, by the key of their terminal.
+	// wakers are the tries now, by the place of their terminal.
 	wakers map[string]*Waker
 	// sends are the texts on their way to a terminal.
 	sends map[*Sending]bool

@@ -80,7 +80,7 @@ func (p Person) SetAssigning(on bool) error {
 		for _, waker := range s.wakers {
 			for _, number := range waker.numbers {
 				if slices.ContainsFunc(s.tickets[number].Wakes, func(w Wake) bool {
-					return w.Tried && w.ByAssigning && SameTerminal(w.Terminal, waker.To)
+					return w.Tried && w.ByAssigning && sameAgent(w.Terminal, waker.To)
 				}) {
 					waker.end(number, UnsentAssigningOff)
 				}

@@ -11,7 +11,9 @@ import (
 // Which terminal a ticket's watcher, asker, creator or assignee is
 // (docs/tickets-v2-proposal.md, section 22). Every comparison of two terminal
 // records in tickets goes through SameTerminal, and every key or handle that
-// stands for one goes through terminalKey.
+// stands for one goes through terminalKey. Wakes are the exception: a wake is
+// for one kind of agent (sameAgent), and lines are typed into a terminal one at
+// a time (place).
 //
 // A record is the terminal checked when it was made: shares.Source, whose key
 // has the terminal's process. While that process runs, the same key is the same
@@ -46,6 +48,17 @@ func terminalKey(s shares.Source) string {
 	}
 	// The agent's name is the program's own, so each part is quoted.
 	return "agent|" + strconv.Quote(s.PaneID) + "|" + strconv.Quote(s.TerminalID) + "|" + strconv.Quote(s.Agent)
+}
+
+// sameAgent reports records that are the same terminal with the same kind of
+// agent. Two agents of one process are the same terminal, but a wake for one is
+// never typed into the other, so neither one's wake waits for the other's.
+func sameAgent(a, b shares.Source) bool { return terminalKey(a) == terminalKey(b) }
+
+// place is the terminal itself, whatever runs in it: at most one line is typed
+// into it at once, and one a minute.
+func place(s shares.Source) string {
+	return strconv.Quote(s.Herdr) + "|" + strconv.Quote(s.PaneID) + "|" + strconv.Quote(s.TerminalID)
 }
 
 // Handle is the opaque form of a terminal record that ticket pages and

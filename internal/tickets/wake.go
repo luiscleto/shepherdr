@@ -51,7 +51,7 @@ type Wake struct {
 }
 
 func (w Wake) waitsFor(source shares.Source) bool {
-	return !w.Tried && SameTerminal(w.Terminal, source)
+	return !w.Tried && sameAgent(w.Terminal, source)
 }
 
 // gathered reports a wake that waits and whose changes were gathered long enough.
@@ -147,7 +147,7 @@ func (t *Ticket) evenWorking(w Wake) bool {
 
 // Waking reports a watcher with a wake that waits or is being typed.
 func (t Ticket) Waking(source shares.Source) bool {
-	return slices.ContainsFunc(t.Wakes, func(w Wake) bool { return SameTerminal(w.Terminal, source) })
+	return slices.ContainsFunc(t.Wakes, func(w Wake) bool { return sameAgent(w.Terminal, source) })
 }
 
 // sinceThePerson is the trail since the person last answered or commented. Nothing
@@ -203,7 +203,7 @@ func (c Change) StoppedWaking() bool {
 
 // wakeResult ends the wakes of one terminal, waiting or tried, with how it went.
 func (t *Ticket) wakeResult(source shares.Source, tried bool, what What, why Unsent) {
-	index := slices.IndexFunc(t.Wakes, func(w Wake) bool { return w.Tried == tried && SameTerminal(w.Terminal, source) })
+	index := slices.IndexFunc(t.Wakes, func(w Wake) bool { return w.Tried == tried && sameAgent(w.Terminal, source) })
 	if index < 0 {
 		return
 	}
@@ -330,8 +330,8 @@ func (p Person) SetWaking(on bool) error {
 }
 
 // DueWakes are the terminals whose changes were gathered long enough and that
-// weren't woken in the last minute. It drops the wakes of tickets that had too
-// many.
+// weren't woken in the last minute, one for each kind of agent that waits there.
+// It drops the wakes of tickets that had too many.
 func (s *Store) DueWakes() []shares.Source {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -352,7 +352,7 @@ func (s *Store) DueWakes() []shares.Source {
 	var due []shares.Source
 	for _, number := range slices.Sorted(maps.Keys(s.tickets)) {
 		for _, wake := range s.tickets[number].Wakes {
-			_, recent := s.woken[terminalKey(wake.Terminal)]
+			_, recent := s.woken[place(wake.Terminal)]
 			if wake.gathered() && !recent && !slices.ContainsFunc(due, wake.waitsFor) {
 				due = append(due, wake.Terminal)
 			}
@@ -380,9 +380,9 @@ func (s *Store) WakesWorking(to shares.Source) bool {
 func (s *Store) WakesSoon(ticket Ticket, to shares.Source) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := s.woken[terminalKey(to)].Add(wakeEvery)
+	next := s.woken[place(to)].Add(wakeEvery)
 	return slices.ContainsFunc(ticket.Wakes, func(w Wake) bool {
-		return SameTerminal(w.Terminal, to) && ticket.evenWorking(w) && !next.After(w.Since.Add(gatherTime))
+		return sameAgent(w.Terminal, to) && ticket.evenWorking(w) && !next.After(w.Since.Add(gatherTime))
 	})
 }
 
@@ -442,13 +442,14 @@ func (s *Store) stopWakes(before Ticket, added []Entry) {
 }
 
 // StartWake is called right before the line is typed, or nil when nothing waits
-// for to any more. While its agent is working, only the tickets that may interrupt
+// for to any more, or another line is being typed into its terminal or was in the
+// last minute. While its agent is working, only the tickets that may interrupt
 // it are in the line, and the others go on waiting. The caller must end it with
 // EndWake.
 func (s *Store) StartWake(to shares.Source, working bool) *Waker {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.waking == nil {
+	if at, woken := s.woken[place(to)]; s.waking == nil || s.wakers[place(to)] != nil || woken && now().Sub(at) < wakeEvery {
 		return nil
 	}
 	waker := Waker{To: to, ended: map[int]Unsent{}}
@@ -475,19 +476,14 @@ func (s *Store) StartWake(to shares.Source, working bool) *Waker {
 	}
 	waker.Line = WakeLine(waker.numbers)
 	waker.Context, waker.stop = context.WithCancel(s.waking)
-	s.wakers[terminalKey(to)] = &waker
+	s.wakers[place(to)] = &waker
 	return &waker
 }
 
-// wakerFor is the try to wake this terminal now, if there is one.
+// wakerFor is the try to wake this terminal's agent now, if there is one.
 func (s *Store) wakerFor(to shares.Source) *Waker {
-	if waker := s.wakers[terminalKey(to)]; waker != nil {
+	if waker := s.wakers[place(to)]; waker != nil && sameAgent(waker.To, to) {
 		return waker
-	}
-	for _, waker := range s.wakers {
-		if SameTerminal(waker.To, to) {
-			return waker
-		}
 	}
 	return nil
 }
@@ -498,7 +494,7 @@ func (s *Store) EndWake(waker *Waker, what What, why Unsent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	waker.stop()
-	delete(s.wakers, terminalKey(waker.To))
+	delete(s.wakers, place(waker.To))
 	// Nothing was typed, because the line was stopped. Its other tickets wait again.
 	stopped := what == NotSent && (len(waker.ended) > 0 || waker.later)
 	if why == UnsentStopped && !stopped {
@@ -506,7 +502,7 @@ func (s *Store) EndWake(waker *Waker, what What, why Unsent) {
 		what, why = Unconfirmed, ""
 	}
 	if what != NotSent {
-		s.woken[terminalKey(waker.To)] = now()
+		s.woken[place(waker.To)] = now()
 	}
 	what = map[What]What{Sent: Woke, NotSent: NotWoken, Unconfirmed: WakeUnconfirmed}[what]
 	for _, number := range waker.numbers {
@@ -539,7 +535,7 @@ func (s *Store) waitAgain(number int, to shares.Source) {
 	}
 	next.Wakes = slices.DeleteFunc(next.Wakes, func(w Wake) bool { return w.waitsFor(to) })
 	for index := range next.Wakes {
-		if wake := &next.Wakes[index]; SameTerminal(wake.Terminal, to) {
+		if wake := &next.Wakes[index]; sameAgent(wake.Terminal, to) {
 			wake.Tried, wake.ByPerson, wake.WasStarted = false, wake.ByPerson || later.ByPerson, wake.WasStarted || later.WasStarted
 			wake.ByAssigning = wake.ByAssigning && later.ByAssigning
 		}

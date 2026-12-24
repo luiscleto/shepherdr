@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/luiscleto/shepherdr/internal/herdr"
 	"github.com/luiscleto/shepherdr/internal/shares"
@@ -140,4 +143,88 @@ func TestTheRowOfAWatcherWhoseAgentIsntBack(t *testing.T) {
 			t.Errorf("%s: wakes = %v", test.name, wakes)
 		}
 	}
+}
+
+// Claude watched #1 in a shell and quit, and codex in the same shell asked #2.
+// Claude's wake waits for claude and holds nothing back: codex is woken for #2.
+// Lines go into the terminal one at a time and once a minute, whoever they are
+// for.
+func TestOneKindsWakeDoesntHoldBackAnothers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		claude := shares.Source{Herdr: "core", PaneID: "t5", TerminalID: "core:t5", PID: 1 << 22, Start: 7, Place: "lantern", Tab: "art", Agent: "claude-code"}
+		codex := claude
+		codex.Agent = "codex"
+		var mu sync.Mutex
+		there := codex
+		store := openTickets(t)
+		application := New(nil, herdr.NewProjector(nil), herdr.NewNotFollowedProjector(), nil)
+		application.SetTickets(store, func(context.Context, string, string) (shares.LiveAgent, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return shares.LiveAgent{Source: there, Status: "idle"}, nil
+		})
+		typer := &testTyper{}
+		application.SetTicketTyper(typer)
+		for _, asker := range []shares.Source{claude, codex} {
+			if _, err := store.Agent(&asker).Ask(tickets.Question{Title: new("Which?"), Review: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.Person().SetWaking(true); err != nil {
+			t.Fatal(err)
+		}
+		for _, number := range []int{1, 2} {
+			if _, err := store.Person().Comment(number, "Look again", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		round := func(home herdr.State) []string {
+			for _, to := range store.DueWakes() {
+				application.wake(t.Context(), home, to)
+			}
+			return typer.take()
+		}
+		time.Sleep(10 * time.Second)
+		if typed := round(coreHome("codex", "idle")); len(typed) != 1 || !strings.HasSuffix(typed[0], tickets.WakeLine([]int{2})) {
+			t.Fatalf("typed %q", typed)
+		}
+		if one, _ := store.Get(1); !one.Waking(claude) {
+			t.Fatal("claude's wake ended")
+		}
+		// Claude is back in that shell: not within the minute, and not while
+		// another line is being typed there.
+		mu.Lock()
+		there = claude
+		mu.Unlock()
+		time.Sleep(30 * time.Second)
+		if typed := round(coreHome("claude-code", "idle")); len(typed) != 0 {
+			t.Fatalf("typed %q within the minute", typed)
+		}
+		if waker := store.StartWake(claude, false); waker != nil {
+			t.Fatal("claude could be woken within the minute")
+		}
+		time.Sleep(31 * time.Second)
+		if _, err := store.Person().Comment(2, "And this", ""); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Second)
+		busy := store.StartWake(claude, false)
+		if busy == nil || busy.Line != tickets.WakeLine([]int{1}) {
+			t.Fatalf("claude's line is %+v after the minute", busy)
+		}
+		if waker := store.StartWake(codex, false); waker != nil {
+			t.Fatal("two lines at once")
+		}
+		store.EndWake(busy, tickets.Sent, "")
+		mu.Lock()
+		there = codex
+		mu.Unlock()
+		if typed := round(coreHome("codex", "idle")); len(typed) != 0 {
+			t.Fatalf("typed %q within the minute", typed)
+		}
+		time.Sleep(time.Minute)
+		if typed := round(coreHome("codex", "idle")); len(typed) != 1 || !strings.HasSuffix(typed[0], tickets.WakeLine([]int{2})) {
+			t.Fatalf("typed %q", typed)
+		}
+	})
 }
