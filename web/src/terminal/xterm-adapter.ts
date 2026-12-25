@@ -120,6 +120,13 @@ export class XTermAdapter {
     host.addEventListener("paste", paste, true);
     this.#pasteCleanup = () => host.removeEventListener("paste", paste, true);
     terminal.onData(events.onData);
+    // With screen-reader support on, xterm types Shift+Tab but leaves the key to
+    // the browser too, which then moves the focus out. While nothing can be
+    // typed here, it still does.
+    terminal.attachCustomKeyEventHandler((event) => {
+      if (!this.touch && this.#inputEnabled && event.type === "keydown" && event.key === "Tab" && event.shiftKey) event.preventDefault();
+      return true;
+    });
     // xterm sends a mouse report in the old encoding (no ?1006h) as binary.
     // Only a wheel report goes on, through the same input as typing, and
     // only as plain ASCII: past column or row 95 its bytes aren't text, so

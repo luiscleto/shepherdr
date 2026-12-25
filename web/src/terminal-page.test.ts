@@ -316,6 +316,26 @@ test("a core terminal's wheel and swipes reach only a controlled full-screen pro
   assert.equal(scroll(), "[]", "an observing page sends nothing");
 });
 
+test("Shift+Tab reaches a desktop terminal's program once and keeps the focus, as Tab does", async t => {
+  const { adapter, host, sent, output } = await coreAdapter(t);
+  const input = host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+  const { KeyboardEvent } = window;
+  // Says what the program got, and whether the browser still moves the focus.
+  const press = (shiftKey: boolean) => {
+    sent.length = 0;
+    const key = { key: "Tab", code: "Tab", keyCode: 9, shiftKey, bubbles: true, cancelable: true };
+    const leaves = input.dispatchEvent(new KeyboardEvent("keydown", key));
+    input.dispatchEvent(new KeyboardEvent("keyup", key));
+    return `${JSON.stringify(sent)} ${leaves ? "leaves" : "stays"}`;
+  };
+  assert.equal(press(false), '["\\t"] stays');
+  assert.equal(press(true), '["\\u001b[Z"] stays');
+  await output("\x1b[?1h\x1b=\x1b[>4;2m\x1b[>31u");
+  assert.equal(press(true), '["\\u001b[Z"] stays', "a program with other keyboard modes");
+  adapter.setInputEnabled(false);
+  assert.equal(press(true), "[] leaves", "a page that can't type keeps no key for the program");
+});
+
 test("an oversized core terminal's area pans to its edge before a full-screen program gets wheel reports", async t => {
   const { host, sent, output, wheel, swipe } = await coreAdapter(t);
   // The terminal is 400 px taller than its area, as when the app window sized it.
