@@ -52,20 +52,20 @@ Shepherdr lets you check and control your local Herdr workspaces, terminals, and
 
 Shepherdr requires [Herdr](https://github.com/herdrdev/herdr) 0.9.0 or later, or the Herdr app, running locally under the same OS account with `herdr` (or `herdr-app`) on `PATH`. Use matching Herdr CLI and server versions for terminal reads and control. Tested with Herdr 0.9.0–0.9.5 and the Herdr app 0.1.10–0.1.21 with Herdr Core 0.1.15–0.1.23; newer versions run best effort with a warning.
 
-Download the archive and checksum file from the [latest release](https://github.com/luiscleto/shepherdr/releases/latest) (examples use v0.10.2):
+Download the archive and checksum file from the [latest release](https://github.com/luiscleto/shepherdr/releases/latest) (examples use v0.10.3):
 
 | System | Archive |
 | --- | --- |
-| Linux x86-64 | `shepherdr_0.10.2_linux_amd64.tar.gz` |
-| Linux ARM64 | `shepherdr_0.10.2_linux_arm64.tar.gz` |
-| macOS Intel | `shepherdr_0.10.2_darwin_amd64.tar.gz` |
-| macOS Apple silicon | `shepherdr_0.10.2_darwin_arm64.tar.gz` |
+| Linux x86-64 | `shepherdr_0.10.3_linux_amd64.tar.gz` |
+| Linux ARM64 | `shepherdr_0.10.3_linux_arm64.tar.gz` |
+| macOS Intel | `shepherdr_0.10.3_darwin_amd64.tar.gz` |
+| macOS Apple silicon | `shepherdr_0.10.3_darwin_arm64.tar.gz` |
 
 macOS builds are unsigned; expect a system warning on first run.
 
 ```sh
-archive=shepherdr_0.10.2_linux_amd64.tar.gz
-grep "  ${archive}$" shepherdr_0.10.2_checksums.txt | sha256sum -c -
+archive=shepherdr_0.10.3_linux_amd64.tar.gz
+grep "  ${archive}$" shepherdr_0.10.3_checksums.txt | sha256sum -c -
 tar -xzf "$archive"
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "${archive%.tar.gz}/shepherdr" "$HOME/.local/bin/shepherdr"
@@ -80,7 +80,7 @@ Verify the release build (optional): `gh attestation verify "$archive" --repo lu
 
 ```sh
 go install github.com/luiscleto/shepherdr@latest
-# or pin a version: go install github.com/luiscleto/shepherdr@v0.10.2
+# or pin a version: go install github.com/luiscleto/shepherdr@v0.10.3
 ```
 
 **From source** (Go 1.27+, Node.js 26+, npm):

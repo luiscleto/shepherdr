@@ -4,13 +4,15 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-25
+
 ### Added
 
-- A shared Markdown file opens **Rendered**, with the rules of ticket text, and **Raw** shows its exact text.
+- The preview of a shared Markdown file has **Rendered** and **Raw**, and opens on **Rendered**. HTML and images stay as text, and links ask before they open.
 
 ### Changed
 
-- A ticket opens on its newest pictures, the first one linked after you last answered or commented, instead of the first picture ever linked. The ticket list shows that picture too, and **Files** on a ticket lists the newest files first.
+- After you answer or comment on a ticket, the pictures agents add next are the ones it opens on, and the list's thumbnail matches. **Files** on a ticket lists the newest first.
 
 ## [0.10.2] - 2026-12-24
 
@@ -397,7 +399,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Works with Herdr 0.8.0 through 0.8.2. Older versions do not start; newer versions start with a warning that they have not been tested.
 - macOS downloads are unsigned and not notarized, so macOS may show a system warning before the first run.
 
-[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.10.3...HEAD
+[0.10.3]: https://github.com/luiscleto/shepherdr/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/luiscleto/shepherdr/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/luiscleto/shepherdr/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/luiscleto/shepherdr/compare/v0.9.0...v0.10.0
