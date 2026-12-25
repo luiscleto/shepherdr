@@ -657,17 +657,21 @@ export class TicketView {
     });
   }
 
-  // #keepPlace keeps what the person is typing in, or else is reading at the top
-  // of the screen, where it is while parts above it change, such as new files.
-  // Not every browser does that on its own. Call what it returns after the
-  // change.
+  // #keepPlace keeps what the person is typing in, while it is on the screen, or
+  // else what they are reading at the top of the screen, where it is while
+  // parts above it change, such as new files. Not every browser does that on
+  // its own. Call what it returns after the change.
   #keepPlace(): () => void {
     const document = this.#document;
-    const focused = document.activeElement !== document.body && this.element.contains(document.activeElement) ? document.activeElement : undefined;
     const scroller = this.element.isConnected ? scrollerOf(this.element) : undefined;
     if (!scroller) return () => undefined;
-    const top = "getBoundingClientRect" in scroller ? scroller.getBoundingClientRect().top : 0;
-    let anchor = focused ?? undefined;
+    const view = document.defaultView?.visualViewport;
+    const { top, bottom } = "getBoundingClientRect" in scroller ? scroller.getBoundingClientRect()
+      : { top: view?.offsetTop ?? 0, bottom: (view?.offsetTop ?? 0) + (view?.height ?? scroller.innerHeight) };
+    const active = document.activeElement;
+    const box = active && active !== document.body && this.element.contains(active) ? active.getBoundingClientRect() : undefined;
+    const focused = box && box.bottom > top && box.top < bottom ? active! : undefined;
+    let anchor = focused;
     for (let parts = anchor ? [] : Array.from(this.element.children); parts.length > 0; parts = Array.from(anchor!.children)) {
       const part = parts.find((node) => {
         const box = node.getBoundingClientRect();

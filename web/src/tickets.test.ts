@@ -830,6 +830,38 @@ test("files linked while the ticket is open go first and leave the other cards i
   assert.deepEqual([cardNames(host), playing()], [["memo.m4a", "notes.md", "song.mp3", "clip.mp4 (gone)"], true]);
 });
 
+test("new files keep the focused comment box still while it is on the screen, and otherwise what is at the top", async () => {
+  const song = file("9", "audio", "song.mp3", "MP3");
+  const memo = file("6", "audio", "memo.m4a", "M4A");
+  const clip = file("7", "video", "clip.mp4", "MP4");
+  const all = kept([song, memo, clip]);
+  const { host, server, update } = page([linkedIn([[song]])], { files: all, route: { number: 1 } });
+  await settle();
+  const window = host.ownerDocument.defaultView!;
+  // A stand-in layout: what is read crosses the top edge of the page and stays,
+  // and each file card above the comment box pushes it 100 pixels down.
+  let commentTop = 0;
+  const box = (top: number, height: number) => ({ bottom: top + height, height, left: 0, right: 0, top, width: 0, x: 0, y: top, toJSON: () => undefined });
+  const comment = host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!;
+  Object.defineProperty(comment, "getBoundingClientRect", { value: () => box(commentTop + 100 * host.querySelectorAll(".t-file").length, 80) });
+  Object.defineProperty(host.querySelector(".cols")!.firstElementChild!, "getBoundingClientRect", { value: () => box(-40, 400) });
+  const scrolled: number[] = [];
+  Object.defineProperty(window, "scrollBy", { value: (_x: number, y: number) => scrolled.push(y) });
+  comment.focus();
+  const link = async (top: number, rounds: TicketFile[][]) => {
+    commentTop = top;
+    const value = linkedIn(rounds);
+    server.set(1, value);
+    update({ files: all, tickets: [value] });
+    await settle();
+  };
+  // On the screen, the comment box being written in stays where it is.
+  await link(300, [[song], [memo]]);
+  // Scrolled up to read, with the box below the screen, what is read stays.
+  await link(2000, [[song], [memo, clip]]);
+  assert.deepEqual([scrolled, host.ownerDocument.activeElement === comment], [[100], true]);
+});
+
 test("the trail says why a ticket was left for nobody", async () => {
   const who = { from: art, kind: "terminal" as const };
   const { host } = page([ticket(1, {
