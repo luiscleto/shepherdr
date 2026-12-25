@@ -788,6 +788,12 @@ test("the list shows the picture or file the ticket opens on, and Files lists th
   await settle();
   assert.deepEqual([rowPicture(list.host), shownPicture(open.host)], ["2", "2"]);
   assert.deepEqual(cardNames(open.host), ["mock.png (gone)", "memo.m4a", "clip.mp4", "song.mp3", "notes.md"]);
+  // A new round shows on the open ticket with the list, before its details come.
+  const four = mock("4");
+  const newer = linkedIn([[one, song, notes], [clip, two], [three, memo], [four]]);
+  open.update({ files: kept([one, two, four, song, notes, clip, memo]), tickets: [newer] });
+  await settle();
+  assert.deepEqual([shownPicture(open.host), cardNames(open.host)[0]], ["4", "mock.png (gone)"]);
   // Without a picture still kept, a row shows the tag of the first file of the
   // newest round.
   const sounds = page([linkedIn([[one, song], [clip, memo]])], { files: kept([song, clip, memo]), list: "all" });

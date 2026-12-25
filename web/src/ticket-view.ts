@@ -569,7 +569,8 @@ export class TicketView {
   // its start.
   #renderImages({ files, summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
-    const linked = ticket.files.flatMap(({ id, round }) => {
+    const linkedFiles = this.#linked(summary, ticket);
+    const linked = linkedFiles.flatMap(({ id, round }) => {
       const kept = files?.find((candidate) => candidate.id === id && candidate.kind === "image");
       return kept ? [{ file: kept, round }] : [];
     });
@@ -581,8 +582,8 @@ export class TicketView {
       if (this.#keptImage.newest >= newest) this.#image = this.#keptImage;
       this.#keptImage = undefined;
     }
-    const shown = images.find((file) => file.id === this.#image?.id) ?? openingPicture(ticket.files, files);
-    const by = this.#latest(summary, ticket).files.find((file) => file.id === shown?.id);
+    const shown = images.find((file) => file.id === this.#image?.id) ?? openingPicture(linkedFiles, files);
+    const by = linkedFiles.find((file) => file.id === shown?.id);
     this.#paint.paint(this.#images, [images.map((file) => file.id), shown?.id], () => {
       if (!shown) return [];
       const caption = element(document, "p", "t-hint");
@@ -629,7 +630,7 @@ export class TicketView {
     const document = this.#document;
     // Until the shared files list arrives, whether a file is still kept isn't
     // known, so nothing is said about it.
-    const cards = files === undefined ? [] : newestFirst(this.#latest(summary, ticket).files)
+    const cards = files === undefined ? [] : newestFirst(this.#linked(summary, ticket))
       .map((linked) => ({ file: files.find((file) => file.id === linked.id), linked }))
       .filter(({ file, linked }) => !file || linked.kind !== "image");
     this.#files.hidden = cards.length === 0;
@@ -870,6 +871,13 @@ export class TicketView {
   // knows what changes without the ticket changing.
   #latest(summary: TicketSummary | undefined, ticket: TicketDetail): TicketSummary {
     return summary?.changes === ticket.changes ? summary : ticket;
+  }
+
+  // #linked is the ticket's files from the live list as soon as it has newer
+  // ones, before the details catch up, so the picture and Files change together
+  // with the list.
+  #linked(summary: TicketSummary | undefined, ticket: TicketDetail): TicketFile[] {
+    return (summary && summary.changes >= ticket.changes ? summary : ticket).files;
   }
 
   // #renderProject shows which projects the ticket is in, and why.
