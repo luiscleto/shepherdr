@@ -289,7 +289,7 @@ function webSocketURL(endpoint: string): URL {
 }
 
 function createHomeSocket(): WebSocket {
-  return new WebSocket(webSocketURL("/api/home?tickets=4"));
+  return new WebSocket(webSocketURL("/api/home?tickets=5"));
 }
 
 function activateHomeSocket(socket: WebSocket): void {

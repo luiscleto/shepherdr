@@ -143,13 +143,16 @@ func TestThePersonsChangesToATicket(t *testing.T) {
 	}
 
 	// The list has no body or trail, and only for a page that asks for it.
-	connection := signInOffDial(t, server.URL, "/api/home?tickets=4")
+	connection := signInOffDial(t, server.URL, "/api/home?tickets=5")
 	defer connection.Close()
 	older := signInOffDial(t, server.URL, "/api/home")
 	defer older.Close()
-	// A page from before tickets moved gets none, rather than ones it can't read.
+	// A page from before tickets moved, or before linked files had rounds, gets
+	// none, rather than ones it can't read.
 	beforeMoving := signInOffDial(t, server.URL, "/api/home?tickets=3")
 	defer beforeMoving.Close()
+	beforeRounds := signInOffDial(t, server.URL, "/api/home?tickets=4")
+	defer beforeRounds.Close()
 	for {
 		_ = connection.SetReadDeadline(time.Now().Add(2 * time.Second))
 		_, data, err := connection.ReadMessage()
@@ -166,7 +169,7 @@ func TestThePersonsChangesToATicket(t *testing.T) {
 		}
 		break
 	}
-	for _, page := range []*websocket.Conn{older, beforeMoving} {
+	for _, page := range []*websocket.Conn{older, beforeMoving, beforeRounds} {
 		for range 2 {
 			_ = page.SetReadDeadline(time.Now().Add(5 * time.Second))
 			_, data, err := page.ReadMessage()
