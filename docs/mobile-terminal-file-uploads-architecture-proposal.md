@@ -53,6 +53,8 @@ A cleanup error is logged and the association remains, so a later startup can tr
 
 At startup, Shepherdr loads the small association file and obtains the first current complete workspace set from its configured Herdr session. A record whose exact workspace is absent gets the same best-effort cleanup operation. A present workspace may reuse its directory only after record and marker verification. If Herdr is unavailable, no cleanup conclusion is drawn from absence of data; reconciliation waits for a complete state, and file sending is unavailable because no current recognized agent can be established.
 
+With the Herdr app, a missing or empty layout never counts as closing a space, because it can't be told from a lost one. So after the last space closes, its files stay until a new space opens (accepted by the human 2026-12-25).
+
 The state is written with the existing owner-only local-state discipline and atomic replacement. Catastrophic crashes can still leave an unrecorded directory or a partially completed rollback. Those orphans are accepted; Shepherdr does not scan the platform temporary directory to find them, and the platform may clear them on reboot. This is intentionally not crash-perfect cleanup.
 
 ## Directory, linkage, and filenames
