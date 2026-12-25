@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Changed
+
+- A ticket opens on its newest pictures, the first one linked after you last answered or commented, instead of the first picture ever linked.
+
 ## [0.10.2] - 2026-12-24
 
 ### Added

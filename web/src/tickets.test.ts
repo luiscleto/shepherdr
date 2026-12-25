@@ -25,6 +25,8 @@ import {
   ticketsLinking,
   type LiveTerminal,
   type TicketDetail,
+  type TicketEntry,
+  type TicketFile,
   type TicketGroups,
   type TicketProject,
   type TicketResult,
@@ -653,6 +655,115 @@ test("a linked file says who linked it and who shared it, also when a picture is
   update({ terminals: liveTerminals(home([{ label: "art", terminals: ["t1"] }], "moon")) });
   assert.match(caption() ?? "", /^Linked by moon/);
   assert.equal(host.querySelector(".t-shot") === image, true);
+});
+
+// linkedIn is a review whose files an agent linked in rounds, the person asking
+// for changes or commenting between them. An agent's comment ends no round.
+function linkedIn(rounds: TicketFile[][], more: Partial<TicketDetail> = {}): TicketDetail {
+  const agent = { from: art, kind: "terminal" as const };
+  const person = { kind: "person" as const };
+  const trail: TicketEntry[] = [{ at: 1, text: "", what: "asked", who: agent }];
+  rounds.forEach((files, index) => {
+    if (index > 0) {
+      trail.push(index % 2 ? { answer: { at: 1, kind: "changes", note: "Darker.", option: "" }, at: 1, text: "", what: "answered", who: person }
+        : { at: 1, text: "Closer.", what: "commented", who: person });
+    }
+    files.forEach((file, at) => {
+      trail.push({ at: 1, text: file.name, what: "file_linked", who: agent });
+      if (at === 0) trail.push({ at: 1, text: "Here.", what: "commented", who: agent });
+    });
+  });
+  return ticket(1, { changes: trail.length, files: rounds.flat(), kind: "review", options: [], revision: rounds.length, trail, ...more });
+}
+
+// Every version of a picture has the same name, as is common.
+const mock = (digit: string): TicketFile => ({ by: { from: art, kind: "terminal" }, id: digit.repeat(32), kind: "image", name: "mock.png", size: 5, tag: "PNG" });
+const kept = (files: TicketFile[]): SharedFile[] => files.map(({ by: _by, tag: _tag, ...file }) => ({ ...file, from: art, seen: true, shared_at: 1 }));
+// shownPicture is the digit of the large picture's file.
+const shownPicture = (host: ParentNode) => host.querySelector(".t-shot")?.getAttribute("src")?.replace("/api/shared/", "").charAt(0);
+const strip = (host: ParentNode) => [...host.querySelectorAll<HTMLButtonElement>(".t-strip button")];
+
+test("a ticket opens at the first picture of its newest round, matched by order and not by name", async () => {
+  const opens = async (value: TicketDetail, files = value.files) => {
+    const { host } = page([value], { files: kept(files), route: { number: 1 } });
+    await settle();
+    return shownPicture(host);
+  };
+  const [one, two, three, four, five] = ["1", "2", "3", "4", "5"].map(mock) as [TicketFile, TicketFile, TicketFile, TicketFile, TicketFile];
+  assert.equal(await opens(linkedIn([[one, two]])), "1");
+  assert.equal(await opens(linkedIn([[one], [two, three], [four, five]])), "4");
+  // A decision with three pictures linked at once opens at its first.
+  assert.equal(await opens(linkedIn([[one, two, three]], { kind: "decision", options: ["A", "B", "C"] })), "1");
+  // When the newest round was deleted from Shared files, the latest earlier round
+  // with a picture still kept opens.
+  const rounds = linkedIn([[one], [two, three], [four, five]]);
+  assert.equal(await opens(rounds, [one, two, three]), "2");
+  assert.equal(await opens(rounds, [one, three]), "3");
+  // A trail that doesn't line up with the files gives one round, as before.
+  assert.equal(await opens({ ...rounds, trail: rounds.trail.filter((entry, index) => entry.what !== "file_linked" || index > 3) }), "1");
+  // The strip keeps the order the pictures were linked in, and their names.
+  const { host } = page([rounds], { files: kept(rounds.files), route: { number: 1 } });
+  await settle();
+  assert.deepEqual(strip(host).map((pick) => [pick.textContent, pick.getAttribute("aria-pressed")]),
+    [["mock.png", "false"], ["mock.png", "false"], ["mock.png", "false"], ["mock.png", "true"], ["mock.png", "false"]]);
+  assert.deepEqual(strip(host).map((pick) => pick.dataset.keep?.charAt(0)), ["1", "2", "3", "4", "5"]);
+});
+
+test("a picked picture stays while the person looks, and gives way to a newer round on their next visit", async () => {
+  const [one, two, three, four] = ["1", "2", "3", "4"].map(mock) as [TicketFile, TicketFile, TicketFile, TicketFile];
+  const first = linkedIn([[one], [two, three]]);
+  const { host, moves, server, update } = page([first], { files: kept([one, two, three, four]), route: { number: 1 } });
+  await settle();
+  assert.equal(shownPicture(host), "2");
+  strip(host)[0]!.click();
+  assert.equal(shownPicture(host), "1");
+  // Back from the full-size picture.
+  host.querySelector<HTMLButtonElement>(".t-open-shot")!.click();
+  assert.match(moves.at(-1) ?? "", /file/);
+  update({ route: { number: 1 } });
+  assert.equal(shownPicture(host), "1");
+  host.querySelector<HTMLTextAreaElement>(".t-answer .t-note")!.value = "Keep the sky.";
+  // Back on the ticket with nothing new, the older pick is still there.
+  update({ route: {} });
+  update({ route: { number: 1 } });
+  await settle();
+  assert.equal(shownPicture(host), "1");
+  // A newer round shows on the next visit. The note stays.
+  update({ route: {} });
+  const next = linkedIn([[one], [two, three], [four]]);
+  server.set(1, next);
+  update({ tickets: [next] });
+  update({ route: { number: 1 } });
+  await settle();
+  assert.deepEqual([shownPicture(host), host.querySelector<HTMLTextAreaElement>(".t-answer .t-note")?.value], ["4", "Keep the sky."]);
+});
+
+test("a round linked while the ticket is open shows once, and keeps the focus, the text and the audio", async () => {
+  const [one, two, three, four] = ["1", "2", "3", "4"].map(mock) as [TicketFile, TicketFile, TicketFile, TicketFile];
+  const song: TicketFile = { ...mock("9"), kind: "audio", name: "take.mp3", tag: "MP3" };
+  const all = kept([one, two, three, four, song]);
+  const { host, server, update } = page([linkedIn([[one, song]])], { files: all, route: { number: 1 } });
+  await settle();
+  const comment = host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!;
+  comment.focus();
+  comment.value = "Half writ";
+  const audio = host.querySelector("audio");
+  const shown: Array<string | undefined> = [];
+  const link = async (rounds: TicketFile[][]) => {
+    const value = linkedIn(rounds);
+    server.set(1, value);
+    update({ tickets: [value] });
+    await settle();
+    shown.push(shownPicture(host));
+  };
+  await link([[one, song], [two]]);
+  await link([[one, song], [two, three]]);
+  assert.deepEqual(shown, ["2", "2"]);
+  assert.deepEqual([host.ownerDocument.activeElement === comment, comment.value, host.querySelector("audio") === audio], [true, "Half writ", true]);
+  // Once the person picked a picture, it stays.
+  strip(host)[2]!.click();
+  await link([[one, song], [two, three], [four]]);
+  assert.equal(shownPicture(host), "3");
 });
 
 test("the trail says why a ticket was left for nobody", async () => {

@@ -489,6 +489,21 @@ export function parseTicketDetail(value: unknown): TicketDetail | undefined {
   return { ...summary, body, full: detail?.full === true, trail };
 }
 
+// linkRounds says in which round each of the ticket's files was linked. A round
+// ends whenever the person answers or comments. A file is linked only once, with
+// one line in the trail, so the lines match the files by their order, never by
+// name, which every version of a picture may share. If they don't line up, all
+// files are in one round.
+export function linkRounds({ files, trail }: Pick<TicketDetail, "files" | "trail">): number[] {
+  let round = 0;
+  const rounds: number[] = [];
+  for (const entry of trail) {
+    if (entry.what === "file_linked") rounds.push(round);
+    else if (entry.who.kind === "person" && (entry.what === "answered" || entry.what === "commented")) round++;
+  }
+  return rounds.length === files.length ? rounds : files.map(() => 0);
+}
+
 export function over(ticket: TicketSummary): boolean {
   return ticket.state === "finished" || ticket.state === "dropped";
 }

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -142,6 +143,32 @@ func TestAskingForChangesLetsTheAskerAskAgain(t *testing.T) {
 	refused(t, WrongState)(asker.AskAgain(1, Question{}))
 	if done := must(t)(person.Finish(1)); done.State != Finished || done.Answer.Kind != Approved {
 		t.Fatalf("finished = %+v", done)
+	}
+}
+
+// The ticket page tells which files came after the person's last answer by
+// matching the trail's file_linked lines to the files in order, since every
+// version of a picture may have the same name.
+func TestEachLinkedFileHasOneTrailLineInOrder(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "tickets"))
+	art, person := store.Agent(terminal("art")), store.Person()
+	must(t)(art.Ask(Question{Title: text("Review the mock"), Review: true}))
+	must(t)(art.LinkFile(1, shares.Record{ID: "a", Name: "mock.png"}))
+	must(t)(person.Answer(1, 2, Answer{Kind: Changes, Note: "Darker"}, ""))
+	must(t)(art.LinkFile(1, shares.Record{ID: "b", Name: "mock.png"}))
+	// A file linked again stays where it was, with no new line.
+	ticket := must(t)(art.LinkShared(1, []shares.Record{{ID: "a", Name: "mock.png"}, {ID: "c", Name: "mock.png"}}))
+	var ids, lines []string
+	for _, file := range ticket.Files {
+		ids = append(ids, file.ShareID)
+	}
+	for _, entry := range ticket.Trail {
+		if entry.What == FileLinked || entry.What == Answered {
+			lines = append(lines, string(entry.What))
+		}
+	}
+	if !slices.Equal(ids, []string{"a", "b", "c"}) || !slices.Equal(lines, []string{"file_linked", "answered", "file_linked", "file_linked"}) {
+		t.Fatalf("files %v, trail %v", ids, lines)
 	}
 }
 

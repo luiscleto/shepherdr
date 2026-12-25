@@ -10,6 +10,7 @@ import { away, bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, t
 import {
   answerGoesTo,
   clockTime,
+  linkRounds,
   over,
   rolesOf,
   ticketsOf,
@@ -36,10 +37,17 @@ import {
 export interface TicketDraft {
   approval?: "approved" | "changes";
   comment: string;
-  image?: string;
+  // image is the picture the person picked, and newest the newest round of
+  // pictures then. A newer round replaces the pick on their next visit.
+  image?: TicketPick;
   note: string;
   option?: string;
   revision: number;
+}
+
+export interface TicketPick {
+  id: string;
+  newest: number;
 }
 
 export interface TicketViewActions {
@@ -206,7 +214,10 @@ export class TicketView {
   readonly #excerpts = new Map<string, HTMLElement>();
   #approval: "approved" | "changes" | undefined;
   #option: string | undefined;
-  #image: string | undefined;
+  // image is the picture the person picked. One from an earlier visit waits in
+  // keptImage until the pictures are known.
+  #image: TicketPick | undefined;
+  #keptImage: TicketPick | undefined;
   #model: TicketViewModel | undefined;
   // changed says the question changed while the person had it open.
   #changed = false;
@@ -223,7 +234,7 @@ export class TicketView {
     this.#document = document;
     this.#option = draft?.option;
     this.#approval = draft?.approval;
-    this.#image = draft?.image;
+    this.#keptImage = draft?.image;
     this.element = element(document, "div", "cols");
     this.#main = element(document, "div", "t-page t-main");
     this.#side = element(document, "div", "t-page t-side");
@@ -311,7 +322,7 @@ export class TicketView {
       comment: this.#comment.value, note: this.#note.value, revision,
       ...(this.#option !== undefined ? { option: this.#option } : {}),
       ...(this.#approval ? { approval: this.#approval } : {}),
-      ...(this.#image ? { image: this.#image } : {}),
+      ...(this.#image ?? this.#keptImage ? { image: this.#image ?? this.#keptImage } : {}),
     };
   }
 
@@ -537,13 +548,26 @@ export class TicketView {
     return parts.map((part) => typeof part === "string" ? part : nameNode(this.#document, part));
   }
 
+  // #renderImages shows one picture large, at first the first of the newest
+  // round that is still kept, so the latest version or set of options opens at
+  // its start.
   #renderImages({ files, summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
-    const images = (files ?? []).filter((file) => file.kind === "image" && ticket.files.some((linked) => linked.id === file.id));
-    images.sort((a, b) => ticket.files.findIndex((file) => file.id === a.id) - ticket.files.findIndex((file) => file.id === b.id));
+    const rounds = linkRounds(ticket);
+    const linked = ticket.files.flatMap((file, index) => {
+      const kept = files?.find((candidate) => candidate.id === file.id && candidate.kind === "image");
+      return kept ? [{ file: kept, round: rounds[index]! }] : [];
+    });
+    const images = linked.map(({ file }) => file);
     this.#images.hidden = images.length === 0;
-    const shown = images.find((file) => file.id === this.#image) ?? images[0];
-    const linked = this.#latest(summary, ticket).files.find((file) => file.id === shown?.id);
+    const newest = Math.max(...linked.map(({ round }) => round));
+    // A pick from an earlier visit stays until a newer round has pictures.
+    if (this.#keptImage && images.length > 0) {
+      if (this.#keptImage.newest >= newest) this.#image = this.#keptImage;
+      this.#keptImage = undefined;
+    }
+    const shown = images.find((file) => file.id === this.#image?.id) ?? linked.find(({ round }) => round === newest)?.file;
+    const by = this.#latest(summary, ticket).files.find((file) => file.id === shown?.id);
     this.#paint.paint(this.#images, [images.map((file) => file.id), shown?.id], () => {
       if (!shown) return [];
       const caption = element(document, "p", "t-hint");
@@ -558,7 +582,7 @@ export class TicketView {
       const strip = element(document, "div", "t-strip");
       for (const file of images) {
         const pick = button(document, "", () => {
-          this.#image = file.id;
+          this.#image = { id: file.id, newest };
           if (this.#model) this.#renderImages(this.#model);
         }, file.id === shown.id ? "on" : undefined);
         pick.setAttribute("aria-pressed", String(file.id === shown.id));
@@ -579,7 +603,7 @@ export class TicketView {
       return [open, caption, strip];
     });
     // The picture stays while only a name changes.
-    if (linked) this.#images.querySelector(".t-hint")?.replaceChildren(...this.#sentence(this.#linkedBy(linked, shown, terminals)));
+    if (by) this.#images.querySelector(".t-hint")?.replaceChildren(...this.#sentence(this.#linkedBy(by, shown, terminals)));
   }
 
   #renderFiles({ files, summary, terminals, ticket }: TicketViewModel): void {
