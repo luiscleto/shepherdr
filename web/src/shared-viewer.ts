@@ -1,4 +1,4 @@
-import { button, doubleTap, element } from "./dom";
+import { button, doubleTap, element, sheetJustClosed } from "./dom";
 import { formatShared, formatSize, sharedFileURL, type SharedFile } from "./shared-model";
 import { LinkSheet } from "./terminal/link-sheet";
 import { renderMarkdown } from "./ticket-markdown";
@@ -264,8 +264,9 @@ export class SharedViewer {
   // #openLink asks before it opens an address from the file. The rest of a
   // double tap on the link must not open it before the person has seen it.
   #openLink(address: string): void {
-    // A tap right after the preview opened was meant for what was there before.
-    if (Date.now() - this.#opened < doubleTap) return;
+    // A tap right after the preview opened, or a sheet closed, was meant for what
+    // was there before.
+    if (Date.now() - this.#opened < doubleTap || sheetJustClosed(this.#document)) return;
     this.#linkAsked = Date.now();
     if (!this.#links) {
       this.#links = element(this.#document, "div");

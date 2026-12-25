@@ -471,10 +471,16 @@ test("a Markdown file opens Rendered, keeps HTML, images and other links as text
   rendered.querySelectorAll<HTMLElement>("[role=link]")[2]!.click();
   assert.equal(host.querySelector("dialog.link-sheet[open]"), null);
   // Later, a link asks first, over the preview.
-  const later = Date.now() + 1000;
-  context.mock.method(Date, "now", () => later);
+  let now = Date.now() + 1000;
+  context.mock.method(Date, "now", () => now);
   rendered.querySelectorAll<HTMLElement>("[role=link]")[2]!.click();
   assert.deepEqual([host.querySelector("dialog.link-sheet[open] .link-sheet-address")?.textContent, host.querySelector(".shared-layer dialog") !== null], ["https://example.com/docs", true]);
+  // The rest of the tap that closed it doesn't open it again.
+  now += 1000;
+  [...host.querySelectorAll<HTMLButtonElement>("dialog.link-sheet button")].find((node) => node.textContent === "Cancel")!.click();
+  now += 100;
+  rendered.querySelectorAll<HTMLElement>("[role=link]")[2]!.click();
+  assert.equal(host.querySelector("dialog.link-sheet[open]"), null);
   host.querySelector<HTMLButtonElement>(".viewer-md .t-switch button:last-child")!.click();
   assert.deepEqual([views(), rendered.hidden, raw.hidden, raw.textContent], [["Rendered false", "Raw true"], true, false, `${hostile}\n\nShowing the first 1 MB. Download the file to see the rest.`]);
   assert.deepEqual(requests, [`/api/shared/${id}`]);
