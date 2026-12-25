@@ -396,10 +396,10 @@ func (m *Manager) cleanupWorkspace(workspaceID string) error {
 // projected and published. It hands each missing association or
 // present-to-absent workspace transition to one bounded cleanup call.
 //
-// A read without a layout lists only what live terminals show. There,
-// something closed only if the read before it, on the same connection and also
-// without a layout, listed it. The next read with a layout checks every
-// record again, as after a start.
+// A read without a layout never shows that a space closed. Only Other
+// terminals, which is nothing but its live terminals, is then gone if the read
+// before it, on the same connection and also without a layout, listed it. The
+// next read with a layout checks every record again, as after a start.
 func (m *Manager) ObservePublishedSnapshot(snapshot herdr.Snapshot, baseline bool) {
 	current := make(map[string]struct{}, len(snapshot.Workspaces))
 	for _, workspace := range snapshot.Workspaces {
@@ -425,6 +425,9 @@ func (m *Manager) ObservePublishedSnapshot(snapshot herdr.Snapshot, baseline boo
 	}
 	missing := make([]string, 0)
 	for workspaceID := range previous {
+		if snapshot.NoLayout && workspaceID != herdr.OtherTerminalsID {
+			continue
+		}
 		if _, present := current[workspaceID]; !present {
 			missing = append(missing, workspaceID)
 		}

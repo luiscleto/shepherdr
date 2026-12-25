@@ -290,7 +290,8 @@ func TestEachHerdrKeepsItsOwnFileRecords(t *testing.T) {
 
 // Without the Herdr app's layout, a read of Herdr Core can't show that a space
 // closed, so no files go. A space that really closed loses its files once a
-// layout shows it, and what only live terminals show is still followed.
+// layout shows it. Other terminals is only its live terminals, so it is still
+// followed.
 func TestCoreFilesStayWithoutALayout(t *testing.T) {
 	layout := func(ids ...string) string {
 		spaces := make([]string, len(ids))
@@ -301,6 +302,9 @@ func TestCoreFilesStayWithoutALayout(t *testing.T) {
 	}
 	plain := herdr.CoreTerminal{Address: "t1"}
 	waiting := herdr.CoreTerminal{Address: "t2", Labels: map[string]string{"herdr.space": "sp3", "herdr.tab": "tb3"}}
+	unlabelled := herdr.CoreTerminal{Address: "t3", Labels: map[string]string{"herdr.space": "sp3"}}
+	bothPlaced := `{"spaces":[{"id":"sp1","tabs":[]},{"id":"sp2","tabs":[]},{"id":"sp3","tabs":[{"id":"tb3","root":{"type":"row","children":[` +
+		`{"type":"block","content":{"terminal":"t2"}},{"type":"block","content":{"terminal":"t3"}}]}}]}]}`
 	type read struct {
 		document  string
 		terminals []herdr.CoreTerminal
@@ -317,7 +321,13 @@ func TestCoreFilesStayWithoutALayout(t *testing.T) {
 		{"the layout goes while Shepherdr runs", []read{{document: layout("sp1", "sp2", "sp3"), terminals: []herdr.CoreTerminal{plain}}, {document: "null"}}, "other sp1 sp2 sp3"},
 		{"the layout empties on the same connection", []read{{document: layout("sp1", "sp2", "sp3"), terminals: []herdr.CoreTerminal{plain}}, {document: layout(), again: true}}, "other sp1 sp2 sp3"},
 		{"the layout comes back without a space", []read{{document: layout("sp1", "sp2")}, {document: "null"}, {document: layout("sp1"), again: true}}, "sp1"},
-		{"terminals end without a layout", []read{{terminals: []herdr.CoreTerminal{plain, waiting}}, {again: true}}, "sp1 sp2"},
+		{"terminals end without a layout", []read{{terminals: []herdr.CoreTerminal{plain, waiting}}, {again: true}}, "sp1 sp2 sp3"},
+		{"a space's labelled terminal closes without a layout", []read{
+			{document: bothPlaced, terminals: []herdr.CoreTerminal{waiting, unlabelled}},
+			{terminals: []herdr.CoreTerminal{waiting, unlabelled}},
+			{terminals: []herdr.CoreTerminal{unlabelled}, again: true},
+			{document: bothPlaced, terminals: []herdr.CoreTerminal{unlabelled}, again: true},
+		}, "sp1 sp2 sp3"},
 		{"Core restarts without a layout", []read{{terminals: []herdr.CoreTerminal{plain, waiting}}, {}}, "other sp1 sp2 sp3"},
 		{"a space closed while Shepherdr was stopped", []read{{document: layout("sp1")}}, "sp1"},
 	} {
