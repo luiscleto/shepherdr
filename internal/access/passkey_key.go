@@ -1,9 +1,7 @@
 package access
 
 import (
-	"crypto"
 	"crypto/rsa"
-	"crypto/sha256"
 	"errors"
 	"math/big"
 	"slices"
@@ -26,8 +24,9 @@ var (
 
 // checkPasskeyKey refuses a public key that can't be used, and one that anyone
 // can sign for without its private key. The library checks neither when an
-// unattested passkey is trusted, nor the second ever. An elliptic curve key it
-// parses is a point of a curve with no such weak ones.
+// unattested passkey is trusted, nor the second ever. An elliptic curve or
+// Ed25519 key it parses has the algorithm and curve that fit its type, and the
+// first is a point of a curve with no weak ones.
 func checkPasskeyKey(encoded []byte) error {
 	parsed, err := webauthncose.ParsePublicKey(encoded)
 	if err != nil {
@@ -39,11 +38,7 @@ func checkPasskeyKey(encoded []byte) error {
 	case webauthncose.OKPPublicKeyData:
 		return checkEd25519Key(key.XCoord)
 	case webauthncose.RSAPublicKeyData:
-		exponent, err := webauthncose.ParseRSAPublicKeyDataExponent(&key)
-		if err != nil {
-			return err
-		}
-		return checkRSAKey(&rsa.PublicKey{N: new(big.Int).SetBytes(key.Modulus), E: exponent})
+		return checkRSAKey(&key)
 	}
 	return errUnusableKey
 }
@@ -78,22 +73,26 @@ func checkEd25519Key(point []byte) error {
 // checkRSAKey refuses a modulus that is a prime or has a tiny prime factor,
 // because its private key then follows from the public one. A sound modulus is
 // the product of large primes.
-func checkRSAKey(key *rsa.PublicKey) error {
-	if key.N.BitLen() > maxRSABits {
+func checkRSAKey(key *webauthncose.RSAPublicKeyData) error {
+	modulus := new(big.Int).SetBytes(key.Modulus)
+	if modulus.BitLen() > maxRSABits {
 		return errUnusableKey
 	}
-	// crypto/rsa has its own rules for a key, and applies them before it looks
-	// at a signature.
-	digest := sha256.Sum256(nil)
-	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], make([]byte, key.Size())); !errors.Is(err, rsa.ErrVerification) {
+	// Sign-in verifies this way. It finds a signature wrong only after it took
+	// the key's algorithm, which parsing doesn't look at, and the key itself.
+	if _, err := key.Verify(nil, make([]byte, (modulus.BitLen()+7)/8)); !errors.Is(err, rsa.ErrVerification) {
 		return errors.Join(errUnusableKey, err)
 	}
 	for factor := int64(3); factor < 1000; factor += 2 {
-		if new(big.Int).Mod(key.N, big.NewInt(factor)).Sign() == 0 {
+		if new(big.Int).Mod(modulus, big.NewInt(factor)).Sign() == 0 {
 			return errForgeableKey
 		}
 	}
-	if key.N.ProbablyPrime(20) {
+	// A prime passes every round of this test, so none beyond the Baillie-PSW
+	// test, which 0 leaves, is needed to refuse one. More rounds could only save
+	// a sound modulus taken for a prime, and no product of primes is known that
+	// passes this one.
+	if modulus.ProbablyPrime(0) {
 		return errForgeableKey
 	}
 	return nil

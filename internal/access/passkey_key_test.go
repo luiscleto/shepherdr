@@ -10,6 +10,8 @@ import (
 	"crypto/rsa"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -104,18 +106,20 @@ func rsaTestKey(t *testing.T, bits, exponent int) *rsa.PrivateKey {
 	}
 }
 
-// forgedRSATestPasskey signs for a modulus whose factors anyone can find, with
-// what they get from the public key alone.
-func forgedRSATestPasskey(t *testing.T, factors ...*big.Int) *testPasskey {
+// forgedRSATestPasskey signs for a modulus that is a prime, or with tiny one
+// times the prime tiny. Anyone can find its factors, so it takes what it needs
+// from the public key alone.
+func forgedRSATestPasskey(t *testing.T, tiny int64) *testPasskey {
 	t.Helper()
-	n, order := big.NewInt(1), big.NewInt(1)
-	for _, factor := range factors {
-		n.Mul(n, factor)
-		order.Mul(order, new(big.Int).Sub(factor, big.NewInt(1)))
-	}
-	d := new(big.Int).ModInverse(big.NewInt(65537), order)
-	if d == nil {
-		t.Fatal("the exponent has no inverse")
+	var n, d *big.Int
+	for d == nil { // About one prime in 65537 leaves the exponent no inverse.
+		prime, err := rand.Prime(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n = new(big.Int).Mul(prime, big.NewInt(tiny))
+		order := new(big.Int).Sub(prime, big.NewInt(1))
+		d = new(big.Int).ModInverse(big.NewInt(65537), order.Mul(order, big.NewInt(max(tiny-1, 1))))
 	}
 	public := map[int]any{1: 3, 3: -257, -1: n.Bytes(), -2: []byte{1, 0, 1}}
 	return newTestPasskeyWith(t, public, func(message []byte) []byte {
@@ -239,23 +243,18 @@ func TestGeneratedKeysAreNeverRefused(t *testing.T) {
 
 func forgeableTestPasskeys(t *testing.T) map[string]*testPasskey {
 	t.Helper()
-	prime, err := rand.Prime(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cofactor := new(big.Int)
-	for cofactor.BitLen() == 0 || new(big.Int).Mod(cofactor, big.NewInt(65537)).Int64() == 1 {
-		if cofactor, err = rand.Prime(rand.Reader, 2040); err != nil {
-			t.Fatal(err)
-		}
-	}
 	passkeys := map[string]*testPasskey{
-		"a prime modulus":                  forgedRSATestPasskey(t, prime),
-		"a modulus with a tiny factor":     forgedRSATestPasskey(t, big.NewInt(3), cofactor),
-		"a modulus with the last tiny one": forgedRSATestPasskey(t, big.NewInt(997), cofactor),
+		"a prime modulus":                  forgedRSATestPasskey(t, 1),
+		"a modulus with a tiny factor":     forgedRSATestPasskey(t, 3),
+		"a modulus with the last tiny one": forgedRSATestPasskey(t, 997),
 	}
 	for name, point := range smallOrderTestKeys(t) {
-		passkeys[name] = newTestPasskeyWith(t, edTestKey(point), func([]byte) []byte { return forgedEdSignature() })
+		passkeys[name] = newTestPasskeyWith(t, edTestKey(point), func(message []byte) []byte {
+			if signature := forgedEdSignature(); ed25519.Verify(point, message, signature) {
+				return signature
+			}
+			return nil
+		})
 	}
 	return passkeys
 }
@@ -325,13 +324,51 @@ func TestPasskeysThatCouldNeverSignInAreNotTrusted(t *testing.T) {
 	}
 }
 
+// Sign-in verifies with the algorithm a key names, so its type and curve must be
+// that algorithm's.
+func TestPasskeysWhoseAlgorithmDoesNotFitAreNotTrusted(t *testing.T) {
+	rsaKey := rsaTestKey(t, 1024, 65537)
+	keys := map[string]map[int]any{
+		"P-256":   newECTestPasskey(t, -7, 1, elliptic.P256(), crypto.SHA256).publicKey,
+		"P-384":   newECTestPasskey(t, -35, 2, elliptic.P384(), crypto.SHA384).publicKey,
+		"P-521":   newECTestPasskey(t, -36, 3, elliptic.P521(), crypto.SHA512).publicKey,
+		"Ed25519": newEdTestPasskey(t).publicKey,
+		"RSA":     newRSATestPasskey(t, -257, rsaKey, crypto.SHA256).publicKey,
+	}
+	fits := map[int]string{-7: "P-256", -35: "P-384", -36: "P-521", -8: "Ed25519"}
+	manager, token := openPasskeyManager(t)
+	begin, err := manager.BeginTrust("", token, "Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, parameter := range begin.Options.(*protocol.CredentialCreation).Response.Parameters {
+		algorithm := int(parameter.Algorithm)
+		fit, named := fits[algorithm]
+		if !named {
+			fit = "RSA"
+		}
+		for kind, key := range keys {
+			t.Run(fmt.Sprintf("%v with a key of %s", parameter.Algorithm, kind), func(t *testing.T) {
+				manager, token := openPasskeyManager(t)
+				key = maps.Clone(key)
+				key[3] = algorithm
+				err := trustTestPasskey(t, manager, token, newTestPasskeyWith(t, key, nil), testKeyResponse)
+				if kind == fit {
+					if err != nil {
+						t.Fatalf("a key that fits: trust = %v", err)
+					}
+				} else if !errors.Is(err, ErrInvitationGeneric) {
+					t.Fatalf("trust = %v", err)
+				}
+			})
+		}
+	}
+}
+
 // A device trusted before the check stays in the list and can be revoked, but
 // nobody signs in with its key.
 func TestForgeableTrustedDeviceIsListedAndCannotSignIn(t *testing.T) {
 	for name, passkey := range forgeableTestPasskeys(t) {
-		if passkey.publicKey[3] == -8 && !bytes.Equal(passkey.publicKey[-2].([]byte), append([]byte{1}, make([]byte, 31)...)) {
-			continue // Only the neutral point takes the forged signature every time.
-		}
 		t.Run(name, func(t *testing.T) {
 			manager, token := openPasskeyManager(t)
 			sound := newTestPasskey(t)

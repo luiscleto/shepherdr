@@ -29,8 +29,9 @@ const (
 // testPasskey signs real registration and sign-in responses, so these tests
 // run the library's own verification instead of the ceremony hooks.
 type testPasskey struct {
-	id         []byte
-	publicKey  map[int]any
+	id        []byte
+	publicKey map[int]any
+	// sign returns nil for a message it can't sign.
 	sign       func(message []byte) []byte
 	userHandle []byte
 	counter    uint32
@@ -100,6 +101,24 @@ func (p *testPasskey) authenticatorData(t *testing.T, response testPasskeyRespon
 	return data
 }
 
+// signedData is authenticator data with its signature. A forger who can't sign
+// for one counter tries the next.
+func (p *testPasskey) signedData(t *testing.T, response testPasskeyResponse, attested, clientDataHash []byte) (data, signature []byte) {
+	t.Helper()
+	for range 1000 {
+		data = p.authenticatorData(t, response, attested)
+		message := slices.Concat(data, clientDataHash)
+		if response.breakSignature {
+			message[0] ^= 1
+		}
+		if signature = p.sign(message); signature != nil {
+			return data, signature
+		}
+	}
+	t.Fatal("no signature fits any of 1000 counters")
+	return nil, nil
+}
+
 func (p *testPasskey) register(t *testing.T, options any, response testPasskeyResponse) *http.Request {
 	t.Helper()
 	creation := options.(*protocol.CredentialCreation)
@@ -108,11 +127,15 @@ func (p *testPasskey) register(t *testing.T, options any, response testPasskeyRe
 	attested = binary.BigEndian.AppendUint16(attested, uint16(len(p.id)))
 	attested = append(attested, p.id...)
 	attested = append(attested, encodeTestCBOR(t, p.publicKey)...)
-	data := p.authenticatorData(t, response, attested)
 	return p.request(t, "webauthn.create", creation.Response.Challenge, response, func(clientDataHash []byte) map[string]any {
+		var data []byte
 		format, statement := "none", map[string]any{}
 		if response.packed {
-			format, statement = "packed", map[string]any{"alg": p.publicKey[3], "sig": p.sign(slices.Concat(data, clientDataHash))}
+			var signature []byte
+			data, signature = p.signedData(t, response, attested, clientDataHash)
+			format, statement = "packed", map[string]any{"alg": p.publicKey[3], "sig": signature}
+		} else {
+			data = p.authenticatorData(t, response, attested)
 		}
 		return map[string]any{"attestationObject": base64.RawURLEncoding.EncodeToString(encodeTestCBOR(t, map[string]any{
 			"fmt": format, "attStmt": statement, "authData": data,
@@ -123,19 +146,14 @@ func (p *testPasskey) register(t *testing.T, options any, response testPasskeyRe
 func (p *testPasskey) signIn(t *testing.T, options any, response testPasskeyResponse) *http.Request {
 	t.Helper()
 	assertion := options.(*protocol.CredentialAssertion)
-	signed := p.authenticatorData(t, response, nil)
-	sent := bytes.Clone(signed)
-	if response.alterSigned != nil {
-		response.alterSigned(sent)
-	}
 	return p.request(t, "webauthn.get", assertion.Response.Challenge, response, func(clientDataHash []byte) map[string]any {
-		message := slices.Concat(signed, clientDataHash)
-		if response.breakSignature {
-			message[0] ^= 1
+		data, signature := p.signedData(t, response, nil, clientDataHash)
+		if response.alterSigned != nil {
+			response.alterSigned(data)
 		}
 		return map[string]any{
-			"authenticatorData": base64.RawURLEncoding.EncodeToString(sent),
-			"signature":         base64.RawURLEncoding.EncodeToString(p.sign(message)),
+			"authenticatorData": base64.RawURLEncoding.EncodeToString(data),
+			"signature":         base64.RawURLEncoding.EncodeToString(signature),
 			"userHandle":        base64.RawURLEncoding.EncodeToString(p.userHandle),
 		}
 	})
