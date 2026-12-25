@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,7 +30,8 @@ const (
 // run the library's own verification instead of the ceremony hooks.
 type testPasskey struct {
 	id         []byte
-	key        *ecdsa.PrivateKey
+	publicKey  map[int]any
+	sign       func(message []byte) []byte
 	userHandle []byte
 	counter    uint32
 }
@@ -43,6 +45,8 @@ type testPasskeyResponse struct {
 	clientOutputs  string
 	passkeyOutputs map[string]any
 	breakSignature bool
+	// packed attests the new passkey with its own key instead of not at all.
+	packed bool
 	// alterSigned changes the sign-in authenticator data after it is signed.
 	alterSigned func(data []byte)
 }
@@ -53,11 +57,27 @@ func newTestPasskey(t *testing.T) *testPasskey {
 	if err != nil {
 		t.Fatal(err)
 	}
+	point, err := key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newTestPasskeyWith(t, map[int]any{1: 2, 3: -7, -1: 1, -2: point[1:33], -3: point[33:]}, func(message []byte) []byte {
+		digest := sha256.Sum256(message)
+		signature, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signature
+	})
+}
+
+func newTestPasskeyWith(t *testing.T, publicKey map[int]any, sign func(message []byte) []byte) *testPasskey {
+	t.Helper()
 	id := make([]byte, 32)
 	if _, err := rand.Read(id); err != nil {
 		t.Fatal(err)
 	}
-	return &testPasskey{id: id, key: key}
+	return &testPasskey{id: id, publicKey: publicKey, sign: sign}
 }
 
 func (p *testPasskey) authenticatorData(t *testing.T, response testPasskeyResponse, attested []byte) []byte {
@@ -84,20 +104,20 @@ func (p *testPasskey) register(t *testing.T, options any, response testPasskeyRe
 	t.Helper()
 	creation := options.(*protocol.CredentialCreation)
 	p.userHandle = creation.Response.User.ID.(protocol.URLEncodedBase64)
-	point, err := p.key.PublicKey.Bytes()
-	if err != nil {
-		t.Fatal(err)
-	}
 	attested := make([]byte, 16, 128)
 	attested = binary.BigEndian.AppendUint16(attested, uint16(len(p.id)))
 	attested = append(attested, p.id...)
-	attested = append(attested, encodeTestCBOR(t, map[int]any{1: 2, 3: -7, -1: 1, -2: point[1:33], -3: point[33:]})...)
-	attestation := encodeTestCBOR(t, map[string]any{
-		"fmt": "none", "attStmt": map[string]any{}, "authData": p.authenticatorData(t, response, attested),
+	attested = append(attested, encodeTestCBOR(t, p.publicKey)...)
+	data := p.authenticatorData(t, response, attested)
+	return p.request(t, "webauthn.create", creation.Response.Challenge, response, func(clientDataHash []byte) map[string]any {
+		format, statement := "none", map[string]any{}
+		if response.packed {
+			format, statement = "packed", map[string]any{"alg": p.publicKey[3], "sig": p.sign(slices.Concat(data, clientDataHash))}
+		}
+		return map[string]any{"attestationObject": base64.RawURLEncoding.EncodeToString(encodeTestCBOR(t, map[string]any{
+			"fmt": format, "attStmt": statement, "authData": data,
+		}))}
 	})
-	return p.request(t, "webauthn.create", creation.Response.Challenge, response, map[string]any{
-		"attestationObject": base64.RawURLEncoding.EncodeToString(attestation),
-	}, nil)
 }
 
 func (p *testPasskey) signIn(t *testing.T, options any, response testPasskeyResponse) *http.Request {
@@ -108,13 +128,20 @@ func (p *testPasskey) signIn(t *testing.T, options any, response testPasskeyResp
 	if response.alterSigned != nil {
 		response.alterSigned(sent)
 	}
-	return p.request(t, "webauthn.get", assertion.Response.Challenge, response, map[string]any{
-		"authenticatorData": base64.RawURLEncoding.EncodeToString(sent),
-		"userHandle":        base64.RawURLEncoding.EncodeToString(p.userHandle),
-	}, signed)
+	return p.request(t, "webauthn.get", assertion.Response.Challenge, response, func(clientDataHash []byte) map[string]any {
+		message := slices.Concat(signed, clientDataHash)
+		if response.breakSignature {
+			message[0] ^= 1
+		}
+		return map[string]any{
+			"authenticatorData": base64.RawURLEncoding.EncodeToString(sent),
+			"signature":         base64.RawURLEncoding.EncodeToString(p.sign(message)),
+			"userHandle":        base64.RawURLEncoding.EncodeToString(p.userHandle),
+		}
+	})
 }
 
-func (p *testPasskey) request(t *testing.T, kind string, challenge protocol.URLEncodedBase64, response testPasskeyResponse, fields map[string]any, signed []byte) *http.Request {
+func (p *testPasskey) request(t *testing.T, kind string, challenge protocol.URLEncodedBase64, response testPasskeyResponse, answer func(clientDataHash []byte) map[string]any) *http.Request {
 	t.Helper()
 	if response.challenge == "" {
 		response.challenge = challenge.String()
@@ -125,19 +152,9 @@ func (p *testPasskey) request(t *testing.T, kind string, challenge protocol.URLE
 	if err != nil {
 		t.Fatal(err)
 	}
+	clientDataHash := sha256.Sum256(clientData)
+	fields := answer(clientDataHash[:])
 	fields["clientDataJSON"] = base64.RawURLEncoding.EncodeToString(clientData)
-	if signed != nil {
-		clientDataHash := sha256.Sum256(clientData)
-		digest := sha256.Sum256(append(bytes.Clone(signed), clientDataHash[:]...))
-		if response.breakSignature {
-			digest[0] ^= 1
-		}
-		signature, err := ecdsa.SignASN1(rand.Reader, p.key, digest[:])
-		if err != nil {
-			t.Fatal(err)
-		}
-		fields["signature"] = base64.RawURLEncoding.EncodeToString(signature)
-	}
 	if response.clientOutputs == "" {
 		response.clientOutputs = "{}"
 	}
@@ -181,12 +198,17 @@ func openPasskeyManager(t *testing.T) (manager *Manager, token string) {
 func registerTestPasskey(t *testing.T, manager *Manager, token string, response testPasskeyResponse) (*testPasskey, error) {
 	t.Helper()
 	passkey := newTestPasskey(t)
+	return passkey, trustTestPasskey(t, manager, token, passkey, response)
+}
+
+func trustTestPasskey(t *testing.T, manager *Manager, token string, passkey *testPasskey, response testPasskeyResponse) error {
+	t.Helper()
 	begin, err := manager.BeginTrust("", token, "Phone")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = manager.FinishTrust(begin.ClientToken, passkey.register(t, begin.Options, response), nil)
-	return passkey, err
+	return err
 }
 
 func signInTestPasskey(t *testing.T, manager *Manager, passkey *testPasskey, response testPasskeyResponse) error {

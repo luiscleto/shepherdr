@@ -399,6 +399,9 @@ func (m *Manager) verifyAssertion(ceremony *ceremony, request *http.Request) (*w
 	if err != nil || actualTrustID == "" {
 		return nil, "", ErrUnauthorized
 	}
+	if err := checkPasskeyKey(credential.PublicKey); err != nil {
+		return nil, "", err
+	}
 	return credential, actualTrustID, nil
 }
 
@@ -409,7 +412,14 @@ func (m *Manager) verifyRegistration(user operatorUser, ceremony *ceremony, requ
 	if err := dropExtensionOutputs(request); err != nil {
 		return nil, err
 	}
-	return m.webauthn.FinishRegistration(user, ceremony.session, request)
+	credential, err := m.webauthn.FinishRegistration(user, ceremony.session, request)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPasskeyKey(credential.PublicKey); err != nil {
+		return nil, err
+	}
+	return credential, nil
 }
 
 // dropExtensionOutputs removes the client extension outputs from a finish
