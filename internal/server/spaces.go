@@ -110,5 +110,9 @@ func (w spaceWatch) ObservePublishedSnapshot(snapshot herdr.Snapshot, baseline b
 	// The projector calls this before it can publish again, so its state is the
 	// one this snapshot is from.
 	state := w.projector.Current()
-	w.store.SeeSpaces(string(w.backend), state.Gap, openSpaces(w.backend, snapshot, state.Home, &state.Gap))
+	see := w.store.SeeSpaces
+	if snapshot.NoLayout {
+		see = w.store.SeeSomeSpaces
+	}
+	see(string(w.backend), state.Gap, openSpaces(w.backend, snapshot, state.Home, &state.Gap))
 }

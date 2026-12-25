@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -208,12 +209,15 @@ func (e Event) selected(settings EventSettings) bool {
 type snapshotEvaluator struct {
 	herdr    herdr.Backend
 	previous *herdr.Snapshot
+	// open are the workspaces known to be open: the previous snapshot's, and
+	// those a snapshot without a layout left out since the last one with it.
+	open []herdr.WorkspaceInfo
 }
 
 func (e *snapshotEvaluator) Observe(snapshot herdr.Snapshot, baseline bool) []Event {
-	previous := e.previous
+	previous, open := e.previous, e.open
 	copy := snapshot
-	e.previous = &copy
+	e.previous, e.open = &copy, snapshot.Workspaces
 	if baseline || previous == nil {
 		return nil
 	}
@@ -254,8 +258,8 @@ func (e *snapshotEvaluator) Observe(snapshot herdr.Snapshot, baseline bool) []Ev
 		})
 	}
 
-	previousWorkspaces := make(map[string]herdr.WorkspaceInfo, len(previous.Workspaces))
-	for _, workspace := range previous.Workspaces {
+	previousWorkspaces := make(map[string]herdr.WorkspaceInfo, len(open))
+	for _, workspace := range open {
 		previousWorkspaces[workspace.WorkspaceID] = workspace
 	}
 	opened := make([]herdr.WorkspaceInfo, 0)
@@ -265,9 +269,13 @@ func (e *snapshotEvaluator) Observe(snapshot herdr.Snapshot, baseline bool) []Ev
 		}
 	}
 	closed := make([]herdr.WorkspaceInfo, 0)
-	for _, workspace := range previous.Workspaces {
-		if _, ok := currentWorkspaces[workspace.WorkspaceID]; !ok {
-			closed = append(closed, workspace)
+	if snapshot.NoLayout {
+		e.open = slices.Concat(open, opened)
+	} else {
+		for _, workspace := range open {
+			if _, ok := currentWorkspaces[workspace.WorkspaceID]; !ok {
+				closed = append(closed, workspace)
+			}
 		}
 	}
 	if len(opened) > 0 {

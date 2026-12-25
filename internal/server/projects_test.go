@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -132,5 +133,41 @@ func TestALongProjectNameInTheFileReachesThePagesShort(t *testing.T) {
 	application.SetTickets(store, nil)
 	if projects := application.ticketList().Projects; len(projects) != 1 || len([]rune(projects[0].Name)) != 40 {
 		t.Fatalf("projects = %.200v", projects)
+	}
+}
+
+// While Herdr Core has no layout from the Herdr app, a read leaves out spaces
+// that are still open.
+func TestSpacesStayOpenWithoutALayout(t *testing.T) {
+	store := openTickets(t)
+	watch := WatchSpaces(herdr.NewNotFollowedProjector(), herdr.BackendCore, store, nil)
+	see := func(noLayout bool, ids ...string) string {
+		snapshot := herdr.Snapshot{NoLayout: noLayout}
+		for _, id := range ids {
+			snapshot.Workspaces = append(snapshot.Workspaces, herdr.WorkspaceInfo{WorkspaceID: id, Label: id})
+		}
+		watch.ObservePublishedSnapshot(snapshot, false)
+		var open []string
+		for _, space := range store.Groups().Spaces {
+			if !space.Closed() {
+				open = append(open, space.Name)
+			}
+		}
+		slices.Sort(open)
+		return strings.Join(open, " ")
+	}
+	for _, step := range []struct {
+		noLayout bool
+		ids      []string
+		want     string
+	}{
+		{false, []string{"sp1", "sp2"}, "sp1 sp2"},
+		{true, nil, "sp1 sp2"},
+		{true, []string{"sp3"}, "sp1 sp2 sp3"},
+		{false, []string{"sp1", "sp3"}, "sp1 sp3"},
+	} {
+		if got := see(step.noLayout, step.ids...); got != step.want {
+			t.Fatalf("no layout %v with %v: open spaces = %q, want %q", step.noLayout, step.ids, got, step.want)
+		}
 	}
 }

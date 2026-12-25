@@ -80,6 +80,40 @@ func TestSnapshotEvaluatorEmitsOneNamedWorkspaceLifecyclePairAcrossSilentBaselin
 	}
 }
 
+func TestSnapshotEvaluatorClosesNoSpaceWithoutALayout(t *testing.T) {
+	evaluator := snapshotEvaluator{herdr: herdr.BackendCore}
+	observe := func(layout bool, baseline bool, ids ...string) string {
+		snapshot := notificationSnapshot("working", ids...)
+		snapshot.NoLayout = !layout
+		var got []string
+		for _, event := range evaluator.Observe(snapshot, baseline) {
+			got = append(got, string(event.Kind)+" "+event.WorkspaceName)
+		}
+		return strings.Join(got, ", ")
+	}
+	for _, step := range []struct {
+		name             string
+		layout, baseline bool
+		ids              []string
+		want             string
+	}{
+		{"start", true, true, []string{"w1", "w2", "w3"}, ""},
+		{"no layout, one still known by a terminal", false, false, []string{"w1"}, ""},
+		{"no layout, none known", false, false, nil, ""},
+		{"no layout, a new one", false, false, []string{"w4"}, "workspace_opened Workspace w4"},
+		{"no layout, the new one's terminal ends", false, false, nil, ""},
+		{"the layout is back without w2", true, false, []string{"w1", "w3", "w4"}, "workspace_closed Workspace w2"},
+		{"nothing changed", true, false, []string{"w1", "w3", "w4"}, ""},
+		{"a space closes with a layout", true, false, []string{"w1", "w3"}, "workspace_closed Workspace w4"},
+		{"no layout again", false, false, nil, ""},
+		{"the layout is back with every space", true, false, []string{"w1", "w3"}, ""},
+	} {
+		if got := observe(step.layout, step.baseline, step.ids...); got != step.want {
+			t.Errorf("%s: events = %q, want %q", step.name, got, step.want)
+		}
+	}
+}
+
 func TestSnapshotEvaluatorDoesNotTreatNewAgentAsTransition(t *testing.T) {
 	evaluator := snapshotEvaluator{herdr: herdr.BackendTUI}
 	evaluator.Observe(herdr.Snapshot{Workspaces: []herdr.WorkspaceInfo{{WorkspaceID: "w1"}}}, true)

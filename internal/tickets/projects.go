@@ -394,6 +394,16 @@ func (s *Store) newSpace(seen shares.Space) *Space {
 // SeeSpaces takes every space a Herdr has open, in Home's order, from the Home
 // Shepherdr just published over this connection to it.
 func (s *Store) SeeSpaces(herdr string, connection uint64, open []shares.Space) {
+	s.seeSpaces(herdr, connection, open, true)
+}
+
+// SeeSomeSpaces is SeeSpaces for a read that may leave out open spaces, so it
+// closes none.
+func (s *Store) SeeSomeSpaces(herdr string, connection uint64, open []shares.Space) {
+	s.seeSpaces(herdr, connection, open, false)
+}
+
+func (s *Store) seeSpaces(herdr string, connection uint64, open []shares.Space, every bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	last, watched := s.connections[herdr]
@@ -406,7 +416,7 @@ func (s *Store) SeeSpaces(herdr string, connection uint64, open []shares.Space) 
 	// moved says only terminals changed, which nobody is shown.
 	changed, moved := false, false
 	for _, space := range s.spaces {
-		if space.Herdr != herdr || space.Closed() {
+		if !every || space.Herdr != herdr || space.Closed() {
 			continue
 		}
 		seen, present := byID[space.ID]

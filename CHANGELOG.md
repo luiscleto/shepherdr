@@ -6,7 +6,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ### Fixed
 
-- Files you sent to agents in the Herdr app are no longer deleted when Herdr has lost its layout or has an empty one. They go once a layout shows that their space closed.
+- When Herdr has lost the Herdr app's layout or has an empty one, files you sent to agents are no longer deleted, spaces in tickets and projects are no longer marked **Closed**, and no notification says that a space closed. All of that waits until a layout shows that the space closed.
 - A first start with an address sign-in can't use, such as `https://myhost`, now says so and saves nothing. If an earlier version saved one, start with a good `-public-origin` to replace it.
 - Trusting a device now refuses a passkey that anyone could sign in with, or that could never sign in. No normal device makes one. If such a passkey was trusted before, it can't sign in any more, and you can revoke it in **Devices**.
 - On a desktop, **Shift+Tab** in the full terminal keeps the focus there, so the keys you press next reach the program too.

@@ -447,6 +447,52 @@ func TestOnlySpacesInUseAreKept(t *testing.T) {
 	}
 }
 
+// Without the Herdr app's layout, a read names only some of the open spaces.
+func TestAReadThatMayLeaveSpacesOutClosesNone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tickets")
+	store := openStore(t, dir)
+	lantern, engine, idle := *space("sp1", "lantern"), *space("sp2", "engine"), *space("sp3", "idle")
+	store.SeeSpaces("core", 0, []shares.Space{lantern, engine, idle})
+	must(t)(store.Agent(terminal("art")).In(&lantern).Ask(ask("Q")))
+	project(t)(store.Agent(terminal("art")).In(&engine).NewProject("Game"))
+	open := func(want string) {
+		t.Helper()
+		var names []string
+		for _, space := range store.Groups().Spaces {
+			name := space.Name
+			if space.Closed() {
+				name += " closed"
+			}
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		if got := strings.Join(names, ", "); got != want {
+			t.Fatalf("spaces = %s, want %s", got, want)
+		}
+	}
+	key := keyed(t, store, "idle", false).Key
+	store.SeeSomeSpaces("core", 0, []shares.Space{*space("sp2", "motor"), *space("sp4", "new")})
+	open("idle, lantern, motor, new")
+	store.SeeSomeSpaces("core", 1, nil)
+	open("idle, lantern, motor, new")
+	if keyed(t, store, "idle", false).Key != key {
+		t.Fatal("a space nothing uses was forgotten")
+	}
+	// Also when Shepherdr starts meanwhile, for the spaces it kept.
+	store.Close()
+	store = openStore(t, dir)
+	store.SeeSomeSpaces("core", 2, nil)
+	open("lantern, motor")
+	// The layout is back, without engine.
+	store.SeeSpaces("core", 2, []shares.Space{lantern, idle})
+	open("idle, lantern, motor closed")
+	closed := keyed(t, store, "motor", true).ClosedAt
+	store.SeeSpaces("core", 2, []shares.Space{lantern, idle})
+	if again := keyed(t, store, "motor", true).ClosedAt; !again.Equal(closed) {
+		t.Fatal("the space closed twice")
+	}
+}
+
 func TestAProjectNameEditedInTheFileIsOneShortLine(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tickets")
 	store := openStore(t, dir)
