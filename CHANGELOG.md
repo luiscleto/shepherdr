@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- Files you sent to agents in the Herdr app are no longer deleted when Herdr has lost its layout or has an empty one. They go once a layout shows that their space closed.
+
 ## [0.10.3] - 2026-12-25
 
 ### Added

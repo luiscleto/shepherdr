@@ -109,7 +109,7 @@ type Manager struct {
 
 	observationMu sync.Mutex
 	closed        bool
-	observed      bool
+	observed      bool // the last read had a layout
 	workspaces    map[string]struct{}
 
 	cleanup sync.WaitGroup
@@ -395,7 +395,12 @@ func (m *Manager) cleanupWorkspace(workspaceID string) error {
 // ObservePublishedSnapshot is called only after the complete state has been
 // projected and published. It hands each missing association or
 // present-to-absent workspace transition to one bounded cleanup call.
-func (m *Manager) ObservePublishedSnapshot(snapshot herdr.Snapshot, _ bool) {
+//
+// A read without a layout lists only what live terminals show. There,
+// something closed only if the read before it, on the same connection and also
+// without a layout, listed it. The next read with a layout checks every
+// record again, as after a start.
+func (m *Manager) ObservePublishedSnapshot(snapshot herdr.Snapshot, baseline bool) {
 	current := make(map[string]struct{}, len(snapshot.Workspaces))
 	for _, workspace := range snapshot.Workspaces {
 		current[workspace.WorkspaceID] = struct{}{}
@@ -405,23 +410,26 @@ func (m *Manager) ObservePublishedSnapshot(snapshot herdr.Snapshot, _ bool) {
 		m.observationMu.Unlock()
 		return
 	}
-	missing := make([]string, 0)
-	if !m.observed {
+	previous := m.workspaces
+	if snapshot.NoLayout {
+		if m.observed || baseline {
+			previous = nil
+		}
+	} else if !m.observed {
+		previous = make(map[string]struct{})
 		m.recordsMu.Lock()
 		for workspaceID := range m.records {
-			if _, present := current[workspaceID]; !present {
-				missing = append(missing, workspaceID)
-			}
+			previous[workspaceID] = struct{}{}
 		}
 		m.recordsMu.Unlock()
-		m.observed = true
-	} else {
-		for workspaceID := range m.workspaces {
-			if _, present := current[workspaceID]; !present {
-				missing = append(missing, workspaceID)
-			}
+	}
+	missing := make([]string, 0)
+	for workspaceID := range previous {
+		if _, present := current[workspaceID]; !present {
+			missing = append(missing, workspaceID)
 		}
 	}
+	m.observed = !snapshot.NoLayout
 	m.workspaces = current
 	m.cleanup.Add(len(missing))
 	m.observationMu.Unlock()

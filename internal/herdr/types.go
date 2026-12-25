@@ -132,7 +132,11 @@ type LayoutInfo struct {
 type Snapshot struct {
 	// CoreID is Herdr Core's own: it stays through its restarts. Its terminal IDs
 	// start with it. The Herdr TUI has none.
-	CoreID             string          `json:"-"`
+	CoreID string `json:"-"`
+	// NoLayout: Herdr Core has no layout from the Herdr app, or one without a
+	// single space. Workspaces then lists only spaces live terminals name, so
+	// a space it leaves out may still be open.
+	NoLayout           bool            `json:"-"`
 	Agents             []AgentInfo     `json:"agents"`
 	FocusedPaneID      string          `json:"focused_pane_id"`
 	FocusedTabID       string          `json:"focused_tab_id"`

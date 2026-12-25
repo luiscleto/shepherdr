@@ -288,6 +288,85 @@ func TestEachHerdrKeepsItsOwnFileRecords(t *testing.T) {
 	}
 }
 
+// Without the Herdr app's layout, a read of Herdr Core can't show that a space
+// closed, so no files go. A space that really closed loses its files once a
+// layout shows it, and what only live terminals show is still followed.
+func TestCoreFilesStayWithoutALayout(t *testing.T) {
+	layout := func(ids ...string) string {
+		spaces := make([]string, len(ids))
+		for index, id := range ids {
+			spaces[index] = `{"id":"` + id + `","tabs":[]}`
+		}
+		return `{"spaces":[` + strings.Join(spaces, ",") + `]}`
+	}
+	plain := herdr.CoreTerminal{Address: "t1"}
+	waiting := herdr.CoreTerminal{Address: "t2", Labels: map[string]string{"herdr.space": "sp3", "herdr.tab": "tb3"}}
+	type read struct {
+		document  string
+		terminals []herdr.CoreTerminal
+		again     bool // on the same connection as the read before
+	}
+	for _, test := range []struct {
+		name  string
+		reads []read
+		kept  string
+	}{
+		{"no layout on the first read", []read{{document: "null"}}, "other sp1 sp2 sp3"},
+		{"no document at all", []read{{}}, "other sp1 sp2 sp3"},
+		{"a layout without spaces", []read{{document: layout()}}, "other sp1 sp2 sp3"},
+		{"the layout goes while Shepherdr runs", []read{{document: layout("sp1", "sp2", "sp3"), terminals: []herdr.CoreTerminal{plain}}, {document: "null"}}, "other sp1 sp2 sp3"},
+		{"the layout empties on the same connection", []read{{document: layout("sp1", "sp2", "sp3"), terminals: []herdr.CoreTerminal{plain}}, {document: layout(), again: true}}, "other sp1 sp2 sp3"},
+		{"the layout comes back without a space", []read{{document: layout("sp1", "sp2")}, {document: "null"}, {document: layout("sp1"), again: true}}, "sp1"},
+		{"terminals end without a layout", []read{{terminals: []herdr.CoreTerminal{plain, waiting}}, {again: true}}, "sp1 sp2"},
+		{"Core restarts without a layout", []read{{terminals: []herdr.CoreTerminal{plain, waiting}}, {}}, "other sp1 sp2 sp3"},
+		{"a space closed while Shepherdr was stopped", []read{{document: layout("sp1")}}, "sp1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := t.TempDir()
+			parent, state := filepath.Join(base, "uploads"), filepath.Join(base, "state", "uploads-core.json")
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			staged := map[string]string{}
+			earlier, err := uploads.Open(parent, state, logger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{herdr.OtherTerminalsID, "sp1", "sp2", "sp3"} {
+				_, err := earlier.StageAndForward(context.Background(), id, id, []uploads.File{{Data: strings.NewReader("notes"), Name: "notes.txt", Size: 5}},
+					nil, func() error { return nil }, func(paths []string, _ func() error) (uploads.ForwardResult, error) {
+						staged[id] = paths[0]
+						return uploads.Forwarded, nil
+					})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			earlier.Close()
+
+			manager, err := uploads.Open(parent, state, logger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, read := range test.reads {
+				snapshot, _, err := herdr.ProjectCore(herdr.CoreRead{CoreID: "c", Terminals: read.terminals, Document: json.RawMessage(read.document)}, "/")
+				if err != nil {
+					t.Fatal(err)
+				}
+				coreUploads{manager}.ObservePublishedSnapshot(snapshot, !read.again)
+			}
+			manager.Close()
+			kept := []string{}
+			for _, id := range []string{herdr.OtherTerminalsID, "sp1", "sp2", "sp3"} {
+				if _, err := os.Stat(staged[id]); err == nil {
+					kept = append(kept, id)
+				}
+			}
+			if got := strings.Join(kept, " "); got != test.kept {
+				t.Errorf("kept files of %q, want %q", got, test.kept)
+			}
+		})
+	}
+}
+
 func TestBodyAndReplyLimitFlags(t *testing.T) {
 	if rate, err := parseUploadMinRate("8KiB"); err != nil || rate != 8<<10 {
 		t.Fatalf("upload min rate 8KiB = %d, %v", rate, err)
