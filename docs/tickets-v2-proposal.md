@@ -362,3 +362,13 @@ Together with section 22, an agent that asked and is only away for now is woken 
 ## 24. Moving a closed terminal's tickets (decided by the human 2026-12-24)
 
 The person can move the unfinished tickets of a terminal that is really gone to a live terminal they pick. This covers questions it asked as well as tickets it created or is assigned. Shepherdr shows the tickets before anything changes. They keep their state, trail, files and dependencies, and the trail records the move. Only the person can do this, never an agent, and Shepherdr never picks or suggests a match by name. This is its own change, after sections 22 and 23. The approved design is docs/move-tickets-proposal.md.
+
+## 25. Newest first on a ticket, and Markdown in the file preview (decided by the human 2026-12-25)
+
+**Newest first.** After the person answers or comments, what agents link next is a new round. A ticket opens on the first picture of its newest round. The list's thumbnail shows that same picture. **Files** (video, audio, documents and other files) lists the newest round first, with each round in the order it was linked. The strip of pictures keeps its order.
+
+**Markdown files.** The preview of a shared Markdown file can show it **Rendered** or **Raw**. This replaces "Markdown shows as plain text" (docs/shared-files-proposal.md, S5 and U8) and "shared Markdown files stay plain text" (section 18) for that preview only.
+
+- The rules of section 18 apply unchanged: the same subset, no HTML, no images, nothing loaded from outside, and links only through **Open link?**.
+- It opens **Rendered**. **Raw** shows the file's exact text, as before.
+- How files are stored and served doesn't change. HTML and SVG are still never rendered.
