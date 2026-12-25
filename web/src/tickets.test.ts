@@ -673,17 +673,17 @@ function linkedIn(rounds: TicketFile[][], more: Partial<TicketDetail> = {}): Tic
       if (at === 0) trail.push({ at: 1, text: "Here.", what: "commented", who: agent });
     });
   });
-  return ticket(1, { changes: trail.length, files: rounds.flat(), kind: "review", options: [], revision: rounds.length, trail, ...more });
+  return ticket(1, { changes: trail.length, files: rounds.flatMap((files, round) => files.map((file) => ({ ...file, round }))), kind: "review", options: [], revision: rounds.length, trail, ...more });
 }
 
 // Every version of a picture has the same name, as is common.
-const mock = (digit: string): TicketFile => ({ by: { from: art, kind: "terminal" }, id: digit.repeat(32), kind: "image", name: "mock.png", size: 5, tag: "PNG" });
-const kept = (files: TicketFile[]): SharedFile[] => files.map(({ by: _by, tag: _tag, ...file }) => ({ ...file, from: art, seen: true, shared_at: 1 }));
+const mock = (digit: string): TicketFile => ({ by: { from: art, kind: "terminal" }, id: digit.repeat(32), kind: "image", name: "mock.png", round: 0, size: 5, tag: "PNG" });
+const kept = (files: TicketFile[]): SharedFile[] => files.map(({ by: _by, round: _round, tag: _tag, ...file }) => ({ ...file, from: art, seen: true, shared_at: 1 }));
 // shownPicture is the digit of the large picture's file.
 const shownPicture = (host: ParentNode) => host.querySelector(".t-shot")?.getAttribute("src")?.replace("/api/shared/", "").charAt(0);
 const strip = (host: ParentNode) => [...host.querySelectorAll<HTMLButtonElement>(".t-strip button")];
 
-test("a ticket opens at the first picture of its newest round, matched by order and not by name", async () => {
+test("a ticket opens at the first picture of its newest round", async () => {
   const opens = async (value: TicketDetail, files = value.files) => {
     const { host } = page([value], { files: kept(files), route: { number: 1 } });
     await settle();
@@ -699,8 +699,6 @@ test("a ticket opens at the first picture of its newest round, matched by order 
   const rounds = linkedIn([[one], [two, three], [four, five]]);
   assert.equal(await opens(rounds, [one, two, three]), "2");
   assert.equal(await opens(rounds, [one, three]), "3");
-  // A trail that doesn't line up with the files gives one round, as before.
-  assert.equal(await opens({ ...rounds, trail: rounds.trail.filter((entry, index) => entry.what !== "file_linked" || index > 3) }), "1");
   // The strip keeps the order the pictures were linked in, and their names.
   const { host } = page([rounds], { files: kept(rounds.files), route: { number: 1 } });
   await settle();
@@ -764,6 +762,72 @@ test("a round linked while the ticket is open shows once, and keeps the focus, t
   strip(host)[2]!.click();
   await link([[one, song], [two, three], [four]]);
   assert.equal(shownPicture(host), "3");
+});
+
+// file is a shared file of another kind, by its digit.
+const file = (digit: string, kind: TicketFile["kind"], name: string, tag: string): TicketFile => ({ ...mock(digit), kind, name, tag });
+// picture is the digit of a list row's picture, or the tag it shows instead.
+const rowPicture = (host: ParentNode) => {
+  const thumb = host.querySelector(".t-row .shared-thumb");
+  return thumb?.querySelector("img")?.getAttribute("src")?.match(/[0-9a-f]{32}/)?.[0].charAt(0) ?? thumb?.textContent ?? undefined;
+};
+const cardNames = (host: ParentNode) => [...host.querySelectorAll(".t-file")].map((card) => `${card.querySelector(".shared-name")?.textContent}${card.classList.contains("gone") ? " (gone)" : ""}`);
+
+test("the list shows the picture or file the ticket opens on, and Files lists the newest round first", async () => {
+  const [one, two, three] = ["1", "2", "3"].map(mock) as [TicketFile, TicketFile, TicketFile];
+  const song = file("9", "audio", "song.mp3", "MP3");
+  const notes = file("8", "text", "notes.md", "MD");
+  const clip = file("7", "video", "clip.mp4", "MP4");
+  const memo = file("6", "audio", "memo.m4a", "M4A");
+  const value = linkedIn([[one, song, notes], [clip, two], [three, memo]]);
+  // The newest round's picture was deleted, so the one before opens, in both.
+  const files = kept([one, two, song, notes, clip, memo]);
+  const list = page([value], { files, list: "all" });
+  await settle();
+  const open = page([value], { files, route: { number: 1 } });
+  await settle();
+  assert.deepEqual([rowPicture(list.host), shownPicture(open.host)], ["2", "2"]);
+  assert.deepEqual(cardNames(open.host), ["mock.png (gone)", "memo.m4a", "clip.mp4", "song.mp3", "notes.md"]);
+  // Without a picture still kept, a row shows the tag of the first file of the
+  // newest round.
+  const sounds = page([linkedIn([[one, song], [clip, memo]])], { files: kept([song, clip, memo]), list: "all" });
+  await settle();
+  assert.equal(rowPicture(sounds.host), "MP4");
+});
+
+test("files linked while the ticket is open go first and leave the other cards in place", async () => {
+  const song = file("9", "audio", "song.mp3", "MP3");
+  const clip = file("7", "video", "clip.mp4", "MP4");
+  const memo = file("6", "audio", "memo.m4a", "M4A");
+  const notes = file("8", "text", "notes.md", "MD");
+  const all = kept([song, clip, memo, notes]);
+  const { host, server, update } = page([linkedIn([[song, clip]])], { files: all, route: { number: 1 } });
+  await settle();
+  const comment = host.querySelector<HTMLTextAreaElement>(".t-comment textarea")!;
+  comment.focus();
+  comment.value = "Half writ";
+  const cards = [...host.querySelectorAll(".t-file")];
+  const section = cards[0]!.parentElement!;
+  const audio = cards[0]!.querySelector("audio");
+  const playing = () => [...host.querySelectorAll(".t-file")].find((card) => card.textContent?.includes("song.mp3"))?.querySelector("audio") === audio;
+  const removed: Node[] = [];
+  const watch = new host.ownerDocument.defaultView!.MutationObserver(() => undefined);
+  watch.observe(section, { childList: true });
+  const link = async (rounds: TicketFile[][], files = all) => {
+    const value = linkedIn(rounds);
+    server.set(1, value);
+    update({ files, tickets: [value] });
+    await settle();
+    for (const record of watch.takeRecords()) removed.push(...Array.from(record.removedNodes));
+  };
+  await link([[song, clip], [memo]]);
+  await link([[song, clip], [memo, notes]]);
+  assert.deepEqual(cardNames(host), ["memo.m4a", "notes.md", "song.mp3", "clip.mp4"]);
+  assert.deepEqual([removed.length, audio !== null && playing(), cards.every((card) => card.isConnected)], [0, true, true]);
+  assert.deepEqual([host.ownerDocument.activeElement === comment, comment.value], [true, "Half writ"]);
+  // A deleted file keeps its place.
+  await link([[song, clip], [memo, notes]], kept([song, memo, notes]));
+  assert.deepEqual([cardNames(host), playing()], [["memo.m4a", "notes.md", "song.mp3", "clip.mp4 (gone)"], true]);
 });
 
 test("the trail says why a ticket was left for nobody", async () => {
@@ -2424,7 +2488,7 @@ test("the page reads every field and value the server sends", () => {
   assert.deepEqual(values(listed?.tickets, ticket?.trail), values(pageMessages.tickets.tickets, sent.trail));
   assert.deepEqual([listed?.waking, listed?.assigning, listed?.oldCore, listed?.groups.unreadable], [true, true, true, true]);
   const [summary] = listed?.tickets ?? [];
-  assert.deepEqual([summary?.files[0]?.by.from?.source, summary?.watchers[0]?.waiting, summary?.watchers[0]?.wakes, summary?.waits_on], ["a".repeat(24), true, true, [2]]);
+  assert.deepEqual([summary?.files[0]?.by.from?.source, summary?.files[0]?.round, summary?.watchers[0]?.waiting, summary?.watchers[0]?.wakes, summary?.waits_on], ["a".repeat(24), 1, true, true, [2]]);
   assert.deepEqual([ticket?.full, ticket?.trail[0]?.ticket], [true, 2]);
   const moved = ticket?.trail.find((entry) => entry.what === "terminal_moved");
   assert.deepEqual([[...listed?.gone ?? []], summary?.written_by.kind, summary?.review?.written_by.from?.source, summary?.removed?.length, moved?.was?.kind, moved?.whom?.kind],

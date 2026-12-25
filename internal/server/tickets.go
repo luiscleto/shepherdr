@@ -185,6 +185,9 @@ type ticketFile struct {
 	Tag  string      `json:"tag"`
 	// By is who linked it. Who shared it is in the list of shared files.
 	By ticketWho `json:"by"`
+	// Round counts the person's answers and comments before it was linked, so
+	// the list and the ticket show the newest files first alike.
+	Round int `json:"round,omitempty"`
 }
 
 type ticketAnswer struct {
@@ -430,8 +433,9 @@ func (v ticketViews) summary(ticket tickets.Ticket) ticketSummary {
 	for _, source := range ticket.Removed {
 		view.Removed = append(view.Removed, v.from(source))
 	}
-	for _, file := range ticket.Files {
-		linked := ticketFile{ID: file.ShareID, Name: file.Name, Size: file.Size, Kind: file.Kind, Tag: shares.Tag(file.Name), By: v.who(file.By)}
+	rounds := ticket.Rounds()
+	for index, file := range ticket.Files {
+		linked := ticketFile{ID: file.ShareID, Name: file.Name, Size: file.Size, Kind: file.Kind, Tag: shares.Tag(file.Name), By: v.who(file.By), Round: rounds[index]}
 		// Shared files names the process that shared a file, and tickets the
 		// terminal. When the terminal that linked it shared it too, it has the
 		// shared file's source, so the page can say so, from v0.10.1 on.

@@ -7,7 +7,7 @@ Shepherdr keeps tickets on this machine until you delete them.
 ## Questions for you
 
 - Agents ask you for a decision or a review with `shepherdr ticket`. They can link images, audio and other shared files to it.
-- A ticket opens on its newest pictures: the first one linked after you last answered or commented.
+- A ticket opens on its newest pictures: the first one linked after you last answered or commented. The list shows that picture too, and **Files** lists the newest files first.
 - A ticket says who linked a file and, until you delete the file, who first shared it. Before you delete a shared file, Shepherdr says which tickets link to it. When you delete several files and some are linked to tickets that aren't finished or dropped, you can skip those files.
 - Pick an option, approve, or ask for changes, and add a note. Agents can't answer with `shepherdr ticket`.
 - The Tickets button on Home shows how many tickets are **for you**.

@@ -313,6 +313,26 @@ func (t Ticket) Full() bool {
 	return err != nil || len(data)+2*maxText > maxSize
 }
 
+// Rounds says in which round each of the ticket's files was linked. A round ends
+// whenever the person answers or comments. A file is linked only once, with one
+// line in the trail, so the lines match the files by their order, never by name,
+// which every version of a picture may share. If they don't line up, all files
+// are in one round.
+func (t Ticket) Rounds() []int {
+	round, rounds := 0, make([]int, 0, len(t.Files))
+	for _, entry := range t.Trail {
+		if entry.What == FileLinked {
+			rounds = append(rounds, round)
+		} else if entry.Who.Kind == ThePerson && (entry.What == Answered || entry.What == Commented) {
+			round++
+		}
+	}
+	if len(rounds) != len(t.Files) {
+		return make([]int, len(t.Files))
+	}
+	return rounds
+}
+
 func (t Ticket) clone() Ticket {
 	t.Watchers = slices.Clone(t.Watchers)
 	t.Removed = slices.Clone(t.Removed)

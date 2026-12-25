@@ -24,8 +24,10 @@ import {
   assignedToPerson,
   canWaitOn,
   linksText,
+  newestFirst,
   nextForYou,
   numberList,
+  openingPicture,
   over,
   plainFileName,
   requestKey,
@@ -695,7 +697,8 @@ export class TicketsPage {
     const document = this.#document;
     const now = new Date();
     const rowFor = (ticket: TicketSummary, grouped: boolean): TicketRow => {
-      const picture = ticket.files.map((linked) => model.files?.find((file) => file.id === linked.id)).find((file) => file?.kind === "image");
+      // The ticket opens on the same picture.
+      const picture = openingPicture(ticket.files, model.files);
       const review = ticket.kind === "task" && ticket.state === "for_you" ? ticket.review : undefined;
       const when = formatShared(review?.at ?? ticket.asked_at, now);
       const from = review?.written_by ?? ticket.written_by;
@@ -711,7 +714,7 @@ export class TicketsPage {
         small: picture && sharedThumbnailURL(picture),
         state: grouped || mine ? ticket.state : undefined,
         sub: `#${ticket.number} · ${aboutText(ticket, model.groups)}`,
-        tag: ticket.files[0]?.tag,
+        tag: newestFirst(ticket.files)[0]?.tag,
         title: ticket.title,
         when: `${when.charAt(0).toLowerCase()}${when.slice(1)}`,
       };

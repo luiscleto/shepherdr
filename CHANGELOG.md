@@ -6,7 +6,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ### Changed
 
-- A ticket opens on its newest pictures, the first one linked after you last answered or commented, instead of the first picture ever linked.
+- A ticket opens on its newest pictures, the first one linked after you last answered or commented, instead of the first picture ever linked. The ticket list shows that picture too, and **Files** on a ticket lists the newest files first.
 
 ## [0.10.2] - 2026-12-24
 

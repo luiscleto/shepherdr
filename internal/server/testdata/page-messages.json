@@ -330,7 +330,8 @@
                 "terminal_id": "core:t5"
               }
             }
-          }
+          },
+          "round": 1
         }
       ],
       "waits_on": [
@@ -1051,7 +1052,8 @@
                   "terminal_id": "core:t5"
                 }
               }
-            }
+            },
+            "round": 1
           }
         ],
         "waits_on": [

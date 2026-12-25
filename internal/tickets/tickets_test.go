@@ -170,6 +170,17 @@ func TestEachLinkedFileHasOneTrailLineInOrder(t *testing.T) {
 	if !slices.Equal(ids, []string{"a", "b", "c"}) || !slices.Equal(lines, []string{"file_linked", "answered", "file_linked", "file_linked"}) {
 		t.Fatalf("files %v, trail %v", ids, lines)
 	}
+	// The person's comment starts a round, and an agent's doesn't.
+	must(t)(art.Comment(1, "Here"))
+	must(t)(person.Comment(1, "Closer", ""))
+	ticket = must(t)(art.LinkFile(1, shares.Record{ID: "d", Name: "mock.png"}))
+	// A trail that doesn't line up with the files gives one round.
+	short := ticket
+	first := slices.IndexFunc(ticket.Trail, func(entry Entry) bool { return entry.What == FileLinked })
+	short.Trail = slices.Delete(slices.Clone(ticket.Trail), first, first+1)
+	if got := ticket.Rounds(); !slices.Equal(got, []int{0, 1, 1, 2}) || !slices.Equal(short.Rounds(), []int{0, 0, 0, 0}) {
+		t.Fatalf("rounds %v, without a line %v", got, short.Rounds())
+	}
 }
 
 func TestAgentsAssignOnlyThemselvesAndThePerson(t *testing.T) {

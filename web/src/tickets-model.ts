@@ -16,6 +16,7 @@ import {
   sourcePattern,
   sharedKinds,
   terminalFrom,
+  type SharedFile,
   type SharedFilter,
   type SharedFrom,
   type SharedKind,
@@ -59,6 +60,8 @@ export interface TicketFile {
   id: string;
   kind: SharedKind;
   name: string;
+  // round counts the person's answers and comments before it was linked.
+  round: number;
   size: number;
   tag: string;
 }
@@ -336,10 +339,11 @@ function parseWatcher(value: unknown): TicketWatcher | undefined {
 
 function parseFile(value: unknown): TicketFile | undefined {
   const file = record(value);
-  if (!file || !exactKeys(file, ["by", "id", "kind", "name", "size", "tag"]) || typeof file.id !== "string" || !sharedIDPattern.test(file.id) ||
-    !sharedKinds.has(file.kind as SharedKind) || !boundedString(file.name, 1024) || !whole(file.size) || !boundedString(file.tag, 8)) return undefined;
+  if (!file || !exactKeys(file, ["by", "id", "kind", "name", "size", "tag"], ["round"]) || typeof file.id !== "string" || !sharedIDPattern.test(file.id) ||
+    !sharedKinds.has(file.kind as SharedKind) || !boundedString(file.name, 1024) || !whole(file.size) || !boundedString(file.tag, 8) ||
+    Object.hasOwn(file, "round") && !whole(file.round)) return undefined;
   const by = parseWho(file.by);
-  return by && { by, id: file.id, kind: file.kind as SharedKind, name: plainFileName(file.name), size: file.size, tag: file.tag };
+  return by && { by, id: file.id, kind: file.kind as SharedKind, name: plainFileName(file.name), round: whole(file.round) ? file.round : 0, size: file.size, tag: file.tag };
 }
 
 // parseAll reads every item of a list, or none of it.
@@ -489,19 +493,21 @@ export function parseTicketDetail(value: unknown): TicketDetail | undefined {
   return { ...summary, body, full: detail?.full === true, trail };
 }
 
-// linkRounds says in which round each of the ticket's files was linked. A round
-// ends whenever the person answers or comments. A file is linked only once, with
-// one line in the trail, so the lines match the files by their order, never by
-// name, which every version of a picture may share. If they don't line up, all
-// files are in one round.
-export function linkRounds({ files, trail }: Pick<TicketDetail, "files" | "trail">): number[] {
-  let round = 0;
-  const rounds: number[] = [];
-  for (const entry of trail) {
-    if (entry.what === "file_linked") rounds.push(round);
-    else if (entry.who.kind === "person" && (entry.what === "answered" || entry.what === "commented")) round++;
+// newestFirst puts the files of the newest round first, each round in the
+// order its files were linked.
+export function newestFirst<T extends Pick<TicketFile, "round">>(files: readonly T[]): T[] {
+  return [...files].sort((a, b) => b.round - a.round);
+}
+
+// openingPicture is the picture a ticket opens on, and the list shows: the first
+// still in Shared files of the newest round that has one.
+export function openingPicture(linked: readonly TicketFile[], files: readonly SharedFile[] | undefined): SharedFile | undefined {
+  let opening: { file: SharedFile; round: number } | undefined;
+  for (const { id, round } of linked) {
+    const file = files?.find((candidate) => candidate.id === id && candidate.kind === "image");
+    if (file && (!opening || round > opening.round)) opening = { file, round };
   }
-  return rounds.length === files.length ? rounds : files.map(() => 0);
+  return opening?.file;
 }
 
 export function over(ticket: TicketSummary): boolean {

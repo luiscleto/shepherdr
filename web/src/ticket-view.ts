@@ -10,7 +10,8 @@ import { away, bold, liveFrom, nameNode, sharedBy, terminalName, whoName, you, t
 import {
   answerGoesTo,
   clockTime,
-  linkRounds,
+  newestFirst,
+  openingPicture,
   over,
   rolesOf,
   ticketsOf,
@@ -156,6 +157,17 @@ export class Painter {
   }
 }
 
+// scrollerOf is what scrolls node: its nearest scrolling parent, or the page.
+function scrollerOf(node: HTMLElement): Element | Window | undefined {
+  const view = node.ownerDocument.defaultView;
+  if (!view) return undefined;
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    const { overflowY } = view.getComputedStyle(parent);
+    if ((overflowY === "auto" || overflowY === "scroll") && parent.scrollHeight > parent.clientHeight) return parent;
+  }
+  return view;
+}
+
 // TicketView is one ticket: the question with its files, the person's answer,
 // who it is assigned to, who watches it, its trail and comments. Agents' words
 // are only ever text, and the details, comments and what to look at in a review
@@ -212,6 +224,8 @@ export class TicketView {
   readonly #addComment: HTMLButtonElement;
   readonly #finish: HTMLButtonElement;
   readonly #excerpts = new Map<string, HTMLElement>();
+  // #cards are the cards of the files, by file and whether it is still kept.
+  readonly #cards = new Map<string, HTMLElement>();
   #approval: "approved" | "changes" | undefined;
   #option: string | undefined;
   // image is the picture the person picked. One from an earlier visit waits in
@@ -363,6 +377,7 @@ export class TicketView {
   }
 
   update(model: TicketViewModel): void {
+    const place = this.#keepPlace();
     this.#model = model;
     const { ticket } = model;
     const forYou = ticket.state === "for_you";
@@ -400,6 +415,7 @@ export class TicketView {
     this.#commentFoot.className = forYou ? "t-inline" : "t-foot";
     this.#addComment.className = forYou ? "" : "home-action-primary";
     this.#finish.hidden = forYou || over(ticket);
+    place();
   }
 
   #feedback(): HTMLElement {
@@ -553,10 +569,9 @@ export class TicketView {
   // its start.
   #renderImages({ files, summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
-    const rounds = linkRounds(ticket);
-    const linked = ticket.files.flatMap((file, index) => {
-      const kept = files?.find((candidate) => candidate.id === file.id && candidate.kind === "image");
-      return kept ? [{ file: kept, round: rounds[index]! }] : [];
+    const linked = ticket.files.flatMap(({ id, round }) => {
+      const kept = files?.find((candidate) => candidate.id === id && candidate.kind === "image");
+      return kept ? [{ file: kept, round }] : [];
     });
     const images = linked.map(({ file }) => file);
     this.#images.hidden = images.length === 0;
@@ -566,7 +581,7 @@ export class TicketView {
       if (this.#keptImage.newest >= newest) this.#image = this.#keptImage;
       this.#keptImage = undefined;
     }
-    const shown = images.find((file) => file.id === this.#image?.id) ?? linked.find(({ round }) => round === newest)?.file;
+    const shown = images.find((file) => file.id === this.#image?.id) ?? openingPicture(ticket.files, files);
     const by = this.#latest(summary, ticket).files.find((file) => file.id === shown?.id);
     this.#paint.paint(this.#images, [images.map((file) => file.id), shown?.id], () => {
       if (!shown) return [];
@@ -606,25 +621,69 @@ export class TicketView {
     if (by) this.#images.querySelector(".t-hint")?.replaceChildren(...this.#sentence(this.#linkedBy(by, shown, terminals)));
   }
 
+  // #renderFiles lists the files that aren't pictures, and pictures deleted from
+  // Shared files, the newest round first. A card stays the same element while its
+  // file does, and new ones are only put in around it, so audio keeps playing and
+  // the focus stays: moving a playing element in the page can stop it.
   #renderFiles({ files, summary, terminals, ticket }: TicketViewModel): void {
     const document = this.#document;
     // Until the shared files list arrives, whether a file is still kept isn't
     // known, so nothing is said about it.
-    const cards = files === undefined ? [] : this.#latest(summary, ticket).files
+    const cards = files === undefined ? [] : newestFirst(this.#latest(summary, ticket).files)
       .map((linked) => ({ file: files.find((file) => file.id === linked.id), linked }))
       .filter(({ file, linked }) => !file || linked.kind !== "image");
     this.#files.hidden = cards.length === 0;
-    const lines = cards.map(({ file, linked }): [Array<Node | string>, string] => [this.#sentence(this.#linkedBy(linked, file, terminals)),
-      file ? `${formatShared(file.shared_at, new Date())} · ${formatSize(file.size)}` : `${linked.tag} · ${formatSize(linked.size)} · Deleted from Shared files`]);
-    // The cards stay as they are while only their times move on, so audio
-    // keeps playing.
-    this.#paint.paint(this.#files, cards.map(({ file, linked }) => [linked.id, file !== undefined]), () =>
-      [element(document, "h3", undefined, "Files"), ...cards.map(({ file, linked }) => this.#fileCard(linked, file))]);
-    Array.from(this.#files.querySelectorAll(".t-file")).forEach((card, index) => {
-      const [from, when] = lines[index]!;
-      card.querySelector(".shared-from")!.replaceChildren(...from);
-      card.querySelector(".shared-when")!.textContent = when;
+    const shown = cards.map(({ file, linked }) => {
+      const key = `${linked.id} ${file ? "kept" : "gone"}`;
+      const card = this.#cards.get(key) ?? this.#fileCard(linked, file);
+      this.#cards.set(key, card);
+      return card;
     });
+    const keep = new Set(shown);
+    for (const [key, card] of this.#cards) if (!keep.has(card)) this.#cards.delete(key);
+    if (!this.#files.firstChild) this.#files.append(element(document, "h3", undefined, "Files"));
+    for (const card of Array.from(this.#files.children).slice(1)) if (!keep.has(card as HTMLElement)) card.remove();
+    let at = this.#files.firstElementChild!.nextElementSibling;
+    for (const card of shown) {
+      if (card === at) at = at.nextElementSibling;
+      else this.#files.insertBefore(card, at);
+    }
+    // Times move on in place.
+    cards.forEach(({ file, linked }, index) => {
+      const card = shown[index]!;
+      card.querySelector(".shared-from")!.replaceChildren(...this.#sentence(this.#linkedBy(linked, file, terminals)));
+      card.querySelector(".shared-when")!.textContent = file
+        ? `${formatShared(file.shared_at, new Date())} · ${formatSize(file.size)}` : `${linked.tag} · ${formatSize(linked.size)} · Deleted from Shared files`;
+    });
+  }
+
+  // #keepPlace keeps what the person is typing in, or else is reading at the top
+  // of the screen, where it is while parts above it change, such as new files.
+  // Not every browser does that on its own. Call what it returns after the
+  // change.
+  #keepPlace(): () => void {
+    const document = this.#document;
+    const focused = document.activeElement !== document.body && this.element.contains(document.activeElement) ? document.activeElement : undefined;
+    const scroller = this.element.isConnected ? scrollerOf(this.element) : undefined;
+    if (!scroller) return () => undefined;
+    const top = "getBoundingClientRect" in scroller ? scroller.getBoundingClientRect().top : 0;
+    let anchor = focused ?? undefined;
+    for (let parts = anchor ? [] : Array.from(this.element.children); parts.length > 0; parts = Array.from(anchor!.children)) {
+      const part = parts.find((node) => {
+        const box = node.getBoundingClientRect();
+        return box.top < top && box.bottom > top;
+      });
+      if (!part) break;
+      anchor = part;
+    }
+    if (!anchor) return () => undefined;
+    const before = anchor.getBoundingClientRect().top;
+    return () => {
+      // A focused button that was built again has a new element in the same place.
+      const now = anchor.isConnected ? anchor : focused && document.activeElement;
+      const moved = now ? now.getBoundingClientRect().top - before : 0;
+      if (moved !== 0) scroller.scrollBy(0, moved);
+    };
   }
 
   #fileCard(linked: TicketFile, file: SharedFile | undefined): HTMLElement {
