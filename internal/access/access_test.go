@@ -143,6 +143,77 @@ func TestProtectedStoreIsVersionedPrivateLockedAndOriginStable(t *testing.T) {
 	}
 }
 
+// An address passkeys can't use is refused before anything is saved. One that
+// an earlier version saved gives way to a good one only while no device is
+// trusted.
+func TestAddressSignInCannotUseIsNeverKept(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	for _, address := range []string{"https://myhost", "https://my-host:8443"} {
+		path := filepath.Join(t.TempDir(), "state", "access.json")
+		if _, err := OpenProtected(OpenOptions{Path: path, PublicOrigin: address, Now: now}); err == nil ||
+			!strings.Contains(err.Error(), "-public-origin "+address) || !strings.Contains(err.Error(), "full domain name") {
+			t.Fatalf("first start with %s = %v", address, err)
+		}
+		if _, err := os.Lstat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("a refused first start with %s left something behind: %v", address, err)
+		}
+	}
+
+	saved := func(t *testing.T, trusted bool) string {
+		path := filepath.Join(t.TempDir(), "state", "access.json")
+		opened, err := OpenProtected(OpenOptions{Path: path, PublicOrigin: "https://shepherdr.private", SessionLifetime: "7d", SessionLifetimeSet: true, Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := opened.Store.state
+		opened.Store.Close()
+		state.PublicOrigin, state.RPID = "https://myhost", "myhost"
+		if trusted {
+			state.Credentials = []CredentialRecord{{
+				TrustID: base64.RawURLEncoding.EncodeToString(make([]byte, 16)), CreatedAt: now, LastUsedAt: now, BackupObservedAt: now,
+				Credential: webauthn.Credential{ID: []byte("id"), PublicKey: []byte("key")},
+			}}
+		}
+		writeTestStateJSON(t, path, state)
+		return path
+	}
+
+	path := saved(t, false)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenProtected(OpenOptions{Path: path, Now: now}); err == nil || !strings.Contains(err.Error(), "the saved address https://myhost can't be used") {
+		t.Fatalf("start without an address = %v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("a refused start changed the saved state: %v", err)
+	}
+	opened, err := OpenProtected(OpenOptions{Path: path, PublicOrigin: "https://shepherdr.private", Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.Origin.Value != "https://shepherdr.private" || opened.BootstrapToken == "" || len(opened.Store.state.Invitations) != 1 || opened.Store.state.SessionLifetime != "7d" {
+		t.Fatalf("replaced address: origin=%+v invitation shown=%t state=%+v", opened.Origin, opened.BootstrapToken != "", opened.Store.state)
+	}
+	manager, err := NewManager(opened.Store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.Close()
+	opened.Store.Close()
+	if state, err := readState(path); err != nil || state.PublicOrigin != "https://shepherdr.private" || state.RPID != "shepherdr.private" {
+		t.Fatalf("saved state = %+v, %v", state, err)
+	}
+	if _, err := OpenProtected(OpenOptions{Path: path, PublicOrigin: "https://other.private", Now: now}); err == nil {
+		t.Fatal("a good saved address changed")
+	}
+
+	if _, err := OpenProtected(OpenOptions{Path: saved(t, true), PublicOrigin: "https://shepherdr.private", Now: now}); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("an address with a trusted device was replaced: %v", err)
+	}
+}
+
 func TestServiceLockExcludesStartupAndStoppedCommandsWithoutChangingAccessState(t *testing.T) {
 	t.Run("uninitialized sign-in-off", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "state", "access.json")

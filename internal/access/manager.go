@@ -95,6 +95,23 @@ type Manager struct {
 	stopped   chan struct{}
 }
 
+// newWebAuthn is the sign-in verifier for origin. It refuses an address
+// passkeys can't use, such as a one-word name.
+func newWebAuthn(origin Origin) (*webauthn.WebAuthn, error) {
+	return webauthn.New(&webauthn.Config{
+		RPID: origin.RPID, RPDisplayName: "Shepherdr", RPOrigins: []string{origin.Value},
+		AttestationPreference: protocol.PreferNoAttestation,
+		AuthenticatorSelection: protocol.AuthenticatorSelection{
+			RequireResidentKey: protocol.ResidentKeyRequired(),
+			ResidentKey:        protocol.ResidentKeyRequirementRequired,
+			UserVerification:   protocol.VerificationRequired,
+		},
+		// dropExtensionOutputs is what keeps extension outputs Shepherdr didn't
+		// request from stopping a sign-in. This setting is only a backstop.
+		ExtensionsUnsolicitedOutputPolicy: protocol.UnsolicitedOutputPolicyIgnore,
+	})
+}
+
 func NewManager(store *Store, clock Clock) (*Manager, error) {
 	if store == nil || store.state == nil {
 		return nil, errors.New("access store is required")
@@ -106,19 +123,7 @@ func NewManager(store *Store, clock Clock) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	verificationRequired := protocol.VerificationRequired
-	wa, err := webauthn.New(&webauthn.Config{
-		RPID: origin.RPID, RPDisplayName: "Shepherdr", RPOrigins: []string{origin.Value},
-		AttestationPreference: protocol.PreferNoAttestation,
-		AuthenticatorSelection: protocol.AuthenticatorSelection{
-			RequireResidentKey: protocol.ResidentKeyRequired(),
-			ResidentKey:        protocol.ResidentKeyRequirementRequired,
-			UserVerification:   verificationRequired,
-		},
-		// dropExtensionOutputs is what keeps extension outputs Shepherdr didn't
-		// request from stopping a sign-in. This setting is only a backstop.
-		ExtensionsUnsolicitedOutputPolicy: protocol.UnsolicitedOutputPolicyIgnore,
-	})
+	wa, err := newWebAuthn(origin)
 	if err != nil {
 		return nil, fmt.Errorf("configure WebAuthn: %w", err)
 	}

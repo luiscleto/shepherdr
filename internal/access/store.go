@@ -34,6 +34,8 @@ type OpenResult struct {
 	Store          *Store
 }
 
+const fullDomainHint = "a full domain name, such as https://shepherdr.example.com"
+
 func DefaultStatePath() (string, error) {
 	directory, err := os.UserConfigDir()
 	if err != nil {
@@ -54,6 +56,9 @@ func OpenProtected(options OpenOptions) (OpenResult, error) {
 	if options.PublicOrigin != "" {
 		if suppliedOrigin, err = ParseCanonicalOrigin(options.PublicOrigin); err != nil {
 			return OpenResult{}, err
+		}
+		if _, err := newWebAuthn(suppliedOrigin); err != nil {
+			return OpenResult{}, fmt.Errorf("-public-origin %s can't be used for sign-in; use %s", suppliedOrigin.Value, fullDomainHint)
 		}
 	}
 	lifetimeText := options.SessionLifetime
@@ -76,6 +81,7 @@ func OpenProtected(options OpenOptions) (OpenResult, error) {
 		store.Close()
 		return OpenResult{}, err
 	}
+	replaced := false
 	state, readErr := readState(options.Path)
 	if errors.Is(readErr, os.ErrNotExist) {
 		if options.PublicOrigin == "" {
@@ -97,6 +103,17 @@ func OpenProtected(options OpenOptions) (OpenResult, error) {
 		if err != nil {
 			return closeOnError(err)
 		}
+		// Up to v0.10.3, a first start saved an address sign-in can't use and
+		// then stopped. While no device is trusted for it, a good one replaces
+		// it. Its invitation was never shown, so a new one is made.
+		if _, err := newWebAuthn(persistedOrigin); err != nil && len(state.Credentials) == 0 {
+			if options.PublicOrigin == "" {
+				return closeOnError(fmt.Errorf("the saved address %s can't be used for sign-in; start with -public-origin and %s", persistedOrigin.Value, fullDomainHint))
+			}
+			state.PublicOrigin, state.RPID = suppliedOrigin.Value, suppliedOrigin.RPID
+			state.Invitations = []InvitationRecord{}
+			persistedOrigin, replaced = suppliedOrigin, true
+		}
 		if options.PublicOrigin != "" && suppliedOrigin != persistedOrigin {
 			return closeOnError(errors.New("-public-origin does not match the initialized protected origin; changing an origin is not supported"))
 		}
@@ -106,7 +123,7 @@ func OpenProtected(options OpenOptions) (OpenResult, error) {
 		}
 	}
 	store.state = state
-	changed := readErr != nil || options.SessionLifetimeSet
+	changed := readErr != nil || replaced || options.SessionLifetimeSet
 	invitationCount := len(state.Invitations)
 	pruneInvitations(state, options.Now)
 	changed = changed || invitationCount != len(state.Invitations)
