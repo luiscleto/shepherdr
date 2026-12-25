@@ -2391,6 +2391,74 @@ button.terminal-row:hover {
   color: var(--ink-muted);
 }
 
+/* A Markdown file: Rendered or Raw, and the switch between them under it, in
+   reach of a thumb. Each view scrolls on its own; wide code and tables scroll
+   sideways inside themselves. */
+.viewer-md {
+  display: grid;
+  align-self: stretch;
+  justify-self: stretch;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  min-width: 0;
+  min-height: 0;
+}
+
+.viewer-md .t-switch {
+  margin: 0;
+}
+
+.viewer-rendered {
+  min-width: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: var(--paper-raised);
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.55;
+  padding: 0.9rem 1rem 1.4rem;
+}
+
+.viewer-rendered .t-md {
+  max-width: 44rem;
+  margin: 0 auto;
+  line-height: 1.55;
+}
+
+.viewer-rendered .t-md :is(p, ul, ol, blockquote, pre, .t-scroll) {
+  margin: 0.75rem 0;
+}
+
+.viewer-rendered .t-md :is(h3, h4, h5, h6) {
+  margin: 1.5rem 0 0.5rem;
+}
+
+.viewer-rendered .t-md > :first-child {
+  margin-top: 0;
+}
+
+.viewer-rendered .t-md h3 {
+  font-size: 1.4em;
+}
+
+.viewer-rendered .t-md h4 {
+  font-size: 1.2em;
+}
+
+.viewer-rendered .t-md h5 {
+  font-size: 1.05em;
+}
+
+.viewer-rendered .t-md pre {
+  font-size: 0.85rem;
+}
+
+.viewer-rendered > .viewer-text-note {
+  display: block;
+  max-width: 44rem;
+  margin: 1rem auto 0;
+}
+
 .viewer-foot {
   border-top: 1px solid var(--line);
   background: var(--paper-raised);

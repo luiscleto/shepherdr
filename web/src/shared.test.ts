@@ -437,6 +437,86 @@ test("the text viewer shows a file's start and lets the browser keep it", async 
   window.close();
 });
 
+// hostile is Markdown that tries to load, run or open what it shouldn't.
+const hostile = [
+  "---", "title: Hostile", "---", "", "# Notes", "",
+  "<script>window.ran = 1</script> <img src=\"https://evil.example/a.png\"> <iframe src=\"https://evil.example\"></iframe>",
+  "![pixel](https://evil.example/b.png) ![](data:image/png;base64,AAAA)",
+  "[run](javascript:alert(1)) [page](data:text/html,<b>x</b>) [file](file:///etc/passwd) [near](../README.md) <javascript:alert(2)>",
+  "A [real link](https://example.com/docs) and http://example.org/page.",
+].join("\n");
+
+test("a Markdown file opens Rendered, keeps HTML, images and other links as text, and shows Raw from the same read", async (context) => {
+  const requests: string[] = [];
+  context.mock.method(globalThis, "fetch", async (url: string) => {
+    requests.push(url);
+    return new Response(hostile, { status: 206, headers: { "Content-Range": `bytes 0-9/${2 << 20}` } });
+  });
+  const id = "c".repeat(32);
+  const { host, window } = page({ route: { file: id } });
+  window.HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const views = () => texts(host, ".viewer-md .t-switch button").map((name, at) => `${name} ${host.querySelectorAll(".viewer-md .t-switch button")[at]!.getAttribute("aria-pressed")}`);
+  const rendered = host.querySelector<HTMLElement>(".viewer-rendered")!;
+  const raw = host.querySelector<HTMLElement>(".viewer-md .viewer-text")!;
+  assert.deepEqual([views(), rendered.hidden, raw.hidden], [["Rendered true", "Raw false"], false, true]);
+  assert.deepEqual([...host.querySelectorAll(".viewer :is(img, script, iframe, a, object, embed, style, link, [src], [href], [style])")].map((node) => node.tagName), []);
+  // Only web addresses can be tapped, also one written in HTML, which stays text.
+  assert.deepEqual(texts(rendered, "[role=link]"), ["https://evil.example/a.png", "https://evil.example", "real link", "http://example.org/page"]);
+  assert.match(rendered.textContent ?? "", /<script>window.ran = 1<\/script>.*pixel \(https:\/\/evil.example\/b.png\).*\[run\]\(javascript:alert\(1\)\).*\[near\]\(..\/README.md\)/s);
+  assert.deepEqual([rendered.querySelector("pre")?.textContent, rendered.querySelector("h3")?.textContent], ["---\ntitle: Hostile\n---", "Notes"]);
+  // Both say that only the first 1 MB shows.
+  assert.equal(rendered.lastElementChild?.textContent, "Showing the first 1 MB. Download the file to see the rest.");
+  // A tap right after the preview opened was meant for what was there before.
+  rendered.querySelectorAll<HTMLElement>("[role=link]")[2]!.click();
+  assert.equal(host.querySelector("dialog.link-sheet[open]"), null);
+  // Later, a link asks first, over the preview.
+  const later = Date.now() + 1000;
+  context.mock.method(Date, "now", () => later);
+  rendered.querySelectorAll<HTMLElement>("[role=link]")[2]!.click();
+  assert.deepEqual([host.querySelector("dialog.link-sheet[open] .link-sheet-address")?.textContent, host.querySelector(".shared-layer dialog") !== null], ["https://example.com/docs", true]);
+  host.querySelector<HTMLButtonElement>(".viewer-md .t-switch button:last-child")!.click();
+  assert.deepEqual([views(), rendered.hidden, raw.hidden, raw.textContent], [["Rendered false", "Raw true"], true, false, `${hostile}\n\nShowing the first 1 MB. Download the file to see the rest.`]);
+  assert.deepEqual(requests, [`/api/shared/${id}`]);
+});
+
+test("a Markdown file too big to render quickly opens Raw, and Rendered shows its start", async (context) => {
+  // Each task is several elements, more than a page lays out quickly in all.
+  const tasks = Array.from({ length: 8000 }, (_, at) => `- [ ] task ${at}`).join("\n");
+  context.mock.method(globalThis, "fetch", async () => new Response(tasks, { status: 200 }));
+  const { host } = page({ route: { file: "c".repeat(32) } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const rendered = host.querySelector<HTMLElement>(".viewer-rendered")!;
+  assert.deepEqual([host.querySelector(".viewer-md [aria-pressed=true]")?.textContent, rendered.hidden], ["Raw", true]);
+  host.querySelector<HTMLButtonElement>(".viewer-md .t-switch button")!.click();
+  const shown = rendered.querySelectorAll("li");
+  assert.deepEqual([rendered.hidden, rendered.getElementsByTagName("*").length <= 30_000, shown[0]?.textContent, shown.length < 8000],
+    [false, true, "not done task 0", true]);
+  assert.match(rendered.lastElementChild?.textContent ?? "", /^Showing the first \d+ KB\. Download the file to see the rest\.$/);
+});
+
+test("other text has no Rendered, and a Markdown file closed or replaced while it loads shows nothing of it", async (context) => {
+  const waiting = new Map<string, (text: string) => void>();
+  context.mock.method(globalThis, "fetch", (url: string) => new Promise((resolve) => waiting.set(url.slice(-32), (text: string) => resolve(new Response(text, { status: 200 })))));
+  const markdown = (letter: string) => file(letter, { kind: "text", name: `${letter}.markdown`, tag: "FILE" });
+  const list = [...files(), markdown("e"), markdown("f"), file("g", { kind: "text", name: "g.txt", tag: "TXT" })];
+  const { host, view, full } = page({ files: list, route: { file: "g".repeat(32) } });
+  waiting.get("g".repeat(32))!("# plain");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([host.querySelectorAll(".viewer .t-switch").length, host.querySelector(".viewer-text")?.textContent], [0, "# plain"]);
+  view.update({ ...full, files: list, route: { file: "e".repeat(32) } });
+  view.update({ ...full, files: list, route: { file: "f".repeat(32) } });
+  waiting.get("f".repeat(32))!("# F");
+  waiting.get("e".repeat(32))!("# E");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([texts(host, ".viewer-name"), texts(host, ".viewer-rendered h3"), texts(host, ".viewer-md .viewer-text")], [["f.markdown"], ["F"], ["# F"]]);
+  view.update({ ...full, files: list, route: { file: "e".repeat(32) } });
+  view.update({ ...full, files: list, route: {} });
+  waiting.get("e".repeat(32))!("# E");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(host.querySelectorAll(".viewer").length, 0);
+});
+
 test("a PDF shows a card whose Download downloads the file", () => {
   const pdf = "e".repeat(32);
   const { host, window } = page({

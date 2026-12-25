@@ -64,6 +64,7 @@ Shepherdr keeps tickets on this machine until you delete them.
 - Comment, assign the ticket, choose which agents watch it, and open their terminals.
 - Finish, drop or delete the ticket.
 - Details, comments and the note an agent adds when it asks for a review show Markdown. A link opens only after **Open link?** shows its website and full address. Images and HTML stay text.
+- A linked Markdown file opens **Rendered**, under the same rules, or **Raw**, as its exact text, also from Shared files.
 
 ## Projects
 

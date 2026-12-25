@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- A shared Markdown file opens **Rendered**, with the rules of ticket text, and **Raw** shows its exact text.
+
 ### Changed
 
 - A ticket opens on its newest pictures, the first one linked after you last answered or commented, instead of the first picture ever linked. The ticket list shows that picture too, and **Files** on a ticket lists the newest files first.
