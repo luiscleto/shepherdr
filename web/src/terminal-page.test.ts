@@ -1081,11 +1081,18 @@ test("files wait until the program knows that the terminal lost the focus, and s
   sockets[0].message({ type: "terminal.input-forwarded", request_id: 1 });
   await until(() => sent.length === 1 && named(host, "Try again") !== undefined);
   assert.equal(sent.length, 1);
+  // So do files tapped while letters are on their way.
+  events().onData("a");
+  named(host, "Try again").click();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(sent.length, 1);
+  sockets[0].message({ type: "terminal.input-forwarded", request_id: 2 });
+  await until(() => sent.length === 2 && named(host, "Try again") !== undefined);
   events().onData("\x1b[O");
   named(host, "Try again").click();
   sockets[0].close();
   await until(() => host.textContent!.includes("input stream was not available"));
-  assert.equal(`${sent.length} ${host.textContent!.includes("input stream was not available")} ${host.querySelectorAll('[aria-label="Remove trial.txt"]').length}`, "1 true 1");
+  assert.equal(`${sent.length} ${host.textContent!.includes("input stream was not available")} ${host.querySelectorAll('[aria-label="Remove trial.txt"]').length}`, "2 true 1");
 });
 
 const agentRow = (host: HTMLElement) => {
@@ -1273,12 +1280,114 @@ test("on a phone, the terminal's own word that it lost the focus leaves the butt
     assert.equal(off(), "false,false,false");
   }
   assert.equal(sockets[0].commands.filter(command => command.type === "terminal.input").length, 2);
-  // What a person types still has to arrive first.
-  events().onData("a");
-  assert.equal(off(), "true,true,true");
-  sockets[0].message({ type: "terminal.input-forwarded", request_id: 3 });
-  assert.equal(off(), "false,false,false");
 });
+
+// typist is a phone's full terminal whose timers move only with advance.
+async function typist(t: test.TestContext, options: Record<string, unknown> = {}) {
+  const page = pageBrowser(t, true, undefined, "core", options);
+  const { browser, events, host, sockets } = page;
+  await tick(); sockets[0].frame();
+  sockets[0].message({ type: "terminal.controller", handle: "c".repeat(64) });
+  const timers = new Map<number, { run: () => void; at: number }>();
+  let now = 0, next = 0;
+  t.mock.method(browser, "setTimeout", (run: () => void, ms = 0) => { timers.set(++next, { run, at: now + ms }); return next; });
+  t.mock.method(browser, "clearTimeout", (id: number) => { timers.delete(id); });
+  const advance = (ms: number) => {
+    now += ms;
+    for (const [id, timer] of [...timers]) if (timer.at <= now && timers.delete(id)) timer.run();
+  };
+  named(host, "Full terminal").click();
+  // What went to the program, in order.
+  const sent = () => sockets[0].commands.flatMap(command => command.type === "terminal.input" ? [command.text as string]
+    : command.type === "terminal.input-batch" ? [(command.chunks as string[]).join("")]
+    : command.type === "terminal.send-key" ? [`<${(command.key as { base: string }).base}>`] : []).join("").replaceAll("\x1b", "^");
+  const number = () => Math.max(...sockets[0].commands.map(command => Number(command.request_id ?? 0)));
+  const type = (text: string) => { for (const letter of text) events().onData(letter); };
+  const arrived = (...numbers: number[]) => { for (const request_id of numbers) sockets[0].message({ type: "terminal.input-forwarded", request_id }); };
+  const answer = (result: string) => sockets[0].message({ type: "terminal.key-result", request_id: number(), result });
+  const feedback = host.querySelector<HTMLElement>(".reader-send-feedback")!;
+  const uncertain = () => !feedback.hidden && feedback.textContent!.includes("delivery could not be confirmed");
+  return { ...page, advance, answer, arrived, number, sent, type, uncertain, feedback };
+}
+
+test("typing on a phone changes nothing around the terminal, and what is tapped meanwhile goes after the letters, once", async t => {
+  const { arrived, answer, browser, host, page, sent, type } = await typist(t);
+  page.updateTarget("Trial", "idle", "claude");
+  const pass = passing(t);
+  pass(600);
+  named(host, "Send keys").click();
+  const before = host.outerHTML;
+  type("ab");
+  const typing = host.outerHTML === before;
+  arrived(1);
+  assert.equal(`${typing} ${host.outerHTML === before}`, "true true");
+  host.querySelector<HTMLDialogElement>(".keys-sheet")!.close();
+  pass(600);
+  // A command is typing itself.
+  host.querySelector<HTMLButtonElement>(".agent-command")!.click();
+  const command = sent();
+  assert.equal(/^ab\^\[200~\/\w+\^\[201~$/.test(command), true);
+  named(host, "Enter").click();
+  named(host, "Enter").click();
+  assert.equal(`${sent() === command} ${named(host, "Enter").disabled}`, "true true");
+  arrived(2);
+  assert.equal(sent() === command, true);
+  arrived(3);
+  assert.equal(sent(), `${command}<enter>`);
+  answer("accepted");
+  assert.equal(named(host, "Enter").disabled, false);
+  // Reader's message, sent while the last letters are on their way.
+  type("c");
+  named(host, "Reader").click();
+  pass(600);
+  named(host, "Message").click();
+  const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  editor.value = "note";
+  editor.dispatchEvent(new browser.Event("input", { bubbles: true }));
+  host.querySelector<HTMLButtonElement>(".reader-send")!.click();
+  assert.equal(`${sent() === `${command}<enter>c`} ${editor.value}`, "true note");
+  arrived(5);
+  assert.equal(sent(), `${command}<enter>c^[200~note^[201~\r`);
+  arrived(6);
+  assert.equal(editor.value, "");
+});
+
+for (const ending of ["silence", "closed"]) {
+  test(`nothing goes out after typed letters that stay unconfirmed (${ending}), and a message and files stay`, async t => {
+    const { advance, browser, feedback, host, number, sent, sockets, type, uncertain } = await typist(t);
+    const end = () => { if (ending === "silence") advance(2_500); else sockets[0].close(); };
+    const pass = passing(t);
+    pass(600);
+    let uploads = 0;
+    (globalThis as Record<string, unknown>).fetch = async (path: string) => {
+      if (path.startsWith("/api/terminal/files")) uploads++;
+      return new Response(JSON.stringify({ message: "Sent.", result: "forwarded" }));
+    };
+    const dismiss = () => [...feedback.querySelectorAll("button")].find(button => button.textContent === "Dismiss")!.click();
+    if (ending === "silence") {
+      type("a");
+      named(host, "Enter").click();
+      end();
+      assert.equal(`${uncertain()} ${sent()} ${named(host, "Enter").disabled}`, "true a true");
+      sockets[0].message({ type: "terminal.input-forwarded", request_id: number() });
+      assert.equal(sent(), "a");
+      dismiss();
+    }
+    const before = sent();
+    type("b");
+    named(host, "Attach files").click();
+    const picker = host.querySelector<HTMLInputElement>(".reader-file-input")!;
+    Object.defineProperty(picker, "files", { configurable: true, value: [new File(["tiny"], "trial.txt")] });
+    picker.dispatchEvent(new browser.Event("change"));
+    await tick();
+    pass(600);
+    named(host, "Insert files").click();
+    await tick();
+    end();
+    await tick();
+    assert.equal(`${uncertain()} ${sent() === `${before}b`} ${uploads} ${host.querySelectorAll('[aria-label="Remove trial.txt"]').length}`, "true true 0 1");
+  });
+}
 
 for (const reader of [true, false]) {
   for (const [choice, kind] of [["Choose photos", "photo"], ["Choose files", "file"]]) {

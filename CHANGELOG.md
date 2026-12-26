@@ -21,6 +21,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - **Send** on a ticket is no longer refused again and again with "What will be sent has changed; look at it again" while the ticket still shows the old text.
 - If the list of shared files, `shared.json`, is lost or lists nothing, the next start no longer deletes the files. A warning in the log says where they are and how to show them again.
 - In Firefox, tickets, projects, deleting shared files, and creating, renaming and closing from Home now work instead of being refused.
+- On a phone, typing in the full terminal no longer switches the keys and buttons around it off and on with every letter. A key, message or files you send while letters are still on their way go out right after them.
 
 ## [0.10.3] - 2026-12-25
 
