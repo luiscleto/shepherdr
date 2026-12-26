@@ -2,8 +2,11 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"log/slog"
 	"net"
@@ -18,10 +21,12 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/luiscleto/shepherdr/internal/access"
 	"github.com/luiscleto/shepherdr/internal/herdr"
+	"github.com/luiscleto/shepherdr/internal/uploads"
 )
 
 const (
 	slowCorePage = "/api/terminal?herdr=core&pane=pane-1&terminal=term-1&cols=80&rows=24&mode="
+	slowFileSend = "/api/terminal/files?herdr=tui"
 	slowTUIPage  = "/api/terminal?herdr=tui&pane=pane-1&terminal=term-1&cols=80&rows=24&mode="
 )
 
@@ -36,17 +41,15 @@ func TestABrowserThatTakesNothingHoldsUpNobody(t *testing.T) {
 		"Reader":        "/api/terminal/read?herdr=tui&pane=pane-1&terminal=term-1&lines=20&source=recent-unwrapped",
 		"ticket":        ticketsPath + "1",
 		"ticket change": wakingPath,
-		"shared file":   "/api/shared/",
+		"shared file":   "/api/shared/notes.txt",
+		"thumbnail":     "/api/shared/photo.png/thumb",
+		"file send":     slowFileSend,
 	} {
 		for _, end := range []string{"sign-out", "revoke", "reset", "expiry"} {
 			t.Run(name+" "+end, func(t *testing.T) {
 				t.Parallel()
 				server := newSlowServer(t)
-				address := path
-				if name == "shared file" {
-					address += server.shared
-				}
-				page := server.open(t, address)
+				page := server.open(t, path)
 				page.stuck(t)
 
 				inTime(t, "another sign-in's change", func() {
@@ -72,6 +75,35 @@ func TestABrowserThatTakesNothingHoldsUpNobody(t *testing.T) {
 				if sent, err := io.ReadAll(page); len(sent) != 0 || err != nil {
 					t.Fatalf("sent after the %s: %q, %v", end, sent, err)
 				}
+			})
+		}
+	}
+}
+
+// A change whose body stopped arriving halfway doesn't hold up the end of its
+// sign-in either.
+func TestAnEndDoesNotWaitForAHalfSentChange(t *testing.T) {
+	for name, half := range map[string]struct{ path, kind, body string }{
+		"ticket change":          {wakingPath, "application/json", `{"on":`},
+		"shared delete":          {"/api/shared/delete", "application/json", `{"ids":`},
+		"file send, half a list": {"/api/terminal/files?herdr=tui", "application/octet-stream", `{"pane_id":`},
+		"file send, half a file": {"/api/terminal/files?herdr=tui", "application/octet-stream", `{"files":[{"name":"a.txt","size":30}],"pane_id":"pane-1","takeover":false,"terminal_id":"term-1","text":"","workspace_id":"workspace-1"}` + "\nhalf"},
+	} {
+		for _, end := range []string{"sign-out", "revoke", "reset", "expiry"} {
+			t.Run(name+" "+end, func(t *testing.T) {
+				t.Parallel()
+				server := newSlowServer(t)
+				page := server.connect(t)
+				head := "POST " + half.path + " HTTP/1.1\r\nHost: shepherdr.private\r\nOrigin: https://shepherdr.private\r\nCookie: " + sessionCookieName + "=" + server.tokens[0] +
+					"\r\nContent-Type: " + half.kind + "\r\nContent-Length: 1000\r\n\r\n"
+				if _, err := io.WriteString(page, head+half.body); err != nil {
+					t.Fatal(err)
+				}
+				// The connection has no buffer, so the server has read all of it, and now
+				// waits for the rest.
+				time.Sleep(50 * time.Millisecond)
+				go func() { _, _ = io.Copy(io.Discard, page) }()
+				inTime(t, end, func() { server.end(t, end, page) })
 			})
 		}
 	}
@@ -113,6 +145,45 @@ func TestNoInputArrivesOnceASignInHasEnded(t *testing.T) {
 	}
 }
 
+// The connection of an answer may serve a next request, so cutting it off must
+// be over once the handler lets go of it.
+func TestAnAnswersCutOffIsOverBeforeItsConnectionIsUsedAgain(t *testing.T) {
+	server := newSlowServer(t)
+	session, _ := server.manager.AuthenticateToken(server.tokens[0])
+	lease, _ := server.manager.Bind(session)
+	defer lease.Close()
+	writer := &lateWriter{ResponseRecorder: httptest.NewRecorder(), begun: make(chan struct{}), finish: make(chan struct{})}
+	letGo := endWithSignIn(writer, lease)
+	if _, err := server.manager.SignOut(session); err != nil {
+		t.Fatal(err)
+	}
+	<-writer.begun
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		letGo()
+	}()
+	select {
+	case <-over:
+		t.Error("it let go while the connection was still being cut off")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(writer.finish)
+	<-over
+}
+
+// lateWriter takes its time to set a deadline.
+type lateWriter struct {
+	*httptest.ResponseRecorder
+	begun, finish chan struct{}
+}
+
+func (w *lateWriter) SetWriteDeadline(time.Time) error {
+	close(w.begun)
+	<-w.finish
+	return nil
+}
+
 func inTime(t *testing.T, what string, run func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -134,14 +205,14 @@ type slowServer struct {
 	clock *controlledAccessClock
 	core  *slowCore
 	dial  chan net.Conn
-	// shared is a shared file's ID.
-	shared string
+	// shared is each shared file's ID by its name.
+	shared map[string]string
 }
 
 func newSlowServer(t *testing.T) *slowServer {
 	t.Helper()
 	server := &slowServer{clock: &controlledAccessClock{now: time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)}, dial: make(chan net.Conn)}
-	source := newFakeTerminalStateSource(liveTerminalState("pane-1", "term-1", 1))
+	source := newFakeTerminalStateSource(recognizedAgentState("workspace-1", "pane-1", "term-1"))
 	bridge := testTerminalBridge(source)
 	t.Cleanup(bridge.Close)
 	server.protectedTestServer = newProtectedTestServerWithOptions(t, bridge, protectedTestServerOptions{credentialCount: 2, lifetime: "1d", clock: server.clock})
@@ -150,9 +221,15 @@ func newSlowServer(t *testing.T) *slowServer {
 	server.core = newSlowCore(t)
 	server.application.SetCoreTerminal(NewCoreTerminalBridge(herdr.NewCoreClient(server.core.path, nil), slog.New(slog.DiscardHandler), source))
 	server.application.SetTickets(openTickets(t), nil)
-	files, ids := sharedTestStore(t, map[string]string{"notes.txt": strings.Repeat("shared ", 10_000)})
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 400, 300))); err != nil {
+		t.Fatal(err)
+	}
+	files, ids := sharedTestStore(t, map[string]string{"notes.txt": strings.Repeat("shared ", 10_000), "photo.png": picture.String()})
 	server.application.SetShares(files)
-	server.shared = ids["notes.txt"]
+	server.application.SetFileUploads(testUploadManager(t), uploads.Limit{Bytes: 32})
+	server.application.fileUploadState = source
+	server.shared = ids
 	web := httptest.NewUnstartedServer(server.application.Handler())
 	web.Listener.Close()
 	web.Listener = &slowListener{dial: server.dial, closed: make(chan struct{})}
@@ -212,20 +289,36 @@ func (p *slowPage) stuck(t *testing.T) {
 	}
 }
 
-func (s *slowServer) open(t *testing.T, path string) *slowPage {
+func (s *slowServer) connect(t *testing.T) *slowPage {
 	t.Helper()
 	browser, inner := net.Pipe()
 	connection := &slowConnection{pipe: inner, closed: make(chan struct{})}
 	page := &slowPage{Conn: browser, slowConnection: connection}
 	t.Cleanup(func() { browser.Close() })
 	s.dial <- slowNetConn{inner, connection}
+	return page
+}
+
+func (s *slowServer) open(t *testing.T, path string) *slowPage {
+	t.Helper()
+	page := s.connect(t)
+	browser := page.Conn
 	header := http.Header{"Origin": {"https://shepherdr.private"}, "Cookie": {sessionCookieName + "=" + s.tokens[0]}}
 	if path != "/api/home" && !strings.HasPrefix(path, "/api/terminal?") {
-		request, _ := http.NewRequest(http.MethodGet, "https://shepherdr.private"+path, nil)
-		if path == wakingPath {
-			request, _ = http.NewRequest(http.MethodPost, "https://shepherdr.private"+path, strings.NewReader(`{"on":true}`))
-			header.Set("Content-Type", "application/json")
+		for name, id := range s.shared {
+			path = strings.Replace(path, name, id, 1)
 		}
+		method, body := http.MethodGet, ""
+		switch path {
+		case wakingPath:
+			method, body = http.MethodPost, `{"on":true}`
+			header.Set("Content-Type", "application/json")
+		case slowFileSend:
+			// One byte too many, so it is refused after its files were read.
+			method, body = http.MethodPost, strings.Replace(string(terminalFileBody(t, "", "a.txt", []byte("a"), false)), "term-send", "term-1", 1)+"x"
+			header.Set("Content-Type", "application/octet-stream")
+		}
+		request, _ := http.NewRequest(method, "https://shepherdr.private"+path, strings.NewReader(body))
 		request.Header = header
 		if err := request.Write(browser); err != nil {
 			t.Fatal(err)
@@ -362,6 +455,51 @@ func (c *slowCore) serve(connection net.Conn) {
 			if call.Method == "terminal.attach" {
 				send(2, []byte("painted"))
 			}
+		}
+	}
+}
+
+// A sign-in that ends while its change is being made must not spoil the next
+// request on that connection, which may be the one that signs in again.
+func TestAnEndDuringAChangeLeavesItsConnectionUsable(t *testing.T) {
+	server := newSlowServer(t)
+	session, _ := server.manager.AuthenticateToken(server.tokens[0])
+	changes := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodGet {
+			select {
+			case <-request.Context().Done():
+				writer.WriteHeader(http.StatusGone)
+			case <-time.After(50 * time.Millisecond):
+			}
+			return
+		}
+		lease, _ := server.manager.Bind(session)
+		defer lease.Close()
+		defer endBodyWithSignIn(writer, request, lease)()
+		_, _ = io.Copy(io.Discard, request.Body)
+		go func() { _, _ = server.manager.SignOut(session) }()
+		<-lease.Context().Done()
+		time.Sleep(50 * time.Millisecond)
+	}))
+	defer changes.Close()
+	connection, err := net.Dial("tcp", changes.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
+	answers := bufio.NewReader(connection)
+	for _, request := range []string{"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\n{}", "GET / HTTP/1.1\r\nHost: a\r\n\r\n"} {
+		if _, err := io.WriteString(connection, request); err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.ReadResponse(answers, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %s", request[:4], response.Status)
 		}
 	}
 }

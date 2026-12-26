@@ -579,29 +579,36 @@ func TestProtectedTerminalFileRouteRequiresSessionAndUsesBoundLease(t *testing.T
 	}
 }
 
+// blockingUploadBody is a body that stops arriving. As with a real one, closing
+// it doesn't end a read under way; only the connection's read deadline does.
 type blockingUploadBody struct {
-	closeOnce sync.Once
-	readOnce  sync.Once
-	closed    chan struct{}
-	started   chan struct{}
+	*httptest.ResponseRecorder
+	endOnce  sync.Once
+	readOnce sync.Once
+	ended    chan struct{}
+	started  chan struct{}
 }
 
 func newBlockingUploadBody() *blockingUploadBody {
-	return &blockingUploadBody{closed: make(chan struct{}), started: make(chan struct{})}
+	return &blockingUploadBody{ResponseRecorder: httptest.NewRecorder(), ended: make(chan struct{}), started: make(chan struct{})}
 }
 
 func (body *blockingUploadBody) Read([]byte) (int, error) {
 	body.readOnce.Do(func() { close(body.started) })
-	<-body.closed
-	return 0, context.Canceled
+	<-body.ended
+	return 0, os.ErrDeadlineExceeded
 }
 
-func (body *blockingUploadBody) Close() error {
-	body.closeOnce.Do(func() { close(body.closed) })
+func (body *blockingUploadBody) Close() error { return nil }
+
+func (body *blockingUploadBody) SetReadDeadline(deadline time.Time) error {
+	if !deadline.IsZero() && !deadline.After(time.Now()) {
+		body.endOnce.Do(func() { close(body.ended) })
+	}
 	return nil
 }
 
-func TestProtectedTerminalFileInvalidationClosesBodyAndReleasesLease(t *testing.T) {
+func TestProtectedTerminalFileInvalidationEndsBodyAndReleasesLease(t *testing.T) {
 	source := newFakeTerminalStateSource(recognizedAgentState("workspace-1", "pane-1", "term-send"))
 	bridge := testTerminalBridge(source)
 	defer bridge.Close()
@@ -615,10 +622,10 @@ func TestProtectedTerminalFileInvalidationClosesBodyAndReleasesLease(t *testing.
 	request.Header.Set("Origin", "https://shepherdr.private")
 	request.Header.Set("Content-Type", "application/octet-stream")
 	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
-	response := httptest.NewRecorder()
+	response := body.ResponseRecorder
 	finished := make(chan struct{})
 	go func() {
-		application.Handler().ServeHTTP(response, request)
+		application.Handler().ServeHTTP(body, request)
 		close(finished)
 	}()
 	select {

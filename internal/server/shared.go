@@ -358,6 +358,7 @@ func (s *Server) sharedDelete(writer http.ResponseWriter, request *http.Request)
 	if lease != nil {
 		defer lease.Close()
 		defer cleanupBoundRequest(request)
+		defer endBodyWithSignIn(writer, request, lease)()
 	}
 	if !exactJSONContentType(request) {
 		writeRefusal(writer, http.StatusBadRequest, "invalid_request", "")

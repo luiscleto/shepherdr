@@ -359,14 +359,36 @@ func endWithSignIn(writer http.ResponseWriter, lease *access.SessionLease) func(
 		return func() {}
 	}
 	connection := http.NewResponseController(writer)
+	stop := whenSignInEnds(lease, func() { _ = connection.SetWriteDeadline(time.Now()) })
+	return func() {
+		_ = connection.Flush()
+		stop()
+	}
+}
+
+// endBodyWithSignIn stops waiting for the rest of a request's body when the
+// sign-in ends. Closing the body wouldn't: that waits for the read under way.
+// A body that has come whole is left alone, like a file send's. The caller
+// defers the returned function.
+func endBodyWithSignIn(writer http.ResponseWriter, request *http.Request, lease *access.SessionLease) func() {
+	body := &uploadBody{ReadCloser: request.Body, controller: http.NewResponseController(writer)}
+	request.Body = body
+	return whenSignInEnds(lease, body.stop)
+}
+
+// whenSignInEnds runs end once the sign-in ends, until the returned function is
+// called. After that nothing of it runs any more: the connection may serve a
+// next request, which it must not end. lease is nil with sign-in off.
+func whenSignInEnds(lease *access.SessionLease, end func()) func() {
+	if lease == nil {
+		return func() {}
+	}
 	ended := make(chan struct{})
 	stop := context.AfterFunc(lease.Context(), func() {
 		defer close(ended)
-		_ = connection.SetWriteDeadline(time.Now())
+		end()
 	})
 	return func() {
-		_ = connection.Flush()
-		// The connection may serve a next request, which this must not end.
 		if !stop() {
 			<-ended
 		}

@@ -681,6 +681,7 @@ func personChange[Body any](s *Server, valid func(Body) bool, apply func(http.Re
 		if lease != nil {
 			defer lease.Close()
 			defer cleanupBoundRequest(request)
+			defer endBodyWithSignIn(writer, request, lease)()
 		}
 		var body Body
 		decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, maxTicketBody))
