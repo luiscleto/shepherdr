@@ -15,7 +15,7 @@ from tools import *
 
 DRIVER, SAFARI = sys.argv[1], sys.argv[1].endswith("safaridriver")
 HERDR_TUI = shutil.copy(sys.argv[6], f"{FOLDER}/bin/herdr")
-ELEMENT, ENTER = "element-6066-11e4-a52e-4f735466cecf", "\ue007"
+WORDS, ENTER = "typed in the browser", "\ue007"
 
 
 def driver(method, path, body=None):
@@ -42,13 +42,26 @@ def on_screen(words): return lambda: words in js("return [...document.querySelec
 def to(place): js("location.hash = arguments[0]", place)
 
 
+def click(place):
+    """Presses the mouse in the middle of an element, as a person does."""
+    x, y = js("const r = document.querySelector(arguments[0]).getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]", place)
+    driver("POST", f"{session}/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [{"type": "pointerMove", "duration": 0, "x": x, "y": y}, {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]}]})
+
+
+def type_keys(keys):
+    """Strikes keys. They go to what has the focus: no element is named."""
+    driver("POST", f"{session}/actions", {"actions": [{"type": "key", "id": "keys", "actions": [{"type": t, "value": k} for k in keys for t in ("keyDown", "keyUp")]}]})
+
+
 def terminal(name, herdr, pane, terminal=""):
     to(f"#terminal={pane}&herdr={herdr}" + (f"&id={terminal}" if terminal else ""))
     if not until(f"{name}: this page controls the terminal", lambda: "Controlling" in text() and js("return !!document.querySelector('.bt-content')")): return picture(f"{name}-failed")
     until(f"{name}: its text is there", on_screen("line 005"))
-    field = driver("POST", f"{session}/element", {"using": "css selector", "value": ".bt-typing"})[ELEMENT]
-    driver("POST", f"{session}/element/{field}/value", {"text": "Typed in the browser" + ENTER})
-    until(f"{name}: what is typed comes back", lambda: js("return [...document.querySelectorAll('.bt-content')].map(e => e.textContent).join('\\n')").count("Typed in the browser") > 1)
+    # Not through the terminal's text box, which nobody sees: Safari's driver refuses to type into it.
+    js("document.activeElement?.blur()"); click(".bt-pane")
+    until(f"{name}: a click gives it the keyboard", lambda: js("return document.hasFocus() && !!document.activeElement?.matches('.bt-typing')"))
+    type_keys(WORDS + ENTER)
+    until(f"{name}: what is typed comes back", lambda: js("return [...document.querySelectorAll('.bt-content')].map(e => e.textContent).join('\\n')").count(WORDS) > 1)
     picture(name)
 
 
@@ -76,7 +89,10 @@ try:
     to("#tickets"); until("Tickets", shows("New ticket")); picture("tickets")
     program.stop(); program = Program(BLOOD, "blood", PORT); to(""); until("Home comes back by itself after a restart", shows("Lantern")); picture("again")
     check("no errors on the page", js("return wrong") == [], str(js("return wrong"))[:600])
-except Exception: check("the way goes to its end", False, traceback.format_exc()[-1500:])
+except Exception:
+    check("the way goes to its end", False, traceback.format_exc()[-1500:])
+    try: picture("failed")
+    except (OSError, RuntimeError, TypeError): pass
 finally:
     if session:
         try: driver("DELETE", session)
