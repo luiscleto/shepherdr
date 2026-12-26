@@ -20,7 +20,7 @@ Shepherdr lets you check and control your local Herdr workspaces, terminals, and
 ## Install
 
 > [!WARNING]
-> **Bloodhound is an experiment.** Blood is very new. Its cryptography, which Shepherdr uses for passkeys and notifications, hasn't been audited, and Blood itself says not to use it in production. For daily use, take [Shepherdr](../README.md).
+> **Bloodhound is an experiment.** Blood is very new and says itself not to use it in production. The cryptography for passkeys and notifications hasn't been audited. For daily use, take [Shepherdr](../README.md).
 
 - **Used by a person:** for a day, on an Android phone with Chrome and Shepherdr on Linux x86-64. A real push notification arrived there.
 - **Only checked by automated tests:** a computer's browser and keyboard, in Chromium and Firefox.
@@ -33,31 +33,41 @@ Shepherdr lets you check and control your local Herdr workspaces, terminals, and
 
 ### Download
 
-Its [releases](https://github.com/luiscleto/shepherdr/releases?q=bloodhound) are named **Bloodhound** and marked as pre-releases. If there is none yet, build it. Take the archive for your machine and the checksum file, then:
+Its [releases](https://github.com/luiscleto/shepherdr/releases?q=bloodhound) are named **Bloodhound** and marked as pre-releases. Download the archive for your machine and the file of checksums (examples use 0.1.0):
+
+| System | Archive |
+| --- | --- |
+| Linux x86-64 | `bloodhound_0.1.0_linux_amd64.tar.gz` |
+| Linux ARM64 | `bloodhound_0.1.0_linux_arm64.tar.gz` |
+| macOS Apple silicon | `bloodhound_0.1.0_darwin_arm64.tar.gz` |
+| macOS Intel | `bloodhound_0.1.0_darwin_amd64.tar.gz` |
+
+If a release has none for your machine, build it. In the folder with both files:
 
 ```sh
-version=0.1.0 system=linux_amd64      # or linux_arm64, darwin_arm64, darwin_amd64
-grep "_$system.tar.gz" "bloodhound_${version}_checksums.txt" | shasum -a 256 -c -
-tar -xzf "bloodhound_${version}_$system.tar.gz"
+archive=bloodhound_0.1.0_linux_amd64.tar.gz
+grep "  $archive$" bloodhound_0.1.0_checksums.txt | sha256sum -c -
+tar -xzf "$archive"
 mkdir -p "$HOME/.local/bin"
-install -m 0755 "bloodhound_${version}_$system/shepherdr" "$HOME/.local/bin/shepherdr"
+install -m 0755 "${archive%.tar.gz}/shepherdr" "$HOME/.local/bin/shepherdr"
 "$HOME/.local/bin/shepherdr" --version
 ```
 
+- On macOS, use `shasum -a 256 -c -` instead of `sha256sum -c -`.
 - Add `$HOME/.local/bin` to `PATH` if needed.
 - If macOS won't open it because it can't check who made it: `xattr -d com.apple.quarantine "$HOME/.local/bin/shepherdr"`.
-- To check that this repository built it: `gh attestation verify bloodhound_0.1.0_linux_amd64.tar.gz --repo luiscleto/shepherdr`.
+- To check that this repository built it: `gh attestation verify "$archive" --repo luiscleto/shepherdr --signer-workflow luiscleto/shepherdr/.github/workflows/bloodhound-release.yml`.
 
 ### Build it
 
-- **Needs:** [Blood 0.0.23](https://github.com/anomalyco/blood#readme), Clang 16 or later with `wasm-ld` (often in a package named `lld`), Git, Bash, `curl`, `tar`, and the network the first time.
+- **Needs:** [Blood 0.0.23](https://github.com/anomalyco/blood#readme), which there isn't for Intel Macs, Clang 16 or later with `wasm-ld` (in a package often named `lld`, also with Homebrew: Apple's tools don't have it), Git, Bash, `curl`, `tar`, and the network the first time.
 - **Intel and AMD:** Haswell, Zen, or newer. Set `BLOOD_CPU=generic` when building for an older one.
 
-From a checkout of this repository:
+From a checkout of this repository, into a folder that doesn't exist yet:
 
 ```sh
 (cd blood && blood pkg fetch)
-sh blood/app/build.sh "$HOME/shepherdr-build"      # a folder that doesn't exist yet
+sh blood/app/build.sh "$HOME/shepherdr-build" --release
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "$HOME/shepherdr-build/shepherdr" "$HOME/.local/bin/shepherdr"
 "$HOME/.local/bin/shepherdr" --version
@@ -114,12 +124,12 @@ Keep Shepherdr on a network of people and devices you trust with this machine.
 
 Manage trusted sign-ins in **Settings → Devices**, or stop Shepherdr to run local commands:
 
-```sh
-shepherdr access invite          # ten-minute link + QR
-shepherdr access devices         # list trust IDs
-shepherdr access revoke <id>     # refuses to remove the last passkey
-shepherdr access reset           # wipe passkeys, sign-ins, invitations, notification subscriptions
-```
+| Command | |
+| --- | --- |
+| `shepherdr access invite` | A link and QR code, valid for ten minutes |
+| `shepherdr access devices` | Lists the trusted devices with their IDs |
+| `shepherdr access revoke ID` | Removes one, but never the last passkey |
+| `shepherdr access reset` | Removes all passkeys, sign-ins, invitations and notification subscriptions |
 
 - `reset` keeps your private HTTPS address and notification contact. The next protected start prints a new setup link.
 

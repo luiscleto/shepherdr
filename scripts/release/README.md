@@ -33,7 +33,7 @@ The program holds one line that says where it comes from, which `grep -a shepher
 
 ## Making one
 
-1. In `blood/CHANGELOG.md`, rename **Unreleased** to `## [1.2.3] - DATE`, and get that commit on `master`. To announce the release in other words, write `blood/release/1.2.3.md`, with its pictures beside it: the release then shows that text and a link to the changelog. `scripts/release/notes.sh bloodhound-v1.2.3 luiscleto/shepherdr` prints it.
+1. In `blood/CHANGELOG.md`, rename **Unreleased** to `## [1.2.3] - DATE`, and get that commit on `master`. To announce the release in other words, write `blood/release/1.2.3.md`, with its pictures beside it and a link to the changelog: the release then shows that text. `scripts/release/notes.sh bloodhound-v1.2.3 luiscleto/shepherdr` prints it.
 2. Tag it: `git tag bloodhound-v1.2.3 && git push origin bloodhound-v1.2.3`. The tag has to begin like this. Then `go install …@latest` and Go's list of versions don't see it.
 3. `gh workflow run bloodhound-release.yml --ref master -f tag=bloodhound-v1.2.3 -f commit_sha=SHA`
 4. The summary says which targets are in, and the draft's number. If GitHub had no Mac free, or for another failure that wasn't the program's: `gh run rerun RUN --failed`. What had passed isn't repeated, and the same draft gets the rest.
