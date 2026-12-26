@@ -105,7 +105,8 @@ func (s *Server) accessBoundary(next http.Handler) http.Handler {
 			// The refusal leaves the browser's cookie alone. A deletion can't name
 			// the value it is for, so after a late request with an old cookie it
 			// would take away a newer sign-in. A cookie Shepherdr doesn't know gives
-			// no access, and a browser drops one at the sign-in's own expiry.
+			// no access. A browser drops one at the sign-in's own expiry, or, with
+			// -session-lifetime none, when it drops cookies that have no expiry.
 			writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
 			return
 		}

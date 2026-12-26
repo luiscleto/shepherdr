@@ -68,13 +68,13 @@ function action(text: string, run: () => void, className?: string): HTMLButtonEl
   return node;
 }
 
-// The size a core terminal keeps while this page controls it (section 4 of
-// docs/herdr-core-plan.md).
 // says is a button's name now: one button can become another, as Release does.
 function says(button: Element): string {
   return button.getAttribute("aria-label") ?? button.textContent ?? "";
 }
 
+// The size a core terminal keeps while this page controls it (section 4 of
+// docs/herdr-core-plan.md).
 const coreSizeNote = "While you control here, the Herdr app window shows this screen's size. Release gives it back.";
 
 // A page the browser keeps for Back must not hold its terminal open. Leaving
