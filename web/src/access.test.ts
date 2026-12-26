@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { Window } from "happy-dom";
 
@@ -401,11 +401,142 @@ test("Sign out stays truthful on failure and closes only after confirmation", as
   });
 });
 
+// tabs is one browser with two tabs on a stand-in server. The first tab checks
+// the passkey: that ends the shared sign-in at once, and the answer with the new
+// one comes when the test lets it.
+async function tabs(t: TestContext) {
+  const window = new Window();
+  let [sent, valid] = ["old", "old"];
+  let fresh = false;
+  let answer: () => void = () => undefined;
+  const asked: string[] = [];
+  const fetchStub = async (input: string): Promise<Response> => {
+    const cookie = sent;
+    asked.push(input);
+    if (cookie !== valid) return jsonResponse({ error: "Sign in again." }, 401);
+    if (input === "/api/auth/reauthenticate/begin") return jsonResponse({ publicKey: {} });
+    if (input === "/api/auth/reauthenticate/finish") {
+      valid = "new";
+      await new Promise<void>((resolve) => answer = resolve);
+      [sent, fresh] = ["new", true];
+      return jsonResponse({ verified: true });
+    }
+    if (input === "/api/devices/invitations") {
+      return fresh ? jsonResponse({ expires_at: "2026-08-22T10:00:00Z", link: "https://shepherdr.test/", qr: "data:image/png;base64,AA" }) : jsonResponse({}, 428);
+    }
+    return jsonResponse({ can_revoke: false, current_trust_id: "one", devices: [] });
+  };
+  class Assertion {
+    authenticatorData = new ArrayBuffer(1);
+    clientDataJSON = new ArrayBuffer(1);
+    signature = new ArrayBuffer(1);
+  }
+  const passkey = { getClientExtensionResults: () => ({}), id: "key", rawId: new ArrayBuffer(1), response: new Assertion(), type: "public-key" };
+  for (const [target, name, value] of [
+    [globalThis, "fetch", fetchStub], [globalThis, "AuthenticatorAssertionResponse", Assertion], [navigator, "credentials", { get: async () => passkey }],
+  ] as const) {
+    const before = Object.getOwnPropertyDescriptor(target, name);
+    Object.defineProperty(target, name, { configurable: true, value, writable: true });
+    t.after(() => before ? Object.defineProperty(target, name, before) : Reflect.deleteProperty(target, name));
+  }
+  const tab = async (open: boolean) => {
+    const root = window.document.createElement("div");
+    window.document.body.append(root);
+    const signedOut: string[] = [];
+    const controller = new AccessController(root, { ...accessActions(), onSignedOut: () => signedOut.push("signed out") });
+    if (open) await controller.openDevices(root, () => root.replaceChildren());
+    return { controller, root, signedOut };
+  };
+  const until = async (ready: () => boolean) => {
+    for (let tries = 0; !ready(); tries++) {
+      assert.ok(tries < 400, "nothing came");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  const checking = await tab(true);
+  const other = await tab(true);
+  const loading = await tab(false);
+  return {
+    asked, checking, loading, other, until,
+    answer: () => answer(),
+    check: async () => {
+      buttonWithText(checking.root, "Trust another device").click();
+      await until(() => valid === "new");
+      asked.length = 0;
+    },
+    signOut: () => { valid = "nobody"; },
+  };
+}
+
+test("a tab that asks while another one's passkey check is answered stays signed in", async (t) => {
+  const { answer, asked, check, checking, loading, other, until } = await tabs(t);
+  await check();
+  const probe = other.controller.probe();
+  const list = loading.controller.openDevices(loading.root, () => loading.root.replaceChildren());
+  buttonWithText(other.root, "Trust another device").click();
+  await until(() => asked.length === 3);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(asked.length, 3);
+  answer();
+  assert.equal(await probe, "protected");
+  await list;
+  buttonWithText(loading.root, "Trust another device");
+  for (const tab of [checking, other]) await until(() => tab.root.querySelector("img.access-qr") !== null);
+  assert.deepEqual([...checking.signedOut, ...other.signedOut, ...loading.signedOut], []);
+});
+
+test("a sign-in that has really ended is told so after one more look", async (t) => {
+  const { asked, loading, other, signOut } = await tabs(t);
+  signOut();
+  asked.length = 0;
+  assert.equal(await other.controller.probe(), "signed-out");
+  assert.deepEqual(asked, ["/api/devices", "/api/devices"]);
+  await loading.controller.openDevices(loading.root, () => loading.root.replaceChildren());
+  assert.deepEqual(loading.signedOut, ["signed out"]);
+
+  // A browser without locks can't wait for another tab, so it asks once.
+  asked.length = 0;
+  Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+  t.after(() => Reflect.deleteProperty(navigator, "locks"));
+  assert.equal(await other.controller.probe(), "signed-out");
+  assert.deepEqual(asked, ["/api/devices"]);
+});
+
+test("a passkey check that hangs holds up the other tabs only for a while", async (t) => {
+  const { answer, check, other, signOut } = await tabs(t);
+  const waits: number[] = [];
+  t.mock.method(AbortSignal, "timeout", (wait: number) => {
+    waits.push(wait);
+    const limit = new AbortController();
+    setTimeout(() => limit.abort(), 20);
+    return limit.signal;
+  });
+  await check();
+  signOut();
+  assert.equal(await other.controller.probe(), "signed-out");
+  // Signing in again doesn't wait for it either.
+  const host = other.root.ownerDocument.createElement("main");
+  other.controller.renderSignIn(host);
+  const before = globalThis.fetch;
+  const finished: string[] = [];
+  globalThis.fetch = async (input) => {
+    finished.push(String(input));
+    return jsonResponse({ publicKey: {} });
+  };
+  buttonWithText(host, "Sign in with a passkey").click();
+  for (let tries = 0; finished.length < 2 && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+  globalThis.fetch = before;
+  answer();
+  assert.deepEqual(finished, ["/api/auth/sign-in/begin", "/api/auth/sign-in/finish"]);
+  assert.deepEqual([...new Set(waits)], [5_000]);
+});
+
 test("access probe distinguishes protected, signed-out, and sign-in-off modes", async () => {
   const window = new Window();
   const root = window.document.createElement("div");
   const controller = new AccessController(root, accessActions());
-  const statuses = [200, 401, 404, 503];
+  // The second 401 answers the one more look.
+  const statuses = [200, 401, 401, 404, 503];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => jsonResponse({}, statuses.shift() ?? 503);
   try {
