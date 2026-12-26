@@ -291,7 +291,7 @@ match a.one { .Some(b) => b.get(), .None => 0 }      // refused: not_copyable
 
 ## 31. A package's own tests lose `std.os.Libc` once another package depends on it
 
-The tests of a package with an `ffi` block may provide it (30), until a package of the workspace lists it as a dependency without `allow_ffi: true`. Then they are refused with "package does not declare capability `.Ffi`", which it does. One package that lists it with `allow_ffi: true` is enough to end that.
+The tests of a package with an `ffi` block may provide it (28), until a package of the workspace lists it as a dependency without `allow_ffi: true`. Then they are refused with "package does not declare capability `.Ffi`", which it does. One package that lists it with `allow_ffi: true` is enough to end that.
 
 **Instead:** libraries list `core.folder` and `core.owner` without it, and the check's package, which provides them, with it.
 

@@ -1,6 +1,6 @@
 # Bloodhound
 
-Shepherdr written in [Blood](https://github.com/anomalyco/blood), page included. It does what [Shepherdr](../README.md) does, with a new terminal, and is released beside it.
+Shepherdr written in [Blood](https://github.com/anomalyco/blood), page included. It does what [Shepherdr](../README.md) does, with a new terminal, and is released beside it. That terminal is [bloodterm](https://github.com/luiscleto/bloodterm), which draws with WebGPU where the browser has it and with page text elsewhere.
 
 Shepherdr lets you check and control your local Herdr workspaces, terminals, and agents from your phone. It runs on your machine alongside Herdr TUI or the Herdr app over your own private HTTPS address.
 
