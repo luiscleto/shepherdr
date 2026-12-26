@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -201,6 +202,91 @@ func TestFilesTheListDoesNotNameAreKept(t *testing.T) {
 			kept(first, second, third)
 			if names(store) != "a.txt b.txt" || !strings.Contains(log, `count=1 size="10 B"`) || !strings.Contains(log, "ids="+third.ID) {
 				t.Fatalf("with the list back: %q, log = %s", names(store), log)
+			}
+		})
+	}
+}
+
+// A listed file is dropped only when it is really gone. Any other trouble keeps
+// it and its entry. It isn't given out meanwhile, and is again without a restart.
+func TestAListedFileThatCannotBeOpenedIsKept(t *testing.T) {
+	path := func(store *Store, record Record) string { return filepath.Join(store.dir, record.ID, record.Name) }
+	must := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name, reason string
+		spoil, mend  func(file string) error
+	}{
+		{"can't be opened", "permission denied", func(file string) error { return os.Chmod(file, 0) }, func(file string) error { return os.Chmod(file, 0o600) }},
+		{"other permissions", "shared file must be one owner-only 0600 regular file", func(file string) error { return os.Chmod(file, 0o644) }, func(file string) error { return os.Chmod(file, 0o600) }},
+		{"other folder permissions", "shared file folder must be an owner-only 0700 folder", func(file string) error { return os.Chmod(filepath.Dir(file), 0o755) }, func(file string) error { return os.Chmod(filepath.Dir(file), 0o700) }},
+		{"another size", "shared file has another size than when it was shared", func(file string) error { return os.Truncate(file, 1) }, func(file string) error { return os.WriteFile(file, []byte("picture"), 0o600) }},
+		{"a link to nothing", "no such file or directory", func(file string) error {
+			return errors.Join(os.Rename(file, file+".away"), os.Symlink("nowhere", file))
+		}, func(file string) error { return errors.Join(os.Remove(file), os.Rename(file+".away", file)) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if os.Getuid() == 0 {
+				t.Skip("root opens everything")
+			}
+			dir := filepath.Join(t.TempDir(), "shared")
+			store := openStore(t, dir, 1<<20, 1<<20)
+			fine, spoiled, gone := put(t, store, "a.txt", "a", nil), put(t, store, "b.png", "picture", nil), put(t, store, "c.txt", "c", nil)
+			file, goneFile := path(store, spoiled), path(store, gone)
+			store.Close()
+			thumbnail := []byte("\xffthumbnail")
+			must(t, os.WriteFile(filepath.Join(dir, spoiled.ID, thumbnailName), thumbnail, 0o600))
+			must(t, os.WriteFile(filepath.Join(dir, gone.ID, thumbnailName), thumbnail, 0o600))
+			must(t, os.Remove(goneFile))
+			must(t, test.spoil(file))
+			t.Cleanup(func() { _ = os.Chmod(filepath.Dir(file), 0o700) })
+
+			given := func(store *Store) string {
+				got := []string{}
+				for _, record := range []Record{fine, spoiled, gone} {
+					opened, _, ok := store.Open(record.ID)
+					if ok {
+						opened.Close()
+					}
+					small, _, _, okSmall := store.Thumbnail(t.Context(), record.ID)
+					if okSmall {
+						small.Close()
+					}
+					got = append(got, fmt.Sprint(ok, okSmall))
+				}
+				return strings.Join(got, ", ")
+			}
+			for start := range 2 {
+				var log string
+				store, log = openLogged(t, dir, 1<<20)
+				if list := store.List(); len(list) != 2 || list[0].ID != fine.ID || list[1].ID != spoiled.ID {
+					t.Fatalf("start %d: list = %+v", start, list)
+				}
+				if got := given(store); got != "true false, false false, false false" {
+					t.Fatalf("start %d: given out = %s", start, got)
+				}
+				want := `count=1 size="7 B" folder=` + dir + " ids=" + spoiled.ID + ` error="` + test.reason + `"`
+				if strings.Count(log, "can't be opened as they were shared") != 1 || !strings.Contains(log, want) {
+					t.Fatalf("start %d: log = %s\nwant %s", start, log, want)
+				}
+				if start == 0 {
+					store.Close()
+				}
+			}
+			if _, err := os.Lstat(filepath.Dir(goneFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the folder of the missing file stayed: %v", err)
+			}
+			must(t, test.mend(file))
+			if got := given(store); got != "true false, true true, false false" {
+				t.Fatalf("mended: given out = %s", got)
+			}
+			must(t, test.spoil(file))
+			if deleted, _, err := store.Delete([]string{spoiled.ID}); err != nil || len(deleted) != 1 {
+				t.Fatalf("delete = %v, %v", deleted, err)
 			}
 		})
 	}

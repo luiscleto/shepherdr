@@ -236,6 +236,7 @@ func (bridge *CoreTerminalBridge) productionSocket(writer http.ResponseWriter, r
 		return
 	}
 	defer connection.Close()
+	defer closeWhenDone(request.Context(), connection)()
 	connection.SetReadLimit(terminalBridgeMaxCommandBytes)
 	_ = connection.SetReadDeadline(time.Now().Add(terminalBridgeLivenessTimeout))
 	connection.SetPongHandler(func(string) error {
@@ -379,14 +380,14 @@ func (bridge *CoreTerminalBridge) productionSocket(writer http.ResponseWriter, r
 		case item := <-stream:
 			if item.end {
 				bridge.logger.Info("terminal stream ended", "herdr", "core", "pane", settings.pane, "mode", settings.mode, "error", item.err)
-				_ = withCommitAuthority(request, func() error {
+				_ = sendSignedIn(request, func() error {
 					return writeTerminalStatus(connection, "Herdr terminal stream exited")
 				})
 				return
 			}
 			event := item.event
 			if event.Closed {
-				_ = withCommitAuthority(request, func() error { return writeTerminalStatus(connection, event.Reason) })
+				_ = sendSignedIn(request, func() error { return writeTerminalStatus(connection, event.Reason) })
 				return
 			}
 			if event.Data == nil {
@@ -403,7 +404,7 @@ func (bridge *CoreTerminalBridge) productionSocket(writer http.ResponseWriter, r
 				if err != nil {
 					return
 				}
-				if err := withCommitAuthority(request, func() error {
+				if err := sendSignedIn(request, func() error {
 					return writeJSON(connection, map[string]string{"type": "terminal.controller", "handle": controller.handle})
 				}); err != nil {
 					return
@@ -416,7 +417,7 @@ func (bridge *CoreTerminalBridge) productionSocket(writer http.ResponseWriter, r
 				"width": min(max(cols, 1), 1000), "height": min(max(rows, 1), 1000),
 				"bytes": base64.StdEncoding.EncodeToString(event.Data),
 			}
-			if err := withCommitAuthority(request, func() error { return writeJSON(connection, frame) }); err != nil {
+			if err := sendSignedIn(request, func() error { return writeJSON(connection, frame) }); err != nil {
 				return
 			}
 			if err := attachment.CreditStream(len(event.Data)); err != nil {
@@ -434,7 +435,7 @@ func (bridge *CoreTerminalBridge) productionSocket(writer http.ResponseWriter, r
 				if coreKeyRefused(result.err) {
 					outcome = "refused"
 				}
-				if err := withCommitAuthority(request, func() error {
+				if err := sendSignedIn(request, func() error {
 					return writeJSON(connection, map[string]any{"type": "terminal.key-result", "request_id": result.command.requestID, "result": outcome})
 				}); err != nil {
 					return
@@ -466,7 +467,7 @@ func (bridge *CoreTerminalBridge) productionSocket(writer http.ResponseWriter, r
 				}
 				return
 			}
-			if err := withCommitAuthority(request, func() error {
+			if err := sendSignedIn(request, func() error {
 				return writeJSON(connection, map[string]any{"type": "terminal.input-forwarded", "request_id": result.command.requestID})
 			}); err != nil {
 				return
@@ -477,7 +478,7 @@ func (bridge *CoreTerminalBridge) productionSocket(writer http.ResponseWriter, r
 				return
 			}
 			deadline := time.Now().Add(10 * time.Second)
-			if err := withCommitAuthority(request, func() error {
+			if err := sendSignedIn(request, func() error {
 				if err := connection.WriteControl(websocket.PingMessage, nil, deadline); err != nil {
 					return err
 				}

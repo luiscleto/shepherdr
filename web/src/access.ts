@@ -112,7 +112,7 @@ export class AccessController {
 
   async probe(): Promise<AccessProbe> {
     try {
-      const response = await fetch("/api/devices", {
+      const response = await signInFetch("/api/devices", {
         cache: "no-store",
         credentials: "same-origin",
         headers: { Accept: "application/json" },
@@ -436,8 +436,37 @@ export class AccessController {
   }
 }
 
+// The tabs of a browser share one sign-in. A passkey check that works replaces
+// it, and the old one ends before the browser has the new one, so another tab
+// that asks in between is told 401. Each check's last request therefore holds a
+// lock that the tabs share, and any other request that gets a 401 waits for the
+// lock and asks once more. A 401 did nothing, so that is safe. Browsers have
+// these locks wherever they have passkeys.
+async function signInFetch(endpoint: string, options: RequestInit): Promise<Response> {
+  const send = () => fetch(endpoint, options);
+  const locks = navigator.locks as LockManager | undefined;
+  if (!locks) return send();
+  if (endpoint.endsWith("/finish")) return withPasskeyCheckLock(locks, "exclusive", send);
+  const response = await send();
+  if (response.status !== 401) return response;
+  await withPasskeyCheckLock(locks, "shared", async () => undefined);
+  return send();
+}
+
+// withPasskeyCheckLock runs without the lock after five seconds, since a check
+// in another tab can hang.
+async function withPasskeyCheckLock<T>(locks: LockManager, mode: LockMode, run: () => Promise<T>): Promise<T> {
+  let held: Promise<T> | undefined;
+  try {
+    await locks.request("shepherdr-passkey-check", { mode, signal: AbortSignal.timeout(5_000) }, () => held = run());
+  } catch {
+    // The lock never came, or run failed, which held says itself.
+  }
+  return held ?? run();
+}
+
 async function accessRequest<T = unknown>(endpoint: string, method: "GET" | "POST", body?: unknown): Promise<T> {
-  const response = await fetch(endpoint, {
+  const response = await signInFetch(endpoint, {
     method,
     cache: "no-store",
     credentials: "same-origin",

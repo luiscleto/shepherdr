@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,8 +107,6 @@ func (s *Server) terminalFileSend(writer http.ResponseWriter, request *http.Requ
 		defer lease.Close()
 		defer cleanupBoundRequest(request)
 	}
-	stopBodyClose := context.AfterFunc(request.Context(), func() { _ = request.Body.Close() })
-	defer stopBodyClose()
 	side, ok := s.uploadSide(request.URL.Query().Get("herdr"))
 	if !ok {
 		writeUploadError(writer, http.StatusBadRequest, "Files were not sent because the exact target or file list is invalid")
@@ -120,6 +117,7 @@ func (s *Server) terminalFileSend(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	paced := paceUploadBody(writer, request, s.uploadMinRate)
+	defer whenSignInEnds(lease, paced.stop)()
 	envelope, files, body, err := readTerminalFileRequest(request.Body, s.fileUploadLimit)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -196,12 +194,13 @@ func (s *Server) terminalFileSend(writer http.ResponseWriter, request *http.Requ
 	if sendErr != nil {
 		side.logger().Error("terminal file send stopped", "workspace", initial.workspace, "result", result, "error", sendErr)
 	}
-	if err := withCommitAuthority(request, func() error {
-		writeUploadResult(writer, status, result, message)
-		return nil
-	}); err != nil {
+	if !requestAuthorityValid(request) {
 		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
+		return
 	}
+	answer := newBufferedResponse()
+	writeUploadResult(answer, status, result, message)
+	answer.Send(writer, lease)
 }
 
 // A file send's body has uploadBodyGrace to start, then must keep arriving

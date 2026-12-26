@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/luiscleto/shepherdr/internal/access"
 	"github.com/luiscleto/shepherdr/internal/shares"
 )
@@ -59,12 +61,33 @@ func requestAuthorityValid(request *http.Request) bool {
 	return !ok || check()
 }
 
+// withCommitAuthority runs operation while the request's sign-in holds and can't
+// end. It holds the lock that all sign-ins share, so operation must not write to
+// a browser (sendSignedIn).
 func withCommitAuthority(request *http.Request, operation func() error) error {
 	commit, ok := request.Context().Value(authorityCommitContextKey).(authorityCommit)
 	if !ok {
 		return operation()
 	}
 	return commit(operation)
+}
+
+// sendSignedIn writes to an open page while its sign-in holds. A browser can
+// take its time, so the lock that all sign-ins share is held only for the
+// check. A sign-in that ends breaks the page off (closeWhenDone), and its end is
+// answered only once the page's handler has returned, so nothing is written
+// after that.
+func sendSignedIn(request *http.Request, write func() error) error {
+	if err := withCommitAuthority(request, func() error { return nil }); err != nil {
+		return err
+	}
+	return write()
+}
+
+// closeWhenDone closes a page's connection as soon as ctx ends, which also ends
+// a write that the browser doesn't take. The caller defers the returned stop.
+func closeWhenDone(ctx context.Context, connection *websocket.Conn) func() bool {
+	return context.AfterFunc(ctx, func() { _ = connection.Close() })
 }
 
 func (s *Server) accessBoundary(next http.Handler) http.Handler {

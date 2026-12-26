@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -275,12 +276,11 @@ func (s *Server) boundTerminalRead(writer http.ResponseWriter, request *http.Req
 	defer cleanupBoundRequest(request)
 	capture := newBufferedResponse()
 	serve(capture, request)
-	if err := withCommitAuthority(request, func() error {
-		capture.Commit(writer)
-		return nil
-	}); err != nil {
+	if !requestAuthorityValid(request) {
 		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
+		return
 	}
+	capture.Send(writer, lease)
 }
 
 func (s *Server) bindAccessRequest(request *http.Request) (*http.Request, *access.SessionLease, bool) {
@@ -331,16 +331,68 @@ func (r *bufferedResponse) Write(value []byte) (int, error) {
 	}
 	return r.body.Write(value)
 }
-func (r *bufferedResponse) Commit(writer http.ResponseWriter) {
+
+// Send writes the whole response to the browser before it returns, or as much
+// as the browser took when the sign-in ended. A browser can take its time, so
+// it is never called with the lock held that all sign-ins share. lease is nil
+// with sign-in off.
+func (r *bufferedResponse) Send(writer http.ResponseWriter, lease *access.SessionLease) {
+	defer endWithSignIn(writer, lease)()
 	for name, values := range r.header {
 		writer.Header()[name] = append([]string(nil), values...)
 	}
+	writer.Header().Set("Content-Length", strconv.Itoa(r.body.Len()))
 	status := r.status
 	if status == 0 {
 		status = http.StatusOK
 	}
 	writer.WriteHeader(status)
 	_, _ = writer.Write(r.body.Bytes())
+}
+
+// endWithSignIn ends a response's writes when the sign-in ends, also one that
+// the browser doesn't take. The caller defers the returned function, which
+// sends what is still buffered, so that nothing is left to send once the sign-in's
+// end is answered. lease is nil with sign-in off.
+func endWithSignIn(writer http.ResponseWriter, lease *access.SessionLease) func() {
+	if lease == nil {
+		return func() {}
+	}
+	connection := http.NewResponseController(writer)
+	stop := whenSignInEnds(lease, func() { _ = connection.SetWriteDeadline(time.Now()) })
+	return func() {
+		_ = connection.Flush()
+		stop()
+	}
+}
+
+// endBodyWithSignIn stops waiting for the rest of a request's body when the
+// sign-in ends. Closing the body wouldn't: that waits for the read under way.
+// A body that has come whole is left alone, like a file send's. The caller
+// defers the returned function.
+func endBodyWithSignIn(writer http.ResponseWriter, request *http.Request, lease *access.SessionLease) func() {
+	body := &uploadBody{ReadCloser: request.Body, controller: http.NewResponseController(writer)}
+	request.Body = body
+	return whenSignInEnds(lease, body.stop)
+}
+
+// whenSignInEnds runs end once the sign-in ends, until the returned function is
+// called. After that nothing of it runs any more: the connection may serve a
+// next request, which it must not end. lease is nil with sign-in off.
+func whenSignInEnds(lease *access.SessionLease, end func()) func() {
+	if lease == nil {
+		return func() {}
+	}
+	ended := make(chan struct{})
+	stop := context.AfterFunc(lease.Context(), func() {
+		defer close(ended)
+		end()
+	})
+	return func() {
+		if !stop() {
+			<-ended
+		}
+	}
 }
 
 func ValidateListenAddress(address string) error {
@@ -379,6 +431,9 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	defer connection.Close()
+	if sessionLease != nil {
+		defer closeWhenDone(sessionLease.Context(), connection)()
+	}
 	connection.SetReadLimit(1024)
 
 	// Each message carries both Herdrs' complete states, so a missed message
@@ -400,7 +455,7 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 			return err
 		}
 		*last = data
-		return withCommitAuthority(request, func() error {
+		return sendSignedIn(request, func() error {
 			_ = connection.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			return connection.WriteMessage(websocket.TextMessage, data)
 		})
@@ -486,7 +541,7 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 				return
 			}
 		case <-heartbeat.C:
-			if err := withCommitAuthority(request, func() error {
+			if err := sendSignedIn(request, func() error {
 				return writeJSON(connection, map[string]string{"type": "home.heartbeat", "epoch": s.epoch})
 			}); err != nil {
 				return

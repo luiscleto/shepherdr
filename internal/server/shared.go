@@ -196,6 +196,7 @@ func (s *Server) sharedFileResponse(writer http.ResponseWriter, request *http.Re
 	if lease != nil {
 		defer lease.Close()
 		defer cleanupBoundRequest(request)
+		defer endWithSignIn(writer, lease)()
 	}
 	id := request.PathValue("id")
 	if s.shares == nil || !shares.ValidID(id) {
@@ -238,6 +239,7 @@ func (s *Server) sharedThumbnailResponse(writer http.ResponseWriter, request *ht
 	if lease != nil {
 		defer lease.Close()
 		defer cleanupBoundRequest(request)
+		defer endWithSignIn(writer, lease)()
 	}
 	id := request.PathValue("id")
 	if s.shares == nil || !shares.ValidID(id) {
@@ -294,6 +296,8 @@ type sharedFileWriter struct {
 	http.ResponseWriter
 	wrote bool
 }
+
+func (w *sharedFileWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *sharedFileWriter) WriteHeader(status int) {
 	if !w.wrote {
@@ -354,6 +358,7 @@ func (s *Server) sharedDelete(writer http.ResponseWriter, request *http.Request)
 	if lease != nil {
 		defer lease.Close()
 		defer cleanupBoundRequest(request)
+		defer endBodyWithSignIn(writer, request, lease)()
 	}
 	if !exactJSONContentType(request) {
 		writeRefusal(writer, http.StatusBadRequest, "invalid_request", "")

@@ -17,9 +17,12 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Signing in again in one tab is no longer undone by a late request from another tab.
 - When a sign-out can't be saved, for example because the disk is full, you stay signed in and **Sign out** works again as soon as it can be saved. The same goes for the passkey check before you revoke a device or trust another one.
 - When the passkey check before you revoke a device or trust another one fails, for example with an old passkey, you stay signed in and can try again. It used to show the sign-in screen, although you were still signed in.
+- After the passkey check before you revoke a device or trust another one, Shepherdr's other tabs in that browser stay signed in. They could show the sign-in screen until you reloaded them.
 - On a phone, buttons in a terminal and in its **Send keys** sheet work at the first tap while the keyboard is open.
 - **Send** on a ticket is no longer refused again and again with "What will be sent has changed; look at it again" while the ticket still shows the old text.
 - If the list of shared files, `shared.json`, is lost or lists nothing, the next start no longer deletes the files. A warning in the log says where they are and how to show them again.
+- A shared file that can't be opened when Shepherdr starts, for example because its permissions changed, is no longer deleted. It stays in the list, a warning in the log says why, and it opens again as soon as it can be read.
+- With sign-in on, a browser that has lost its connection or reads slowly no longer holds up everybody else, and signing it out or revoking its device no longer waits for it.
 - In Firefox, tickets, projects, deleting shared files, and creating, renaming and closing from Home now work instead of being refused.
 - On a phone, typing in the full terminal no longer switches the keys and buttons around it off and on with every letter. A key, message or files you send while letters are still on their way go out right after them. A word the keyboard is still suggesting changes for goes out before the key or command you tap; it used to be lost.
 - On a phone with a slow connection, typing without a pause no longer brings "delivery could not be confirmed" while your letters are arriving. It still comes when nothing has been confirmed for 2.5 seconds.

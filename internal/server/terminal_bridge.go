@@ -354,6 +354,7 @@ func (bridge *TerminalBridge) serveSocket(writer http.ResponseWriter, request *h
 		return
 	}
 	defer connection.Close()
+	defer closeWhenDone(request.Context(), connection)()
 	connection.SetReadLimit(terminalBridgeMaxCommandBytes)
 	_ = connection.SetReadDeadline(time.Now().Add(terminalBridgeLivenessTimeout))
 	connection.SetPongHandler(func(string) error {
@@ -476,13 +477,13 @@ func (bridge *TerminalBridge) serveSocket(writer http.ResponseWriter, request *h
 					if err != nil {
 						return
 					}
-					if err := withCommitAuthority(request, func() error {
+					if err := sendSignedIn(request, func() error {
 						return writeJSON(connection, map[string]string{"type": "terminal.controller", "handle": controller.handle})
 					}); err != nil {
 						return
 					}
 				}
-				if err := withCommitAuthority(request, func() error {
+				if err := sendSignedIn(request, func() error {
 					_ = connection.SetWriteDeadline(time.Now().Add(10 * time.Second))
 					return connection.WriteMessage(websocket.TextMessage, event.line)
 				}); err != nil {
@@ -496,7 +497,7 @@ func (bridge *TerminalBridge) serveSocket(writer http.ResponseWriter, request *h
 				if detail == "" {
 					detail = "Herdr terminal stream exited"
 				}
-				_ = withCommitAuthority(request, func() error { return writeTerminalStatus(connection, detail) })
+				_ = sendSignedIn(request, func() error { return writeTerminalStatus(connection, detail) })
 			}
 			return
 		case result := <-inputResults:
@@ -508,7 +509,7 @@ func (bridge *TerminalBridge) serveSocket(writer http.ResponseWriter, request *h
 				if result.outcome == terminalBatchUnknown {
 					outcome = "unknown"
 				}
-				if err := withCommitAuthority(request, func() error {
+				if err := sendSignedIn(request, func() error {
 					return writeJSON(connection, map[string]any{"type": "terminal.key-result", "request_id": result.command.requestID, "result": outcome})
 				}); err != nil {
 					return
@@ -543,7 +544,7 @@ func (bridge *TerminalBridge) serveSocket(writer http.ResponseWriter, request *h
 				return
 			}
 			if browserCommand.requestID > 0 {
-				if err := withCommitAuthority(request, func() error {
+				if err := sendSignedIn(request, func() error {
 					return writeJSON(connection, map[string]any{"type": "terminal.input-forwarded", "request_id": browserCommand.requestID})
 				}); err != nil {
 					return
@@ -558,7 +559,7 @@ func (bridge *TerminalBridge) serveSocket(writer http.ResponseWriter, request *h
 				return
 			}
 			deadline := time.Now().Add(10 * time.Second)
-			if err := withCommitAuthority(request, func() error {
+			if err := sendSignedIn(request, func() error {
 				if err := connection.WriteControl(websocket.PingMessage, nil, deadline); err != nil {
 					return err
 				}
