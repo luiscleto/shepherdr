@@ -386,9 +386,10 @@ export class TerminalPage {
 
   // draft is Reader's unsent message and pending files, for this terminal's
   // next page. A desktop page has no composer of its own. A message whose
-  // files are sending is not a draft: its result is not known yet.
+  // files are sending is not a draft: its result is not known yet. While they
+  // still wait for typed letters, nothing has gone out, and nothing will.
   draft(): ReaderDraft | undefined {
-    if (this.#uploadState === "requesting") return undefined;
+    if (this.#uploadState === "requesting" && !this.#filesWait) return undefined;
     const draft = this.#reader?.draft();
     return draft?.text || draft?.files.length ? draft : undefined;
   }

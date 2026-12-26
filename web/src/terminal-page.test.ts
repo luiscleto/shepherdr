@@ -1414,6 +1414,37 @@ test("typing without a pause on a slow connection stays confirmed, and only sile
   assert.equal(`${early} ${uncertain()}`, "false true");
 });
 
+test("files and their message that wait for typed letters stay a draft when the person leaves, and never go out", async t => {
+  const { arrived, browser, host, page, type } = await typist(t);
+  const pass = passing(t);
+  pass(600);
+  let uploads = 0;
+  (globalThis as Record<string, unknown>).fetch = async (path: string) => {
+    if (path.startsWith("/api/terminal/files")) uploads++;
+    return new Response(JSON.stringify({ message: "Sent.", result: "forwarded" }));
+  };
+  type("a");
+  named(host, "Reader").click();
+  pass(600);
+  named(host, "Message").click();
+  const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  editor.value = "note";
+  editor.dispatchEvent(new browser.Event("input", { bubbles: true }));
+  const picker = host.querySelector<HTMLInputElement>(".reader-file-input")!;
+  Object.defineProperty(picker, "files", { configurable: true, value: [new File(["tiny"], "trial.txt")] });
+  picker.dispatchEvent(new browser.Event("change"));
+  await tick();
+  host.querySelector<HTMLButtonElement>(".reader-send")!.click();
+  await tick();
+  const sending = host.textContent!.includes("Sending files");
+  const draft = page.draft();
+  assert.equal(`${sending} ${draft?.text} ${draft?.files.map((file: File) => file.name).join()}`, "true note trial.txt");
+  arrived(1);
+  page.destroy();
+  await tick();
+  assert.equal(uploads, 0);
+});
+
 for (const [mobile, herdr] of [[true, "core"], [true, "tui"], [false, "core"], [false, "tui"]] as const) {
   test(`what is typed after a tapped key goes out behind it, once it arrived (${mobile ? "phone" : "desktop"}, ${herdr})`, async t => {
     const { answer, drawn, events, host, number, page, sent, sockets, type } = await typist(t, mobile, herdr);
