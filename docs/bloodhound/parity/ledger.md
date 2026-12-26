@@ -23,8 +23,8 @@ All 995 rows of the checklists, on 2026-12-26. The whole program is joined.
 | FULL-48 | Phone: Japanese input, and Gboard again. With the new terminal nothing was tried on one |
 | FULL-54 | Screen reader: Orca or NVDA while `ls` runs |
 | PUSH-30 | Push service: a real push arrives in Firefox and on an iPhone. In Chrome on Android one did (the human, 2026-12-26) |
-| REL-01 | Mac: the programs for Apple silicon and Intel have never run. Linux on ARM ran only under QEMU |
-| REL-10 | Mac: smoke.sh on both kinds. It passes for Linux on Intel/AMD, and on ARM under QEMU |
+| REL-01 | Mac: the program for Apple silicon has run on GitHub's, the one for Intel never. Linux on ARM ran only under QEMU |
+| REL-10 | Mac: smoke.sh on an Intel one. It passes on Apple silicon, for Linux on Intel/AMD, and on ARM under QEMU |
 | REL-08 | GitHub: a release run with a wrong commit. Only linted |
 | REL-12 | GitHub: a release run, then `gh attestation verify`. Only linted |
 | REL-13 | GitHub: a release run that makes the draft. The checksums and notes ran here |
@@ -58,7 +58,7 @@ If the terminal can't be loaded, the page says so and shows Reader, also on a co
 - **"its part", 352 rows:** nothing is known to be missing, but no report shows that row in the whole program. Most of them are the server's rules for sign-in, Herdr, terminals, shared files and notifications, and the terminal itself.
 - **"side by side"** is one run of 13 scripts at computer and phone size, in Chromium and Firefox 162. That was with the page's first terminal. What differed is known: Theme in Settings, the old name of a hidden button on today's page, and the character that today's terminal loses from a full row (ODD-58).
 - **"side.go over HTTP" and "actions.py"** name no rows. I compared their steps with each row; what they don't do is in the note, or the row stays "its part". The Herdr app is a stand-in in both.
-- On a real phone (Android with Chrome), only these were tried row by row: typing in the terminal, also an emoji, a suggested word and dictation; a push that arrives, and a tap on it that opens a terminal; Settings upright and sideways; large system text; and in a terminal the last rows with the message box open, and the key bar above the keyboard. Nothing was tried on an iPhone, a Mac or in Safari.
+- On a real phone (Android with Chrome), only these were tried row by row: typing in the terminal, also swipe typing, an emoji, a suggested word and dictation; a push that arrives, and a tap on it that opens a terminal; Settings upright and sideways; large system text; and in a terminal the last rows with the message box open, and the key bar above the keyboard. No person has tried an iPhone, a Mac or Safari.
 - **Firefox 162:** also signing in with a virtual passkey, the theme and the terminal. Changing tickets, deleting shared files and Home's actions work there since ODD-63 was fixed.
 
 **Different from today since the audit, in no row's state:** `herdr` has 5 s to print Reader's text (ODD-71). While room is short, a page that takes its answer too slowly is dropped, and others may hear 503 (ODD-72). A folder or argument that isn't UTF-8 stops the start. The reports are audit-herdr.md and audit-serve.md.
@@ -274,14 +274,14 @@ Also in no row: a sign-out keeps the last terminal and Home's filter, as today (
 | PUSH-76 | its part | settings.md |  |
 | PUSH-77 | its part | settings.md |  |
 | PUSH-78 | program | settings, part 1. Phone (the human, Android with Chrome, 2026-12-26): Settings upright and sideways |  |
-| REL-01 | partly | release.md. Mac: the programs for Apple silicon and Intel have never run. Linux on ARM ran only under QEMU | only the human |
+| REL-01 | partly | release.md. Mac: the program for Apple silicon has run on GitHub's, the one for Intel never. Linux on ARM ran only under QEMU | only the human |
 | REL-02 | its part | release.md |  |
 | REL-03 | its part | release.md |  |
 | REL-04 | its part | release.md |  |
 | REL-05 | its part | release.md |  |
 | REL-08 | partly | release.md. GitHub: a release run with a wrong commit. Only linted | only the human |
 | REL-09 | its part | release.md |  |
-| REL-10 | partly | release.md. Mac: smoke.sh on both kinds. It passes for Linux on Intel/AMD, and on ARM under QEMU | only the human |
+| REL-10 | partly | release.md. Mac: smoke.sh on an Intel one. It passes on Apple silicon, for Linux on Intel/AMD, and on ARM under QEMU | only the human |
 | REL-11 | partly | report-ship-both.md. `scripts/release/vulnerabilities.py` ran here on the real list. GitHub: a run of `bloodhound.yml` | only the human |
 | REL-12 | partly | release.md. GitHub: a release run, then `gh attestation verify`. Only linted | only the human |
 | REL-13 | partly | release.md. GitHub: a release run that makes the draft. The checksums and notes ran here | only the human |
@@ -914,7 +914,7 @@ Also in no row: a sign-out keeps the last terminal and Home's filter, as today (
 | FULL-46 | its part | one-terminal. A word and Copy in the whole program; the rest read in bloodterm's source |  |
 | FULL-47 | program | one-terminal |  |
 | FULL-48 | partly | one-terminal in Chromium. Phone: Japanese input, and Gboard again. With the new terminal nothing was tried on one | only the human |
-| FULL-49 | program | one-terminal in Chromium and Firefox. Phone (the human, Android with Chrome, 2026-12-26): an emoji, a suggested word and dictation |  |
+| FULL-49 | program | one-terminal in Chromium and Firefox. Phone (the human, Android with Chrome, 2026-12-26): swipe typing, an emoji, a suggested word and dictation |  |
 | FULL-50 | program | one-terminal |  |
 | FULL-51 | its part | reader.md |  |
 | FULL-52 | difference | one-terminal. The setting is gone: difference 5 |  |

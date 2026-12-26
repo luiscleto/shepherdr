@@ -2,7 +2,7 @@
 
 What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherdr in Go has [its own](../CHANGELOG.md).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-26
 
 The first version: Shepherdr written in Blood, from the server to the web page. It is an experiment, and the cryptography it uses for passkeys and notifications hasn't been audited.
 
