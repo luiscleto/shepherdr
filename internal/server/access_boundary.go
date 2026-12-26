@@ -100,16 +100,12 @@ func (s *Server) accessBoundary(next http.Handler) http.Handler {
 			next.ServeHTTP(writer, request)
 			return
 		}
-		token, err := request.Cookie(sessionCookieName)
-		if err != nil {
-			// No deletion: a browser may leave the Strict cookie off a
-			// top-level navigation, and deleting here would sign it out.
-			writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
-			return
-		}
-		session, ok := s.access.AuthenticateToken(token.Value)
+		session, ok := s.access.AuthenticateToken(cookieValue(request, sessionCookieName))
 		if !ok {
-			deleteSessionCookie(writer)
+			// The refusal leaves the browser's cookie alone. A deletion can't name
+			// the value it is for, so after a late request with an old cookie it
+			// would take away a newer sign-in. A cookie Shepherdr doesn't know gives
+			// no access, and a browser drops one at the sign-in's own expiry.
 			writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
 			return
 		}

@@ -448,65 +448,125 @@ func TestProtectedInvalidationClosesHomeAndTerminalSocketsAndCollectsChildren(t 
 	}
 }
 
-func TestProtectedRefusalDeletesOnlyAPresentedCookie(t *testing.T) {
-	application, manager, store, token := newProtectedTestServer(t, nil)
-	defer manager.Close()
-	defer store.Close()
-	handler := application.Handler()
-
-	routes := map[string]func() *http.Request{
-		"GET devices": func() *http.Request {
-			return httptest.NewRequest(http.MethodGet, "https://shepherdr.private/api/devices", nil)
-		},
-		"GET shared file": func() *http.Request {
-			return httptest.NewRequest(http.MethodGet, "https://shepherdr.private/api/shared/0123456789abcdef0123456789abcdef", nil)
-		},
-		"POST revoke": func() *http.Request {
-			request := httptest.NewRequest(http.MethodPost, "https://shepherdr.private/api/devices/revoke", strings.NewReader("{}"))
-			request.Header.Set("Origin", "https://shepherdr.private")
-			request.Header.Set("Content-Type", "application/json")
-			return request
-		},
-		"WebSocket home": func() *http.Request {
-			request := httptest.NewRequest(http.MethodGet, "https://shepherdr.private/api/home", nil)
-			request.Header.Set("Connection", "Upgrade")
-			request.Header.Set("Upgrade", "websocket")
-			request.Header.Set("Origin", "https://shepherdr.private")
-			return request
-		},
+// Tabs share one cookie, so a request that left with an old one may be answered
+// after the browser signed in again. A deletion would take the newer sign-in.
+func TestALateRequestLeavesTheBrowsersNewerSignIn(t *testing.T) {
+	routes := map[string][2]string{
+		"devices": {http.MethodGet, "/api/devices"}, "a shared file": {http.MethodGet, "/api/shared/0123456789abcdef0123456789abcdef"},
+		"revoke": {http.MethodPost, "/api/devices/revoke"}, "sign-out": {http.MethodPost, "/api/auth/sign-out"}, "the page's socket": {http.MethodGet, "/api/home"},
 	}
-	// Every presented value, even an empty one, is deleted; no cookie is not.
-	cookies := []struct {
-		name, header string
-	}{{"no cookie", ""}, {"empty value", sessionCookieName + "="}, {"unknown token", sessionCookieName + "=not-a-session"}}
-	for route, build := range routes {
-		for _, cookie := range cookies {
-			t.Run(cookie.name+" "+route, func(t *testing.T) {
-				request := build()
-				if cookie.header != "" {
-					request.Header.Set("Cookie", cookie.header)
+	for _, old := range []string{"unknown", "empty", "missing", "signed out or replaced", "revoked", "expired"} {
+		t.Run(old, func(t *testing.T) {
+			clock := &controlledAccessClock{now: time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)}
+			server := newProtectedTestServerWithOptions(t, nil, protectedTestServerOptions{credentialCount: 2, lifetime: "1d", clock: clock})
+			defer server.store.Close()
+			defer server.manager.Close()
+			handler := server.application.Handler()
+			token, newer := server.tokens[0], server.tokens[1]
+			switch old {
+			case "unknown":
+				token = strings.Repeat("u", 43)
+			case "empty":
+				token = ""
+			case "signed out or replaced":
+				signOutTestSession(t, server.manager, token)
+			case "revoked":
+				if _, err := server.manager.RevokeLocal(server.trustIDs[0]); err != nil {
+					t.Fatal(err)
+				}
+			case "expired":
+				clock.Advance(24 * time.Hour)
+			}
+			for name, route := range routes {
+				request := httptest.NewRequest(route[0], "https://shepherdr.private"+route[1], strings.NewReader("{}"))
+				request.Header.Set("Origin", "https://shepherdr.private")
+				if route[0] == http.MethodPost {
+					request.Header.Set("Content-Type", "application/json")
+				}
+				if name == "the page's socket" {
+					request.Header.Set("Connection", "Upgrade")
+					request.Header.Set("Upgrade", "websocket")
+				}
+				if old != "missing" {
+					request.Header.Set("Cookie", sessionCookieName+"="+token)
 				}
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
 				if response.Code != http.StatusUnauthorized || response.Body.String() != "{\"error\":\"Sign in again.\"}\n" {
-					t.Fatalf("response=%d body=%q", response.Code, response.Body.String())
+					t.Errorf("%s: %d %q", name, response.Code, response.Body.String())
 				}
-				deletions := response.Result().Cookies()
-				if cookie.header == "" {
-					if len(deletions) != 0 {
-						t.Fatalf("cookieless refusal set %+v", deletions)
-					}
-					return
+				if set := response.Header().Values("Set-Cookie"); len(set) != 0 {
+					t.Errorf("%s set %q", name, set)
 				}
-				if len(deletions) != 1 || deletions[0].Name != sessionCookieName || deletions[0].Value != "" || deletions[0].MaxAge != -1 {
-					t.Fatalf("presented-cookie refusal set %+v", deletions)
+			}
+			if old != "expired" { // the newer one is as old here
+				if response := serveProtected(handler, http.MethodGet, "/api/devices", "", newer, false); response.Code != http.StatusOK {
+					t.Fatalf("the newer sign-in got %d", response.Code)
+				}
+			}
+		})
+	}
+}
+
+// Signing out and revoking one's own device delete the cookie, but not when
+// that sign-in was replaced while the request was on its way.
+func TestOnlyTheEndOfItsOwnSignInDeletesTheCookie(t *testing.T) {
+	for _, test := range []struct {
+		name, path, body string
+		replaced         bool
+		status           int
+	}{
+		{"sign-out", "/api/auth/sign-out", "{}", false, http.StatusOK},
+		{"sign-out of a replaced sign-in", "/api/auth/sign-out", "{}", true, http.StatusUnauthorized},
+		{"revoke this device", "/api/devices/revoke", "own", false, http.StatusOK},
+		{"revoke this device from a replaced sign-in", "/api/devices/revoke", "own", true, http.StatusConflict},
+		{"revoke another device", "/api/devices/revoke", "other", false, http.StatusOK},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := newProtectedTestServerWithOptions(t, nil, protectedTestServerOptions{credentialCount: 2})
+			defer server.store.Close()
+			defer server.manager.Close()
+			body := test.body
+			switch body {
+			case "own":
+				body = `{"trust_id":"` + server.trustIDs[0] + `"}`
+			case "other":
+				body = `{"trust_id":"` + server.trustIDs[1] + `"}`
+			}
+			// The body is read after Shepherdr took the cookie.
+			arrives := readerFunc(func() {
+				if test.replaced {
+					signOutTestSession(t, server.manager, server.tokens[0])
 				}
 			})
-		}
+			request := httptest.NewRequest(http.MethodPost, "https://shepherdr.private"+test.path, io.MultiReader(arrives, strings.NewReader(body)))
+			request.Header.Set("Origin", "https://shepherdr.private")
+			request.Header.Set("Content-Type", "application/json")
+			request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: server.tokens[0]})
+			response := httptest.NewRecorder()
+			server.application.Handler().ServeHTTP(response, request)
+			if response.Code != test.status {
+				t.Fatalf("status = %d %s", response.Code, response.Body)
+			}
+			deletes := !test.replaced && test.body != "other"
+			cookies := response.Result().Cookies()
+			if deletes && (len(cookies) != 1 || cookies[0].Name != sessionCookieName || cookies[0].Value != "" || cookies[0].MaxAge != -1) || !deletes && len(cookies) != 0 {
+				t.Fatalf("cookies = %+v", cookies)
+			}
+			_, valid := server.manager.AuthenticateToken(server.tokens[0])
+			if ended := deletes || test.replaced; valid == ended {
+				t.Fatalf("the sign-in still valid = %t", valid)
+			}
+		})
 	}
-	if response := serveProtected(handler, http.MethodGet, "/api/devices", "", token, false); response.Code != http.StatusOK {
-		t.Fatalf("session after refusals returned %d", response.Code)
-	}
+}
+
+// readerFunc is an empty reader that calls the function when it is read.
+type readerFunc func()
+
+func (f readerFunc) Read([]byte) (int, error) {
+	f()
+	return 0, io.EOF
 }
 
 func TestAccessCookiesAreHostOnlyStrictAndUseIssuanceLifetime(t *testing.T) {
