@@ -1389,6 +1389,25 @@ for (const ending of ["silence", "closed"]) {
   });
 }
 
+test("typing without a pause on a slow connection stays confirmed, and only silence for 2.5 s doesn't", async t => {
+  const { advance, arrived, sent, type, uncertain } = await typist(t);
+  // A letter every 100 ms, each confirmed 300 ms later, for 6 s.
+  let early = false;
+  for (let letter = 1; letter <= 60; letter++) {
+    type("a");
+    advance(100);
+    if (letter > 3) arrived(letter - 3);
+    early ||= uncertain();
+  }
+  assert.equal(`${early} ${sent().length}`, "false 60");
+  // Nothing more is confirmed. Typing on doesn't put it off.
+  for (let ms = 0; ms < 2_400; ms += 100) { type("b"); advance(100); }
+  advance(99);
+  early = uncertain();
+  advance(1);
+  assert.equal(`${early} ${uncertain()}`, "false true");
+});
+
 for (const reader of [true, false]) {
   for (const [choice, kind] of [["Choose photos", "photo"], ["Choose files", "file"]]) {
     test(`the first tap on ${choice} in the ${reader ? "Reader" : "phone's full terminal"} opens the chooser, and the rest of a double tap presses nothing`, async t => {

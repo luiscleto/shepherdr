@@ -806,7 +806,7 @@ export class TerminalPage {
     if (data === "\x1b[I" || data === "\x1b[O") this.#focusReports.add(requestID);
     else {
       this.#typedRequests.add(requestID);
-      if (this.#typingTimer === undefined) this.#typingTimer = window.setTimeout(() => this.#unconfirmedTyping(), 2_500);
+      if (this.#typingTimer === undefined) this.#waitForTyping();
     }
   }
 
@@ -939,11 +939,16 @@ export class TerminalPage {
     }, 1_000);
   }
 
-  // Something typed has arrived. Nothing around the terminal changes with it.
+  #waitForTyping(): void {
+    this.#typingTimer = window.setTimeout(() => this.#unconfirmedTyping(), 2_500);
+  }
+
+  // Something typed has arrived. Nothing around the terminal changes with it. The
+  // time for the rest starts anew, or typing on without a pause would use it up.
   #typingArrived(): void {
-    if (this.#typedRequests.size > 0) return;
     if (this.#typingTimer !== undefined) window.clearTimeout(this.#typingTimer);
     this.#typingTimer = undefined;
+    if (this.#typedRequests.size > 0) return this.#waitForTyping();
     this.#readerInput?.typingArrived();
   }
 
