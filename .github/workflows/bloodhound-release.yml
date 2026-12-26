@@ -125,11 +125,7 @@ jobs:
           fi
           LC_ALL=C sort -k2 "$checksum_file" -o "$checksum_file"
 
-          awk -v heading="## [$version]" '
-            index($0, heading) == 1 { release = 1; next }
-            /^## \[/ && release { exit }
-            release { print }
-          ' blood/CHANGELOG.md > release-body.md
+          scripts/release/notes.sh "$RELEASE_TAG" "$GITHUB_REPOSITORY" > release-body.md
 
           {
             echo "### Targets"

@@ -35,3 +35,5 @@ if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
   echo "the checkout has changes" >&2
   exit 1
 fi
+# An announcement that can't be shown is better known now than after all the builds.
+scripts/release/notes.sh "$tag" owner/name >/dev/null
