@@ -263,6 +263,9 @@ func (m *Manager) FinishSignIn(clientToken string, request *http.Request, old *S
 	return issue, nil
 }
 
+// FinishReauthentication renews current after a passkey check. ErrUnauthorized
+// means that the check failed or that current ended. After any other error the
+// renewed sign-in couldn't be saved, and current goes on as it was.
 func (m *Manager) FinishReauthentication(clientToken string, request *http.Request, current SessionIdentity) (SessionIssue, error) {
 	ceremony, err := m.startCeremonyVerification(CeremonyReauth, clientToken, current.Digest)
 	if err != nil {
@@ -282,7 +285,7 @@ func (m *Manager) FinishReauthentication(clientToken string, request *http.Reque
 	issue, err := m.commitAssertion(credential, trustID, current.Digest, true, ceremony.expiresAt)
 	if err != nil {
 		m.resolveCeremony(ceremony, ceremonyTerminal)
-		return SessionIssue{}, ErrUnauthorized
+		return SessionIssue{}, err
 	}
 	m.resolveCeremony(ceremony, ceremonySucceeded)
 	return issue, nil

@@ -3,6 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -660,6 +663,152 @@ func TestAnEndThatCannotBeSavedEndsNothing(t *testing.T) {
 	}
 }
 
+// A passkey check that can't be saved leaves the sign-in, its open pages and the
+// browser's cookie as they were, however often it is tried.
+func TestAPasskeyCheckThatCannotBeSavedChangesNothing(t *testing.T) {
+	passkey, other := newServerTestPasskey(t), newServerTestPasskey(t)
+	clock := &controlledAccessClock{now: time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)}
+	server := newProtectedTestServerWithOptions(t, nil, protectedTestServerOptions{credentialCount: 2, clock: clock, publicKey: passkey.publicKey(t)})
+	defer server.store.Close()
+	defer server.manager.Close()
+	handler, folder, token := server.application.Handler(), filepath.Dir(server.path), server.tokens[0]
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+	writable := func(mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(folder, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post := func(path string, body io.Reader, more ...*http.Cookie) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "https://shepherdr.private"+path, body)
+		request.Header.Set("Origin", "https://shepherdr.private")
+		request.Header.Set("Content-Type", "application/json")
+		for _, cookie := range append(more, &http.Cookie{Name: sessionCookieName, Value: token}) {
+			request.AddCookie(cookie)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	revoke := func() int {
+		return post("/api/devices/revoke", strings.NewReader(`{"trust_id":"`+server.trustIDs[1]+`"}`)).Code
+	}
+	// check returns the answer and the sign-in cookie that it sets or deletes.
+	check := func(with serverTestPasskey, meanwhile func()) (string, *http.Cookie) {
+		t.Helper()
+		begin := post("/api/auth/reauthenticate/begin", strings.NewReader("{}"))
+		if begin.Code != http.StatusOK {
+			t.Fatalf("begin = %d %s", begin.Code, begin.Body)
+		}
+		finish := post("/api/auth/reauthenticate/finish", io.MultiReader(readerFunc(meanwhile), strings.NewReader(with.answer(t, begin.Body.Bytes()))), begin.Result().Cookies()...)
+		for _, cookie := range finish.Result().Cookies() {
+			if cookie.Name == sessionCookieName {
+				return finish.Body.String(), cookie
+			}
+		}
+		return http.StatusText(finish.Code) + " " + finish.Body.String(), nil
+	}
+	nothing := func() {}
+	const unauthorized = "Unauthorized {\"error\":\"Sign in again.\"}\n"
+
+	session, _ := server.manager.AuthenticateToken(token)
+	lease, ok := server.manager.Bind(session)
+	if !ok {
+		t.Fatal("no open page")
+	}
+	context.AfterFunc(lease.Context(), lease.Close)
+	clock.Advance(access.FreshLifetime + time.Second)
+	if status := revoke(); status != http.StatusPreconditionRequired {
+		t.Fatalf("revoke asked for no passkey: %d", status)
+	}
+	before, err := os.ReadFile(server.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writable(0o500)
+	for try := range 7 { // more than the failed checks that are allowed
+		answer, cookie := check(passkey, nothing)
+		if answer != "Service Unavailable {\"error\":\"Could not save the passkey check. Try again.\"}\n" || cookie != nil {
+			t.Fatalf("try %d: %q, cookie = %+v", try, answer, cookie)
+		}
+	}
+	if answer, cookie := check(other, nothing); answer != unauthorized || cookie != nil {
+		t.Fatalf("a wrong passkey: %q, cookie = %+v", answer, cookie)
+	}
+	if _, valid := server.manager.AuthenticateToken(token); !valid || lease.Context().Err() != nil {
+		t.Fatalf("the sign-in still valid = %t, its open page: %v", valid, lease.Context().Err())
+	}
+	if after, err := os.ReadFile(server.path); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the saved sign-ins changed: %v", err)
+	}
+
+	writable(0o700)
+	answer, renewed := check(passkey, nothing)
+	if renewed == nil || renewed.Value == "" || renewed.Value == token {
+		t.Fatalf("it still fails: %q, cookie = %+v", answer, renewed)
+	}
+	if _, valid := server.manager.AuthenticateToken(token); valid || lease.Context().Err() == nil {
+		t.Fatal("the old sign-in goes on beside the renewed one")
+	}
+	token = renewed.Value
+	if status := revoke(); status != http.StatusOK {
+		t.Fatalf("revoke = %d", status)
+	}
+	if answer, cookie := check(passkey, func() {
+		signOutTestSession(t, server.manager, token)
+		writable(0o500)
+	}); answer != unauthorized || cookie != nil {
+		t.Fatalf("a sign-in that ended meanwhile: %q, cookie = %+v", answer, cookie)
+	}
+}
+
+// serverTestPasskey answers a passkey check for the first test credential.
+type serverTestPasskey struct{ key *ecdsa.PrivateKey }
+
+func newServerTestPasskey(t *testing.T) serverTestPasskey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serverTestPasskey{key}
+}
+
+// publicKey is the ES256 key as passkeys store it, in COSE's form.
+func (p serverTestPasskey) publicKey(t *testing.T) []byte {
+	t.Helper()
+	point, err := p.key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := append([]byte{0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32}, point[1:33]...)
+	return append(append(encoded, 0x22, 0x58, 32), point[33:]...)
+}
+
+func (p serverTestPasskey) answer(t *testing.T, begin []byte) string {
+	t.Helper()
+	var options struct {
+		PublicKey struct {
+			Challenge string `json:"challenge"`
+		} `json:"publicKey"`
+	}
+	if err := json.Unmarshal(begin, &options); err != nil {
+		t.Fatal(err)
+	}
+	clientData := []byte(`{"type":"webauthn.get","challenge":"` + options.PublicKey.Challenge + `","origin":"https://shepherdr.private","crossOrigin":false}`)
+	relyingParty, clientDataHash := sha256.Sum256([]byte("shepherdr.private")), sha256.Sum256(clientData)
+	const presentAndVerified = 0x05
+	data := append(relyingParty[:], presentAndVerified, 0, 0, 0, 0)
+	digest := sha256.Sum256(append(bytes.Clone(data), clientDataHash[:]...))
+	signature, err := ecdsa.SignASN1(rand.Reader, p.key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	return `{"id":"AQ","rawId":"AQ","type":"public-key","response":{"clientDataJSON":"` + encode(clientData) + `","authenticatorData":"` + encode(data) +
+		`","signature":"` + encode(signature) + `","userHandle":"` + encode(bytes.Repeat([]byte{5}, 64)) + `"}}`
+}
+
 // readerFunc is an empty reader that calls the function when it is read.
 type readerFunc func()
 
@@ -768,6 +917,7 @@ type protectedTestServerOptions struct {
 	clock           access.Clock
 	credentialCount int
 	lifetime        string
+	publicKey       []byte
 }
 
 type protectedTestServer struct {
@@ -838,6 +988,9 @@ func newProtectedTestServerWithOptions(t *testing.T, bridge *TerminalBridge, opt
 			TrustID: trustID, Label: "Device <script>", CreatedAt: now, LastUsedAt: now, BackupObservedAt: now,
 			Credential: webauthn.Credential{ID: []byte{byte(1 + index*2)}, PublicKey: []byte{byte(2 + index*2)}},
 		})
+		if index == 0 && options.publicKey != nil {
+			state.Credentials[0].Credential.PublicKey = options.publicKey
+		}
 		session := access.SessionRecord{
 			Digest: base64.RawURLEncoding.EncodeToString(digest[:]), TrustID: trustID, CreatedAt: now, Lifetime: options.lifetime,
 			FreshTrustID: trustID, FreshAt: now,

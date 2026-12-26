@@ -138,8 +138,12 @@ func (s *Server) reauthenticateFinish(writer http.ResponseWriter, request *http.
 	}
 	issue, err := s.access.FinishReauthentication(clientToken, request, session)
 	finishCeremonyCookie(writer, reauthCeremonyCookie, err)
-	if err != nil {
+	if errors.Is(err, access.ErrUnauthorized) {
 		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
+		return
+	}
+	if err != nil {
+		writeAccessError(writer, http.StatusServiceUnavailable, "Could not save the passkey check. Try again.")
 		return
 	}
 	setSessionCookie(writer, issue)
