@@ -79,7 +79,9 @@ func (v View) matches(record Record, current func(Source) bool) bool {
 // Store keeps shared files in an owner-only folder: one 0700 subfolder per
 // file, named by a random ID, and the index beside them. It holds an
 // exclusive lock on the folder while open, so nothing else writes there and
-// startup can clear what an interrupted share left behind.
+// startup can clear what an interrupted share left behind. That is only ever in
+// .incoming, so a file in its own folder was shared, also when the index has
+// lost it, and is never deleted for that.
 type Store struct {
 	dir    string
 	root   *os.Root
@@ -129,8 +131,8 @@ func DefaultDirectory(getenv func(string) string, goos string) (string, error) {
 }
 
 // Open opens or creates the store in dir and locks it for this process. It
-// clears unfinished shares, drops index entries whose file is gone and
-// removes folders the index doesn't name. If another process holds the
+// clears unfinished shares, drops index entries whose file is gone and keeps
+// files the index doesn't name, with a warning. If another process holds the
 // folder it returns ErrInUse and changes nothing.
 func Open(dir string, limit, total uploads.Limit, logger *slog.Logger) (*Store, error) {
 	// Two Shepherdrs on one folder would each keep their own list and drop
@@ -199,6 +201,7 @@ func (s *Store) load() error {
 	if err != nil {
 		return err
 	}
+	unlisted, size := []string{}, int64(0)
 	for _, entry := range entries {
 		// An index write that stopped before its rename left its temporary
 		// copy.
@@ -208,12 +211,18 @@ func (s *Store) load() error {
 			}
 			continue
 		}
-		if validID(entry.Name()) && !known[entry.Name()] {
-			s.logger.Warn("Removed a shared file that was never listed", "id", entry.Name())
-			if err := s.root.RemoveAll(entry.Name()); err != nil {
-				return err
+		if entry.IsDir() && validID(entry.Name()) && !known[entry.Name()] {
+			// Remove takes only an empty folder, which holds no file.
+			if s.root.Remove(entry.Name()) == nil {
+				continue
 			}
+			unlisted = append(unlisted, entry.Name())
+			size += s.folderSize(entry.Name())
 		}
+	}
+	if len(unlisted) > 0 {
+		s.logger.Warn("Shared files are kept that the list doesn't name, so they aren't shown. To show them again, stop Shepherdr and put the old shared.json back. If you don't need them, delete their folders",
+			"count", len(unlisted), "size", FormatSize(size), "folder", s.dir, "ids", strings.Join(unlisted[:min(len(unlisted), 10)], " "))
 	}
 	changed := len(kept) != len(records)
 	s.records = kept
@@ -224,6 +233,18 @@ func (s *Store) load() error {
 		return s.writeIndex()
 	}
 	return nil
+}
+
+// folderSize is how much the files in a folder take, as far as it can be read.
+func (s *Store) folderSize(id string) int64 {
+	entries, _ := fs.ReadDir(s.root.FS(), id)
+	size := int64(0)
+	for _, entry := range entries {
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
+			size += info.Size()
+		}
+	}
+	return size
 }
 
 func (s *Store) present(record Record) bool {
@@ -491,12 +512,15 @@ func (in *Incoming) Commit(source *Source) (Record, error) {
 		return Record{}, err
 	}
 	in.file = nil
-	if err := s.root.Mkdir(in.id, 0o700); err != nil {
+	// The file's folder is made in .incoming and moves out only once the index
+	// names it, so a share that is interrupted leaves nothing beside the others.
+	folder := filepath.Join(incomingName, in.id+".new")
+	if err := s.root.Mkdir(folder, 0o700); err != nil {
 		in.Abort()
 		return Record{}, err
 	}
-	if err := s.root.Rename(filepath.Join(incomingName, in.id), filepath.Join(in.id, in.name)); err != nil {
-		_ = s.root.RemoveAll(in.id)
+	if err := s.root.Rename(filepath.Join(incomingName, in.id), filepath.Join(folder, in.name)); err != nil {
+		_ = s.root.RemoveAll(folder)
 		in.Abort()
 		return Record{}, err
 	}
@@ -514,10 +538,23 @@ func (in *Incoming) Commit(source *Source) (Record, error) {
 	}
 	s.records = append(s.records, record)
 	s.kept += record.Size
-	if err := s.writeIndex(); err != nil {
+	err := s.writeIndex()
+	if err == nil {
+		if err = s.root.Rename(folder, in.id); err == nil {
+			err = SyncDirectory(s.root, ".")
+		}
+		if err != nil {
+			err = fmt.Errorf("move the shared file into place: %w", err)
+		}
+	}
+	if err != nil {
 		s.records = s.records[:len(s.records)-1]
 		s.kept -= record.Size
+		_ = s.root.RemoveAll(folder)
 		_ = s.root.RemoveAll(in.id)
+		// The index may name it already. If this fails too, the next start drops
+		// the entry, as its file is gone.
+		_ = s.writeIndex()
 		return Record{}, fmt.Errorf("list the shared file: %w", err)
 	}
 	s.notifyLocked()

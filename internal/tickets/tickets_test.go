@@ -694,7 +694,7 @@ func TestSharedFilesLeaveTheTicketsFolderInsideThemAlone(t *testing.T) {
 
 	// A start clears what stopped shares left, beside the tickets.
 	files.Close()
-	lost := filepath.Join(folder, strings.Repeat("ab", 16))
+	lost := filepath.Join(folder, ".incoming", strings.Repeat("ab", 16)+".new")
 	leftovers := []string{filepath.Join(folder, ".incoming", "partial"), filepath.Join(folder, ".shared-9"), filepath.Join(lost, "x")}
 	if err := os.Mkdir(lost, 0o700); err != nil {
 		t.Fatal(err)

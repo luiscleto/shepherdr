@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +114,146 @@ func TestStoreKeepsCopiesAcrossRestartAndClearsLeftovers(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".shared-123")); !os.IsNotExist(err) {
 		t.Fatalf("temporary index kept: %v", err)
+	}
+}
+
+// openLogged opens the store and returns what it warned about.
+func openLogged(t *testing.T, dir string, total int64) (*Store, string) {
+	t.Helper()
+	var log bytes.Buffer
+	store, err := Open(dir, uploads.Limit{Bytes: 1 << 20}, uploads.Limit{Bytes: total}, slog.New(slog.NewTextHandler(&log, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store, log.String()
+}
+
+// Files whose list was lost stay through any number of starts and new shares,
+// and are shown again once the list is back.
+func TestFilesTheListDoesNotNameAreKept(t *testing.T) {
+	names := func(store *Store) string {
+		all := []string{}
+		for _, record := range store.List() {
+			all = append(all, record.Name)
+		}
+		return strings.Join(all, " ")
+	}
+	for lost, list := range map[string]string{"missing": "", "empty": `{"files":[],"version":1}`, "null": `{"files":null,"version":1}`, "no files": `{"version":1}`} {
+		t.Run(lost, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "shared")
+			index := filepath.Join(dir, indexName)
+			store := openStore(t, dir, 1<<20, 10)
+			first, second := put(t, store, "a.txt", "01234", nil), put(t, store, "b.txt", "56789", nil)
+			store.Close()
+			old, err := os.ReadFile(index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(index); err != nil {
+				t.Fatal(err)
+			}
+			if list != "" {
+				if err := os.WriteFile(index, []byte(list), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Neither of these is a shared file's folder.
+			for _, name := range []string{strings.Repeat("cd", 16), "notes"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			kept := func(records ...Record) {
+				t.Helper()
+				for _, record := range records {
+					if data, err := os.ReadFile(filepath.Join(dir, record.ID, record.Name)); err != nil || len(data) != int(record.Size) {
+						t.Fatalf("%s = %q, %v", record.Name, data, err)
+					}
+				}
+			}
+			ids := []string{first.ID, second.ID}
+			slices.Sort(ids)
+
+			store, log := openLogged(t, dir, 10)
+			kept(first, second)
+			if _, _, open := store.Open(first.ID); open || names(store) != "" {
+				t.Fatalf("shown without the list: %q, can be opened = %t", names(store), open)
+			}
+			if strings.Count(log, "level=WARN") != 1 || !strings.Contains(log, `count=2 size="10 B" folder=`+dir+` ids="`+strings.Join(ids, " ")+`"`) {
+				t.Fatalf("log = %s", log)
+			}
+			// They don't count towards the total, so sharing goes on, and a list
+			// that names something again deletes nothing.
+			third := put(t, store, "c.txt", "0123456789", nil)
+			store.Close()
+			store, log = openLogged(t, dir, 10)
+			kept(first, second, third)
+			if names(store) != "c.txt" || strings.Count(log, "level=WARN") != 1 || !strings.Contains(log, "count=2 ") {
+				t.Fatalf("second start: %q, log = %s", names(store), log)
+			}
+			store.Close()
+
+			if err := os.WriteFile(index, old, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store, log = openLogged(t, dir, 10)
+			kept(first, second, third)
+			if names(store) != "a.txt b.txt" || !strings.Contains(log, `count=1 size="10 B"`) || !strings.Contains(log, "ids="+third.ID) {
+				t.Fatalf("with the list back: %q, log = %s", names(store), log)
+			}
+		})
+	}
+}
+
+func TestAListThatIsRightlyEmptyKeepsAndSaysNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shared")
+	store, log := openLogged(t, dir, 1<<20)
+	only := put(t, store, "a.txt", "a", nil)
+	if deleted, _, err := store.Delete([]string{only.ID}); err != nil || len(deleted) != 1 {
+		t.Fatalf("delete = %v, %v", deleted, err)
+	}
+	store.Close()
+	_, again := openLogged(t, dir, 1<<20)
+	if got := strings.Join(entries(t, dir), " "); log+again != "" || got != incomingName+" "+indexName {
+		t.Fatalf("left %q, log = %s%s", got, log, again)
+	}
+}
+
+// A share stopped after the list was written, but before its folder moved into
+// place, was never reported. Nothing of it stays.
+func TestAShareStoppedBeforeItsFolderMovedLeavesNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shared")
+	store := openStore(t, dir, 1<<20, 1<<20)
+	first, stopped := put(t, store, "a.txt", "a", nil), put(t, store, "b.txt", "b", nil)
+	store.Close()
+	if err := os.Rename(filepath.Join(dir, stopped.ID), filepath.Join(dir, incomingName, stopped.ID+".new")); err != nil {
+		t.Fatal(err)
+	}
+	store, _ = openLogged(t, dir, 1<<20)
+	if list := store.List(); len(list) != 1 || list[0].ID != first.ID {
+		t.Fatalf("list = %+v", list)
+	}
+
+	// A folder that can't move into place takes its entry out of the list again.
+	incoming, err := store.Begin("c.txt", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := incoming.Copy(context.Background(), strings.NewReader("c")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, incoming.id, "in the way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := incoming.Commit(nil); err == nil {
+		t.Fatal("it was reported as shared")
+	}
+	store.Close()
+	store, log := openLogged(t, dir, 1<<20)
+	left := entries(t, filepath.Join(dir, incomingName))
+	if list := store.List(); len(list) != 1 || len(left) != 0 || len(entries(t, dir)) != 3 || log != "" {
+		t.Fatalf("list = %+v, .incoming = %v, folder = %v, log = %s", list, left, entries(t, dir), log)
 	}
 }
 
