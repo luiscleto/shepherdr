@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -601,10 +603,78 @@ func TestThePageOffersNothingWithAnOldCore(t *testing.T) {
 	}
 }
 
+// What an answer types goes by Herdr Core's own word for the agent, while Home
+// shows one with an unseen turn as done either way. An open page must hear of
+// the change, or its Send is refused for as long as Home stays as it is.
+func TestThePageHearsOfAnAgentsOwnStatusThatHomeDoesNotShow(t *testing.T) {
+	var status atomic.Value
+	status.Store("done")
+	socket, _ := changingCore(t, "0.1.23", func() map[string]any {
+		return map[string]any{
+			"labels": map[string]string{herdr.CoreSeenLabel: "1"}, "turn": 2, // nobody saw the last one
+			"status": map[string]any{"app": "claude-code", "state": status.Load()},
+		}
+	})
+	core := followCore(t, socket)
+	herdrs := shares.Herdrs{Core: func(context.Context, string) (shares.Terminal, bool, error) {
+		return shares.Terminal{PID: os.Getpid(), PaneID: "t5", TerminalID: "core:t5", Place: "lantern", Agent: "claude-code"}, true, nil
+	}}
+	asker, err := herdrs.AgentTerminal(t.Context(), "core", "t5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := openTickets(t)
+	application := New(nil, herdr.NewProjector(nil), core, nil)
+	application.SetTickets(store, nil)
+	application.SetTicketTyper(&testTyper{})
+	title := "Good?"
+	if _, err := store.Agent(&asker.Source).Ask(tickets.Question{Title: &title, Review: true}); err != nil {
+		t.Fatal(err)
+	}
+	server := signInOffServer(t, application)
+	page := signInOffDial(t, server.URL, "/api/home?tickets=5")
+	defer page.Close()
+	read := func() []byte {
+		t.Helper()
+		_ = page.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			_, data, err := page.ReadMessage()
+			if err != nil {
+				t.Fatalf("after Core said %s: %v", status.Load(), err)
+			}
+			if !strings.Contains(string(data), `"home.heartbeat"`) {
+				return data
+			}
+		}
+	}
+	if first := read(); !strings.Contains(string(first), `"core":`) {
+		t.Fatalf("first message = %s", first)
+	}
+	for _, next := range []struct {
+		status string
+		form   tickets.Form
+	}{{"done", tickets.Notice}, {"idle", tickets.Whole}, {"done", tickets.Notice}} {
+		status.Store(next.status)
+		core.RequestRefresh()
+		// Home looks the same, so the list is the very next message.
+		data := read()
+		var list ticketsMessage
+		if err := json.Unmarshal(data, &list); err != nil || list.Type != "tickets" || len(list.Tickets) != 1 || list.Tickets[0].Reply == nil || list.Tickets[0].Reply.Form != next.form {
+			t.Fatalf("after Core said %s: %s", next.status, data)
+		}
+	}
+}
+
 // liveCore follows a oneAgentCore.
 func liveCore(t *testing.T, version, status string) *herdr.Projector {
 	t.Helper()
-	core := herdr.NewCoreProjector(herdr.NewCoreClient(oneAgentCore(t, version, status), nil), "/home/user")
+	return followCore(t, oneAgentCore(t, version, status))
+}
+
+// followCore waits until Shepherdr follows the Herdr Core at socket.
+func followCore(t *testing.T, socket string) *herdr.Projector {
+	t.Helper()
+	core := herdr.NewCoreProjector(herdr.NewCoreClient(socket, nil), "/home/user")
 	updates, unsubscribe := core.Subscribe()
 	defer unsubscribe()
 	go core.Run(t.Context())
@@ -612,7 +682,7 @@ func liveCore(t *testing.T, version, status string) *herdr.Projector {
 		select {
 		case <-updates:
 		case <-deadline:
-			t.Fatalf("%s isn't live: %+v", version, core.Current())
+			t.Fatalf("Herdr Core isn't live: %+v", core.Current())
 		}
 	}
 	return core
@@ -630,18 +700,36 @@ func oneAgentCore(t *testing.T, version, status string) string {
 // to it.
 func stoppableCore(t *testing.T, version, status string) (string, func()) {
 	t.Helper()
+	return changingCore(t, version, func() map[string]any {
+		return map[string]any{"status": map[string]any{"app": "claude-code", "state": status}}
+	})
+}
+
+// changingCore is stoppableCore whose agent says of itself what agent returns at
+// each read.
+func changingCore(t *testing.T, version string, agent func() map[string]any) (string, func()) {
+	t.Helper()
 	path := shortSocketPath(t)
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	results := map[string]any{
-		"hello": map[string]any{"core": map[string]any{"id": "core"}, "generation": 1, "version": version, "features": []string{"events", "framed", "attach"},
-			"methods": []string{"hello", "events.subscribe", "terminal.list", "doc.get", "terminal.attach", "terminal.keys", "terminal.kill", "terminal.run", "terminal.send"}},
-		"terminal.list":    map[string]any{"terminals": []any{map[string]any{"address": "t5", "name": "lead", "argv": []string{"agent"}, "cwd": "/", "status": map[string]any{"app": "claude-code", "state": status}}}},
-		"doc.get":          map[string]any{"value": nil},
-		"events.subscribe": map[string]any{"seq": 1},
+	result := func(method string) any {
+		switch method {
+		case "hello":
+			return map[string]any{"core": map[string]any{"id": "core"}, "generation": 1, "version": version, "features": []string{"events", "framed", "attach"},
+				"methods": []string{"hello", "events.subscribe", "terminal.list", "doc.get", "terminal.attach", "terminal.keys", "terminal.kill", "terminal.run", "terminal.send"}}
+		case "terminal.list":
+			terminal := map[string]any{"address": "t5", "name": "lead", "argv": []string{"agent"}, "cwd": "/"}
+			maps.Copy(terminal, agent())
+			return map[string]any{"terminals": []any{terminal}}
+		case "doc.get":
+			return map[string]any{"value": nil}
+		case "events.subscribe":
+			return map[string]any{"seq": 1}
+		}
+		return nil
 	}
 	var mu sync.Mutex
 	var conns []net.Conn
@@ -661,7 +749,7 @@ func stoppableCore(t *testing.T, version, status string) (string, func()) {
 					Method string `json:"method"`
 				}
 				for decoder := json.NewDecoder(conn); decoder.Decode(&request) == nil; {
-					_ = json.NewEncoder(conn).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": results[request.Method]})
+					_ = json.NewEncoder(conn).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result(request.Method)})
 				}
 			}()
 		}

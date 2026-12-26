@@ -10,6 +10,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - A first start with an address sign-in can't use, such as `https://myhost`, now says so and saves nothing. If an earlier version saved one, start with a good `-public-origin` to replace it.
 - Trusting a device now refuses a passkey that anyone could sign in with, or that could never sign in. No normal device makes one. If such a passkey was trusted before, it can't sign in any more, and you can revoke it in **Devices**.
 - On a desktop, **Shift+Tab** in the full terminal keeps the focus there, so the keys you press next reach the program too.
+- **Send** on a ticket is no longer refused again and again with "What will be sent has changed; look at it again" while the ticket still shows the old text.
 - In Firefox, tickets, projects, deleting shared files, and creating, renaming and closing from Home work again instead of being refused.
 
 ## [0.10.3] - 2026-12-25

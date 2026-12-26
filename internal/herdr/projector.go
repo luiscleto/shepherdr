@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 )
@@ -411,7 +412,15 @@ func samePublishedState(left, right State) bool {
 		left.HasHome == right.HasHome &&
 		left.HerdrVersion == right.HerdrVersion &&
 		left.LastKnown == right.LastKnown &&
-		reflect.DeepEqual(left.Home, right.Home)
+		reflect.DeepEqual(left.Home, right.Home) &&
+		slices.EqualFunc(left.Snapshot.Agents, right.Snapshot.Agents, sameOwnStatus)
+}
+
+// sameOwnStatus compares what Herdr itself says of an agent. Home shows an
+// unseen agent as done whether Herdr says done or idle, but what a ticket's
+// answer types goes by Herdr's word.
+func sameOwnStatus(left, right AgentInfo) bool {
+	return left.PaneID == right.PaneID && left.AgentStatus == right.AgentStatus
 }
 
 func resetTimer(timer *time.Timer, duration time.Duration) {

@@ -393,9 +393,20 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 		TUI:   homeSide{State: <-tuiUpdates, CanOpenTerminals: s.terminal != nil},
 		Core:  homeSide{State: <-coreUpdates, CanOpenTerminals: s.coreTerminal != nil},
 	}
-	writeHome := func() error {
-		return withCommitAuthority(request, func() error { return writeJSON(connection, message) })
+	// writeChanged sends a complete message unless it is the one sent last.
+	writeChanged := func(message any, last *[]byte) error {
+		data, err := json.Marshal(message)
+		if err != nil || string(data) == string(*last) {
+			return err
+		}
+		*last = data
+		return withCommitAuthority(request, func() error {
+			_ = connection.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			return connection.WriteMessage(websocket.TextMessage, data)
+		})
 	}
+	var lastHome, lastShared, lastTickets []byte
+	writeHome := func() error { return writeChanged(message, &lastHome) }
 	if err := writeHome(); err != nil {
 		return
 	}
@@ -414,29 +425,17 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 	// linked file carried its round, gets none.
 	showTickets := s.tickets != nil && request.URL.Query().Get("tickets") == "5"
 	var ticketChanges <-chan struct{}
-	var lastShared, lastTickets []byte
-	writeList := func(list any, last *[]byte) error {
-		data, err := json.Marshal(list)
-		if err != nil || string(data) == string(*last) {
-			return err
-		}
-		*last = data
-		return withCommitAuthority(request, func() error {
-			_ = connection.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			return connection.WriteMessage(websocket.TextMessage, data)
-		})
-	}
 	writeLists := func() error {
 		if showTickets {
 			ticketChanges = s.tickets.Changed()
 		}
 		if s.shares != nil {
-			if err := writeList(s.sharedList(), &lastShared); err != nil {
+			if err := writeChanged(s.sharedList(), &lastShared); err != nil {
 				return err
 			}
 		}
 		if showTickets {
-			return writeList(s.ticketList(), &lastTickets)
+			return writeChanged(s.ticketList(), &lastTickets)
 		}
 		return nil
 	}
@@ -462,7 +461,8 @@ func (s *Server) homeSocket(writer http.ResponseWriter, request *http.Request) {
 				return
 			}
 			// A terminal that closed or opened may change which files and
-			// tickets are from a current terminal.
+			// tickets are from a current terminal, and an agent's own status what
+			// an answer types to it.
 			if err := writeLists(); err != nil {
 				return
 			}
