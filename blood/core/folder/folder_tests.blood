@@ -22,25 +22,27 @@ test "an open folder stays the same one, whatever its path leads to" {
         std.sys.Fs.create_dir("$place/a")?
         let f = Folders.open("$place/a")?
         defer Folders.close(move f)
+        // A Mac's file system takes nothing but text.
+        let odd: Vec<u8> = if std.os.target() is .MacOs { ['z', '\n'] } else { [255, 'x'] }
         std.sys.Fs.rename("$place/a", "$place/moved")?
         std.sys.Fs.create_dir("$place/a")?
         fill(f, b"one", b"1")?
-        fill(f, [255, 'x'], b"2")?
+        fill(f, odd, b"2")?
         Folders.make(f, b"in")?
         assert std.sys.Fs.read("$place/moved/one")?.view_of().eq(b"1")
         assert std.sys.Fs.list("$place/a")?.len() == 0
         let names = Folders.list(f)?
         names.sort_by(|a, b| a.name.cmp(b.name))
-        assert names == [Entry { name: std.bytes.of_str("in"), is_folder: true }, Entry { name: std.bytes.of_str("one"), is_folder: false }, Entry { name: [255, 'x'], is_folder: false }]
+        assert names == [Entry { name: std.bytes.of_str("in"), is_folder: true }, Entry { name: std.bytes.of_str("one"), is_folder: false }, Entry { name: odd.clone(), is_folder: false }]
         let s = Folders.stat(f, b"one")?
         assert s.kind is .File && s.len == 1 && s.mode & 0o777 == 0o600
         assert Folders.stat(f, b"in")?.mode & 0o777 == 0o700
         let inner = Folders.inner(f, b"in")?
         defer Folders.close(move inner)
-        Folders.rename(f, b"one", inner, [255, 'x'])?
+        Folders.rename(f, b"one", inner, odd)?
         assert why(try Folders.stat(f, b"one")) == .Some(.NotFound)
         assert why(try Folders.remove(f, b"in")) == .Some(.NotEmpty)
-        Folders.remove(inner, [255, 'x'])?
+        Folders.remove(inner, odd)?
         Folders.remove(f, b"in")?
         assert why(try Folders.remove(f, b"in")) == .Some(.NotFound)
     } } }

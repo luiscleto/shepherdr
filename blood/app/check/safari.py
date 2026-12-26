@@ -58,7 +58,7 @@ try:
     pane = tui("workspace.create", cwd=work, label="Lantern", focus=False)["root_pane"]["pane_id"]; tui("pane.send_text", pane_id=pane, text=f"clear; exec {PROGRAMS}/lines.sh 5\n")
     program = Program(BLOOD, "blood", PORT, ("-no-sign-in", "-log-level", "debug"))
     # Safari's driver talks to the person's own Safari, so it keeps the environment that it has.
-    web = subprocess.Popen([DRIVER, *(["-p", str(PORT + 1)] if SAFARI else [f"--port={PORT + 1}"])], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=os.environ if SAFARI else environment("web"))
+    web = subprocess.Popen([DRIVER, *(["-p", str(PORT + 1)] if SAFARI else [f"--port={PORT + 1}", "--verbose"])], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=os.environ if SAFARI else environment("web"))
     for _ in range(200):
         try: driver("GET", "/status"); break
         except OSError: time.sleep(0.05)

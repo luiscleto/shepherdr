@@ -563,7 +563,9 @@ fn look_at(folder: str) -> str needs { std.sys.Fs } {
                 digest = std.enc.hex_str(sum[0..8])
             }
         }
-        lines.push("$name ${octal(s.mode.to_u32() & 0o777)} $size $digest")
+        // A link's own permissions mean nothing, and each system makes up others.
+        let mode = if s.kind is .Symlink { "777" } else { octal(s.mode.to_u32() & 0o777) }
+        lines.push("$name $mode $size $digest")
     }
     std.text.join(lines, "\n")
 }

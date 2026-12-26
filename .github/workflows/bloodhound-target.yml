@@ -152,7 +152,8 @@ jobs:
             sudo safaridriver --enable
           else
             driver=$(command -v chromedriver)
-            CHROMIUM=$(command -v google-chrome)
+            # Not `google-chrome`: that is a script, and the check gives it no programs to call.
+            CHROMIUM=/opt/google/chrome/chrome
             export CHROMIUM
           fi
           python3 blood/app/check/safari.py "$driver" "$RUNNER_TEMP/u/bloodhound_${TAG#bloodhound-v}_$TARGET/shepherdr" "$RUNNER_TEMP/t/herdr-core-0.1.23/herdr-core" "$RUNNER_TEMP/w" 18900 "$RUNNER_TEMP/t/herdr"

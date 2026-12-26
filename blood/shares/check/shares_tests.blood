@@ -260,7 +260,8 @@ test "only a picture's own fault is remembered" {
         assert made_by(place, ["/nowhere/decoder"]) == (.None, false)
         // Nothing that it has open leads to the files, and it is ended when it takes too much memory.
         assert made_by(place, ["/bin/sh", "-c", "for f in /dev/fd/*; do case $$(readlink $$f) in */shared*) exit 3;; esac; done; printf ab"]) == (.Some("image/png"), true)
-        assert made_by(place, ["/bin/sh", "-c", "exec tail -c 3000000000 /dev/zero"]) == (.None, true)
+        // A Mac shows nobody else's memory. There only the decoder looks, at its own.
+        if !(std.os.target() is .MacOs) { assert made_by(place, ["/bin/sh", "-c", "exec tail -c 3000000000 /dev/zero"]) == (.None, true) }
     } }
 }
 

@@ -3,7 +3,7 @@
 namespace app
 
 /// How many taps' texts are typed at once. Each takes a thread for up to 25 seconds; more wait for
-/// their turn. On 8 processors this leaves threads for 53 pages, or for 26 terminals.
+/// their turn. On up to 16 processors this leaves threads for 125 pages, or for 62 terminals.
 const MOST_TAPS: u64 = 32
 
 /// A text that somebody tapped to send, and who they are.

@@ -60,7 +60,7 @@ defer files.close()
 
 `shares.listen(path)?` opens it, at `-share-socket` or `shares.default_socket()`. `shares.serve(files, move door, options)` answers until `files.stop()`, on a thread of its own, and then removes the socket.
 
-- At most `MOST_COMMANDS` (48) commands are served at the same time, each with two threads and three open files. More wait. One that has said nothing yet doesn't count, so it keeps nobody waiting; it is given up after 10 seconds.
+- At most `MOST_COMMANDS` (12) commands are served at the same time, each with two threads and three open files. More wait. One that has said nothing yet doesn't count, so it keeps nobody waiting; it is given up after 10 seconds.
 - At most `MOST_WAITING` (500) more wait for tickets or have said nothing yet, each with one open file. Count them in when you decide how many files the server may use.
 
 `Options` has Shepherdr's address, or nothing, and the slowest that a file may arrive in bytes a second.

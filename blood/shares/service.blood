@@ -44,7 +44,7 @@ priv const TOO_MANY: str = "too many commands are waiting for tickets; try again
 
 /// How many commands are served at the same time, with two threads and three open files each. More
 /// wait. One that waits for a ticket doesn't count, and one that has said nothing yet doesn't either.
-pub const MOST_COMMANDS: u64 = 48
+pub const MOST_COMMANDS: u64 = 12
 /// How many of those two kinds there may be. Each costs an open file and no thread.
 pub const MOST_WAITING: u64 = 500
 

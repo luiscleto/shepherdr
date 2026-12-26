@@ -44,6 +44,8 @@ priv fn end(m: Manager, way: Way, who: Identity) needs { core.owner.Owner, Pages
                 }
             }
             let _ = try m.expire()
+            // It waits for nobody, so a step that had begun may still go on.
+            while m.is_in_step(who) { std.sys.Clock.sleep(std.time.millis(1)) }
         }
         .Close => { let Stopped { ended: _ } = m.stop() }
     }

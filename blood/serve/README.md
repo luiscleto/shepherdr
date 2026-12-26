@@ -193,18 +193,18 @@ scope {
 
 `serve.Room` counts two things for every open connection:
 
-- **Threads.** Blood allows 254 on a machine with up to 16 processors, and 510 on one with 32. The program keeps 16 for itself.
-- **Open files.** A connection has up to three (`serve.CONNECTION_FILES`): its socket and two to wait on it. The program keeps 64 for itself. Blood's `std.os.nofile_soft_limit()` says how many files the program may have. The usual limit is 1024 or less, so the program raises it first, as Go does (`core/open_files`).
+- **Threads.** Blood allows 254 on a machine with up to 16 processors, and 510 on one with 32. The program keeps 97 for its other parts (`app/server.blood`).
+- **Open files.** A connection has up to three (`serve.CONNECTION_FILES`): its socket and two to wait on it. The program keeps 824 for its other parts. Blood's `std.os.nofile_soft_limit()` says how many files the program may have. The usual limit is 1024 or less, so the program raises it first, as Go does (`core/open_files`).
 
 A WebSocket may not take the last 32 threads, nor the last 96 files. They are for ordinary requests.
 
 `room.connections()` and `room.sockets(threads, files)` say how many there is room for, `room.sockets_open()` and `room.files_open()` what is in use, and `room.answering()` how many requests are being answered. `room.stop()` lets no new request in. `room.wait_until_quiet(ns)` then waits until the ones before it are answered, or until somebody calls `room.give_up()`. Connections that wait are woken when room gets short, when a place gets free, and at a stop. Only a body that stands still is looked at once a second.
 
-| Room for | 32 processors | 4 processors | 32 processors, 1024 files | 4 processors, 1024 files |
-|---|---|---|---|---|
-| Connections | 494 | 238 | 320 | 238 |
-| Home pages, if nothing else is open | 462 | 206 | 288 | 206 |
-| Terminals, if nothing else is open | 231 | 103 | 108 | 103 |
+| Room for | 32 processors | Up to 16 processors | Only 1024 files |
+|---|---|---|---|
+| Connections | 413 | 157 | 66 |
+| Home pages, if nothing else is open | 381 | 125 | 34 |
+| Terminals, if nothing else is open | 190 | 62 | 13 |
 
 A terminal here has 2 threads and 8 files: three of its connection, four more while it is in view, and one for a moment while it notes that something was seen.
 

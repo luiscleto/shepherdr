@@ -50,9 +50,13 @@ priv fn on_program(state: str, body: |App, u16| -> ()) needs { std.Log, Machine,
     let folder = "${std.sys.Env.var("TMPDIR") ?? "."}/program-${std.sync.wait_clock_ns()}"
     std.sys.Fs.create_dir_mode(folder, 0o700)?
     defer { let _ = try std.sys.Fs.remove_tree(folder) }
-    for name in ["home", "config", "config/shepherdr", "data", "run", "tmp"] { std.sys.Fs.create_dir_mode("$folder/$name", 0o700)? }
+    // A Mac has its settings elsewhere.
+    let settings = if std.os.target() is .MacOs { "home/Library/Application Support" } else { "config" }
+    for name in ["home", "data", "run", "tmp"] { std.sys.Fs.create_dir_mode("$folder/$name", 0o700)? }
+    std.sys.Fs.make_dir_all("$folder/$settings")?
+    std.sys.Fs.create_dir_mode("$folder/$settings/shepherdr", 0o700)?
     {
-        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$folder/config/shepherdr/access.json"), .Truncate, 0o600)?
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$folder/$settings/shepherdr/access.json"), .Truncate, 0o600)?
         defer std.sys.close_quiet(move file)
         std.sys.Fs.write_all(file, state)?
     }

@@ -243,17 +243,19 @@ test "clearing a folder follows no link and has no trouble with depth or strange
         defer core.folder.Folders.close(move f)
         std.sys.Fs.symlink("$place/keep", "$place/full/link")?
         std.sys.Fs.write("$place/full/.removed-0", [1])?
+        let on_mac = std.os.target() is .MacOs
         for wide in 0..3 {
             let deep = core.folder.Folders.again(f)?
             defer core.folder.Folders.close(move deep)
             for i in 0..300 {
-                // Not text, and longer together than any path may be.
-                let name: Vec<u8> = [255, 254, 'd', '0' + wide.to_u8()]
+                // Longer together than any path may be, and not text where the system takes that.
+                let name: Vec<u8> = if on_mac { ['\n', '\\', 'd', '0' + wide.to_u8()] } else { [255, 254, 'd', '0' + wide.to_u8()] }
                 for _ in 0..30 { name.push('n') }
                 core.folder.Folders.make(deep, name)?
                 let next = core.folder.Folders.inner(deep, name)?
                 std.mem.swap(mut deep, mut next)
                 core.folder.Folders.close(move next)
+                if on_mac { continue }
                 std.sys.Fs.symlink("$place/keep", "/proc/self/fd/${deep.fd.borrow().raw_fd()}/l$i")?
             }
         }
