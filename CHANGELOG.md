@@ -27,6 +27,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - On a phone, typing in the full terminal no longer switches the keys and buttons around it off and on with every letter. A key, message or files you send while letters are still on their way go out right after them. A word the keyboard is still suggesting changes for goes out before the key or command you tap; it used to be lost.
 - On a phone with a slow connection, typing without a pause no longer brings "delivery could not be confirmed" while your letters are arriving. It still comes when nothing has been confirmed for 2.5 seconds.
 - What you type right after tapping a key, such as **Enter** or **Esc**, is no longer lost while Herdr holds that key back, which can take 3 seconds. It goes out in order behind the key. If the key doesn't arrive, it isn't sent, and Shepherdr says so. On a phone, tapping a key also leaves the keyboard open.
+- In the full terminal, the line below the title no longer says **New output** while you are looking at the newest output. Only **Reader** says it, when there is output that it doesn't show yet.
 
 ## [0.10.3] - 2026-12-25
 

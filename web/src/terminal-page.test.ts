@@ -841,6 +841,22 @@ test("Release preserves local drafting and ten toggles keep the page's stream an
   assert.equal(host.querySelector<HTMLButtonElement>('[aria-label="Enter"]')!.disabled, true);
 });
 
+test("only Reader says New output, and coming back to it says so until the newest output shows", async t => {
+  const { host, sockets } = pageBrowser(t, true);
+  await tick();
+  sockets[0].frame();
+  const status = () => host.querySelector(".terminal-connection")!.textContent;
+  const toggle = host.querySelector<HTMLButtonElement>(".terminal-view-toggle")!;
+  await until(() => status() === "idle · Controlling");
+  toggle.click();
+  sockets[0].message({ type: "terminal.frame", encoding: "ansi", full: false, seq: 2, width: 40, height: 20, bytes: btoa("more") });
+  assert.equal(status(), "idle · Controlling", "the terminal shows its output itself");
+  toggle.click();
+  assert.equal(status(), "idle · Controlling · New output", "Reader still shows the output from before");
+  await until(() => status() === "idle · Controlling");
+  assert.equal(status(), "idle · Controlling");
+});
+
 test("mobile view toggle has icon-only named terminal and phone actions beside Settings", async t => {
   const { host, sockets } = pageBrowser(t, true);
   await tick();

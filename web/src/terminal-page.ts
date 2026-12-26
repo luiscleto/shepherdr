@@ -1143,7 +1143,8 @@ export class TerminalPage {
       controlling: "Controlling", observing: "Observing", occupied: "Controlled elsewhere · observing",
       requesting: "Requesting control", waiting: this.#hasConnected ? "Reconnecting" : "Connecting",
     } satisfies Record<TerminalOwnership, string>)[this.#ownership];
-    this.#status.textContent = [this.#agentStatus, status, this.#newOutput ? "New output" : undefined].filter(Boolean).join(" · ");
+    // Reader says what it doesn't show yet. The terminal shows its output itself.
+    this.#status.textContent = [this.#agentStatus, status, this.#readerVisible && this.#newOutput ? "New output" : undefined].filter(Boolean).join(" · ");
     this.#xterm.setInputEnabled(this.#canType());
   }
 }
