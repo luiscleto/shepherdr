@@ -8,6 +8,7 @@
       "https://code.claude.com/docs/en/commands"
     ],
     "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
       {"base": "tab", "shift": true, "does": "mode"},
       {"base": "enter", "ctrl": true, "does": "send now"},
       {"base": "left", "does": "tab"},
@@ -33,6 +34,7 @@
       "https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/slash_command.rs"
     ],
     "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
       {"base": "left", "shift": true, "does": "question"},
       {"base": "right", "shift": true, "does": "back"},
       {"base": "]", "ctrl": true, "does": "skip"},
@@ -56,6 +58,7 @@
       "https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/reference/commands.md"
     ],
     "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
       {"base": "tab", "shift": true, "does": "mode"},
       {"base": "tab", "does": "queue"},
       {"base": "o", "ctrl": true, "does": "expand"},
@@ -78,6 +81,7 @@
       "https://github.com/google-antigravity/antigravity-cli/blob/1.6.1/CHANGELOG.md"
     ],
     "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
       {"base": "tab", "shift": true, "does": "mode"},
       {"base": "m", "alt": true, "does": "queue / now"},
       {"base": "o", "ctrl": true, "does": "details"},
@@ -98,9 +102,11 @@
     "sources": [
       "https://docs.grok.com/build/keyboard-shortcuts",
       "https://github.com/xai-org/grok-build/blob/2bdd1d6/crates/codegen/xai-grok-pager/docs/user-guide/03-keyboard-shortcuts.md",
+      "https://github.com/xai-org/grok-build/blob/2bdd1d6/crates/codegen/xai-grok-pager/src/views/prompt_widget/tests.rs",
       "https://docs.grok.com/build/modes-and-commands"
     ],
     "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
       {"base": "tab", "shift": true, "does": "mode"},
       {"base": "left", "does": "question"},
       {"base": "right", "does": "question"},
@@ -122,9 +128,11 @@
     "version": "19.8.2",
     "sources": [
       "https://github.com/can1357/oh-my-pi/blob/v19.8.2/docs/keybindings.md",
+      "https://github.com/can1357/oh-my-pi/blob/v19.8.2/packages/coding-agent/src/ui/composer/composer.tsx",
       "https://github.com/can1357/oh-my-pi/tree/v19.8.2/packages/coding-agent/src/slash-commands"
     ],
     "row": [
+      {"base": "enter", "alt": true, "does": "new line"},
       {"base": "tab", "shift": true, "does": "thinking"},
       {"base": "m", "alt": true, "does": "models"},
       {"base": "p", "alt": true, "does": "model once"},
@@ -150,6 +158,7 @@
       "https://github.com/anomalyco/opencode/blob/v2.6.4/packages/tui/src/routes/session/index.tsx"
     ],
     "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
       {"base": "tab", "shift": true, "does": "agent"},
       {"base": "p", "ctrl": true, "does": "palette"},
       {"base": "t", "ctrl": true, "does": "variant"},

@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Changed
+
+- Each agent's own row of shortcuts now starts with a key for a new line: **Ctrl + J**, or **Alt + Enter** for oh-my-pi. A row you edited stays as it is; **Restore defaults** in **Edit shortcuts** brings the new key.
+
 ### Fixed
 
 - When Herdr has lost the Herdr app's layout or has an empty one, files you sent to agents are no longer deleted, spaces in tickets and projects are no longer marked **Closed**, and no notification says that a space closed. All of that waits until a layout shows that the space closed.
