@@ -1182,6 +1182,73 @@ for (const late of [false, true]) {
   });
 }
 
+for (const view of ["Reader", "phone's full terminal", "desktop terminal"]) {
+  test(`a tap that began on a button of the ${view} before it moved presses it, and no other tap does`, async t => {
+    const pass = passing(t);
+    const { browser, drawn, host, page, sockets } = pageBrowser(t, view !== "desktop terminal", undefined, "core");
+    await tick(); sockets[0].frame();
+    if (view === "phone's full terminal") named(host, "Full terminal").click();
+    if (view === "Reader") {
+      named(host, "Message").click();
+      const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+      editor.value = "draft"; editor.dispatchEvent(new browser.Event("input") as never);
+    }
+    const down = (name: string) => named(host, name).dispatchEvent(new browser.Event("pointerdown", { bubbles: true }) as never);
+    // Each move is the agent row coming or going.
+    let row = false;
+    const move = () => { row = !row; page.updateTarget("Trial", "idle", row ? "claude" : undefined); drawn(); };
+    const did = () => {
+      const keys = sockets[0].commands.filter(command => command.type === "terminal.send-key");
+      for (const command of keys) sockets[0].message({ type: "terminal.key-result", request_id: command.request_id, result: "accepted" });
+      return keys.map(command => (command.key as { base: string }).base).join();
+    };
+    drawn();
+    pass(600);
+    down("Enter"); move(); named(host, "Enter").click();
+    assert.equal(did(), "enter");
+    // That was the one click of that tap.
+    named(host, "Enter").click();
+    assert.equal(did(), "enter");
+    // The second tap of a double tap begins on what has just moved there.
+    down("Enter"); named(host, "Enter").click();
+    assert.equal(did(), "enter");
+    pass(600);
+    down("Esc"); move(); named(host, "Enter").click();
+    assert.equal(did(), "enter");
+    // A tap that ends without a click is forgotten when the next begins.
+    pass(600);
+    down("Enter"); browser.document.body.dispatchEvent(new browser.Event("pointerdown", { bubbles: true })); move(); named(host, "Enter").click();
+    assert.equal(did(), "enter");
+    // A button that became another one is not the one the tap was for.
+    pass(600);
+    const release = named(host, "Release");
+    down("Release"); move(); release.setAttribute("aria-label", "Take over"); release.click();
+    assert.equal(sockets.length, 1);
+    release.removeAttribute("aria-label");
+    if (view !== "Reader") return;
+    pass(600);
+    down("Send text"); move(); named(host, "Send text").click();
+    assert.equal(sockets[0].commands.filter(command => command.type === "terminal.input-batch").length, 1);
+  });
+}
+
+test("on a phone, the terminal's own word that it lost the focus leaves the buttons on", async t => {
+  const { events, host, sockets } = pageBrowser(t, true, undefined, "core");
+  await tick(); sockets[0].frame();
+  named(host, "Full terminal").click();
+  const off = () => ["Enter", "Esc", "Attach files"].map(name => named(host, name).disabled).join();
+  for (const report of ["\x1b[I", "\x1b[O"]) {
+    events().onData(report);
+    assert.equal(off(), "false,false,false");
+  }
+  assert.equal(sockets[0].commands.filter(command => command.type === "terminal.input").length, 2);
+  // What a person types still has to arrive first.
+  events().onData("a");
+  assert.equal(off(), "true,true,true");
+  sockets[0].message({ type: "terminal.input-forwarded", request_id: 3 });
+  assert.equal(off(), "false,false,false");
+});
+
 for (const reader of [true, false]) {
   for (const [choice, kind] of [["Choose photos", "photo"], ["Choose files", "file"]]) {
     test(`the first tap on ${choice} in the ${reader ? "Reader" : "phone's full terminal"} opens the chooser, and the rest of a double tap presses nothing`, async t => {

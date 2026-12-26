@@ -70,6 +70,11 @@ function action(text: string, run: () => void, className?: string): HTMLButtonEl
 
 // The size a core terminal keeps while this page controls it (section 4 of
 // docs/herdr-core-plan.md).
+// says is a button's name now: one button can become another, as Release does.
+function says(button: Element): string {
+  return button.getAttribute("aria-label") ?? button.textContent ?? "";
+}
+
 const coreSizeNote = "While you control here, the Herdr app window shows this screen's size. Release gives it back.";
 
 // A page the browser keeps for Back must not hold its terminal open. Leaving
@@ -107,6 +112,8 @@ export class TerminalPage {
   // above the rows, and when each last moved or came.
   #places = new Map<Node, { place?: string; movedAt: number }>();
   #placesObserver = new ResizeObserver(() => this.#notePlaces());
+  // The button a tap began on, and what it said, if it had not just moved then.
+  #pressed: { button: Element; says: string } | undefined;
   // When Shared from here was last dismissed, so that the terminal is where it was.
   #dismissedAt = -Infinity;
   #mobile: boolean;
@@ -303,11 +310,16 @@ export class TerminalPage {
   }
 
   // #justMoved says that what was tapped moved or came so lately that the tap may
-  // be meant for what was there before. The notices stay at the top of the
-  // terminal when its end moves.
+  // be meant for what was there before. A tap that began on the same button before
+  // it moved is meant for it: the tap itself can close the keyboard, which moves
+  // everything. The notices stay at the top of the terminal when its end moves.
   #justMoved(event: Event): boolean {
     if (Date.now() - this.#ticketsChangedAt < doubleTap && this.#strip.contains(event.target as Node)) return true;
     this.#notePlaces();
+    if (event.type === "click" && this.#pressed) {
+      const button = (event.target as Element).closest("button");
+      if (button === this.#pressed.button && says(button) === this.#pressed.says) return false;
+    }
     for (let node = event.target as Node | null; node && node !== this.#notices; node = node.parentNode) {
       const known = this.#places.get(node);
       if (known) return Date.now() - known.movedAt < doubleTap;
@@ -315,15 +327,23 @@ export class TerminalPage {
     return false;
   }
 
+  #tapBegan = (event: Event): void => {
+    const button = (event.target as Element).closest("button");
+    this.#pressed = button && !this.#justMoved(event) ? { button, says: says(button) } : undefined;
+  };
+
   // #guardTaps ignores a tap meant for what was here before: the second half of a
   // double tap that opened this page, at opened, or closed a sheet, menu or notice
   // over it, and a tap on what has #justMoved. It would press a key, or send
   // Message.
   #guardTaps(header: HTMLElement, opened: number): void {
     const justOpened = () => Date.now() - opened < doubleTap;
+    document.addEventListener("pointerdown", this.#tapBegan, true);
     for (const part of [header, this.#commandBar, this.#agentBar, this.#surface]) {
       part.addEventListener("click", event => {
-        if (!this.#justMoved(event) && (part === header || !justOpened() && !tapsIgnored(document))) return;
+        const moved = this.#justMoved(event);
+        this.#pressed = undefined;
+        if (!moved && (part === header || !justOpened() && !tapsIgnored(document))) return;
         event.stopImmediatePropagation();
         event.preventDefault();
       }, true);
@@ -551,6 +571,7 @@ export class TerminalPage {
     this.createdNotice.hide();
     document.removeEventListener("keydown", this.#headerKeydown, true);
     document.removeEventListener("pointerdown", this.#headerPointerdown, true);
+    document.removeEventListener("pointerdown", this.#tapBegan, true);
     if (this.#retry !== undefined) window.clearTimeout(this.#retry);
     this.#retry = undefined;
     void this.#session?.disconnect();
@@ -772,7 +793,9 @@ export class TerminalPage {
   #type(data: string): void {
     if (!this.#canType()) return;
     const requestID = this.#session?.input(data);
-    if (this.#mobile && requestID !== undefined) {
+    // The keys and files wait for what a person typed, not for the terminal's own
+    // word that it got or lost the focus, which a tap on their buttons causes.
+    if (this.#mobile && requestID !== undefined && data !== "\x1b[I" && data !== "\x1b[O") {
       this.#typedRequests.add(requestID);
       if (this.#typingTimer === undefined) this.#typingTimer = window.setTimeout(() => this.#unconfirmedTyping(), 2_500);
       this.#render();
