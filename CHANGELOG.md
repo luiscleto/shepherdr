@@ -19,6 +19,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - When the passkey check before you revoke a device or trust another one fails, for example with an old passkey, you stay signed in and can try again. It used to show the sign-in screen, although you were still signed in.
 - On a phone, buttons in a terminal and in its **Send keys** sheet work at the first tap while the keyboard is open.
 - **Send** on a ticket is no longer refused again and again with "What will be sent has changed; look at it again" while the ticket still shows the old text.
+- If the list of shared files, `shared.json`, is lost or emptied, the next start no longer deletes the files. A warning in the log says where they are and how to show them again.
 - In Firefox, tickets, projects, deleting shared files, and creating, renaming and closing from Home now work instead of being refused.
 
 ## [0.10.3] - 2026-12-25
