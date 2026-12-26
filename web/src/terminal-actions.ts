@@ -251,7 +251,6 @@ export class TerminalActionsClient {
   ): Promise<PreparedTerminalActionResponse | RunTerminalActionResponse> {
     const httpResponse = await this.#fetcher(endpoint, {
       method: "POST",
-      mode: "same-origin",
       credentials: "same-origin",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },

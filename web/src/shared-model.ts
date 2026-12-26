@@ -405,7 +405,7 @@ export async function clearBrowserCopies(ids: readonly string[]): Promise<void> 
   for (let start = 0; start < ids.length; start += filesAtOnce) {
     const urls = ids.slice(start, start + filesAtOnce).flatMap((id) => [sharedFileURL(id), sharedFileURL(id, true), thumbnailURL(id)]);
     await Promise.allSettled(urls.map(async (url) => {
-      const response = await fetch(url, { cache: "reload", credentials: "same-origin", mode: "same-origin" });
+      const response = await fetch(url, { cache: "reload", credentials: "same-origin" });
       await response.body?.cancel();
     }));
   }

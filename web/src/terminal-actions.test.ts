@@ -66,7 +66,7 @@ test("posts exact same-origin terminal requests once and preserves returned iden
   assert.equal(calls.length, 1);
   assert.equal(calls[0].input, "/api/terminal-actions");
   assert.equal(calls[0].init?.method, "POST");
-  assert.equal(calls[0].init?.mode, "same-origin");
+  assert.equal(calls[0].init?.mode, undefined);
   assert.equal(calls[0].init?.credentials, "same-origin");
   assert.equal(
     calls[0].init?.body,

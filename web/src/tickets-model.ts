@@ -856,7 +856,6 @@ export async function ticketRequest(path: string, body?: Record<string, unknown>
     const response = await fetch(`/api/tickets/${path}`, {
       cache: "no-store",
       credentials: "same-origin",
-      mode: "same-origin",
       signal: limit.signal,
       ...(body ? { body: JSON.stringify(body), headers: { "Content-Type": "application/json" }, method: "POST" } : {}),
     });

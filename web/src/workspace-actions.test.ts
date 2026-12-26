@@ -84,7 +84,7 @@ test("uses exact same-origin JSON requests and returns prepared facts unchanged"
   assert.equal(calls.length, 1);
   assert.equal(calls[0].endpoint, "/api/workspace-actions/prepare");
   assert.equal(calls[0].method, "POST");
-  assert.equal(calls[0].mode, "same-origin");
+  assert.equal(calls[0].mode, undefined);
   assert.equal(calls[0].body, '{"herdr":"tui","action":"close_group","workspace_id":"opaque-parent"}');
   assert.equal(response.outcome, "prepared");
   assert.equal(response.outcome === "prepared" ? JSON.stringify(response.expected) : "", JSON.stringify(expected));

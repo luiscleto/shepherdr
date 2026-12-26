@@ -317,7 +317,6 @@ export class WorkspaceActionsClient {
   async #post(endpoint: string, request: object): Promise<WorkspaceActionResponse> {
     const httpResponse = await this.#fetch(endpoint, {
       method: "POST",
-      mode: "same-origin",
       credentials: "same-origin",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },

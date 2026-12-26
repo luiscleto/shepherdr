@@ -684,7 +684,6 @@ async function removeSharedFiles(ids: string[], linked: boolean): Promise<Remove
   try {
     const response = await fetch("/api/shared/delete", {
       method: "POST",
-      mode: "same-origin",
       credentials: "same-origin",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },

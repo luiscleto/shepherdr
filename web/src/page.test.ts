@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 
 import { build } from "esbuild";
@@ -424,4 +425,12 @@ test("Back on a ticket or a list returns to the page the person came from, whate
   back().click();
   assert.equal(await at(terminal), terminal);
   assert.equal(item() !== undefined, true);
+});
+
+// Firefox sends "Origin: null" for a POST in these modes, since Shepherdr's pages
+// send no referrer, and Shepherdr refuses it. Without a mode every browser sends
+// the page's address.
+test("no request of the page sets a mode that hides its address in Firefox", () => {
+  const page = bundle.outputFiles[0].text + readFileSync(new URL("./service-worker.js", import.meta.url), "utf8");
+  assert.deepEqual(page.match(/\bmode["']?\s*:\s*["'`](?:same-origin|no-cors)["'`]/g), null);
 });

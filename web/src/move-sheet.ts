@@ -75,7 +75,7 @@ export async function moveTickets(body: Record<string, unknown>): Promise<MoveRe
   try {
     const response = await fetch("/api/tickets/move-tickets", {
       body: JSON.stringify(body), cache: "no-store", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-      method: "POST", mode: "same-origin", signal: limit.signal,
+      method: "POST", signal: limit.signal,
     });
     const reply = parseMoveReply(await response.json().catch(() => undefined));
     return { ok: response.ok && reply !== undefined, ...(reply ? { reply } : {}) };
