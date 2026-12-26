@@ -1,0 +1,17 @@
+namespace core
+
+test "only the one form of an address is taken" {
+    for text in ["https://a.example", "https://a", "https://a-1.b2.example:8443", "https://a.example:1", "https://a.example:65535", "https://1.2.3.4.5"] {
+        assert Origin.read(text) is .Some(o) && o.text() == text
+    }
+    for text in ["", "a.example", "http://a.example", "https://", "https://A.example", "https://a.example/", "https://a.example:443", "https://a.example:", "https://a.example:0", "https://a.example:08443", "https://a.example:65536", "https://a.example:1x", "https://a..example", "https://-a.example", "https://a-.example", "https://a_b.example", "https://localhost", "https://a.localhost", "https://127.0.0.1", "https://127.1", "https://0x7f.1", "https://[::1]", "https://a@b.example", "https://a.example?x", "https://\u{e9}.example"] {
+        assert Origin.read(text) is .None
+    }
+    assert Origin.read("https://a.example:8443") is .Some(o) && o.host() == "a.example:8443" && o.name() == "a.example"
+}
+
+test "browsers allow passkeys on a full name only" {
+    for (text, takes) in [("https://a.example", true), ("https://a", false), ("https://a.0b1", false), ("https://a.0o7", false), ("https://a.0x", true)] {
+        assert Origin.read(text) is .Some(o) && o.takes_passkeys() == takes
+    }
+}

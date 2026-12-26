@@ -1,0 +1,179 @@
+/// Projects made-up states of the Herdr TUI to compare them with today's Go, and gives everything
+/// that reads what comes from outside damaged input. A fault stops the program, so its result is
+/// that it goes on.
+///
+///     fuzz cases FILE                    see project_side_test.go
+///     fuzz break SEED SECONDS FILE...    damages snapshots, like those of `cases`, one a line
+namespace terminal.tui.check.fuzz
+
+priv fn text_of<T: core.json.Data>(x: T) -> str { core.text.owned((core.json.write(x, .Compact) ?? std.bytes.Bytes.new()).view_of()) }
+
+const ACTIONS: [core.model.home.WorkspaceAction; 4] = [.CreateWorktree, .CloseWorkspace, .CloseGroup, .DeleteCheckout]
+const NAMES: [str; 4] = ["create_worktree", "close_workspace", "close_group", "delete_checkout"]
+
+/// What comes of the result of one read: a Home and its actions.
+priv fn answer(result: [u8]) -> str fails { herdr.core.Failure } {
+    let (s, warning) = herdr.tui.check_snapshot(result)?
+    let out = "${core.text.quote(warning ?? "")}\t${text_of(herdr.tui.project(s)?)}"
+    for w in s.workspaces {
+        for i in 0..ACTIONS.len() {
+            let .Some(t) = s.action(ACTIONS[i], w.workspace_id) else { continue }
+            let (id, folder) = match t.source {
+                .Some(.Workspace { id }) => (id.clone(), "")
+                .Some(.Folder { path }) => ("", path.clone())
+                .None => ("", "")
+            }
+            let parts: Vec<str> = [w.workspace_id.clone(), NAMES[i].clone(), t.checkout_path.clone(), id, folder]
+            for each in t.scope { parts.push(each.clone()) }
+            out = "$out\t${core.text.quote(std.text.join(parts, "|"))}"
+        }
+    }
+    out
+}
+
+priv fn cases(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    for line in std.sys.Fs.read_text(file)?.lines() {
+        let got: Result<str, herdr.core.Failure> = try answer(std.bytes.of_str(line))
+        match got {
+            .Ok(text) => out.push_str("$text\n")
+            .Err(f) => out.push_str("error ${core.text.quote(f.text())}\n")
+        }
+        if out.len() > 1 << 20 {
+            std.sys.Stdio.write_out(out.view_of())?
+            out.clear()
+        }
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+const FRAMES: [str; 6] = [
+    "{\"bytes\":\"eA==\",\"encoding\":\"ansi\",\"full\":true,\"height\":24,\"seq\":1,\"type\":\"terminal.frame\",\"width\":80}", "{\"bytes\":\"G1szMW0=\",\"encoding\":\"ansi\",\"full\":false,\"height\":24,\"seq\":2,\"type\":\"terminal.frame\",\"width\":80}"
+    "{\"bytes\":\"\",\"encoding\":\"ansi\",\"full\":false,\"height\":24,\"seq\":3,\"type\":\"terminal.frame\",\"width\":80}", "{\"reason\":\"terminal exited\",\"type\":\"terminal.closed\"}"
+    "{\"bytes\":\"eA==\",\"encoding\":\"ansi\",\"full\":true,\"height\":1000,\"seq\":18446744073709551615,\"type\":\"terminal.frame\",\"width\":1000}", "herdr: no such terminal"
+]
+const SAYINGS: [str; 9] = [
+    "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"a\\u001b[A\\u00e9\"}", "{\"type\":\"terminal.input\",\"request_id\":2,\"bytes\":\"AAH/\"}", "{\"type\":\"terminal.input-batch\",\"request_id\":3,\"chunks\":[\"one\",\"two\"]}"
+    "{\"type\":\"terminal.resize\",\"cols\":90,\"rows\":30,\"keep\":true}", "{\"type\":\"terminal.scroll\",\"direction\":\"up\",\"lines\":3,\"source\":\"wheel\",\"column\":4,\"row\":5,\"modifiers\":13}"
+    "{\"type\":\"terminal.send-key\",\"request_id\":4,\"key\":{\"base\":\"enter\",\"ctrl\":true,\"alt\":false,\"shift\":false,\"super\":false}}", "{\"type\":\"terminal.send-key\",\"request_id\":5,\"key\":{\"base\":\"\\u00e9\"}}"
+    "{\"type\":\"terminal.release\"}", "{\"type\":\"terminal.view\",\"visible\":true}"
+]
+const ANSWERS: [str; 10] = [
+    "{\"id\":\"a\",\"result\":{\"type\":\"ok\"}}", "{\"id\":\"a\",\"error\":{\"code\":\"c\",\"message\":\"m\"}}", "{\"id\":\"a\",\"result\":{\"type\":\"subscription_started\"}}", "{\"data\":{\"x\":[1]},\"event\":\"pane_updated\"}", "{\"data\":{},\"event\":\"pane.agent_status_changed\"}"
+    "{\"id\":\"a\",\"result\":{\"type\":\"workspace_created\",\"workspace\":{},\"tab\":{},\"root_pane\":{}}}", "{\"id\":\"a\",\"result\":{\"type\":\"worktree_removed\",\"workspace_id\":\"w1\",\"path\":\"/x\",\"forced\":false}}"
+    "{\"id\":\"a\",\"result\":{\"type\":\"pane_info\",\"pane\":{\"pane_id\":\"p\",\"terminal_id\":\"t\",\"workspace_id\":\"w1\",\"tab_id\":\"t1\"}}}", "{\"id\":\"a\",\"result\":{\"type\":\"pane_process_info\",\"process_info\":{\"pane_id\":\"p\",\"shell_pid\":77}}}"
+    "{\"id\":\"a\",\"result\":null}"
+]
+
+priv fn all_of(texts: [str]) -> Vec<Vec<u8>> { [std.bytes.of_str(t) for t in texts] }
+
+/// What there is to damage.
+priv struct Seeds { snapshots: Vec<Vec<u8>>, frames: Vec<Vec<u8>>, sayings: Vec<Vec<u8>>, answers: Vec<Vec<u8>> }
+
+/// Reads a damaged answer or event in every way that the program does.
+priv fn look(mut d: terminal.core.check.fuzz.Dice, s: Seeds) -> bool {
+    let bytes = d.damage(s.answers[d.below(s.answers.len())], s.answers)
+    let right = (try herdr.tui.check_event(bytes)) is .Ok(_)
+    let got: Result<Vec<u8>, herdr.core.Failure> = try herdr.tui.result_of(bytes, "a", "x")
+    if got is .Ok(result) {
+        right = true
+        let _ = try herdr.tui.expect(result, "ok", ["pane"])
+        let _ = try herdr.tui.read<herdr.tui.Started>(result)
+        let _ = try herdr.tui.read<herdr.tui.PaneResult>(result)
+        let _ = try herdr.tui.read<herdr.tui.Removed>(result)
+        let _ = try herdr.tui.read<herdr.tui.ProcessResult>(result)
+    }
+    right
+}
+
+/// A whole terminal, whose `herdr` writes damaged lines and whose page says damaged things.
+priv fn terminal_of(mut d: terminal.core.check.fuzz.Dice, s: Seeds) -> bool {
+    let now: u64 = 1
+    let t = terminal.tui.Session.new(d.below(3) != 0, "HANDLE", now)
+    let text = std.bytes.Bytes.new()
+    // Mostly a right start, so that it comes further.
+    for i in 0..d.below(12) + 1 {
+        let line = if d.below(3) != 0 { s.frames[std.num.min<u64>(i, 2)].clone() } else { d.damage(s.frames[d.below(s.frames.len())], s.sayings) }
+        text.push_bytes(line)
+        text.push_str(if d.below(9) == 0 { "\r\n" } else { "\n" })
+    }
+    let bytes = if d.below(6) == 0 { d.damage(text.view_of(), s.frames) } else { text.view_of().to_vec() }
+    let o = terminal.tui.Output.new()
+    let at: u64 = 0
+    let came = false
+    let lent = false
+    for _ in 0..400 {
+        if t.is_done() { break }
+        now += d.below(300_000_000)
+        let facts = terminal.tui.Facts { now, current: d.below(300) != 0, signed_in: d.below(300) != 0 }
+        if t.hears_herdr() && o.is_heard() {
+            let end = std.num.min<u64>(at + 1 + d.below(200), bytes.len())
+            o.bytes.push_bytes(bytes[at..end])
+            at = end
+            o.ended = at == bytes.len() && d.below(3) == 0
+            while o.next_line() is .Some(line) { t.herdr_said(line) }
+            if o.ended {
+                t.herdr_ended()
+                if d.below(2) == 0 { t.herdr_left(if d.below(2) == 0 { .None } else { .Some("exit status 1") }, if d.below(2) == 0 { "" } else { "no" }) }
+            }
+        }
+        if t.hears_page() && d.below(3) == 0 { t.page_said(d.damage(s.sayings[d.below(s.sayings.len())], s.frames)) }
+        t.turn(facts)
+        if t.key is .Some(_) { t.key = .None }
+        if d.below(4) == 0 { t.key_done(.Accepted, facts) }
+        if lent && d.below(3) == 0 {
+            t.returned()
+            lent = false
+        }
+        if d.below(20) == 0 && t.lend(facts) is .Some(_) { lent = true }
+        let waiting: u64 = if t.input() is .Some(input) { input.len() } else { 0 }
+        if waiting > 0 {
+            assert facts.signed_in || !t.is_over()
+            if d.below(20) == 0 { t.input_failed(facts) } else { t.input_took(d.below(waiting + 1), facts) }
+        }
+        if t.next_for_page() is .Some(m) { if m.text != "" { came = true } }
+        if d.below(4) != 0 { t.page_wrote() }
+        if d.below(200) == 0 { t.page_closed() }
+        if d.below(300) == 0 {
+            t.leave()
+            assert t.is_done() && t.next_for_page() is .None && t.input() is .None
+        }
+        if t.wakes_at() == 0 || t.says_goodbye(now) && t.is_lent() { came = true }
+    }
+    came
+}
+
+priv fn break_all(seed: u64, seconds: u64, files: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let s = Seeds { snapshots: [], frames: all_of(FRAMES), sayings: all_of(SAYINGS), answers: all_of(ANSWERS) }
+    for f in files { for line in std.sys.Fs.read_text(f)?.lines() { s.snapshots.push(std.bytes.of_str(line)) } }
+    if s.snapshots.len() == 0 { return 2 }
+    let d = terminal.core.check.fuzz.Dice.of(seed)
+    let end = std.sys.Clock.now() + seconds * 1_000_000_000
+    let rounds: u64 = 0
+    // How often there was something in each that could be used.
+    let came: Vec<u64> = [0, 0, 0]
+    while std.sys.Clock.now() < end {
+        for _ in 0..50 {
+            rounds += 1
+            let state = d.damage(s.snapshots[d.below(s.snapshots.len())], s.snapshots)
+            let got: Result<str, herdr.core.Failure> = try answer(state)
+            if got is .Ok(_) { came[0] += 1 }
+            if look(mut d, s) { came[1] += 1 }
+            if terminal_of(mut d, s) { came[2] += 1 }
+        }
+    }
+    std.sys.Stdio.eprintln("$rounds rounds, of which ${came[0]} snapshots, ${came[1]} answers and ${came[2]} terminals could be used")
+    if came[0] == 0 || came[1] == 0 || came[2] == 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "cases" {
+            cases(args[1])?
+            return 0
+        }
+        if args.len() >= 4 && args[0] == "break" { return break_all(args[1].parse_u64() ?? 1, args[2].parse_u64() ?? 1, args[3..args.len()])? }
+        2
+    }
+}

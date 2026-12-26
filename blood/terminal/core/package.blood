@@ -1,0 +1,12 @@
+/// Terminals of Herdr Core for the Terminal page and Reader.
+Package {
+    name: "terminal.core"
+    // `herdr.core` uses the clock and files, and Blood wants whoever uses it to hold them as well.
+    caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "access.session", caps: [] }
+        Dep { name: "core", caps: [] }
+        Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
+    ]
+}

@@ -1,0 +1,21 @@
+/// Reads what was once captured from Herdr Core for today's Go tests.
+namespace herdr.core.samples
+
+@derive(core.json.Data)
+pub struct Captured {
+    hello: herdr.core.Hello
+    @core.json.Data(name: "terminal.list") list: herdr.core.List
+    @core.json.Data(name: "doc.get") document: herdr.core.Document
+}
+
+/// The complete reads in one of today's test files, one a line, or one in all of it.
+pub fn reads(file: str) -> Vec<herdr.core.Read> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, core.json.Fault } {
+    let text = std.sys.Fs.read_text("oracle/go/$file")?
+    let docs: Vec<str> = if file.ends_with("l") { [d.clone() for d in text.trim().split("\n")] } else { [text.clone()] }
+    let out: Vec<herdr.core.Read> = []
+    for doc in docs {
+        let c: Captured = core.json.read(doc, .Whole)?
+        out.push(herdr.core.Read { id: c.hello.core.id.clone(), version: c.hello.version.clone(), terminals: c.list.terminals.clone(), document: core.json.Raw { doc: c.document.value.doc.clone() } })
+    }
+    out
+}

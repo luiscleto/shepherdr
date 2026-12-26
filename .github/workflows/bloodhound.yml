@@ -1,0 +1,49 @@
+name: Bloodhound
+
+# Builds, tests and tries Bloodhound, on Linux and on an Apple silicon Mac, when something of it
+# changes. A change of the Go version alone doesn't start this.
+on:
+  push:
+    branches: [master]
+    paths:
+      - blood/**
+      - scripts/release/**
+      - .github/workflows/bloodhound*.yml
+  pull_request:
+    paths:
+      - blood/**
+      - scripts/release/**
+      - .github/workflows/bloodhound*.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bloodhound-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  page:
+    name: Page and known vulnerabilities
+    uses: ./.github/workflows/bloodhound-page.yml
+    with:
+      commit_sha: ${{ github.sha }}
+
+  target:
+    name: ${{ matrix.target }}
+    needs: page
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux_amd64, builder: ubuntu-24.04, runner: ubuntu-24.04}
+          - {target: darwin_arm64, builder: macos-15, runner: macos-15}
+    uses: ./.github/workflows/bloodhound-target.yml
+    with:
+      target: ${{ matrix.target }}
+      builder: ${{ matrix.builder }}
+      runner: ${{ matrix.runner }}
+      # Not a release: the packed program says bloodhound-v0.0.0.
+      tag: bloodhound-v0.0.0
+      commit_sha: ${{ github.sha }}

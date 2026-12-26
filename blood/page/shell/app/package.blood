@@ -1,0 +1,7 @@
+/// `page.shell.app`: the page as the server hands it out.
+Package {
+    name: "page.shell.app"
+    caps: []
+    deps: [Dep { name: "page.dom" }, Dep { name: "page.home" }, Dep { name: "page.shell" }]
+    ffi: Ffi { symbols: ["page_open", "page_event", "page_take"] }
+}

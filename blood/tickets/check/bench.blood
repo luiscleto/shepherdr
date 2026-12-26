@@ -1,0 +1,646 @@
+/// Runs the steps of a history through `tickets`, with what `serve`, the share socket and the piece
+/// that types into terminals will do around it in its smallest form.
+namespace tickets.check
+
+/// Everything outside tickets, as the steps made it so far
+struct World {
+    at: i64 = 0
+    seed: str = ""
+    step: u64 = 0
+    draws: u64 = 0
+    asks: u64 = 0
+    core: Herdr = Herdr {}
+    tui: Herdr = Herdr {}
+    can_type: bool = false
+    fresh: Vec<Fresh> = []
+    found: Vec<Found> = []
+    reached: bool = false
+    agents: Vec<Agent> = []
+    processes: Vec<Process> = []
+    files: Vec<SharedFile> = []
+    /// What the step did that isn't in its answer
+    notes: Vec<str> = []
+    has_changed: bool = false
+    stopped: Vec<u64> = []
+}
+
+pub layer Clock(w: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Clock {
+    fn now() -> u64 { w.with_mutex { mut x => x.at.to_u64() } }
+    fn wall() -> std.time.Timestamp { w.with_mutex { mut x => std.time.Timestamp { ns: x.at } } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {}
+}
+
+/// The bytes of each step follow from the seed, the step and how many draws there were in it.
+pub layer Random(w: std.sync.Shared<std.sync.Mutex<World>>): std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let start = w.with_mutex { mut x =>
+            x.draws += 1
+            "${x.seed}/${x.step}/${x.draws - 1}"
+        }
+        let out: Vec<u8> = []
+        let block: u64 = 0
+        while out.len() < n {
+            for b in std.crypto.sha256("$start/$block") { if out.len() < n { out.push(b) } }
+            block += 1
+        }
+        out
+    }
+}
+
+pub layer Log(w: std.sync.Shared<std.sync.Mutex<World>>, folder: str): tickets.Log {
+    fn write(level: tickets.Level, text: str, facts: [(str, str)]) {
+        let line = "log ${if level == .Info { "INFO" } else { "ERROR" }} $text"
+        for (name, value) in facts { line.push(" $name=${without_names(value.replace(folder, "FOLDER"))}") }
+        w.with_mutex { mut x => x.notes.push(line) }
+    }
+}
+
+/// A file that is being written has a random name in today's Shepherdr.
+priv fn without_names(text: str) -> str {
+    let parts: Vec<str> = []
+    for part in text.split(".ticket-") {
+        let at: u64 = 0
+        while parts.len() > 0 && at < part.len() && part.byte(at) >= '0' && part.byte(at) <= '9' { at += 1 }
+        parts.push(part[at..part.len()].clone())
+    }
+    std.text.join(parts, ".ticket-")
+}
+
+pub layer Listener(w: std.sync.Shared<std.sync.Mutex<World>>): tickets.Listener {
+    fn changed() { w.with_mutex { mut x => x.has_changed = true } }
+    fn saved(t: tickets.Ticket, from: u64) { w.with_mutex { mut x => x.notes.push("saved #${t.number} from $from") } }
+    fn stopped(id: u64) { w.with_mutex { mut x => x.stopped.push(id) } }
+}
+
+priv fn Herdr.side(h: Herdr) -> tickets.Side {
+    tickets.Side {
+        is_live: h.live, id: h.id.clone(), is_old: h.old
+        panes: [tickets.Pane { space: p.space.clone(), pane_id: p.pane_id.clone(), terminal_id: p.terminal_id.clone(), agent: p.agent.clone(), status: p.status.clone() } for p in h.panes]
+    }
+}
+
+priv fn World.live(w: World, herdr: str, id: str) -> Result<tickets.Live, tickets.NoAgent> {
+    for f in w.fresh { if f.herdr == herdr && f.id == id { return try f.live.live() } }
+    .Err(.NoTerminal)
+}
+
+pub layer Herdrs(w: std.sync.Shared<std.sync.Mutex<World>>): tickets.Herdrs {
+    fn find(id: str) -> tickets.Live fails { tickets.NoAgent } {
+        let live: Result<tickets.Live, tickets.NoAgent> = w.with_mutex { mut x =>
+            let answer: Result<tickets.Live, tickets.NoAgent> = .Err(.NoTerminal)
+            for f in x.found {
+                if f.id != id { continue }
+                answer = match f.gone {
+                    "" => x.live(f.herdr, id)
+                    "empty" => .Err(.Empty)
+                    "unread" => .Err(.Unread)
+                    _ => .Err(.NoTerminal)
+                }
+            }
+            answer
+        }
+        live?
+    }
+    fn terminal(herdr: str, id: str) -> tickets.Live fails { tickets.NoAgent } {
+        let live: Result<tickets.Live, tickets.NoAgent> = w.with_mutex { mut x => x.live(herdr, id) }
+        live?
+    }
+    fn agents() -> Option<Vec<tickets.Live>> {
+        w.with_mutex { mut x =>
+            let out: Vec<tickets.Live> = []
+            for a in x.agents { out.push(a.live() ?? continue) }
+            if x.reached { .Some(out) } else { .None }
+        }
+    }
+    fn home() -> tickets.Home { w.with_mutex { mut x => tickets.Home { core: x.core.side(), tui: x.tui.side(), can_type: x.can_type } } }
+    fn is_running(t: tickets.Terminal) -> bool {
+        w.with_mutex { mut x =>
+            let yes = false
+            for p in x.processes { if p.pid == t.pid { yes = p.start == t.start } }
+            yes
+        }
+    }
+    fn has_ended(t: tickets.Terminal) -> bool {
+        w.with_mutex { mut x =>
+            let yes = true
+            for p in x.processes { if p.pid == t.pid { yes = p.start != t.start } }
+            yes
+        }
+    }
+}
+
+pub layer Files(w: std.sync.Shared<std.sync.Mutex<World>>): tickets.Files {
+    fn shared(id: str) -> Option<tickets.Shared> {
+        w.with_mutex { mut x =>
+            for f in x.files { if f.id == id { return .Some(f.shared()) } }
+            .None
+        }
+    }
+}
+
+priv fn SharedFile.shared(f: SharedFile) -> tickets.Shared { tickets.Shared { id: f.id.clone(), name: f.name.clone(), size: f.size, from: f.from.clone() } }
+
+fn World.learn(mut w: World, facts: Facts) {
+    if facts.core is .Some(x) { w.core = x.clone() }
+    if facts.tui is .Some(x) { w.tui = x.clone() }
+    if facts.can_type is .Some(x) { w.can_type = x }
+    if facts.fresh is .Some(x) { w.fresh = x.clone() }
+    if facts.found is .Some(x) { w.found = x.clone() }
+    if facts.reached is .Some(x) { w.reached = x }
+    if facts.agents is .Some(x) { w.agents = x.clone() }
+    if facts.processes is .Some(x) { w.processes = x.clone() }
+}
+
+/// One text in Herdr Core's hands until the history says how it went
+priv struct Held {
+    id: u64
+    is_wake: bool
+    to: tickets.Terminal
+    /// When it is given up
+    until: i64
+}
+
+/// A command that waits, and what it got when it could answer the first time. Today it can be that
+/// quick, or see what followed at once too.
+priv struct Wait { id: u64, waiting: tickets.Waiting, first: str = "" }
+
+const SEND_TIME: i64 = 15_000_000_000
+
+/// What a running Shepherdr has
+linear struct Run {
+    world: std.sync.Shared<std.sync.Mutex<World>>
+    store: std.sync.Shared<std.sync.Mutex<tickets.Store>>
+    held: Vec<Held>
+    waits: Vec<Wait>
+    /// What was saved to send without starting it: the ticket and the place in its trail
+    saved: (i64, u64)
+}
+
+@derive(core.json.Data)
+priv struct ToSend { source: str = "", text: str = "" }
+
+@derive(core.json.Data)
+priv struct Saved {
+    number: i64 = 0
+    revision: i64 = 0
+    answer: str = ""
+    title: str = ""
+    key: str = ""
+    send: ToSend = ToSend {}
+}
+
+/// Saves an answer or a new task to send, without starting to send it.
+priv fn Run.save(mut r: Run, raw: [u8], who: Option<tickets.Terminal>) -> str needs { tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    let x = core.json.read<Saved>(raw, .Whole) catch { why => return why.text(raw, .Whole, "") }
+    let done: Result<(i64, Option<u64>), tickets.Refusal> = r.store.with_mutex { mut s => save_in(mut s, x, who) }
+    match done {
+        .Ok(made) => {
+            let (number, of) = made
+            r.saved = (number, of ?? 0)
+            "saved #$number to send ${of ?? 0}"
+        }
+        .Err(why) => why.text.clone()
+    }
+}
+
+priv fn save_in(mut s: tickets.Store, x: Saved, who: Option<tickets.Terminal>) -> Result<(i64, Option<u64>), tickets.Refusal>
+    needs { tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    if who is .Some(t) { return try s.new_task_by_person(tickets.NewTask { title: x.title.clone(), terminal: .Some(t.clone()), key: x.key.clone(), send: true }) }
+    let of: Result<Option<u64>, tickets.Refusal> = try s.answer(x.number, x.revision, x.answer, "", "", x.key, .Send { source: x.send.source.clone(), text: x.send.text.clone(), now: .Whole })
+    match of { .Ok(n) => .Ok((x.number, n)), .Err(e) => .Err(e.clone()) }
+}
+
+priv fn World.note(mut w: World, text: str) { w.notes.push(text.clone()) }
+
+priv fn Run.note(r: Run, text: str) { r.world.with_mutex { mut w => w.note(text) } }
+
+/// Types into a terminal that was just read.
+priv fn Run.hold(mut r: Run, id: u64, is_wake: bool, to: tickets.Terminal, text: str, only_if: str) {
+    r.note("typing into ${to.pane_id} if ${core.text.quote(only_if)}: $text")
+    let until = r.world.with_mutex { mut w => w.at + SEND_TIME }
+    r.held.push(Held { id, is_wake, to: to.clone(), until })
+}
+
+/// Sends what a tap sends.
+fn Run.deliver(mut r: Run, d: tickets.Delivering) needs { tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let .Some(id) = r.store.with_mutex { mut s => s.start_send(d.number, d.of) } else { return }
+    let (reply, status) = tickets.fresh_reply(tickets.terminal_who(d.to))
+    if reply.form == .Nothing { r.end(id, false, tickets.NOT_SENT, reply.why); return }
+    if d.form == .Whole && reply.form != .Whole { r.end(id, false, tickets.NOT_SENT, tickets.UNSENT_CHANGED); return }
+    r.hold(id, false, d.to, d.text, if reply.form == .Notice { "" } else { status })
+}
+
+priv fn Run.end(r: Run, id: u64, is_wake: bool, what: str, why: str) needs { tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    r.store.with_mutex { mut s => if is_wake { s.end_wake(id, what, why) } else { s.end_send(id, what, why) } }
+}
+
+priv fn tickets.Home.live_status(h: tickets.Home, t: tickets.Terminal) -> Option<str> {
+    if !h.core.is_live { return .None }
+    for p in h.core.panes { if p.pane_id == t.pane_id && p.terminal_id == t.terminal_id && p.agent == t.agent { return .Some(p.status.clone()) } }
+    .None
+}
+
+/// Wakes the terminals that wait, one after another.
+fn Run.wake(mut r: Run) needs { tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    if !tickets.Herdrs.home().can_type { return }
+    let due = r.store.with_mutex { mut s => s.due_wakes() }
+    for to in due {
+        let is_busy = false
+        for h in r.held { if h.is_wake && h.to.handle() == to.handle() { is_busy = true } }
+        if is_busy { continue }
+        let home = tickets.Herdrs.home()
+        if home.core.is_live && home.core.is_old {
+            r.store.with_mutex { mut s => s.drop_wake(to, tickets.UNSENT_OLD_CORE) }
+            continue
+        }
+        let even_working = r.store.with_mutex { mut s => s.may_wake_working(to) }
+        let shown = home.live_status(to) ?? continue
+        if shown != "idle" && shown != "done" && !(shown == "working" && even_working) { continue }
+        let (reply, status) = tickets.fresh_reply(tickets.terminal_who(to))
+        if reply.form == .Nothing || (status != "idle" && status != "done" && !(status == "working" && even_working)) { continue }
+        let .Some(wake) = r.store.with_mutex { mut s => s.start_wake(to, status == "working") } else { continue }
+        r.hold(wake.id, true, to, wake.line, if status == "done" { "" } else { status })
+    }
+}
+
+/// Lets a held text go as the step says.
+fn Run.release(mut r: Run, at: u64, way: str) needs { tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let h = r.held.remove(at) ?? return
+    let (what, why) = match way {
+        "cancelled" => (tickets.NOT_SENT, tickets.UNSENT_STOPPED)
+        "blocked" => (tickets.NOT_SENT, tickets.UNSENT_BLOCKED)
+        "not_found" => (tickets.NOT_SENT, tickets.UNSENT_CLOSED)
+        "status_mismatch" => (tickets.NOT_SENT, tickets.UNSENT_CHANGED)
+        "strange" | "unsupported" => (tickets.NOT_SENT, tickets.UNSENT_UNSUPPORTED)
+        "old" => (tickets.NOT_SENT, tickets.UNSENT_OLD_CORE)
+        "unreachable" => (tickets.NOT_SENT, tickets.UNSENT_UNREACHABLE)
+        _ => typed_into(h.to, if way.starts_with("typed ") { way[6..way.len()] } else { "" })
+    }
+    r.end(h.id, h.is_wake, what, why)
+}
+
+priv fn typed_into(to: tickets.Terminal, status: str) -> (str, str) needs { tickets.Herdrs } {
+    if status == "" { return (tickets.UNCONFIRMED, tickets.UNSENT_NO_AGENT) }
+    let then = tickets.form_for(status)
+    if then.form == .Nothing { return (tickets.UNCONFIRMED, then.why.clone()) }
+    let (now, _) = tickets.fresh_reply(tickets.terminal_who(to))
+    if now.why == tickets.UNSENT_CLOSED || now.why == tickets.UNSENT_NO_AGENT || now.why == tickets.UNSENT_OTHER_AGENT { return (tickets.UNCONFIRMED, now.why.clone()) }
+    (tickets.SENT, "")
+}
+
+/// Gives up what was stopped or held too long, and answers the commands that waited.
+priv fn Run.settle(mut r: Run) needs { tickets.Files, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    loop {
+        let stopped = r.world.with_mutex { mut w => w.stopped.clone() }
+        let now = r.world.with_mutex { mut w => w.at }
+        let over: Option<u64> = .None
+        for i in 0..r.held.len() { if over is .None && (now >= r.held[i].until || stopped.contains(r.held[i].id)) { over = .Some(i) } }
+        r.release(over ?? break, "cancelled")
+    }
+}
+
+priv fn Run.look(mut r: Run) needs { tickets.Files } {
+    for w in mut r.waits {
+        if w.first != "" { continue }
+        if w.waiting.look(r.store) is .Some(response) {
+            let line = response.line()
+            w.first = "${line.to_str() ?? "?"}"
+        }
+    }
+}
+
+/// Lets the commands go that have their answer, with that and with what they would get now.
+priv fn Run.answer_waits(mut r: Run) -> (Vec<str>, Vec<str>) needs { tickets.Files } {
+    r.look()
+    let first: Vec<str> = []
+    let last: Vec<str> = []
+    for w in r.waits {
+        if w.first == "" { continue }
+        first.push("wait ${w.id}: ${w.first}")
+        let line = if w.waiting.look(r.store) is .Some(response) { "${response.line().to_str() ?? "?"}" } else { w.first.clone() }
+        last.push("wait ${w.id}: $line")
+    }
+    r.waits.retain { w => w.first == "" }
+    (first, last)
+}
+
+priv fn shown(o: tickets.Outcome) -> str { "${o.status} ${o.body.to_str() ?? "?"}" }
+
+priv const INVALID: str = "400 {\"outcome\":\"refused\",\"reason\":\"invalid_request\"}\n"
+
+priv fn Run.act(mut r: Run, s: Step) -> str needs { tickets.Files, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    match s.what {
+        "ask" => {
+            let id = r.world.with_mutex { mut w =>
+                w.asks += 1
+                w.asks
+            }
+            match tickets.answer(r.store, tickets.Caller.new(s.who, seen_of(s.space)), s.raw()) {
+                .Now(response) => "${response.line().to_str() ?? "?"}"
+                .Later(waiting) => {
+                    r.waits.push(Wait { id, waiting: waiting.clone() })
+                    "waits as $id"
+                }
+            }
+        }
+        "page" => {
+            let change = tickets.read_change(r.store, s.name, s.raw()) catch { _ => return INVALID }
+            let outcome = change.make(r.store)
+            if outcome.send is .Some(d) {
+                // Who waits sees the answer before the text is on its way.
+                r.look()
+                r.deliver(d)
+            }
+            shown(outcome)
+        }
+        "show" => if tickets.address_number("${s.number}") is .Some(n) { shown(tickets.page_ticket(r.store, n)) } else { "404 404 page not found\n" }
+        "list" => {
+            let list = core.json.write(tickets.page_tickets(r.store, "epoch"), .Compact) ?? std.bytes.Bytes.new()
+            "${list.to_str() ?? "?"}"
+        }
+        "link" => {
+            let .Some(file) = s.file else { return "no file" }
+            r.store.with_mutex { mut x => link(mut x, s, file) }
+        }
+        "links" => std.text.join(r.store.with_mutex { mut x => x.open_links(s.ids) }, " ")
+        "closed" => {
+            r.store.with_mutex { mut x => x.drop_closed() }
+            // The recording has them in this order, because today's comes from a map.
+            r.world.with_mutex { mut w => w.notes.sort_by_key { n => saved_number(n) } }
+            ""
+        }
+        "wakes" => {
+            r.wake()
+            ""
+        }
+        "save" => r.save(s.raw(), s.who)
+        "start" => {
+            let (number, of) = r.saved
+            if s.name == "" {
+                let .Some(id) = r.store.with_mutex { mut x => x.start_send(number, of) } else { return "nothing to type" }
+                r.end(id, false, tickets.SENT, "")
+                return "typed"
+            }
+            let t = r.store.with_mutex { mut x => x.lookup(number) is .Some(_) }
+            r.store.with_mutex { mut x => x.send_result(number, of, tickets.NOT_SENT, tickets.UNSENT_SIGNED_OUT) }
+            if t { "signed out" } else { "there's no ticket #$number" }
+        }
+        "typed" => {
+            if r.held.len() > 0 { r.release(0, s.name) }
+            ""
+        }
+        _ => "no step ${s.what}"
+    }
+}
+
+priv fn saved_number(note: str) -> i64 { if note.starts_with("saved #") { std.num.parse_i64(note[7..note.find(" from") ?? note.len()]) ?? 0 } else { 0 } }
+
+priv fn link(mut x: tickets.Store, s: Step, file: SharedFile) -> str needs { tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    x.can_link(s.number) catch { why => return why.text.clone() }
+    x.link_file(s.who, s.number, file.shared()) catch { why => return why.text.clone() }
+    "linked"
+}
+
+/// A recorded history and how far it was run
+pub struct History {
+    rows: Vec<Vec<Vec<u8>>>
+    at: u64 = 0
+    /// What differs
+    wrong: Vec<str> = []
+    checked: u64 = 0
+}
+
+/// The next step, whose facts about the world are taken in, or none at the end.
+priv fn History.next(mut h: History, world: std.sync.Shared<std.sync.Mutex<World>>) -> Option<Step> {
+    while h.at < h.rows.len() {
+        let row = h.rows[h.at]
+        h.at += 1
+        if row[0][..].eq("seed") { world.with_mutex { mut w => w.seed = core.text.owned(row[1]) }; continue }
+        if row[0][..].eq("part") { continue }
+        let step = core.json.read<Step>(row[0], .Whole) catch {
+            e => {
+                h.wrong.push("row ${h.at}: ${e.text(row[0], .Whole, "step")}")
+                continue
+            }
+        }
+        world.with_mutex { mut w =>
+            w.at = step.at
+            w.step += 1
+            w.draws = 0
+            w.has_changed = false
+            w.notes.clear()
+        }
+        return .Some(step)
+    }
+    .None
+}
+
+/// Compares what the step before did.
+priv fn History.check(mut h: History, world: std.sync.Shared<std.sync.Mutex<World>>, answer: str) { h.check_either(world, answer, [], []) }
+
+/// The same, with the answers of commands that waited: either as they could be at first, or as they
+/// are after all that the step did.
+priv fn History.check_either(mut h: History, world: std.sync.Shared<std.sync.Mutex<World>>, answer: str, move first: Vec<str>, move last: Vec<str>) {
+    let did = world.with_mutex { mut w =>
+        let out = answer.clone()
+        for n in w.notes { out.push("\n$n") }
+        if w.has_changed { out.push("\nchanged") }
+        out
+    }
+    h.checked += 1
+    let row = h.rows[h.at - 1]
+    let want = core.text.owned(row[1])
+    let got = did.clone()
+    for waits in [last, first] {
+        got = did.clone()
+        for n in waits { got.push("\n$n") }
+        if want == got || want == digest_of(got) { return }
+    }
+    h.wrong.push("row ${h.at}: ${core.text.owned(row[0])}\n   got ${core.text.quote(got)}\n  want ${core.text.quote(want)}")
+}
+
+fn digest_of(text: str) -> str {
+    let bytes: [u8] = text
+    let digest: [u8; 32] = std.crypto.sha256(bytes)
+    "digest ${std.enc.hex_str(digest[0..8])}"
+}
+
+/// Runs the history on this folder.
+pub fn run(mut h: History, folder: str) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let world = std.sync.Shared.new_mutex<World>(World {})
+    provide { Clock(world), Random(world), Log(world, folder), Listener(world), Herdrs(world), Files(world) } {
+        while h.next(world) is .Some(step) {
+            match step.what {
+                "open" => serve(mut h, world, folder)
+                "files" => {
+                    let done: Result<(), std.sys.IoError> = try change(folder, step.files)
+                    h.check(world, if done is .Err(e) { "${e.path}: ${e.kind.message()}" } else { "" })
+                }
+                "look" => h.check(world, look_at(folder))
+                "world" | "shared" | "unshared" => {
+                    around(world, step)
+                    h.check(world, "")
+                }
+                "close" => h.check(world, "")
+                _ => h.check(world, "stopped")
+            }
+        }
+    }
+    world.release_mutex()
+}
+
+priv fn around(world: std.sync.Shared<std.sync.Mutex<World>>, step: Step) {
+    world.with_mutex { mut w =>
+        if step.world is .Some(facts) { w.learn(facts) }
+        if step.file is .Some(file) { w.files.push(file.clone()) }
+        w.files.retain { f => !step.ids.contains(f.id) }
+    }
+}
+
+/// One Shepherdr, from its start to its end.
+priv fn serve(mut h: History, world: std.sync.Shared<std.sync.Mutex<World>>, folder: str)
+    needs { tickets.Files, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    let store = tickets.open(folder) catch { tickets.NotOpened { text } => { h.check(world, "not opened: ${text.replace(folder, "FOLDER")}"); return } }
+    world.with_mutex { mut w =>
+        w.has_changed = false
+        w.stopped.clear()
+    }
+    h.check(world, "opened")
+    let r = Run { world: world.share(), store: move store, held: [], waits: [], saved: (0, 0) }
+    while h.next(world) is .Some(step) {
+        r.settle()
+        if step.what == "close" {
+            // The recorder can't see this any more.
+            world.with_mutex { mut w => w.has_changed = false }
+            h.check(world, "")
+            break
+        }
+        let answer = match step.what {
+            "look" => look_at(folder)
+            "files" => {
+                let done: Result<(), std.sys.IoError> = try change(folder, step.files)
+                if done is .Err(e) { "${e.path}: ${e.kind.message()}" } else { "" }
+            }
+            "again" => open_again(folder)
+            "world" | "shared" | "unshared" => {
+                around(world, step)
+                if step.world is .Some(facts) { for x in facts.seen { r.store.with_mutex { mut s => s.see_spaces(x.herdr, x.connection, [p.seen() for p in x.spaces], x.every) } } }
+                ""
+            }
+            _ => r.act(step)
+        }
+        r.look()
+        r.settle()
+        let (first, last) = r.answer_waits()
+        h.check_either(world, answer, move first, move last)
+    }
+    let Run { world: mine, store: ours, .. } = move r
+    tickets.close(move ours)
+    mine.release_mutex()
+}
+
+/// What a second Shepherdr on the same folder gets
+priv fn open_again(folder: str) -> str needs { tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let other = tickets.open(folder) catch { tickets.NotOpened { text } => return text.replace(folder, "FOLDER") }
+    tickets.close(move other)
+    "opened"
+}
+
+/// Every file in the folder: its name, permissions, size and a digest.
+fn look_at(folder: str) -> str needs { std.sys.Fs } {
+    let names = [e.name.clone() for e in std.sys.Fs.list(folder) ?? return "no folder"]
+    names.sort()
+    let lines: Vec<str> = []
+    for name in names {
+        let s = std.sys.Fs.stat_os(std.path.OsPath.from_str("$folder/$name")) ?? continue
+        let size = "-"
+        let digest = "-"
+        if s.kind is .File {
+            size = "${s.len}"
+            if (try std.sys.Fs.read("$folder/$name")) is .Ok(data) {
+                let sum: [u8; 32] = std.crypto.sha256(data)
+                digest = std.enc.hex_str(sum[0..8])
+            }
+        }
+        lines.push("$name ${octal(s.mode.to_u32() & 0o777)} $size $digest")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn octal(n: u32) -> str { if n < 8 { "$n" } else { "${octal(n / 8)}${n % 8}" } }
+
+/// Does to the folder what somebody else did while Shepherdr was stopped.
+fn change(folder: str, files: Vec<PutFile>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    set_mode(folder, 0o700)?
+    for f in files {
+        let path = "$folder/${f.name}"
+        if f.name == "." { set_mode(folder, f.mode)?; continue }
+        let twin = "$folder/twin-${f.name}"
+        if f.kind != "twin" { for old in [path.clone(), twin.clone()] { if (try std.sys.Fs.stat_os(std.path.OsPath.from_str(old))) is .Ok(_) { std.sys.Fs.remove_tree(old)? } } }
+        match f.kind {
+            "file" => put(path, base64(f.data), f.mode)?
+            "link" => std.sys.Fs.symlink(core.text.owned(base64(f.data)), path)?
+            "twin" => {
+                if (try std.sys.Fs.stat_os(std.path.OsPath.from_str(twin))) is .Ok(_) { std.sys.Fs.remove_os(std.path.OsPath.from_str(twin))? }
+                std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(twin))?
+            }
+            "folder" => std.sys.Fs.create_dir_mode(path, 0o700)?
+            _ => {}
+        }
+    }
+}
+
+priv fn put(path: str, data: Vec<u8>, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, data)?
+    set_mode(path, mode)?
+}
+
+/// Makes the folder again with only these files in it.
+fn fill(folder: str, files: Vec<(str, Vec<u8>)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.sys.Fs.stat(folder)) is .Ok(_) { std.sys.Fs.remove_tree(folder)? }
+    std.sys.Fs.make_dir_all(folder)?
+    set_mode(folder, 0o700)?
+    for (name, data) in files { put("$folder/$name", data, 0o600)? }
+}
+
+priv fn set_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode)?
+}
+
+/// Reads a recording.
+pub fn read_history(file: str) -> History needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(file)?
+    let text = core.text.owned(data)
+    let rows: Vec<Vec<Vec<u8>>> = []
+    let is_head = true
+    for line in text.lines() {
+        if !is_head { rows.push([plain(cell) for cell in line.split("\t")]) }
+        is_head = false
+    }
+    History { rows }
+}
+
+/// Undoes the recording's escapes: `\\` and `\xNN`.
+priv fn plain(cell: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let bytes: [u8] = cell
+    while at < bytes.len() {
+        if bytes[at] != '\\' {
+            out.push(bytes[at])
+            at += 1
+        } else if bytes[at + 1] == '\\' {
+            out.push('\\')
+            at += 2
+        } else {
+            let from = at + 2
+            out.push((bytes[0..at + 4].parse_u64(16, mut from) ?? 0).to_u8())
+            at += 4
+        }
+    }
+    out
+}

@@ -1,0 +1,721 @@
+/// What a person does beside typing into the terminal: which view shows, what they send, and
+/// whether it arrived. The page around the terminal has the connection. It tells the desk what
+/// happens there and does what `wants` asks for.
+namespace page.reader
+
+/// How long until something that isn't confirmed counts as unknown.
+const CONFIRM: f64 = 2500.0
+/// Herdr Core holds a key until about 3 s after the last typing, and the server waits 5 s for it.
+priv const CORE_KEY: f64 = 6000.0
+priv const TAKE: str = "Take control? The current controller will lose input."
+
+/// Which terminal, with what an address needs ready for one.
+pub struct Subject { escaped_pane: str, terminal: str, rest: str, core: bool }
+
+pub struct Desk {
+    /// Reader, only where people touch the screen.
+    pub view: Option<View>
+    /// The terminal is in it.
+    mount: page.dom.Node
+    /// Switches between the two views, and opens the message box.
+    pub switch: page.dom.Node, message: page.dom.Node
+    /// Opens the panel for files alone.
+    attach: page.dom.Node
+    /// Switches what touching the terminal does: open the keyboard, or with `as_mouse` only what a
+    /// mouse would. Nothing remembers it for the next time.
+    pub mouse: page.dom.Node, pub as_mouse: bool
+    pub wants: Vec<Want>
+    owner: Owner
+    state: State
+    /// What waits to be sent, and the number of what was sent and isn't confirmed.
+    pending: Vec<str>, active: Option<u64>
+    /// What goes out once everything in `typed` arrived.
+    held: Option<core.model.commands.Command>
+    /// It is the message box's text, so that empties once it arrived.
+    from_box: bool
+    /// What was typed into the terminal by touch and isn't confirmed.
+    typed: Vec<u64>
+    /// Those of them that are keys of the bar, the row below or the sheet, on phones and computers.
+    struck: Vec<u64>
+    /// The sheet's key is one of them, and closes the sheet once it arrived.
+    sheet_waits: bool
+    /// What came from the terminal since a key waits, and whether the person typed it.
+    kept: Vec<(str, bool)>
+    /// What told the program of the focus or the terminal's size and isn't confirmed. No button
+    /// waits for it: a tap on one takes the focus, and would find it switched off.
+    told: Vec<u64>
+    /// The bar, the saved keys in it, and the row below it for the agent that runs here.
+    pub bar: page.dom.Node, saved_keys: page.dom.Node, enter: page.dom.Node
+    pub agent_bar: page.dom.Node
+    /// Their keys and commands, and what the agent's row shows.
+    keys: Vec<(page.dom.Node, core.model.keys.Key)>, agent_keys: Vec<(page.dom.Node, Item)>
+    agent: Option<Agent>, row: Vec<Item>
+    pub sheet: Sheet
+    core: bool
+    /// What is sent is a key, whose answer is another one.
+    is_key: bool
+    /// An agent runs in the terminal, so it can be given files.
+    pub has_agent: bool
+    /// The message goes to the cursor, without Enter. `from_panel` says that files went alone.
+    insert: bool, from_panel: bool
+    /// How sending files stands, beside `state`. `about_files` says that what shows below the message
+    /// box is about them, and `takes_for_files` that they wait for control.
+    files: State, about_files: bool, takes_for_files: bool
+    /// They go on another connection than what is typed, so they wait until `told` arrived.
+    files_wait: bool
+}
+
+/// `surface` holds the views, `mount` the terminal. `control` is the button that takes and gives up
+/// control, which the bar shows among the desk's. With `alone` there is no terminal, only Reader.
+pub fn Desk.new(
+    mut d: page.dom.Tree, touch: bool, saved: Saved, s: Subject, surface: page.dom.Node, mount: page.dom.Node, notices: page.dom.Node, control: page.dom.Node, alone: bool
+) -> Desk {
+    let bar = d.make(.Nav, "terminal-command-bar", "")
+    d.attr(bar, .AriaLabel, "Terminal commands")
+    let message = if touch { d.button("terminal-write-text", "Message", MESSAGE) } else { page.dom.NONE }
+    if touch {
+        name(mut d, message, "Message")
+        d.put(message, bar, page.dom.NONE)
+    }
+    let attach = if touch { icon_button(mut d, "terminal-write-text terminal-view-toggle", "Attach files", CLIP_ICON, ATTACH) } else { page.dom.NONE }
+    if touch { d.put(attach, bar, page.dom.NONE) }
+    let mouse = if touch { d.button("terminal-write-text terminal-view-toggle", "", SWITCH_TOUCH) } else { page.dom.NONE }
+    if touch {
+        name(mut d, mouse, "Use touch as a mouse")
+        d.put(mouse, bar, page.dom.NONE)
+    }
+    let saved_keys = d.make(.Span, "terminal-saved-shortcuts", "")
+    let send_keys = d.button("terminal-send-keys", "Send keys", OPEN_SHEET)
+    d.add(bar, [send_keys, control, saved_keys])
+    let enter = key_button(mut d, "", "Enter", PRESS_KEY)
+    d.attr(enter, .AriaLabel, "Enter")
+    let agent_bar = d.make(.Nav, "terminal-command-bar terminal-agent-bar", "")
+    d.flag(agent_bar, .Hidden, true)
+    d.add(page.dom.ROOT, [bar, agent_bar])
+    for n in [message, attach, mouse, send_keys, control, enter] { if n != page.dom.NONE { d.out.watch_place(n) } }
+    let desk = Desk {
+        mouse, as_mouse: false, attach
+        view: .None, mount, switch: page.dom.NONE, message, wants: [], owner: .Waiting, state: .Ready, pending: [], active: .None, held: .None
+        from_box: false, typed: [], struck: [], sheet_waits: false, kept: [], told: [], bar, saved_keys, enter, agent_bar, keys: [], agent_keys: [], agent: .None, row: []
+        sheet: Sheet.new(mut d, s.core, saved), core: s.core, is_key: false, has_agent: false, files: .Ready, insert: false, from_panel: false, about_files: false, takes_for_files: false, files_wait: false
+    }
+    desk.show_keys(mut d, saved, false)
+    if !touch {
+        desk.present(mut d)
+        return desk
+    }
+    let place = d.make(.Div, "", "")
+    let v = View.new(mut d, place, s.escaped_pane, s.terminal, s.rest)
+    d.put(place, surface, page.dom.NONE)
+    d.put(v.hint, notices, page.dom.NONE)
+    d.out.keep_room(mount, v.scroll, v.input)
+    desk.switch = d.button("terminal-view-toggle", "", SWITCH)
+    d.flag(desk.switch, .Hidden, alone)
+    if !saved.reader && !alone { v.present(mut d, false) }
+    v.refresh(mut d, true, false)
+    desk.view = .Some(move v)
+    desk.present(mut d)
+    desk
+}
+
+fn Desk.with_view(mut k: Desk, f: |mut View| -> ()) {
+    let .Some(v) = std.mem.replace(mut k.view, .None) else { return }
+    f(mut v)
+    k.view = .Some(move v)
+}
+
+/// Reader shows, and not the terminal.
+pub fn Desk.reads(k: Desk) -> bool { k.view is .Some(v) && v.visible }
+
+/// What is typed into the terminal may go to the program, at once or after the key that waits.
+pub fn Desk.takes_typing(k: Desk) -> bool { !k.reads() && !k.sends_files() && (k.state == State.Ready || k.key_waits()) }
+
+/// Herdr has a key and hasn't said what became of it, or it waits for the letters before it.
+pub fn Desk.key_waits(k: Desk) -> bool { k.is_key && k.state == State.Forwarding }
+
+/// This comes after the key that waits. The server would send it on even if the key failed.
+pub fn Desk.keep(mut k: Desk, text: str, typed: bool) { k.kept.push((text.clone(), typed)) }
+
+/// The key failed, so nothing goes out after it. Gives what to say about that.
+priv fn Desk.drop_kept(mut k: Desk) -> str {
+    let typed = false
+    for x in std.mem.take(mut k.kept) { if x.1 { typed = true } }
+    if typed { " What you typed after it was not sent." } else { "" }
+}
+
+/// Nothing is being sent, so the program can be told something by itself, also while Reader shows.
+pub fn Desk.is_free(k: Desk) -> bool { !k.sends_files() && k.state == State.Ready }
+
+/// How whatever is being sent stands, files first.
+priv fn Desk.now(k: Desk) -> State { if k.files != State.Ready { k.files } else { k.state } }
+
+priv fn Desk.live(k: Desk) -> bool { k.owner == Owner.Controlling || k.owner == Owner.Observing || k.owner == Owner.Occupied }
+
+/// Shows what can be done now. Every change ends with this.
+pub fn Desk.show(mut k: Desk, mut d: page.dom.Tree, owner: Owner) {
+    k.owner = owner
+    let now = k.now()
+    let a = allowed(k.live(), now)
+    a.send = a.send && (owner == Owner.Controlling || owner == Owner.Occupied)
+    let takes_files = a.ready && k.has_agent && now == State.Ready
+    k.with_view { v =>
+        v.allow(mut d, a)
+        v.allow_files(mut d, takes_files)
+    }
+    let ready = a.ready && now == State.Ready
+    let keys = k.can_send_key()
+    d.flag(k.enter, .Disabled, !keys)
+    for x in k.keys { d.flag(x.0, .Disabled, !keys) }
+    for x in k.agent_keys { d.flag(x.0, .Disabled, if !(x.1 is .Command(_)) { !keys } else if k.reads() { !ready } else { !k.takes_command() }) }
+    k.sheet.available(mut d, keys, match owner {
+        .Controlling => if now == State.Uncertain { "Check the terminal before sending again." } else { "Wait for the current input." }
+        .Observing => "Use Control first."
+        .Occupied => "Use Take over first."
+        _ => "Wait for the terminal to connect."
+    })
+    if k.message == page.dom.NONE { return }
+    d.flag(k.message, .Disabled, !ready)
+    d.flag(k.attach, .Disabled, !a.send)
+    d.flag(k.attach, .Hidden, k.reads() || !k.has_agent)
+    d.attr(k.attach, .AriaExpanded, if k.view is .Some(v) && v.panel.open(d) { "true" } else { "false" })
+    d.flag(k.switch, .Disabled, k.sends_files())
+}
+
+/// What is going on, if it is more than how the page stands with its terminal.
+pub fn Desk.doing(k: Desk) -> str {
+    if k.now() == State.Forwarding { "Forwarding input" } else if k.sends_files() { "Sending files" } else { "" }
+}
+
+pub fn Desk.has_new_output(k: Desk) -> bool { k.view is .Some(v) && v.new_output }
+
+/// Control can change hands now.
+pub fn Desk.free(k: Desk) -> bool { k.now() != State.Forwarding && k.now() != State.Requesting }
+
+/// The terminal has new output.
+pub fn Desk.output(mut k: Desk, mut d: page.dom.Tree) { k.with_view { v => v.refresh_soon(mut d) } }
+
+// The two views
+
+priv fn Desk.present(mut k: Desk, mut d: page.dom.Tree) {
+    let reads = k.reads()
+    // The terminal stays below Reader, because it measures what fits.
+    d.out.style(k.mount, .Visibility, if reads { "hidden" } else { "visible" })
+    d.flag(k.mount, .Inert, reads)
+    d.out.style(k.mount, .PointerEvents, if reads { "none" } else { "auto" })
+    if k.switch == page.dom.NONE { return }
+    d.flag(k.mouse, .Hidden, reads)
+    d.attr(k.mouse, .AriaPressed, if k.as_mouse { "true" } else { "false" })
+    icon(mut d, k.mouse, if k.as_mouse { MOUSE_ICON } else { KEYBOARD_ICON })
+    name(mut d, k.switch, if reads { "Terminal" } else { "Reader" })
+    icon(mut d, k.switch, if reads { TERMINAL_ICON } else { PHONE_ICON })
+}
+
+/// Shows the other view, and next time too. Both stay as they are, on the same connection.
+pub fn Desk.switch_view(mut k: Desk, mut d: page.dom.Tree, mut s: Saved) {
+    if k.sends_files() { return }
+    k.close_panel(mut d)
+    let reads = !k.reads()
+    k.with_view { v => v.present(mut d, reads) }
+    s.save_view(mut d, reads)
+    k.present(mut d)
+    k.wants.push(.Fit)
+}
+
+// What people press and what the browser answers
+
+/// Gives whether the press was for the desk.
+pub fn Desk.press(mut k: Desk, mut d: page.dom.Tree, target: page.dom.Node, n: page.dom.Node, act: u32, mut saved: Saved) -> bool {
+    match act {
+        OPEN_SHEET => k.sheet.show(mut d, saved)
+        // Around the sheet is still the sheet, for the browser.
+        CLOSE_SHEET => k.close_sheet(mut d)
+        SHEET_LAYER => if target == n { k.close_sheet(mut d) }
+        SEND_CHOSEN => if k.sheet.chosen() is .Some(key) { k.send_key(key) }
+        PRESS_KEY => k.press_key(n)
+        PRESS_COMMAND => k.press_command(mut d, n)
+        SWITCH => k.switch_view(mut d, mut saved)
+        SWITCH_TOUCH => {
+            k.as_mouse = !k.as_mouse
+            k.present(mut d)
+            k.wants.push(.SwitchTouch)
+        }
+        OPEN_TERMINAL => if k.reads() { k.switch_view(mut d, mut saved) }
+        MESSAGE => k.with_view { v => v.show_composer(mut d) }
+        ATTACH => k.toggle_panel(mut d)
+        CLOSE_PANEL => k.close_panel(mut d)
+        INSERT_FILES => k.send_files(mut d, true, true, false)
+        ADD_FILES => k.with_view { v => v.toggle_menu(mut d) }
+        PHOTOS | FILES => {
+            k.with_view { v => v.choose(mut d, n, act == PHOTOS) }
+            k.wants.push(.IgnoreTaps)
+        }
+        REMOVE_FILE => k.remove_file(mut d, d.item(n).of.clone())
+        DISMISS_HINT => k.with_view { v => v.dismiss_hint(mut d) }
+        CLOSE_COMPOSER => k.with_view { v => v.hide_composer(mut d) }
+        SEND => k.submit(mut d, false)
+        INSERT => k.submit(mut d, true)
+        RECOVER => k.recover(mut d)
+        TAKE_OVER => if k.about_files {
+            if k.files == State.Occupied { d.out.confirm(ASK_FILES, TAKE) }
+        } else if k.state == State.Occupied { d.out.confirm(ASK_TEXT, TAKE) }
+        _ => {
+            if act < EDIT || act > CANCEL_COMMAND { return false }
+            k.sheet.press(mut d, mut saved, n, act)
+            if act == DISMISS_KEY && k.state == State.Uncertain { k.state = .Ready }
+            k.show_keys(mut d, saved, true)
+        }
+    }
+    true
+}
+
+pub fn Desk.answered(mut k: Desk, mut d: page.dom.Tree, key: u32, yes: bool) {
+    if key == ASK_FILES && yes && k.files == State.Occupied { k.send_files(mut d, k.insert, k.from_panel, true) }
+    if key != ASK_TEXT || !yes || k.state != State.Occupied { return }
+    k.state = .Requesting
+    k.wants.push(.TakeOver)
+}
+
+pub fn Desk.waited(mut k: Desk, mut d: page.dom.Tree, saved: Saved, key: u32) {
+    match key {
+        WAIT_READ => k.with_view { v => v.waited(mut d) }
+        WAIT_INPUT => k.unknown(mut d, saved)
+        WAIT_TYPING => k.typing_unknown(mut d, saved)
+        // Trying again doesn't wait for the same once more.
+        WAIT_FILES => {
+            k.told.clear()
+            k.files_stay(mut d)
+        }
+        _ => {}
+    }
+}
+
+/// The answer to `READ`.
+pub fn Desk.replied(mut k: Desk, mut d: page.dom.Tree, status: u32, text: str) { k.with_view { v => v.replied(mut d, status, text) } }
+
+pub fn Desk.scrolled(mut k: Desk, mut d: page.dom.Tree, s: page.dom.Scrolled) {
+    k.with_view { v => if s.node == v.scroll { v.scrolled(mut d, s) } }
+}
+
+/// A key was pressed, or text was typed, in one of the page's own elements.
+pub fn Desk.heard(mut k: Desk, mut d: page.dom.Tree, mut saved: Saved, e: page.dom.Heard) {
+    // The browser clicks a button again and again while Enter is held down on it. One press is one key.
+    if e.sound == page.dom.Sound.Keydown && e.again && e.key == "Enter" {
+        let on = d.actor(e.target)
+        if on != page.dom.NONE { match d.item(on).act { PRESS_KEY | PRESS_COMMAND | SEND_CHOSEN => d.out.prevent(), _ => {} } }
+    }
+    if e.sound != page.dom.Sound.Keydown {
+        k.sheet.heard(mut d, mut saved, e)
+        if e.sound == page.dom.Sound.Submit { k.show_keys(mut d, saved, true) }
+    }
+    k.with_view { v =>
+        if e.sound == page.dom.Sound.Input && e.target == v.input { v.typed(mut d, e.value) }
+        if e.sound == page.dom.Sound.Keydown && d.is_in(e.target, v.scroll) { v.key(mut d, e) }
+        if e.sound == page.dom.Sound.Keydown && e.key == "Escape" && d.is_in(e.target, v.file_menu) {
+            d.out.prevent()
+            v.close_menu(mut d, true)
+        }
+        // Where the focus goes instead is said by itself.
+        if e.sound == page.dom.Sound.FocusOut && e.node == v.file_menu && !e.onward { v.close_menu(mut d, true) }
+        if e.sound == page.dom.Sound.Broken {
+            v.list.picture_failed(mut d, e.target)
+            v.panel.list.picture_failed(mut d, e.target)
+        }
+    }
+}
+
+// Sending
+
+/// `insert` only puts the message at the cursor.
+priv fn Desk.submit(mut k: Desk, mut d: page.dom.Tree, insert: bool) {
+    let .Some(v) = k.view else { return }
+    if !v.can_submit() || k.state != State.Ready { return }
+    if v.has_files() {
+        k.send_files(mut d, insert, false, false)
+        return
+    }
+    k.insert = insert
+    k.pending = [wrap_paste(v.text)]
+    if !insert { k.pending.push("\r") }
+    k.from_box = true
+    k.wants.push(.Fit)
+    k.send(mut d)
+}
+
+/// Sends what waits, or says why not.
+priv fn Desk.send(mut k: Desk, mut d: page.dom.Tree) {
+    if k.pending.len() == 0 { return }
+    if k.owner == Owner.Controlling { k.send_after_typing(.Batch { chunks: k.pending.clone() }) } else { k.not_sent(mut d) }
+}
+
+/// Herdr's TUI gets keys on another way than text, so one could overtake the other. And after text
+/// that may be lost, the person looks first.
+priv fn Desk.send_after_typing(mut k: Desk, move command: core.model.commands.Command) {
+    if k.typed.len() == 0 {
+        k.wants.push(.Send(command))
+        return
+    }
+    k.held = .Some(command)
+    k.state = .Forwarding
+}
+
+/// What was asked for last went out with this number, or could not.
+pub fn Desk.sent(mut k: Desk, mut d: page.dom.Tree, saved: Saved, number: Option<u64>) {
+    if number.is_none() {
+        // A key that can't go out is as if it was never pressed.
+        if !std.mem.replace(mut k.is_key, false) { return k.not_sent(mut d) }
+        k.state = .Ready
+        let more = k.drop_kept()
+        if more != "" { let _ = k.sheet.result(mut d, saved, .NotSent, more) }
+        return
+    }
+    k.active = number
+    k.state = .Forwarding
+    if k.is_key {
+        d.out.wait(WAIT_INPUT, if k.core { CORE_KEY } else { CONFIRM })
+        return
+    }
+    k.pending = []
+    k.about_files = false
+    k.with_view { v => v.say(mut d, "Sending input…", "", "") }
+    d.out.wait(WAIT_INPUT, CONFIRM)
+}
+
+fn Desk.take_over_words(k: Desk) -> str { if k.insert { "Take over and insert" } else { "Take over and send" } }
+
+priv fn Desk.not_sent(mut k: Desk, mut d: page.dom.Tree) {
+    let taken = k.owner == Owner.Occupied
+    k.state = if taken { .Occupied } else { .Failed }
+    k.about_files = false
+    let words = k.take_over_words()
+    k.with_view { v => if taken {
+        v.say(mut d, "Someone else is controlling this terminal, so your input was not sent.", "", words)
+    } else {
+        v.say(mut d, "The terminal input stream was not available, so your input was not sent.", "Try again", "")
+    } }
+}
+
+/// Try again or Dismiss.
+priv fn Desk.recover(mut k: Desk, mut d: page.dom.Tree) {
+    if k.about_files {
+        if k.files == State.Failed { k.send_files(mut d, k.insert, k.from_panel, false) }
+        if k.files == State.Uncertain {
+            k.files = .Ready
+            k.with_view { v => v.say_nothing(mut d) }
+        }
+        return
+    }
+    if k.state == State.Failed { k.send(mut d) }
+    if k.state == State.Uncertain {
+        k.state = .Ready
+        k.with_view { v => v.say_nothing(mut d) }
+    }
+}
+
+/// Whether this page got the control it asked for.
+pub fn Desk.acquired(mut k: Desk, mut d: page.dom.Tree, owner: Owner, yes: bool) {
+    k.owner = owner
+    if std.mem.replace(mut k.takes_for_files, false) && yes { k.send_files(mut d, k.insert, k.from_panel, false) }
+    if k.state != State.Requesting { return }
+    if yes { k.send(mut d) } else { k.not_sent(mut d) }
+}
+
+/// Text went from the terminal to the program. By touch it may be lost without a sign.
+pub fn Desk.typed_text(mut k: Desk, mut d: page.dom.Tree, number: u64) { if k.view.is_some() { k.wait_for(mut d, number) } }
+
+priv fn Desk.wait_for(mut k: Desk, mut d: page.dom.Tree, number: u64) {
+    if k.typed.len() == 0 { d.out.wait(WAIT_TYPING, CONFIRM) }
+    k.typed.push(number)
+}
+
+/// What went out with this number tells the program something by itself. Nobody typed it.
+pub fn Desk.told_program(mut k: Desk, number: u64) { if k.view.is_some() { k.told.push(number) } }
+
+/// The terminal got the input with this number.
+pub fn Desk.arrived(mut k: Desk, mut d: page.dom.Tree, number: u64) {
+    if k.typed.contains(number) {
+        k.typed.retain { x => x != number }
+        k.struck.retain { x => x != number }
+        if k.typed.len() == 0 {
+            d.out.stop_wait(WAIT_TYPING)
+            if std.mem.replace(mut k.held, .None) is .Some(command) { k.wants.push(.Send(command)) }
+        } else {
+            // Letters still arrive, so nothing is lost however long somebody types.
+            d.out.wait(WAIT_TYPING, CONFIRM)
+        }
+        if k.sheet_waits && k.struck.len() == 0 {
+            k.sheet_waits = false
+            k.close_sheet(mut d)
+        }
+    }
+    k.told.retain { x => x != number }
+    if k.files_wait && k.told.len() == 0 && k.typed.len() == 0 {
+        d.out.stop_wait(WAIT_FILES)
+        k.want_files()
+    }
+    if k.active != .Some(number) || k.is_key { return }
+    d.out.stop_wait(WAIT_INPUT)
+    k.active = .None
+    k.state = .Ready
+    let done = std.mem.replace(mut k.from_box, false)
+    k.with_view { v =>
+        v.say_nothing(mut d)
+        if done {
+            v.set_text(mut d, "")
+            v.hide_composer(mut d)
+        }
+    }
+}
+
+/// The connection closed by itself.
+pub fn Desk.lost(mut k: Desk, mut d: page.dom.Tree, saved: Saved) {
+    k.disconnected(mut d, saved)
+    k.with_view { v => v.pause(mut d) }
+}
+
+/// The next connection may be to a terminal that started anew.
+pub fn Desk.reset(mut k: Desk, mut d: page.dom.Tree) { k.with_view { v => v.reset(mut d) } }
+
+/// The connection is gone, and with it every answer that was still to come.
+pub fn Desk.disconnected(mut k: Desk, mut d: page.dom.Tree, saved: Saved) {
+    k.unknown(mut d, saved)
+    k.typing_unknown(mut d, saved)
+    k.told.clear()
+    k.files_stay(mut d)
+}
+
+priv fn Desk.unknown(mut k: Desk, mut d: page.dom.Tree, saved: Saved) {
+    let .Some(number) = k.active else { return }
+    if k.is_key { k.key_done(mut d, saved, number, .Unknown) } else { k.unconfirmed(mut d) }
+}
+
+priv fn Desk.typing_unknown(mut k: Desk, mut d: page.dom.Tree, saved: Saved) {
+    d.out.stop_wait(WAIT_TYPING)
+    if k.typed.len() == 0 { return }
+    k.typed.clear()
+    // Nothing goes out after it. A message and its files stay in the box.
+    k.held = .None
+    k.is_key = false
+    k.files_stop(mut d)
+    k.sheet_waits = false
+    if k.struck.len() == 0 { return k.unconfirmed(mut d) }
+    let more = k.drop_kept()
+    k.unconfirmed(mut d)
+    // A key says so in the sheet, as one that Herdr pressed does.
+    k.struck.clear()
+    k.with_view { v => v.say_nothing(mut d) }
+    let _ = k.sheet.result(mut d, saved, .Unknown, more)
+}
+
+priv fn Desk.unconfirmed(mut k: Desk, mut d: page.dom.Tree) {
+    d.out.stop_wait(WAIT_INPUT)
+    k.active = .None
+    k.pending = []
+    k.from_box = false
+    k.about_files = false
+    k.state = .Uncertain
+    let more = k.drop_kept()
+    k.with_view { v => v.say(
+        mut d, "The input was handed to the connection, but delivery could not be confirmed. Check the terminal before sending it again.$more", "Dismiss", ""
+    ) }
+}
+
+// Keys
+
+pub fn Desk.can_send_key(k: Desk) -> bool { k.owner == Owner.Controlling && k.now() == State.Ready }
+
+/// In the terminal a command is typed.
+priv fn Desk.takes_command(k: Desk) -> bool { k.owner == Owner.Controlling && k.takes_typing() }
+
+/// A key never touches the message, and never takes control.
+priv fn Desk.send_key(mut k: Desk, key: core.model.keys.Key) {
+    if !k.can_send_key() || k.sheet_waits { return }
+    k.wants.push(.Fit)
+    // While Reader shows, nobody types into the terminal, and Herdr presses the others.
+    if !k.core || stroke(key) == "" || (k.reads() && !is_plain(key)) { return k.leave_to_herdr(key) }
+    k.sheet_waits = k.sheet.open
+    k.wants.push(.Strike(key.clone()))
+}
+
+/// The person closed the sheet. A key that it sent goes on by itself, and the next one doesn't wait.
+pub fn Desk.sheet_closed(mut k: Desk) {
+    k.sheet.closed()
+    k.sheet_waits = false
+}
+
+/// Has Herdr press the key. Herdr Core waits with that until nobody has typed for 3 s.
+pub fn Desk.leave_to_herdr(mut k: Desk, key: core.model.keys.Key) {
+    k.sheet_waits = false
+    k.is_key = true
+    k.send_after_typing(.Key { key: key.clone() })
+}
+
+/// The key went out as typed text with this number, or could not. It has arrived when Herdr has the
+/// text, as with every letter: nobody says whether the program did something with it.
+pub fn Desk.struck(mut k: Desk, mut d: page.dom.Tree, number: Option<u64>) {
+    let .Some(n) = number else {
+        // As if it was never pressed.
+        k.sheet_waits = false
+        return
+    }
+    k.wait_for(mut d, n)
+    k.struck.push(n)
+}
+
+priv fn Desk.press_key(mut k: Desk, n: page.dom.Node) {
+    if n == k.enter { k.send_key(plain_key("enter")) }
+    for x in k.keys.clone() { if x.0 == n { k.send_key(x.1) } }
+    for x in k.agent_keys.clone() { if x.0 == n && x.1 is .Key(key) { k.send_key(key) } }
+}
+
+/// A command is never sent. Reader opens the message with it, and the terminal gets it at the
+/// cursor.
+priv fn Desk.press_command(mut k: Desk, mut d: page.dom.Tree, n: page.dom.Node) {
+    for x in k.agent_keys.clone() {
+        let .Command(command) = x.1 else { continue }
+        if x.0 != n { continue }
+        if k.reads() {
+            k.with_view { v => v.fill_command(mut d, command) }
+        } else if k.takes_command() {
+            k.wants.push(.Fit)
+            k.wants.push(.Type(wrap_paste(command)))
+        }
+    }
+}
+
+/// What became of the key with this number.
+pub fn Desk.key_done(mut k: Desk, mut d: page.dom.Tree, saved: Saved, number: u64, r: core.model.terminal.KeyResult) {
+    if !k.is_key || k.active != .Some(number) { return }
+    d.out.stop_wait(WAIT_INPUT)
+    k.active = .None
+    k.is_key = false
+    k.state = if r == .Unknown { .Uncertain } else { .Ready }
+    if r == .Accepted { for x in std.mem.take(mut k.kept) { k.wants.push(.Kept { text: x.0, typed: x.1 }) } }
+    let more = k.drop_kept()
+    if k.sheet.result(mut d, saved, r, more) { k.close_sheet(mut d) }
+}
+
+priv fn Desk.close_sheet(mut k: Desk, mut d: page.dom.Tree) {
+    if !k.sheet.open { return }
+    k.sheet.open = false
+    d.out.close_dialog(k.sheet.dialog)
+    k.wants.push(.SheetClosed)
+}
+
+/// The agent that runs here now, by the server's short name, or empty.
+pub fn Desk.set_agent(mut k: Desk, mut d: page.dom.Tree, saved: Saved, key: str) {
+    if key == (if k.agent is .Some(a) { a.key.clone() } else { "" }) { return }
+    k.agent = known_agent(key)
+    k.sheet.set_agent(mut d, saved, k.agent)
+    k.show_keys(mut d, saved, true)
+}
+
+/// Shows the saved keys and the agent's row. What is the same keeps its buttons, so a finger on
+/// one doesn't lose it. `late` ones came after the page.
+pub fn Desk.show_keys(mut k: Desk, mut d: page.dom.Tree, saved: Saved, late: bool) {
+    let keys: Vec<core.model.keys.Key> = []
+    for x in saved.keys { if !k.core || core_can_send(x) { keys.push(x.clone()) } }
+    let same = d.parent(k.enter) != page.dom.NONE && keys.len() == k.keys.len()
+    if same { for i in 0..keys.len() { if keys[i] != k.keys[i].1 { same = false } } }
+    if !same {
+        k.keys = []
+        let list: Vec<page.dom.Node> = []
+        for x in keys {
+            if list.len() == 1 { list.push(k.enter) }
+            let n = key_button(mut d, "", short(label(x), x.base), PRESS_KEY)
+            if x.base == "backspace" { d.attr(n, .AriaLabel, label(x)) }
+            k.keys.push((n, x.clone()))
+            list.push(n)
+        }
+        // Enter is always there, after the first one.
+        if list.len() < 2 { list.push(k.enter) }
+        d.fill(k.saved_keys, list.view_of())
+        for x in k.keys { watch(mut d, x.0, late) }
+    }
+    k.show_row(mut d, saved, late)
+}
+
+/// A finger on it leaves the focus in the terminal or the message box, and so the keyboard open.
+priv fn key_button(mut d: page.dom.Tree, class: str, text: str, act: u32) -> page.dom.Node {
+    let n = d.button(class, text, act)
+    d.flag(n, .DataStay, true)
+    n
+}
+
+priv fn watch(mut d: page.dom.Tree, n: page.dom.Node, late: bool) { if late { d.out.watch_new_place(n) } else { d.out.watch_place(n) } }
+
+priv fn short(label: str, base: str) -> str { if base == "backspace" { label.replace("Backspace", "⌫") } else { label.clone() } }
+
+priv fn Desk.show_row(mut k: Desk, mut d: page.dom.Tree, saved: Saved, late: bool) {
+    let row: Vec<Item> = []
+    if k.agent is .Some(a) { for x in saved.row(a) { if !k.core || !(x is .Key(key) && !core_can_send(key)) { row.push(x.clone()) } } }
+    let name = if k.agent is .Some(a) && row.len() > 0 { "${a.name} shortcuts" } else { "" }
+    if row == k.row && name == d.value_of(k.agent_bar, .AriaLabel) { return }
+    k.row = row.clone()
+    k.agent_keys = []
+    // A new row starts at its beginning.
+    let old = k.agent_bar
+    k.agent_bar = d.make(.Nav, "terminal-command-bar terminal-agent-bar", "")
+    d.put(k.agent_bar, d.parent(old), old)
+    d.lift(old)
+    d.flag(k.agent_bar, .Hidden, row.len() == 0)
+    d.class(k.bar, if row.len() == 0 { "terminal-command-bar" } else { "terminal-command-bar above-agent-row" })
+    let .Some(a) = k.agent else { return }
+    if row.len() == 0 { return }
+    d.attr(k.agent_bar, .AriaLabel, name)
+    if a.accent != "" { d.out.style(k.agent_bar, .Agent, a.accent) }
+    for x in row {
+        let n = match x {
+            .Command(command) => key_button(mut d, "agent-command", command, PRESS_COMMAND)
+            .Key(key) => {
+                let n = key_button(mut d, "", short(row_label(key), key.base), PRESS_KEY)
+                let purpose = a.purpose(key)
+                d.attr(n, .AriaLabel, "${spoken(row_label(key))}${if purpose == "" { "" } else { ", $purpose" }}")
+                if purpose != "" { d.put(d.make(.Small, "", purpose), n, page.dom.NONE) }
+                n
+            }
+        }
+        d.put(n, k.agent_bar, page.dom.NONE)
+        k.agent_keys.push((n, x.clone()))
+    }
+    for x in k.agent_keys { watch(mut d, x.0, late) }
+}
+
+// Messages from elsewhere
+
+/// Takes the message to keep while another page shows, or nothing if there is none. What becomes of
+/// files on their way isn't known yet, so that is none.
+pub fn Desk.take_draft(mut k: Desk, d: page.dom.Tree) -> Option<Draft> {
+    if k.sends_files() { return .None }
+    let draft: Option<Draft> = .None
+    k.with_view { v => if v.text != "" || v.has_files() || v.panel.list.has() {
+        draft = .Some(v.draft(d))
+        v.list.files.clear()
+        v.panel.list.files.clear()
+    } }
+    draft
+}
+
+/// Files were chosen with this picker, or none.
+pub fn Desk.picked(mut k: Desk, mut d: page.dom.Tree, input: page.dom.Node, files: Vec<page.dom.File>) { k.with_view { v => v.picked(mut d, input, files) } }
+
+/// Something outside the menu of Add files was pressed, or got the focus.
+pub fn Desk.left_menu(mut k: Desk, mut d: page.dom.Tree, to: page.dom.Node, focus: bool) { k.with_view { v => v.left_menu(mut d, to, focus) } }
+
+pub fn Desk.restore(mut k: Desk, mut d: page.dom.Tree, from: Draft) { k.with_view { v => v.restore(mut d, from) } }
+
+/// Puts a ready message after what is in the message box, unsent. Gives whether there is one.
+pub fn Desk.fill(mut k: Desk, mut d: page.dom.Tree, text: str) -> bool {
+    if k.view.is_none() { return false }
+    k.with_view { v =>
+        v.show_composer(mut d)
+        v.append(mut d, text)
+    }
+    true
+}
+
+pub fn Desk.leave(mut k: Desk, mut d: page.dom.Tree) {
+    d.out.stop_wait(WAIT_INPUT)
+    d.out.stop_wait(WAIT_TYPING)
+    d.out.stop_wait(WAIT_FILES)
+    k.with_view { v => v.leave(mut d) }
+}

@@ -1,0 +1,183 @@
+namespace page.dom
+
+/// The commands so far, by their first bytes, and none left.
+priv fn ops(mut d: Tree) -> Vec<u8> {
+    let list: Vec<u8> = []
+    let b = d.out.bytes.view_of()
+    let i: u64 = 0
+    while i < b.len() {
+        let op = b[i]
+        list.push(op)
+        i += 5
+        i += match op {
+            1 => 1,
+            2 => 8,
+            4 | 7 => 4 + long(b, i),
+            5 => 5 + long(b, i + 1),
+            6 => 1,
+            31 => 4 + 4 * long(b, i),
+            _ => 0,
+        }
+    }
+    d.out.bytes.clear()
+    list
+}
+
+priv fn long(b: [u8], i: u64) -> u64 { b[i].to_u64() | (b[i + 1].to_u64() << 8) }
+
+priv fn kids(d: Tree, n: Node) -> Vec<Node> { d.item(n).kids.clone() }
+
+test "only what is different is changed" {
+    let d = Tree.new()
+    let n = d.make(.P, "quiet", "one")
+    d.put(n, ROOT, NONE)
+    assert ops(mut d) == [1, 7, 4, 2]
+    d.text(n, "one")
+    d.class(n, "quiet")
+    d.fill(ROOT, [n])
+    d.unset(n, .Hidden)
+    assert ops(mut d).len() == 0
+    d.flag(n, .Hidden, true)
+    d.flag(n, .Hidden, true)
+    d.attr(n, .Title, "a")
+    d.attr(n, .Title, "b")
+    assert ops(mut d) == [5, 5, 5]
+    d.flag(n, .Hidden, false)
+    assert ops(mut d) == [6] && d.value_of(n, .Title) == "b"
+}
+
+test "elements are moved, and those in their place stay" {
+    let d = Tree.new()
+    let a = d.make(.Li, "", "")
+    let b = d.make(.Li, "", "")
+    let c = d.make(.Li, "", "")
+    d.fill(ROOT, [a, b, c])
+    let _ = ops(mut d)
+    d.fill(ROOT, [c, a, b])
+    assert ops(mut d) == [2] && kids(d, ROOT) == [c, a, b]
+    d.fill(ROOT, [c, b])
+    assert ops(mut d) == [2, 30] && kids(d, ROOT) == [c, b] && !d.connected(a) && d.knows(a)
+    d.put(b, c, NONE)
+    assert kids(d, ROOT) == [c] && kids(d, c) == [b] && d.is_in(b, c) && !d.is_in(c, b)
+    assert d.next(b) == NONE && d.parent(b) == c
+}
+
+test "moving an element takes the focus from it, and hiding it doesn't" {
+    let d = Tree.new()
+    let row = d.make(.Li, "", "")
+    let press = d.button("", "Open", 1)
+    d.put(press, row, NONE)
+    let other = d.make(.Li, "", "")
+    d.fill(ROOT, [row, other])
+    d.focus(press)
+    assert d.active == press
+    d.fill(ROOT, [row])
+    d.flag(row, .Hidden, true)
+    assert d.active == press && !d.shown(press)
+    d.focus(row)
+    assert d.active == press
+    d.fill(ROOT, [other, row])
+    assert d.active == press
+    d.put(row, other, NONE)
+    assert d.active == NONE
+}
+
+test "elements that nobody holds are let go, and their numbers come again" {
+    let d = Tree.new()
+    let list = d.make(.Ul, "", "")
+    let item = d.make(.Li, "", "")
+    let press = d.button("", "", 7)
+    d.put(press, item, NONE)
+    d.put(item, list, NONE)
+    d.put(list, ROOT, NONE)
+    d.lift(item)
+    d.sweep([press])
+    assert d.knows(press) && d.knows(item)
+    d.sweep([])
+    assert !d.knows(press) && !d.knows(item) && d.knows(list) && d.actor(press) == NONE
+    let again = d.make(.Span, "", "")
+    assert (again == press || again == item) && d.item(again).act == 0 && d.parent(again) == NONE
+}
+
+test "elements are found in the order of the page" {
+    let d = Tree.new()
+    let one = d.button("", "", 1)
+    let two = d.make(.Input, "", "")
+    let three = d.button("", "", 1)
+    let box = d.make(.Div, "", "")
+    d.add(box, [two, three])
+    d.add(ROOT, [one, box])
+    assert d.find(ROOT, [.Button, .Input]) == [one, two, three]
+    assert d.find(box, [.Button]) == [three]
+    let label = d.make(.Span, "", "")
+    d.put(label, three, NONE)
+    assert d.actor(label) == three && d.actor(box) == NONE && d.actor(DOCUMENT) == NONE
+}
+
+/// News as the page's script writes it.
+priv fn news(kind: u8) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(kind)
+    b.push_u32_le(20)
+    b.push_u64_le(std.f64.to_bits(1234.5))
+    b.push_u64_le(std.f64.to_bits(1766700000123.0))
+    b.push_byte(1)
+    b
+}
+
+priv fn put_text(mut b: std.bytes.Bytes, s: str) {
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+}
+
+test "news is read whole" {
+    let b = news(111)
+    b.push_byte(1)
+    b.push_u32_le(2)
+    b.push_u32_le(30)
+    b.push_byte(0b100001)
+    b.push_byte(0)
+    b.push_u64_le(std.f64.to_bits(1.0e11))
+    for s in ["Escape", "Escape", "", "#a", ""] { put_text(mut b, s) }
+    for n in 0..b.len() { assert read_news(b.view_of()[0..n]).is_none() }
+    let .Some(x) = read_news(b.view_of()) else { assert false; return }
+    assert x.active.id == 20 && x.now == 1234.5 && x.clock == 1766700000123.0 && x.visible
+    let .Heard(h) = x.what else { assert false; return }
+    assert h.sound == Sound.Keydown && h.node == DOCUMENT && h.target.id == 30 && h.held.shift && h.again && !h.cached
+    assert h.key == "Escape" && h.hash == "#a" && h.moved == 1.0e11
+}
+
+test "a visit is read with what it has" {
+    let b = news(113)
+    b.push_u32_le(5)
+    b.push_u64_le(std.f64.to_bits(120.0))
+    b.push_u64_le(std.f64.to_bits(-3.25))
+    put_text(mut b, "#terminal=1")
+    b.push_byte(1)
+    put_text(mut b, "")
+    b.push_byte(0)
+    b.push_u64_le(0)
+    let .Some(x) = read_news(b.view_of()) else { assert false; return }
+    let .Asked(a) = x.what else { assert false; return }
+    assert a.key == 5 && a.scroll == 120.0 && a.top == -3.25 && a.hash == "#terminal=1" && a.from == .Some("") && a.left.is_none()
+}
+
+test "any bytes can be read as news" (seed: u64) {
+    let x = seed | 1
+    let b = std.bytes.Bytes.new()
+    for _ in 0..300 {
+        x = x ^ ((x & 0x7ffffffffffff) << 13)
+        x = x ^ (x >> 7)
+        x = x ^ ((x & 0x7fffffffffff) << 17)
+        b.push_byte(if x & 3 == 0 { (x >> 32).to_u8() } else { (x >> 32).to_u8() & 1 })
+    }
+    for kind in 108..=131 {
+        for n in [0u64, 21, 22, 40, 90, 300] {
+            let one = std.bytes.Bytes.new()
+            one.push_byte(kind.to_u8())
+            one.push_bytes(b.view_of()[0..n])
+            // Too short for the clocks every report begins with, it is none.
+            assert read_news(one.view_of()).is_none() || n >= 22
+        }
+    }
+}

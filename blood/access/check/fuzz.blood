@@ -1,0 +1,264 @@
+/// Feeds broken data to everything that reads what a browser, a device or a file gives. It starts
+/// from the recorded cases and changes them at every depth: the request, the parts of a passkey in
+/// it, the keys and the stored state. Build it with `--asan`.
+///
+///     check fuzz SECONDS SEED ORACLE_FOLDER
+namespace access.check
+
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+@overflow(wrap)
+priv fn Dice.next(mut d: Dice) -> u64 {
+    d.state = d.state + 0x9E37_79B9_7F4A_7C15
+    let z = d.state
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z ^ (z >> 31)
+}
+
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 { if n == 0 { 0 } else { d.next() % n } }
+
+priv struct Case { kind: str, state: u64, challenge: Vec<u8>, body: Vec<u8> }
+
+priv struct Seeds { cases: Vec<Case>, states: Vec<Vec<u8>>, keys: Vec<Vec<u8>>, small: Vec<Vec<u8>> }
+
+/// What happened to the inputs of one kind.
+priv struct Tally { name: str, runs: u64, accepted: u64, slowest: u64 }
+
+/// Undoes the recording's escapes: `\\` and `\xNN`.
+priv fn plain_cell(cell: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let bytes: [u8] = cell
+    let at: u64 = 0
+    while at < bytes.len {
+        if bytes[at] != '\\' {
+            out.push(bytes[at])
+            at += 1
+        } else if bytes[at + 1] == '\\' {
+            out.push('\\')
+            at += 2
+        } else {
+            let from = at + 2
+            out.push((bytes[0..at + 4].parse_u64(16, mut from) ?? 0).to_u8())
+            at += 4
+        }
+    }
+    out
+}
+
+priv fn load(folder: str) -> Seeds needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let seeds = Seeds { cases: [], states: [], keys: [], small: [] }
+    let names: Vec<str> = []
+    let head = true
+    for line in std.sys.Fs.read_text("$folder/passkeys/cases.tsv")?.lines() {
+        if head {
+            head = false
+            continue
+        }
+        let cells = line.split("\t")
+        let at: u64 = names.len()
+        for i in 0..names.len() { if names[i] == cells[2] { at = i } }
+        if at == names.len() {
+            names.push(cells[2].clone())
+            let state = std.sys.Fs.read("$folder/passkeys/states/${cells[2]}.json")?
+            let read: Result<access.State, access.Broken> = try access.State.read(state)
+            if read is .Ok(s) { for t in s.credentials { seeds.keys.push(t.credential.passkey.key.view_of().to_vec()) } }
+            seeds.states.push(state)
+        }
+        seeds.cases.push(Case { kind: cells[1].clone(), state: at, challenge: core.text.Base64.read(.RawUrl, cells[5]) ?? [], body: plain_cell(cells[6]) })
+    }
+    for text in ["{}", "{\"label\":\"Phone\",\"token\":\"RjpCN3BxVgB6vKJavwmpE_88VZZLVHbKMNF9O1o-Ga8\"}", "{\"trust_id\":\"lHKWAM0vgEDkS9y865r3Eg\"}",
+        "https://shepherdr.example:8443", "http://127.0.0.1:8787", "https://[::1]:80/", "a=b; __Host-shepherdr_session=\"x\"; c", "30d", "none"] {
+        let bytes: [u8] = text
+        seeds.small.push(bytes.to_vec())
+    }
+    seeds
+}
+
+/// Changes a few places, mostly in ways that the readers look at: lengths, ends, repeats.
+priv fn Dice.spoil(mut d: Dice, data: [u8]) -> Vec<u8> {
+    let out = data.to_vec()
+    for _ in 0..1 + d.below(3) {
+        let at = d.below(out.len())
+        match d.below(9) {
+            0 => if out.len() > 0 { out[at] = out[at] ^ (1u8 << d.below(8).to_u8()) }
+            1 => if out.len() > 0 { out[at] = (d.next() & 0xff).to_u8() }
+            2 => out.truncate(at)
+            3 => {
+                let more: Vec<u8> = out[0..at].to_vec()
+                for _ in 0..1 + d.below(12) { more.push((d.next() & 0xff).to_u8()) }
+                for b in out[at..out.len()] { more.push(b) }
+                out = more
+            }
+            4 => {
+                let end = std.num.min(at + 1 + d.below(40), out.len())
+                let more: Vec<u8> = out[0..at].to_vec()
+                for b in out[end..out.len()] { more.push(b) }
+                out = more
+            }
+            5 => {
+                // A part twice
+                let end = std.num.min(at + 1 + d.below(60), out.len())
+                let more: Vec<u8> = out[0..end].to_vec()
+                for b in out[at..out.len()] { more.push(b) }
+                out = more
+            }
+            6 => {
+                // The heads of long items, lists, maps, tags and endless ones
+                let heads: [u8; 16] = [0x1b, 0x3b, 0x5b, 0x7b, 0x9b, 0xbb, 0xdb, 0xfb, 0x5f, 0x7f, 0x9f, 0xbf, 0xff, 0x9a, 0xba, 0x5a]
+                if out.len() > 0 { out[at] = heads[d.below(16)] }
+                for i in 1..1 + d.below(9) { if at + i < out.len() { out[at + i] = if d.below(3) == 0 { 0xff } else { 0 } } }
+            }
+            7 => {
+                let odd = ["null", "{", "[", "\"", "\\u0000", "\\ud800", "1e999", "-0", ",", "}", "true", "\u{7f}"]
+                let word: [u8] = odd[d.below(12)]
+                let more: Vec<u8> = out[0..at].to_vec()
+                for b in word { more.push(b) }
+                for b in out[at..out.len()] { more.push(b) }
+                out = more
+            }
+            _ => {
+                // Many of one byte, for depth and length
+                let b = [0x81u8, 0xa1u8, '[', '{', 0u8, 0xffu8][d.below(6)]
+                let more: Vec<u8> = out[0..at].to_vec()
+                for _ in 0..d.below(300) { more.push(b) }
+                for x in out[at..out.len()] { more.push(x) }
+                out = more
+            }
+        }
+    }
+    out
+}
+
+priv fn place(body: [u8], name: [u8]) -> Option<u64> {
+    if body.len < name.len { return .None }
+    for i in 0..body.len - name.len + 1 { if body[i..i + name.len].eq(name) { return .Some(i) } }
+    .None
+}
+
+/// Changes what is inside one of the base64 values of a request, so that the rest still fits.
+priv fn Dice.spoil_inside(mut d: Dice, body: [u8]) -> Vec<u8> {
+    let names = ["\"attestationObject\":\"", "\"clientDataJSON\":\"", "\"authenticatorData\":\"", "\"signature\":\"", "\"userHandle\":\"", "\"rawId\":\"", "\"publicKey\":\""]
+    let name: [u8] = names[d.below(7)]
+    let from = (place(body, name) ?? return d.spoil(body)) + name.len
+    let end = from + (std.bytes.find_byte_opt(body[from..body.len], '"') ?? return d.spoil(body))
+    let inside = core.text.Base64.read(.RawUrl, body[from..end]) ?? return d.spoil(body)
+    let out = body[0..from].to_vec()
+    let changed: [u8] = core.text.Base64.write(.RawUrl, d.spoil(inside))
+    for b in changed { out.push(b) }
+    for b in body[end..body.len] { out.push(b) }
+    out
+}
+
+/// Whether reading, writing and reading again gives the same.
+priv fn try_cbor(data: [u8]) -> (bool, bool) {
+    let (item, end) = access.cbor.first(data) ?? return (false, end_of(data))
+    if end > data.len { return (true, false) }
+    let _ = try item.check()
+    let _ = try item.number()
+    let _ = try item.text()
+    let fields: Result<access.cbor.Fields, access.cbor.Refused> = try item.fields()
+    if fields is .Ok(f) {
+        let _ = f.numbered(3)
+        let _ = try f.named("authData")
+    }
+    let once = item.written()
+    let again = access.cbor.whole(once) ?? return (true, false)
+    (true, again.written() == once)
+}
+
+priv fn end_of(data: [u8]) -> bool {
+    let read: Result<access.cbor.Item, access.cbor.Refused> = try access.cbor.whole(data)
+    read is .Err(_)
+}
+
+priv fn try_state(data: [u8]) -> (bool, bool) {
+    let state = access.State.read(data) ?? return (false, true)
+    let once = core.json.write(state, .File) ?? return (true, false)
+    let again = access.State.read(once.view_of()) ?? return (true, false)
+    (true, (core.json.write(again, .File) ?? return (true, false)).view_of().eq(once.view_of()))
+}
+
+/// The answer to a finish request, straight from the reader of passkeys.
+priv fn try_passkey(kind: str, challenge: [u8], body: [u8], state: access.State) -> bool {
+    let site = access.passkey.Site { name: state.rp_id.clone(), authority: state.public_origin[8..state.public_origin.len()].clone() }
+    if kind == "trust" {
+        let made: Result<access.passkey.Passkey, access.passkey.Refusal> = try access.passkey.trust(site, challenge, body)
+        return made is .Ok(_)
+    }
+    let handle = core.text.Base64.read(.RawUrl, state.user_handle) ?? []
+    let used: Result<(str, access.passkey.Passkey), access.passkey.Refusal> = try access.passkey.use(site, challenge, body, handle, { id =>
+        for t in state.credentials { if t.credential.passkey.id.view_of().eq(id) { return .Some((t.trust_id.clone(), t.credential.passkey.clone())) } }
+        .None
+    })
+    used is .Ok(_)
+}
+
+/// A key is read, checked and used as at sign-in.
+priv fn try_key(key: [u8], message: [u8], sig: [u8]) -> bool {
+    let _ = try access.key.algorithm(key)
+    let public = access.key.Public.read(key) ?? return false
+    let checked: Result<(), access.key.Trouble> = try public.check()
+    let _ = public.verify(message, sig)
+    checked is .Ok(_)
+}
+
+/// The bodies, cookies, addresses and lifetimes that requests and commands bring.
+priv fn try_small(data: [u8]) -> bool {
+    let read: u64 = 0
+    if core.model.sign_in.read_body<core.model.sign_in.Trust>(data) is .Some(_) { read += 1 }
+    if core.model.sign_in.read_body<core.model.sign_in.Revoke>(data) is .Some(_) { read += 1 }
+    if core.model.sign_in.read_body<core.model.sign_in.Nothing>(data) is .Some(_) { read += 1 }
+    if access.cookie([data.to_vec()], access.SESSION_COOKIE) is .Some(_) { read += 1 }
+    let text = core.text.owned(data)
+    if core.Origin.read(text) is .Some(o) {
+        let _ = o.takes_passkeys()
+        read += 1
+    }
+    if access.Lifetime.read(text) is .Some(_) { read += 1 }
+    let _ = access.passkey.is_from(data, "shepherdr.example")
+    read > 0
+}
+
+priv fn fuzz(seconds: u64, seed: u64, folder: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let seeds = load(folder)?
+    let states: Vec<access.State> = []
+    for data in seeds.states { states.push(access.State.read(data) ?? core.json.Data.blank()) }
+    let d = Dice { state: seed }
+    let tallies = [Tally { name: name.clone(), runs: 0, accepted: 0, slowest: 0 } for name in ["CBOR", "keys", "finish requests", "stored states", "small texts"]]
+    let start = std.sys.Clock.now()
+    let wrong: u64 = 0
+    while std.sys.Clock.now() - start < seconds * 1_000_000_000 {
+        let which = d.below(5)
+        let c: view Case = seeds.cases[d.below(seeds.cases.len())]
+        let key: Vec<u8> = seeds.keys[d.below(seeds.keys.len())].clone()
+        let from: Vec<u8> = match which {
+            0 | 1 => key[..].to_vec()
+            2 => c.body[..].to_vec()
+            3 => seeds.states[d.below(seeds.states.len())][..].to_vec()
+            _ => seeds.small[d.below(seeds.small.len())][..].to_vec()
+        }
+        // One in thirty stays as it is, so that the way through is used too.
+        let data = if d.below(30) == 0 { from.clone() } else if which == 2 && d.below(4) > 0 { d.spoil_inside(from) } else { d.spoil(from) }
+        let sig = if d.below(2) == 0 { d.spoil(c.challenge) } else { d.spoil(key) }
+        let before = std.sys.Clock.now()
+        let (accepted, sound) = match which {
+            0 => try_cbor(data)
+            1 => (try_key(data, c.challenge, sig), true)
+            2 => (try_passkey(c.kind, c.challenge, data, states[c.state]), true)
+            3 => try_state(data)
+            _ => (try_small(data), true)
+        }
+        let took = std.sys.Clock.now() - before
+        let t: view Tally = tallies[which]
+        tallies[which] = Tally { name: t.name.clone(), runs: t.runs + 1, accepted: t.accepted + (if accepted { 1u64 } else { 0u64 }), slowest: std.num.max(t.slowest, took) }
+        if !sound {
+            wrong += 1
+            std.sys.Stdio.eprintln("${tallies[which].name}: written and read again it isn't the same: ${std.enc.hex_str(data)}")
+            if wrong > 5 { break }
+        }
+    }
+    for t in tallies { std.sys.Stdio.eprintln("${t.name}: ${t.runs} runs, ${t.accepted} accepted, the slowest ${t.slowest / 1_000_000} ms") }
+    if wrong > 0 { 1 } else { 0 }
+}

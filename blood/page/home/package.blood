@@ -1,0 +1,6 @@
+/// `page.home`: Home, the list of spaces and terminals, as a person sees it.
+Package {
+    name: "page.home"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "page.dom" }]
+}

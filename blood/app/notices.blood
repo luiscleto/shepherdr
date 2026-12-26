@@ -1,0 +1,104 @@
+/// Notifications in the program: what sets them off, what sign-in says about them, and the page's
+/// requests.
+namespace app
+
+/// What sign-in tells notifications.
+layer Told(p: push.Manager): access.Notices needs { core.folder.Folders, core.owner.Owner, std.Log, std.sys.Fs, std.sys.Random } {
+    fn trusted(label: str) { p.trusted(label) }
+    fn revoked(trust_id: str, label: str) -> Option<str> { p.revoked(trust_id, label) }
+    fn reset() -> Option<str> { p.reset() }
+}
+
+/// Asked right before each message. The device can't be revoked until the message is out.
+layer OnlyTrusted(m: access.Manager): push.Devices needs { std.sys.Clock } {
+    fn guard(trust_id: str, step: || -> ()) -> bool { m.guard_device(trust_id, step) }
+}
+
+/// Shepherdr runs on without notifications if their file can't be used.
+fn open_notices(s: Settings, manager: Vec<access.Manager>) -> push.Manager needs { Machine, std.Log } {
+    let store = push.Store.open(s.notices_path, s.contact)
+    if store.problem() is .Some(text) { std.Log.error("Notifications are unavailable; Home and Terminal will continue", [.Str("error", text)]) }
+    if manager.len() > 0 {
+        store.keep_devices(manager[0].trust_ids()) catch {
+            push.Broken { text } => std.Log.error("Protected notifications are unavailable; access remains protected", [.Str("error", text)])
+        }
+    }
+    push.Manager.new(move store)
+}
+
+/// What sending uses. Without `Machine`'s `Env`, which only the first thread may use.
+bundle Sending = {
+    core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks,
+}
+
+/// Sends what happens, until the program stops.
+fn App.send_notices(a: App) needs { Sending } {
+    if a.protects() { send_to_trusted(a.push, a.access[0]) } else { provide { push.Everybody() } { a.push.run() } }
+}
+
+fn send_to_trusted(p: push.Manager, m: access.Manager) needs { Sending } {
+    provide { OnlyTrusted(m) } { p.run() }
+}
+
+// The page's requests
+
+@derive(Copy)
+priv enum Notice { Setup, Look, Save, TurnOff }
+
+fn add_notices(mut l: serve.RouteList<Public, Private>) {
+    l.signed_in(.Post { sends: serve.JSON }, "/api/notifications/config", .Notices { what: .Setup })
+    l.signed_in(.Post { sends: serve.JSON }, "/api/notifications/settings/read", .Notices { what: .Look })
+    l.signed_in(.Post { sends: serve.JSON }, "/api/notifications/settings", .Notices { what: .Save })
+    l.signed_in(.Delete { sends: serve.JSON }, "/api/notifications/settings", .Notices { what: .TurnOff })
+}
+
+fn App.answer_notice(a: App, mut x: serve.Exchange, what: Notice, move who: access.Caller) needs { Handler } {
+    let visit = Visit { who, seat: .None }
+    defer a.leave(move visit)
+    let (status, text) = a.notice(mut x, what, visit) catch { push.Broken { .. } => (400u16, push.refused_answer()) }
+    x.reply_json(status, text)
+}
+
+priv fn App.notice(a: App, mut x: serve.Exchange, what: Notice, v: Visit) -> (u16, str) needs { Handler } fails { push.Broken } {
+    let .Some(body) = json_of(mut x, push.MOST_REQUEST) else { fail push.Broken { text: "not JSON, or not whole" } }
+    match what {
+        .Setup => {
+            let _: push.Nothing = push.read_request(body)?
+            match try a.push.setup() {
+                .Ok(s) => (200, push.setup_answer(s))
+                .Err(_) => (503, push.unavailable())
+            }
+        }
+        .Look => {
+            let ask: push.AskAbout = push.read_request(body)?
+            let owner = owner_of(v)
+            let found: Result<Option<push.Choices>, push.Broken> = .Err(too_late())
+            a.guard(v, { => found = try a.push.look(ask.endpoint, owner) })
+            (200, push.look_answer(found?))
+        }
+        .Save => {
+            let ask: push.AskSave = push.read_request(body)?
+            // It asks the name service, so it isn't done while a sign-out may wait for it.
+            let checked = a.push.check(ask.subscription, ask.events)?
+            let owner = owner_of(v)
+            let done: Result<(), push.Broken> = .Err(too_late())
+            a.guard(v, { => done = try a.push.save(checked, owner) })
+            done?
+            (200, push.saved_answer(ask.events))
+        }
+        .TurnOff => {
+            let ask: push.AskAbout = push.read_request(body)?
+            let owner = owner_of(v)
+            let done: Result<(), push.Broken> = .Err(too_late())
+            a.guard(v, { => done = try a.push.remove(ask.endpoint, owner) })
+            done?
+            (200, push.removed_answer())
+        }
+    }
+}
+
+/// The device that asks. Without sign-in a browser belongs to nobody.
+priv fn owner_of(v: Visit) -> Option<str> { if v.who.identity() is .Some(who) { .Some(who.trust_id.clone()) } else { .None } }
+
+/// What is said when the sign-in ended before the step that it had to count for.
+priv fn too_late() -> push.Broken { push.Broken { text: "the sign-in is over" } }

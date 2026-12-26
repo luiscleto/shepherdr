@@ -1,0 +1,2 @@
+/// `core.dial`: connecting to a Unix socket, for no longer than somebody wants to wait.
+Package { name: "core.dial", caps: [.Net, .Scheduler] }

@@ -1,0 +1,37 @@
+namespace access
+
+/// A clock that stands at one time.
+priv layer At(seconds: i64, nanos: i64): std.sys.Clock {
+    fn now() -> u64 { 1 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: seconds * 1_000_000_000 + nanos } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {}
+}
+
+/// Gives `secret` for each secret of that length, and otherwise the same bytes each time.
+priv layer Given(secret: Vec<u8>): std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } { if n == secret.len() { secret.clone() } else { [7u8 for _ in 0..n] } }
+}
+
+/// A new folder of our own for `access.json`, with this content if there is any.
+priv fn new_folder(content: [u8]) -> str needs { std.sys.Env, std.sys.Fs } fails { Broken } {
+    let above = std.sys.Env.var("TMPDIR") ?? "."
+    let name = "$above/access-test-${std.sync.wait_clock_ns()}"
+    std.sys.Fs.create_dir_mode(name, 0o700) catch { e => fail broken("no folder: $e") }
+    if content.len > 0 { put(name, content)? }
+    name
+}
+
+priv fn put(folder: str, content: [u8]) needs { std.sys.Fs } fails { Broken } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$folder/access.json"), .Truncate, 0o600) catch { e => fail broken("no file: $e") }
+    defer std.sys.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, content) catch { e => fail broken("not written: $e") }
+}
+
+priv fn drop_folder(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(folder) }
+
+/// Stands in for the system's answer about whose a file is. Only a program may ask the system, and
+/// a test can't make a file for somebody else. `core.owner` and `access.check` test the real one.
+priv layer Owners(ours: bool): core.owner.Owner {
+    fn is_ours(_fd: std.os.Fd) -> bool { ours }
+}

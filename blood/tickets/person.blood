@@ -1,0 +1,248 @@
+/// What the person may do, in the browser only. Nothing on the share socket reaches this.
+namespace tickets
+
+/// What the page showed when the person tapped to answer.
+pub enum Tap {
+    /// Save, on a page from before v0.10, which said that it wakes nobody.
+    OldSave
+    /// Save. `offered` when the page offered Send too, so the tap was Save only. `now` is what may
+    /// be typed into the terminal that gets the answer, by a fresh read; Save only needs none.
+    Save { offered: bool, now: Form }
+    /// Send: the handle of the terminal, the text, and what may be typed there by a fresh read
+    Send { source: str, text: str, now: Form }
+}
+
+/// Records the person's answer to the question as they saw it, at `revision`. The first answer
+/// stands. With nobody assigned, a choice or an approval finishes the ticket; otherwise it is Open
+/// for its assignee. Asking for changes always leaves it Open and needs a note. For the review of a
+/// task, approval finishes it, and asking for changes makes it Started again. An answer that was
+/// made already with this key changes nothing.
+///
+/// Answers the place in the trail to send from, for `start_send`, if there is something to send.
+pub fn Store.answer(mut s: Store, number: i64, revision: i64, kind: str, option: str, note: str, key: str, tap: Tap) -> Option<u64>
+    needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let a = Answer { kind: kind.clone(), option: option.clone(), note: person_text("the note", note)?, at: now() }
+    let t = s.draft(number)?
+    if t.has_made(key) { return .None }
+    if t.state != FOR_YOU {
+        if t.answer is .Some(_) { fail refused(.AlreadyAnswered, "#$number is already answered") }
+        fail refused(.WrongState, "#$number is ${state_label(t.state)}")
+    }
+    if t.revision != revision { fail refused(.Stale, "#$number has changed") }
+    let fits = if t.kind == DECISION { kind == CHOICE && t.options.contains(option) } else { (kind == APPROVED || kind == CHANGES) && option == "" }
+    if !fits { fail refused(.Invalid, "that isn't an answer to #$number") }
+    if kind == CHANGES && a.note == "" { fail refused(.Invalid, "asking for changes needs a note") }
+    let wakes = false
+    let sends = false
+    match tap {
+        .OldSave => {}
+        .Save { offered, now } => {
+            // The page's word only stops a save that would do something they weren't shown.
+            if !offered && now != .Nothing { fail refused(.Differs, "Send is available now. Choose Send or Save only") }
+            wakes = !offered
+        }
+        .Send { source, text, now } => {
+            let shown = form_of(number, a, text)
+            let is_asker = if t.answers_to().terminal is .Some(asker) { asker.handle() == source } else { false }
+            // When nothing may be typed now, the answer is kept all the same, and the trail says why
+            // it wasn't sent.
+            if !is_asker || shown is .None || (now != .Nothing && shown != .Some(now)) { fail refused(.Differs, "what will be sent has changed; look at it again") }
+            sends = true
+        }
+    }
+    let of = t.trail.len()
+    t.answer = .Some(a.clone())
+    let to = if t.kind == TASK && kind == CHANGES {
+        STARTED
+    } else if t.kind != TASK && (t.assignee is .Some(_) || kind == CHANGES) {
+        OPEN
+    } else {
+        FINISHED
+    }
+    t.go(to, Entry { who: the_person(), what: ANSWERED, answer: .Some(a), key: key.clone(), send: sends, wakes })
+    s.save(t, false)?
+    if sends { .Some(of) } else { .None }
+}
+
+/// A task that the person makes.
+pub struct NewTask {
+    title: str
+    body: str = ""
+    /// Who it is for, read fresh with an agent in it, and the space that is in. Without one the task
+    /// is for the person, with `mine`, or for nobody.
+    terminal: Option<Terminal> = .None
+    space: Option<Seen> = .None
+    mine: bool = false
+    /// The key of the space whose menu was used. The space of the terminal comes first.
+    from: str = ""
+    /// The ID of the project to put it in, or empty to follow its space
+    project: str = ""
+    /// The page's own. The same key again finds the task that was made.
+    key: str = ""
+    /// The person also tapped to send `assigned_line` to its terminal.
+    send: bool = false
+    /// Without a terminal, why the one they picked is gone
+    unsent: str = ""
+}
+
+/// The number of the ticket that the person made with this key
+pub fn Store.made_with(s: Store, key: str) -> Option<i64> {
+    if key == "" { return .None }
+    for t in s.tickets { if t.trail[0].key == key { return .Some(t.number) } }
+    .None
+}
+
+/// Makes a task. Answers its number, and the place in its trail to send from if there is something to
+/// send.
+pub fn Store.new_task_by_person(mut s: Store, task: NewTask) -> (i64, Option<u64>) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let title = check_line("the title", task.title, MOST_TITLE)?
+    let body = person_text("the details", task.body)?
+    if s.made_with(task.key) is .Some(number) { return (number, .None) }
+    let t = Ticket { asked_by: the_person(), kind: TASK, title, body, state: OPEN, revision: 1 }
+    if task.project != "" {
+        s.check_changeable()?
+        if s.groups().put(task.project) is .None { fail refused(.NotFound, "that project was deleted; pick another one") }
+        t.project = task.project.clone()
+    }
+    let space = s.adopt(task.space)?
+    if space is .None && task.from != "" {
+        if !s.has_space(task.from) { fail refused(.NotFound, "where you opened this has closed; try again") }
+        space = .Some(task.from.clone())
+    }
+    let of: Option<u64> = .None
+    t.add(Entry { who: the_person(), what: CREATED, to: OPEN, key: task.key.clone() })
+    if task.terminal is .Some(terminal) {
+        t.assign(.Some(terminal_who(terminal)), the_person())
+        if task.send {
+            of = .Some(t.trail.len() - 1)
+            t.trail[t.trail.len() - 1].send = true
+        }
+        t.watch(terminal, WHY_ASSIGNED, shepherdr())?
+    } else if task.mine {
+        t.assign(.Some(the_person()), the_person())
+    }
+    if task.unsent != "" { t.add(Entry { who: shepherdr(), what: NOT_SENT, text: task.unsent.clone() }) }
+    (s.create(t, space)?, of)
+}
+
+/// Assigns the ticket to the person, to nobody, or to a terminal that was just read with an agent in
+/// it. That one watches from then on, even if the person removed it before.
+pub fn Store.assign_by_person(mut s: Store, number: i64, to: Option<Who>) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    t.check_unfinished()?
+    let is_same = match (t.assignee, to) {
+        (.None, .None) => true
+        (.Some(a), .Some(who)) => a.who.is(who)
+        _ => false
+    }
+    if is_same { return }
+    t.assign(to, the_person())
+    if to is .Some(who) && who.terminal is .Some(terminal) {
+        t.allow(terminal)
+        t.watch(terminal, WHY_ASSIGNED, shepherdr())?
+    }
+    s.save(t, false)?
+}
+
+/// Adds a terminal that was just read with an agent in it.
+pub fn Store.add_watcher(mut s: Store, number: i64, terminal: Terminal) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    // Another kind of agent in the same shell is that terminal too.
+    if t.is_watched_by(terminal) { fail refused(.Invalid, "that terminal already watches #$number") }
+    t.allow(terminal)
+    t.watch(terminal, WHY_PERSON, the_person())?
+    s.save(t, false)?
+}
+
+/// Removes the watcher with this handle. It can't add itself again.
+pub fn Store.remove_watcher(mut s: Store, number: i64, handle: str) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    let found: Option<Terminal> = .None
+    for w in t.watchers { if found is .None && w.terminal.handle() == handle { found = .Some(w.terminal.clone()) } }
+    let .Some(terminal) = found else { fail refused(.NotFound, "that terminal isn't watching #$number") }
+    t.unwatch(terminal, the_person(), WATCHER_REMOVED)
+    t.removed.push(terminal)
+    s.save(t, false)?
+}
+
+/// Adds the person's words to the trail, once for each key.
+pub fn Store.comment_by_person(mut s: Store, number: i64, text: str, key: str) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let clean = person_text("the comment", text)?
+    if clean == "" { fail refused(.Invalid, "the comment is empty") }
+    let t = s.draft(number)?
+    if t.has_made(key) { return }
+    t.add(Entry { who: the_person(), what: COMMENTED, text: clean, key: key.clone() })
+    s.save(t, false)?
+}
+
+/// Completes a ticket. One that waits for the person's answer is answered or dropped instead, so a
+/// finished question always has its answer.
+pub fn Store.finish_by_person(mut s: Store, number: i64) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    t.check_unfinished()?
+    if t.state == FOR_YOU { fail refused(.WrongState, "#$number needs an answer; answer it or drop it") }
+    t.go(FINISHED, Entry { who: the_person(), what: FINISHED_IT })
+    s.save(t, false)?
+}
+
+pub fn Store.drop_by_person(mut s: Store, number: i64) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    t.check_unfinished()?
+    t.go(DROPPED, Entry { who: the_person(), what: DROPPED_IT })
+    s.save(t, false)?
+}
+
+/// Changes the title or details of a task that the person made. An agent's task is shown as that
+/// agent's words, so the person can't change it.
+pub fn Store.edit_by_person(mut s: Store, number: i64, title: Option<str>, body: Option<str>) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let line: Option<str> = if title is .Some(x) { .Some(check_line("the title", x, MOST_TITLE)?) } else { .None }
+    let text: Option<str> = if body is .Some(x) { .Some(person_text("the details", x)?) } else { .None }
+    let t = s.draft(number)?
+    if t.kind != TASK || t.asked_by.kind != PERSON { fail refused(.NotAllowed, "you can only edit a task you created") }
+    t.check_unfinished()?
+    let _ = t.edit(the_person(), line, text)
+    s.save(t, false)?
+}
+
+/// Has any task wait on another ticket, or takes that away.
+pub fn Store.change_wait_by_person(mut s: Store, number: i64, on: i64, remove: bool) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    if remove { t.remove_waits([on], the_person())? } else { s.add_waits(mut t, [on], the_person())? }
+    s.save(t, false)?
+}
+
+/// Turns Wake watching agents on or off for every device. Off drops every wake that waits, and stops
+/// one that Herdr is holding back.
+pub fn Store.set_waking(mut s: Store, on: bool) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    if on == s.is_waking { return }
+    s.write_json(WAKING, Setting { version: VERSION, on }) catch {
+        Broken { text, .. } => {
+            log_error("Wake watching agents couldn't be saved", [("error", text.clone())])
+            fail failed("Shepherdr couldn't save this, so nothing changed")
+        }
+    }
+    s.is_waking = on
+    if !on {
+        s.stop_all_wakes()
+        s.end_waiting(UNSENT_OFF, false)
+    }
+    s.announce()
+}
+
+/// Turns Let agents assign tickets to each other on or off for every device. Off keeps every
+/// assignment, and ends each wake that is only for one, also a line that Herdr is holding back.
+pub fn Store.set_assigning(mut s: Store, on: bool) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    if on == s.is_assigning { return }
+    s.write_json(ASSIGNING, Setting { version: VERSION, on }) catch {
+        Broken { text, .. } => {
+            log_error("Let agents assign tickets to each other couldn't be saved", [("error", text.clone())])
+            fail failed("Shepherdr couldn't save this, so nothing changed")
+        }
+    }
+    s.is_assigning = on
+    if !on {
+        s.stop_assigning_wakes()
+        s.end_waiting(UNSENT_ASSIGNING_OFF, true)
+    }
+    s.announce()
+}

@@ -1,0 +1,188 @@
+/// Types one text into one terminal of Herdr Core, and presses Enter.
+///
+/// It is asked once and never again. It never uses force, so Herdr Core types nothing while an agent
+/// is blocked, and it names no caller, as Herdr Core would put a tag around the text.
+namespace tickets.wake
+
+/// How long one text may take. Herdr Core waits while somebody has unsent text in the terminal, and
+/// after 60 seconds types anyway and submits both, so this gives up long before that.
+const TYPING_NS: u64 = 15_000_000_000
+/// How long Herdr Core has to say whether it gave up. It does within milliseconds, unless it has
+/// typed the text already.
+priv const GIVING_UP_NS: u64 = 1_000_000_000
+
+/// The refusals after which Herdr Core has typed nothing
+priv fn is_untyped(code: str) -> bool {
+    match code {
+        "not_found" | "machine_unknown" | "finished" | "blocked" | "status_mismatch" | "invalid_params" | "cancelled" => true
+        _ => false
+    }
+}
+
+@derive(Eq, Show)
+enum Typed {
+    /// Typed, at this status, which is empty if no agent was there any more
+    At { status: str }
+    /// Herdr Core refused, in its word, and typed nothing.
+    Refused { code: str }
+    /// It can't do this at all, or not safely.
+    Unsupported
+    TooOld
+    /// It was never asked.
+    Unreached
+    /// The text may have been typed.
+    Unsure
+}
+
+@derive(core.json.Data)
+priv struct SendParams { @core.json.Data(name: "if", omit) only_if: str, terminal: str, text: str }
+
+@derive(core.json.Data)
+priv struct Sent { status: Option<str> }
+
+@derive(core.json.Data)
+priv struct CancelParams { id: u64 }
+
+@derive(core.json.Data)
+priv struct Cancel { jsonrpc: str, method: str, params: CancelParams }
+
+priv const HELLO: u64 = 0
+priv const SEND: u64 = 1
+
+/// What a line or frame says, or `.None` until all of it is there
+priv fn next_answer(mut got: std.bytes.Bytes, is_framed: bool) -> Option<Vec<u8>> fails { herdr.core.Failure } {
+    if !is_framed {
+        let end = std.bytes.find_byte_opt(got.view_of(), '\n')
+        if (end ?? got.len()) > herdr.core.MOST_IN_FRAME { fail .Wrong { text: "Herdr Core sent a line that is too long" } }
+        let .Some(at) = end else { return .None }
+        let line = got.view_of()[0..at].to_vec()
+        got.consume(at + 1)
+        return .Some(line)
+    }
+    loop {
+        let .Some(f) = herdr.core.take_frame(mut got)? else { return .None }
+        if f.channel == 0 && f.kind == herdr.core.DATA { return .Some(f.payload) }
+    }
+}
+
+/// One connection to Herdr Core for one text
+struct Asking {
+    text: Vec<u8>
+    got: std.bytes.Bytes
+    is_greeted: bool
+    /// Something of the text went out, so it may be typed.
+    is_asked: bool
+    is_ending: bool
+}
+
+fn Asking.new() -> Asking { Asking { text: [], got: std.bytes.Bytes.new(), is_greeted: false, is_asked: false, is_ending: false } }
+
+/// Reads what has come, until it says how the text went.
+fn Asking.hear(mut a: Asking, c: herdr.core.Client) -> Option<Typed> needs { herdr.core.Log } fails { herdr.core.Failure } {
+    while next_answer(mut a.got, a.is_greeted)? is .Some(value) {
+        let r: herdr.core.Response = herdr.core.read(value, .Whole)?
+        let id = core.text.owned(r.id.doc)
+        if a.is_greeted {
+            if id == "$SEND" { return .Some(a.answered(r)?) }
+            continue
+        }
+        let hello: herdr.core.Hello = r.answer("hello")?
+        c.check(hello)?
+        if !hello.methods.contains("terminal.send") { return .Some(.Unsupported) }
+        if !herdr.core.can_send(hello.version) { return .Some(.TooOld) }
+        a.is_greeted = true
+    }
+    .None
+}
+
+/// `only_if` makes Herdr Core type only while the agent is `idle` or `working`. Without it only a
+/// blocked agent is spared, so the text must do nothing in a shell. `over` and `stopped` say that
+/// the sign-in ended or that the text must not be typed any more. `until` is when it gives up.
+fn type_text(c: herdr.core.Client, mut slot: std.sync.IoSlot, over: std.sync.WaitSource, stopped: std.sync.WaitSource, address: str, text: str, only_if: str, until: u64) -> Typed
+    needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    if !herdr.core.is_address(address) || !(only_if == "" || only_if == "idle" || only_if == "working") { return .Unreached }
+    let a = Asking.new()
+    let done: Result<Typed, herdr.core.Failure> = try {
+        let question = herdr.core.request(SEND, "terminal.send", SendParams { only_if: only_if.clone(), terminal: address.clone(), text: text.clone() })?
+        a.text = core.text.trim(question.view_of()).to_vec()
+        let soon = std.num.min<u64>(until, std.sync.wait_clock_ns() + herdr.core.PATIENCE_NS)
+        let fd = connect(c, mut slot, over, stopped, soon)?
+        let l = herdr.core.Link.new(move fd, mut slot, c.limit, soon)?
+        let answer: Result<Typed, herdr.core.Failure> = try a.ask(c, mut l, mut slot, over, stopped, until)
+        l.close(mut slot)
+        answer?
+    }
+    match done { .Ok(t) => t.clone(), .Err(_) => if a.is_asked { .Unsure } else { .Unreached } }
+}
+
+/// Connects, or fails once the text isn't wanted any more.
+priv fn connect(c: herdr.core.Client, mut slot: std.sync.IoSlot, over: std.sync.WaitSource, stopped: std.sync.WaitSource, until: u64) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.Failure } {
+    loop {
+        match herdr.core.dial(c.path, std.time.nanos(herdr.core.DIAL_NS))? {
+            .Some(fd) => return move fd
+            .None => {}
+        }
+        if herdr.core.wait(mut slot, [over, stopped], .Some(std.sync.wait_clock_ns() + herdr.core.DIAL_NS * 2))? is .Some(_) { fail .Stopped }
+        if std.sync.wait_clock_ns() >= until { fail herdr.core.no_room() }
+    }
+}
+
+priv fn Asking.ask(mut a: Asking, c: herdr.core.Client, mut l: herdr.core.Link, mut slot: std.sync.IoSlot, over: std.sync.WaitSource, stopped: std.sync.WaitSource, until: u64) -> Typed
+    needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll } fails { herdr.core.Failure } {
+    l.out.push_bytes(herdr.core.request(HELLO, "hello", herdr.core.HelloParams { framed: true, generation: herdr.core.GENERATION })?.view_of())
+    loop {
+        let was_greeted = a.is_greeted
+        if a.hear(c)? is .Some(typed) { return typed }
+        if a.is_greeted && !was_greeted {
+            herdr.core.put_frame(mut l.out, 0, herdr.core.DATA, a.text)
+            l.until = until
+        }
+        if l.out.len() > 0 { a.push(mut l)? }
+        l.settle(mut slot)?
+        // Nobody is asked twice whether to stop.
+        let sources: Vec<std.sync.WaitSource> = if a.is_ending { [] } else { [over, stopped] }
+        sources.push(l.ready)
+        let ready = herdr.core.wait(mut slot, sources, .Some(l.until))?
+        if ready == .Some((sources.len() - 1).to_u32()) {
+            l.receive_into(mut a.got)?
+        } else {
+            a.give_up(mut l)?
+        }
+    }
+}
+
+/// Sends what there is room for. Every byte of a text goes out only while the person who sent it is
+/// signed in.
+priv fn Asking.push(mut a: Asking, mut l: herdr.core.Link) needs { access.session.SignIn, std.sys.Net } fails { herdr.core.Failure } {
+    if a.is_ending {
+        l.push()?
+        return
+    }
+    let before = l.out.len()
+    let pushed: Result<(), herdr.core.Failure> = .Ok(())
+    let is_allowed = access.session.SignIn.guard({ || pushed = try l.push() })
+    if a.is_greeted && l.out.len() < before { a.is_asked = true }
+    pushed?
+    if !is_allowed { fail .Stopped }
+}
+
+/// Asks Herdr Core not to type the text any more, once. What it answers says whether it did.
+priv fn Asking.give_up(mut a: Asking, mut l: herdr.core.Link) fails { herdr.core.Failure } {
+    // Without the whole question Herdr Core has nothing to give up, and types nothing.
+    if a.is_ending || !a.is_asked || l.out.len() > 0 { fail .Stopped }
+    a.is_ending = true
+    l.until = std.sync.wait_clock_ns() + GIVING_UP_NS
+    let doc = core.json.write(Cancel { jsonrpc: "2.0", method: "$/cancelRequest", params: CancelParams { id: SEND } }, .Compact) catch { _ => fail .Stopped }
+    herdr.core.put_frame(mut l.out, 0, herdr.core.DATA, core.text.trim(doc.view_of()))
+}
+
+priv fn Asking.answered(a: Asking, r: herdr.core.Response) -> Typed fails { herdr.core.Failure } {
+    let sent: Sent = r.answer("terminal.send") catch {
+        f => {
+            if f is .Refused { code, .. } && is_untyped(code) { return .Refused { code: code.clone() } }
+            fail f
+        }
+    }
+    .At { status: sent.status.clone() ?? "" }
+}

@@ -1,0 +1,289 @@
+/// What the person answers, what of that is typed into a terminal, and whom it wakes. The server
+/// builds the same text and types nothing if this one differs: `internal/tickets/testdata/sent.json`
+/// holds both to it.
+namespace page.tickets
+
+/// The answer as it is now.
+@derive(Eq)
+pub struct Chosen { kind: Verdict, option: str, note: str }
+
+/// A note as Shepherdr keeps it: without the control characters that could act on a terminal, and
+/// nothing at all if it shows nothing.
+priv fn kept_note(note: str) -> str {
+    let kept = core.text.map(note, |c| if core.text.is_control(c) && c != 9 && c != 10 { .None } else { .Some(c) })
+    let blank = core.text.trim_by(kept, |c| page.markdown.is_space(c) || core.text.is_format(c) || core.text.is_ignorable(c) || core.text.is_selector(c)
+        || c == 0x2800 || c == 0x16FE4 || c == 0x1D159)
+    if blank.len() == 0 { "" } else { kept }
+}
+
+/// With a mark before every line, so that none can pass for Shepherdr's.
+priv fn fenced(text: str) -> str {
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u{2028}", "\n").replace("\u{2029}", "\n")
+    let out = ""
+    for line in lines.split("\n") { out.push("  | $line\n") }
+    out
+}
+
+pub fn answer_text(number: u64, c: Chosen) -> str {
+    let note = kept_note(c.note)
+    let said = match c.kind { .Choice => "Choice:\n${fenced(c.option)}", .Approved => "Approved\n", .Changes => "Changes asked\n" }
+    let more = if note == "" { "" } else { "Note from the person:\n${fenced(note)}" }
+    "[Shepherdr] Ticket #$number was answered.\n$said${more}Details: shepherdr ticket show $number"
+}
+
+/// The one line for an agent that can't get the whole answer now.
+pub fn answered_line(number: u64) -> str { "Shepherdr: ticket $number was answered. Read it with: shepherdr ticket show $number" }
+
+/// What a person couldn't see in the texts that show now, as the browser says.
+pub struct Marks { known: Vec<(str, Vec<page.dom.Piece>)>, asked: Vec<str> }
+
+pub fn Marks.new() -> Marks { Marks { known: [], asked: [] } }
+
+/// Keeps what is known of these texts and forgets the others. Gives whether the browser must be
+/// asked first.
+fn Marks.want(mut m: Marks, mut d: page.dom.Tree, texts: Vec<str>) -> bool {
+    m.known.retain { k => texts.contains(k.0) }
+    let missing = [t.clone() for t in texts if !m.known.any(|k| k.0 == t)]
+    if missing.len() == 0 { return false }
+    m.asked = missing.clone()
+    d.out.read_marks(missing)
+    true
+}
+
+fn Marks.learn(mut m: Marks, move answers: Vec<Vec<page.dom.Piece>>) {
+    let asked = std.mem.take(mut m.asked)
+    let i = 0u64
+    for a in move answers {
+        if i < asked.len() { m.known.push((asked[i].clone(), a)) }
+        i += 1
+    }
+}
+
+/// Somebody's text with nothing hidden in it: a character that a person couldn't see is shown by its
+/// code, in a box it can't act outside of. All that is in the element is still exactly the text.
+fn Marks.els(m: Marks, text: str) -> Vec<El> {
+    for k in m.known {
+        if k.0 != text { continue }
+        return [if x.hidden { el(.Span, "t-mark", x.text).with(.DataCode, code_of(x.text)) } else { words(x.text) } for x in k.1]
+    }
+    []
+}
+
+priv fn code_of(s: str) -> str {
+    let n = core.text.char_at(s, 0).cp
+    let digits = "0123456789ABCDEF"
+    let out = "U+"
+    let at = 20u32
+    loop {
+        let x = ((n >> at) & 15).to_u64()
+        if out.len() > 2 || x > 0 || at <= 12 { out.push(digits[x..x + 1]) }
+        if at == 0 { break }
+        at -= 4
+    }
+    out
+}
+
+/// Why an answer can't be sent, before the tap.
+priv fn why_unsendable(asked: Option<From>, why: str, terminals: Vec<Live>) -> Vec<El> {
+    let there = if asked is .Some(f) { place_el(f, terminals) } else { words("The terminal that asked") }
+    match why {
+        "outside" => [words("This was asked from "), name_el(own("Outside Herdr")), words(", so there is no terminal to send it to.")]
+        "tui" => [words("Shepherdr doesn't type into Herdr TUI terminals.")]
+        "closed" => [words("The terminal that asked isn't there now.")]
+        "no_agent" => [move there, words(" has no agent now.")]
+        "other_agent" => [words("A different agent is in "), move there, words(" now.")]
+        "blocked" => [move there, words(" is blocked, and typing there could answer its own question.")]
+        "error" => [move there, words(" is in error.")]
+        "old_core" => [words("Shepherdr needs Herdr Core 0.1.20 or newer to type into a terminal, and this one is older.")]
+        "unreachable" => [words("Herdr can't be reached now.")]
+        _ => [words("Shepherdr can't type into that terminal now.")]
+    }
+}
+
+/// Names terminals in a sentence. An agent that isn't there now is named with its kind, as that is
+/// who is woken, and `mark_away` says that it is woken once it is back.
+priv fn woken_els(woken: Vec<From>, terminals: Vec<Live>, mark_away: bool) -> Vec<El> {
+    let line: Vec<El> = []
+    for i in 0..woken.len() {
+        let (f, seen) = (woken[i].clone(), live_from(woken[i], terminals))
+        let gone = is_away(f, terminals)
+        if i > 0 { line.push(words(if i == woken.len() - 1 { " and " } else { ", " })) }
+        line.push(if gone { bold(full_name(seen.from)) } else { place_el(f, terminals) })
+        if seen.live is .Some(l) && l.hint != "" { line.push(words(" (${l.hint})")) }
+        if gone && mark_away { line.push(words(" (once it is back)")) }
+    }
+    line
+}
+
+/// Whom a change wakes, and when. Agents that are there come first, and those that aren't follow in
+/// their own sentence.
+priv fn wakes_els(t: Ticket, woken: Vec<From>, terminals: Vec<Live>) -> Vec<El> {
+    let gone = [f.clone() for f in woken if is_away(f, terminals)]
+    if gone.len() == woken.len() {
+        let line = woken_els(woken, terminals, false)
+        line.push(words(" ${when_woken(t, woken, woken.len() == 1, true)}"))
+        return line
+    }
+    let here = [f.clone() for f in woken if !is_away(f, terminals)]
+    let line = woken_els(here, terminals, false)
+    line.push(words(" ${when_woken(t, here, here.len() == 1, false)}"))
+    if gone.len() > 0 {
+        line.push(words(" "))
+        line.append_move(woken_els(gone, terminals, false))
+        line.push(words(if gone.len() == 1 { " is woken once it is back." } else { " are woken once they are back." }))
+    }
+    line
+}
+
+/// Whether the wakes wait until Herdr Core can be reached: Shepherdr wakes Herdr app agents then.
+priv fn wakes_later(b: Board, l: Ticket) -> bool {
+    b.list.waking && !b.herdrs.contains(Herdr.Core) && l.watchers.any(|w| w.from.herdr == Herdr.Core && w.from.agent != "")
+}
+
+/// Who a comment wakes.
+fn comment_hint(b: Board, l: Ticket) -> Vec<El> {
+    if wakes_later(b, l) { return [words("Herdr can't be reached now. A comment wakes the agents watching this ticket once Herdr is back.")] }
+    let woken = if b.list.waking { woken_by(l.watchers, "") } else { [] }
+    if woken.len() == 0 { return [words("${if b.list.waking { "A comment wakes nobody now. " } else { "" }}Agents see it when they check this ticket.")] }
+    let line: Vec<El> = [words("A comment wakes ")]
+    line.append_move(wakes_els(l, woken, b.terminals))
+    if woken.len() < l.watchers.len() { line.push(words(" Others see it when they check.")) }
+    line
+}
+
+/// Whom saving the answer wakes, with `who` as the one that does it.
+priv fn save_wakes(b: Board, l: Ticket, woken: Vec<From>, who: str, so: str) -> Vec<El> {
+    if wakes_later(b, l) { return [words("Herdr can't be reached now. $who wakes the agents watching it once Herdr is back.")] }
+    if woken.len() == 0 {
+        return [words("${if b.list.waking { "$who wakes nobody now." } else { "Waking is off, so $so wakes nobody." }} Agents see it when they check this ticket.")]
+    }
+    let line: Vec<El> = [words("$who wakes ")]
+    line.append_move(wakes_els(l, woken, b.terminals))
+    if woken.len() < l.watchers.len() { line.push(words(" Others see it when they check.")) }
+    line
+}
+
+/// What saving and sending the answer do now.
+pub struct Sending {
+    /// The terminal that Send types into, if it can.
+    to: Option<From>
+    /// Exactly what Send types, once the person chose.
+    text: Option<str>
+    els: Vec<El>
+    /// What the page says after a save without Send.
+    after: Option<Vec<El>>
+}
+
+/// What Send types, or nothing if it isn't there or nothing is chosen.
+fn text_to_send(t: Ticket, l: Ticket, chosen: Option<Chosen>) -> Option<str> {
+    let .Some(c) = chosen else { return .None }
+    let .Some(r) = l.reply else { return .None }
+    if answer_goes_to(l) is .None { return .None }
+    match r.form { .Whole => .Some(answer_text(t.number, c)), .Notice => .Some(answered_line(t.number)), .Nothing => .None }
+}
+
+fn sending(b: Board, t: Ticket, l: Ticket, chosen: Option<Chosen>, marks: Marks) -> Sending {
+    let asked = answer_goes_to(l)
+    let form = if l.reply is .Some(r) { r.form } else { Form.Nothing }
+    let to: Option<From> = if form == Form.Nothing { .None } else { asked.clone() }
+    // An answer that can't be sent wakes the terminal that asked too.
+    let woken = if b.list.waking { woken_by(l.watchers, if to is .Some(f) { f.source } else { "" }) } else { [] }
+    let .Some(there) = to else {
+        let why = if l.reply is .Some(r) { r.why.clone() } else { "" }
+        let hint: Vec<El> = []
+        if !wakes_later(b, l) {
+            hint = why_unsendable(asked, or(why, "unreachable"), b.terminals)
+            hint.push(words(" "))
+        }
+        hint.append_move(save_wakes(b, l, woken, "Saving your answer", "saving your answer"))
+        return Sending { to: .None, text: .None, els: [el(.P, "t-hint", "").holds(hint)], after: .Some(save_wakes(b, l, woken, "Shepherdr", "Shepherdr")) }
+    }
+    let text = text_to_send(t, l, chosen)
+    let els: Vec<El> = []
+    if text is .Some(s) {
+        let seen = live_from(there, b.terminals)
+        let hint = if seen.live is .Some(live) { live.hint.clone() } else { "" }
+        let line: Vec<El> = [terminal_line(seen)]
+        if hint != "" { line.push(el(.Small, "", hint)) }
+        let parts: Vec<El> = [el(.Div, "t-to", "").holds(line), el(.Pre, "", "").with(.Dir, "ltr").holds(marks.els(s))]
+        if woken.len() > 0 {
+            let also: Vec<El> = [words("Also wakes ")]
+            also.append_move(woken_els(woken, b.terminals, true))
+            also.push(words("."))
+            parts.push(el(.P, "t-wakes", "").holds(also))
+        }
+        els = [el(.H3, "", "What will be sent"), el(.Div, "t-sending", "").holds(parts)]
+        if form == Form.Notice { els.push(el(.P, "t-hint", "This agent gets only this line now, and reads your answer with the command in it.")) }
+    }
+    Sending { to: .Some(there), text, els, after: .None }
+}
+
+/// What the person answers, in a sentence.
+pub fn question_word(k: Kind) -> str { if k == Kind.Task { "task" } else { "question" } }
+
+/// The choices. `changed`: the question changed while the person had it open.
+fn choices_els(t: Ticket, option: Option<str>, approval: Option<Verdict>, changed: bool, marks: Marks) -> Vec<El> {
+    let decides = t.kind == Kind.Decision
+    let heading = el(.H3, "", if decides { "Choose one" } else { "Your answer" })
+    let list: Vec<El> = [if decides { (move heading).with(.Id, "ticket-choices-heading") } else { heading }]
+    if changed { list.push(el(.P, "t-changed", "This ${question_word(t.kind)} changed. Read it again, then choose.")) }
+    if decides {
+        let rows: Vec<El> = []
+        for o in t.options {
+            let input = el(.Input, "", "").with(.Type, "radio").with(.Name, "ticket-option").with(.DataKeep, o)
+            input.act = PICK_OPTION
+            input.of = o.clone()
+            input.checked = .Some(option == .Some(o.clone()))
+            // It is what gets typed, so nothing may hide in it here either.
+            rows.push(el(.Label, "", "").holds([move input, el(.Span, "", "").auto().holds(marks.els(o))]))
+        }
+        list.push(el(.Div, "t-opts", "").with(.Role, "radiogroup").with(.AriaLabelledby, "ticket-choices-heading").holds(rows))
+        return list
+    }
+    let two: Vec<El> = []
+    for (kind, id, label) in [(Verdict.Approved, "approved", "Approve"), (.Changes, "changes", "Ask for changes")] {
+        let on = approval == .Some(kind)
+        two.push(press(if on { "on" } else { "" }, label, PICK_VERDICT, id, id).with(.AriaPressed, if on { "true" } else { "false" }))
+    }
+    list.push(el(.Div, "t-two", "").holds(two))
+    list
+}
+
+/// A line that says how something went, hidden while there is nothing to say.
+fn feedback(text: str) -> El {
+    let e = el(.P, "t-feedback", text).with(.Role, "status")
+    if text == "" { e.attrs.push((.Hidden, "")) }
+    e
+}
+
+/// A button that waits while something is being saved.
+fn El.waits(move e: El, saving: bool) -> El {
+    if saving { e.attrs.push((.Disabled, "")) }
+    e
+}
+
+/// Above the list or the next ticket: the last answer is saved, and how sending it goes.
+pub struct Saved {
+    number: u64
+    /// What saving it wakes, as the page said when it was saved.
+    after: Option<Vec<El>>
+    changes: u64, delivery: Option<Delivery>
+    /// The ticket that opened after it.
+    on: Option<u64>
+}
+
+fn saved_els(b: Board, s: Saved) -> Vec<El> {
+    let delivery = s.delivery.clone()
+    if find(b.list.tickets, s.number) is .Some(i) && b.list.tickets[i].changes >= s.changes { delivery = b.list.tickets[i].delivery.clone() }
+    let line: Vec<El> = [el(.Strong, "", "Your answer to #${s.number} is saved."), words(" ")]
+    if delivery is .Some(x) {
+        line.append_move(delivery_text(x, b.terminals))
+    } else if s.after is .Some(after) {
+        for e in after { line.push(e.clone()) }
+    } else {
+        line.push(words("The agent sees it when it checks the ticket."))
+    }
+    [el(.Div, "t-saved", "").with(.Role, "status").holds([
+        el(.P, "", "").holds(line), press("", "Show", SHOW_SAVED, "${s.number}", "").with(.AriaLabel, "Show ticket #${s.number}")
+    ])]
+}

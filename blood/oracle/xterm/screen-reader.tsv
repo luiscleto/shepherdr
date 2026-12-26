@@ -1,0 +1,120 @@
+after	part	value
+nothing	terminal	xterm-accessibility | xterm-viewport | xterm-scrollable-element 
+nothing	tree	div role="list" class="xterm-accessibility-tree"
+nothing	row 0	div role="listitem" tabindex="-1" aria-posinset="1" aria-setsize="9" | \xc2\xa0
+nothing	row 1	div role="listitem" tabindex="-1" aria-posinset="2" aria-setsize="9" | \xc2\xa0
+nothing	row 2	div role="listitem" tabindex="-1" aria-posinset="3" aria-setsize="9" | \xc2\xa0
+nothing	row 3	div role="listitem" tabindex="-1" aria-posinset="4" aria-setsize="9" | \xc2\xa0
+nothing	row 4	div role="listitem" tabindex="-1" aria-posinset="5" aria-setsize="9" | \xc2\xa0
+nothing	row 5	div role="listitem" tabindex="-1" aria-posinset="6" aria-setsize="9" | \xc2\xa0
+nothing	row 6	div role="listitem" tabindex="-1" aria-posinset="7" aria-setsize="9" | \xc2\xa0
+nothing	row 7	div role="listitem" tabindex="-1" aria-posinset="8" aria-setsize="9" | \xc2\xa0
+nothing	row 8	div role="listitem" tabindex="-1" aria-posinset="9" aria-setsize="9" | \xc2\xa0
+nothing	tree	div class="live-region" aria-live="assertive"
+nothing	announces	
+four lines of output	terminal	xterm-accessibility | xterm-viewport | xterm-scrollable-element 
+four lines of output	tree	div role="list" class="xterm-accessibility-tree"
+four lines of output	row 0	div role="listitem" tabindex="-1" aria-posinset="1" aria-setsize="9" | plain line
+four lines of output	row 1	div role="listitem" tabindex="-1" aria-posinset="2" aria-setsize="9" | red  spaced   
+four lines of output	row 2	div role="listitem" tabindex="-1" aria-posinset="3" aria-setsize="9" | \xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd
+four lines of output	row 3	div role="listitem" tabindex="-1" aria-posinset="4" aria-setsize="9" | leading  \xc2\xa0nbsp
+four lines of output	row 4	div role="listitem" tabindex="-1" aria-posinset="5" aria-setsize="9" | \xc2\xa0
+four lines of output	row 5	div role="listitem" tabindex="-1" aria-posinset="6" aria-setsize="9" | \xc2\xa0
+four lines of output	row 6	div role="listitem" tabindex="-1" aria-posinset="7" aria-setsize="9" | \xc2\xa0
+four lines of output	row 7	div role="listitem" tabindex="-1" aria-posinset="8" aria-setsize="9" | \xc2\xa0
+four lines of output	row 8	div role="listitem" tabindex="-1" aria-posinset="9" aria-setsize="9" | \xc2\xa0
+four lines of output	tree	div class="live-region" aria-live="assertive"
+four lines of output	announces	plain line\x0ared  spaced   \x0a\xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd\x0aleading  \xc2\xa0nbsp
+a line that wraps	terminal	xterm-accessibility | xterm-viewport | xterm-scrollable-element 
+a line that wraps	tree	div role="list" class="xterm-accessibility-tree"
+a line that wraps	row 0	div role="listitem" tabindex="-1" aria-posinset="1" aria-setsize="9" | plain line
+a line that wraps	row 1	div role="listitem" tabindex="-1" aria-posinset="2" aria-setsize="9" | red  spaced   
+a line that wraps	row 2	div role="listitem" tabindex="-1" aria-posinset="3" aria-setsize="9" | \xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd
+a line that wraps	row 3	div role="listitem" tabindex="-1" aria-posinset="4" aria-setsize="9" | leading  \xc2\xa0nbsp
+a line that wraps	row 4	div role="listitem" tabindex="-1" aria-posinset="5" aria-setsize="9" | wrapped text wrapped text wrapped text wrapped
+a line that wraps	row 5	div role="listitem" tabindex="-1" aria-posinset="6" aria-setsize="9" |  text wrapped text wrapped text 
+a line that wraps	row 6	div role="listitem" tabindex="-1" aria-posinset="7" aria-setsize="9" | \xc2\xa0
+a line that wraps	row 7	div role="listitem" tabindex="-1" aria-posinset="8" aria-setsize="9" | \xc2\xa0
+a line that wraps	row 8	div role="listitem" tabindex="-1" aria-posinset="9" aria-setsize="9" | \xc2\xa0
+a line that wraps	tree	div class="live-region" aria-live="assertive"
+a line that wraps	announces	plain line\x0ared  spaced   \x0a\xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd\x0aleading  \xc2\xa0nbsp\x0awrapped text wrapped text wrapped text wrapped text wrapped text wrapped text 
+the person types x and it comes back	terminal	xterm-accessibility | xterm-viewport | xterm-scrollable-element 
+the person types x and it comes back	tree	div role="list" class="xterm-accessibility-tree"
+the person types x and it comes back	row 0	div role="listitem" tabindex="-1" aria-posinset="1" aria-setsize="9" | plain line
+the person types x and it comes back	row 1	div role="listitem" tabindex="-1" aria-posinset="2" aria-setsize="9" | red  spaced   
+the person types x and it comes back	row 2	div role="listitem" tabindex="-1" aria-posinset="3" aria-setsize="9" | \xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd
+the person types x and it comes back	row 3	div role="listitem" tabindex="-1" aria-posinset="4" aria-setsize="9" | leading  \xc2\xa0nbsp
+the person types x and it comes back	row 4	div role="listitem" tabindex="-1" aria-posinset="5" aria-setsize="9" | wrapped text wrapped text wrapped text wrapped
+the person types x and it comes back	row 5	div role="listitem" tabindex="-1" aria-posinset="6" aria-setsize="9" |  text wrapped text wrapped text x
+the person types x and it comes back	row 6	div role="listitem" tabindex="-1" aria-posinset="7" aria-setsize="9" | \xc2\xa0
+the person types x and it comes back	row 7	div role="listitem" tabindex="-1" aria-posinset="8" aria-setsize="9" | \xc2\xa0
+the person types x and it comes back	row 8	div role="listitem" tabindex="-1" aria-posinset="9" aria-setsize="9" | \xc2\xa0
+the person types x and it comes back	tree	div class="live-region" aria-live="assertive"
+the person types x and it comes back	announces	
+19 more lines	terminal	xterm-accessibility | xterm-viewport | xterm-scrollable-element 
+19 more lines	tree	div role="list" class="xterm-accessibility-tree"
+19 more lines	row 0	div role="listitem" tabindex="-1" aria-posinset="18" aria-setsize="26" | line
+19 more lines	row 1	div role="listitem" tabindex="-1" aria-posinset="19" aria-setsize="26" | line
+19 more lines	row 2	div role="listitem" tabindex="-1" aria-posinset="20" aria-setsize="26" | line
+19 more lines	row 3	div role="listitem" tabindex="-1" aria-posinset="21" aria-setsize="26" | line
+19 more lines	row 4	div role="listitem" tabindex="-1" aria-posinset="22" aria-setsize="26" | line
+19 more lines	row 5	div role="listitem" tabindex="-1" aria-posinset="23" aria-setsize="26" | line
+19 more lines	row 6	div role="listitem" tabindex="-1" aria-posinset="24" aria-setsize="26" | line
+19 more lines	row 7	div role="listitem" tabindex="-1" aria-posinset="25" aria-setsize="26" | line
+19 more lines	row 8	div role="listitem" tabindex="-1" aria-posinset="26" aria-setsize="26" | \xc2\xa0
+19 more lines	tree	div class="live-region" aria-live="assertive"
+19 more lines	announces	\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0a
+a key press	terminal	xterm-accessibility | xterm-viewport | xterm-scrollable-element 
+a key press	tree	div role="list" class="xterm-accessibility-tree"
+a key press	row 0	div role="listitem" tabindex="-1" aria-posinset="18" aria-setsize="26" | line
+a key press	row 1	div role="listitem" tabindex="-1" aria-posinset="19" aria-setsize="26" | line
+a key press	row 2	div role="listitem" tabindex="-1" aria-posinset="20" aria-setsize="26" | line
+a key press	row 3	div role="listitem" tabindex="-1" aria-posinset="21" aria-setsize="26" | line
+a key press	row 4	div role="listitem" tabindex="-1" aria-posinset="22" aria-setsize="26" | line
+a key press	row 5	div role="listitem" tabindex="-1" aria-posinset="23" aria-setsize="26" | line
+a key press	row 6	div role="listitem" tabindex="-1" aria-posinset="24" aria-setsize="26" | line
+a key press	row 7	div role="listitem" tabindex="-1" aria-posinset="25" aria-setsize="26" | line
+a key press	row 8	div role="listitem" tabindex="-1" aria-posinset="26" aria-setsize="26" | \xc2\xa0
+a key press	tree	div class="live-region" aria-live="assertive"
+a key press	announces	\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0a
+30 lines at once	terminal	xterm-accessibility | xterm-viewport | xterm-scrollable-element 
+30 lines at once	tree	div role="list" class="xterm-accessibility-tree"
+30 lines at once	row 0	div role="listitem" tabindex="-1" aria-posinset="48" aria-setsize="56" | line 23
+30 lines at once	row 1	div role="listitem" tabindex="-1" aria-posinset="49" aria-setsize="56" | line 24
+30 lines at once	row 2	div role="listitem" tabindex="-1" aria-posinset="50" aria-setsize="56" | line 25
+30 lines at once	row 3	div role="listitem" tabindex="-1" aria-posinset="51" aria-setsize="56" | line 26
+30 lines at once	row 4	div role="listitem" tabindex="-1" aria-posinset="52" aria-setsize="56" | line 27
+30 lines at once	row 5	div role="listitem" tabindex="-1" aria-posinset="53" aria-setsize="56" | line 28
+30 lines at once	row 6	div role="listitem" tabindex="-1" aria-posinset="54" aria-setsize="56" | line 29
+30 lines at once	row 7	div role="listitem" tabindex="-1" aria-posinset="55" aria-setsize="56" | line 30
+30 lines at once	row 8	div role="listitem" tabindex="-1" aria-posinset="56" aria-setsize="56" | \xc2\xa0
+30 lines at once	tree	div class="live-region" aria-live="assertive"
+30 lines at once	announces	\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline 1Too much output to announce, navigate to rows manually to read\x0a
+leaving the terminal	terminal	xterm-accessibility | xterm-viewport | xterm-scrollable-element 
+leaving the terminal	tree	div role="list" class="xterm-accessibility-tree"
+leaving the terminal	row 0	div role="listitem" tabindex="-1" aria-posinset="48" aria-setsize="56" | line 23
+leaving the terminal	row 1	div role="listitem" tabindex="-1" aria-posinset="49" aria-setsize="56" | line 24
+leaving the terminal	row 2	div role="listitem" tabindex="-1" aria-posinset="50" aria-setsize="56" | line 25
+leaving the terminal	row 3	div role="listitem" tabindex="-1" aria-posinset="51" aria-setsize="56" | line 26
+leaving the terminal	row 4	div role="listitem" tabindex="-1" aria-posinset="52" aria-setsize="56" | line 27
+leaving the terminal	row 5	div role="listitem" tabindex="-1" aria-posinset="53" aria-setsize="56" | line 28
+leaving the terminal	row 6	div role="listitem" tabindex="-1" aria-posinset="54" aria-setsize="56" | line 29
+leaving the terminal	row 7	div role="listitem" tabindex="-1" aria-posinset="55" aria-setsize="56" | line 30
+leaving the terminal	row 8	div role="listitem" tabindex="-1" aria-posinset="56" aria-setsize="56" | \xc2\xa0
+leaving the terminal	tree	div class="live-region" aria-live="assertive"
+leaving the terminal	announces	
+scrolling back 10 rows	terminal	xterm-accessibility | xterm-viewport | xterm-scrollable-element 
+scrolling back 10 rows	tree	div role="list" class="xterm-accessibility-tree"
+scrolling back 10 rows	row 0	div role="listitem" tabindex="-1" aria-posinset="38" aria-setsize="56" | line 13
+scrolling back 10 rows	row 1	div role="listitem" tabindex="-1" aria-posinset="39" aria-setsize="56" | line 14
+scrolling back 10 rows	row 2	div role="listitem" tabindex="-1" aria-posinset="40" aria-setsize="56" | line 15
+scrolling back 10 rows	row 3	div role="listitem" tabindex="-1" aria-posinset="41" aria-setsize="56" | line 16
+scrolling back 10 rows	row 4	div role="listitem" tabindex="-1" aria-posinset="42" aria-setsize="56" | line 17
+scrolling back 10 rows	row 5	div role="listitem" tabindex="-1" aria-posinset="43" aria-setsize="56" | line 18
+scrolling back 10 rows	row 6	div role="listitem" tabindex="-1" aria-posinset="44" aria-setsize="56" | line 19
+scrolling back 10 rows	row 7	div role="listitem" tabindex="-1" aria-posinset="45" aria-setsize="56" | line 20
+scrolling back 10 rows	row 8	div role="listitem" tabindex="-1" aria-posinset="46" aria-setsize="56" | line 21
+scrolling back 10 rows	tree	div class="live-region" aria-live="assertive"
+scrolling back 10 rows	announces	
+any	input box	class="xterm-helper-textarea" aria-label="Terminal input" aria-multiline="false" autocorrect="off" autocapitalize="off" spellcheck="false" tabindex="0", read-only false
+Release	input box	read-only true

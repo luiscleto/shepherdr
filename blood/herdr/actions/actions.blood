@@ -1,0 +1,121 @@
+/// Does what a person asks for on Home, in either Herdr. The page can be old and names can be
+/// anything, so each target is looked up in a complete read right before, and nothing is ever
+/// tried twice.
+namespace herdr.actions
+
+/// Both Herdrs. `core` is empty if Shepherdr follows none. (An `Option` would need a copy of it.)
+pub struct Actions { tui: Tui, core: Vec<Core> }
+
+pub struct Tui {
+    client: herdr.tui.Client
+    /// Stands for `~`. Empty if nobody knows it.
+    person_folder: str
+    priv turn: Turn
+}
+
+pub struct Core {
+    client: herdr.core.Client
+    /// Without it nothing can be made or renamed.
+    app: Option<App>
+    person_folder: str
+    priv turn: Turn
+}
+
+pub fn Tui.new(move client: herdr.tui.Client, person_folder: str) -> Tui { Tui { client, person_folder: person_folder.clone(), turn: Turn { taken: std.sync.Atomic.new(false) } } }
+
+pub fn Core.new(move client: herdr.core.Client, move app: Option<App>, person_folder: str) -> Core {
+    Core { client, app, person_folder: person_folder.clone(), turn: Turn { taken: std.sync.Atomic.new(false) } }
+}
+
+/// One change at a time in each Herdr. A second one is refused at once.
+struct Turn { taken: std.sync.Atomic<bool> }
+
+/// Why something ends early.
+enum Stop {
+    /// The person's session is over.
+    SignedOut
+    Say { answer: core.model.actions.Answer }
+}
+
+fn refuse(reason: core.model.actions.Reason) -> Stop { .Say { answer: .Refused { reason, detail: "" } } }
+
+fn unavailable(why: str) -> Stop { .Say { answer: .Refused { reason: .HerdrUnavailable, detail: why.clone() } } }
+
+fn unknown(late: bool) -> Stop { .Say { answer: .Unknown { late } } }
+
+const DONE: core.model.actions.Answer = core.model.actions.Answer.Done { terminal: .None }
+
+fn Turn.with(t: Turn, change: || -> Result<core.model.actions.Answer, Stop>) -> core.model.actions.Answer fails { Stop } {
+    if t.taken.swap(true, .AcqRel) { fail refuse(.Busy) }
+    let done = change()
+    t.taken.store(false, .Release)
+    done?
+}
+
+/// Sends a change on its way, but never once the session is over. A sign-out waits for this step.
+fn send(mut l: herdr.core.Link) -> Result<(), herdr.core.Failure> needs { access.session.SignIn, std.sys.Net } {
+    let sent: Result<(), herdr.core.Failure> = .Err(.Barred)
+    let _ = access.session.SignIn.guard({ || sent = try l.push() })
+    sent
+}
+
+fn check_signed_in() needs { access.session.SignIn } fails { Stop } { if !access.session.SignIn.guard({ || {} }) { fail .SignedOut } }
+
+/// `body` is a request to `/api/workspace-actions/prepare`, or with `for_terminal` to
+/// `/api/terminal-actions/prepare`. `.None` means that the session is over. Nothing is changed.
+pub fn Actions.prepare(a: Actions, body: [u8], for_terminal: bool) -> Option<core.model.actions.Answer> needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    said(try {
+        let .Some((herdr, q)) = core.model.actions.read_question(body, for_terminal) else { fail refuse(.InvalidRequest) }
+        check_signed_in()?
+        let answer = a.look_up(herdr, q)?
+        // The answer has names from Herdr.
+        check_signed_in()?
+        answer
+    })
+}
+
+priv fn Actions.look_up(a: Actions, herdr: core.model.actions.Herdr, q: core.model.actions.Question) -> core.model.actions.Answer needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    match herdr {
+        .Tui => a.tui.prepare(q)?
+        .Core => if a.core.len() > 0 { a.core[0].prepare(q)? } else { fail refuse(.InvalidRequest) }
+    }
+}
+
+/// The same for `/api/workspace-actions` and `/api/terminal-actions`. It goes on if the browser
+/// leaves meanwhile, so the thread that calls it has to stay.
+pub fn Actions.run(a: Actions, tui: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, core_board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, body: [u8], for_terminal: bool) -> Option<core.model.actions.Answer> needs { herdr.core.Log, access.session.SignIn, terminal.tui.child.Children, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    said(try {
+        let .Some((herdr, action)) = core.model.actions.read_action(body, for_terminal) else { fail refuse(.InvalidRequest) }
+        match herdr {
+            .Tui => a.tui.run(tui, action)?
+            .Core => if a.core.len() > 0 { a.core[0].run(core_board, action)? } else { fail refuse(.InvalidRequest) }
+        }
+    })
+}
+
+priv fn said(r: Result<core.model.actions.Answer, Stop>) -> Option<core.model.actions.Answer> {
+    match r {
+        .Ok(answer) => .Some(answer.clone())
+        .Err(.Say { answer }) => .Some(answer.clone())
+        .Err(.SignedOut) => .None
+    }
+}
+
+/// What to tell about a change that wasn't made, or that nobody knows about.
+fn stop_of(e: herdr.core.NotDone) -> Stop {
+    if e.why is .Barred { return .SignedOut }
+    if e.why is .Refused { text, .. } { return .Say { answer: .Refused { reason: .HerdrRefused, detail: text.clone() } } }
+    if e.sent { unknown(e.why.is_late()) } else { unavailable(e.why.text()) }
+}
+
+/// `~` and `~/…` start in the person's folder. Nothing else is expanded.
+fn expand(folder: str, person_folder: str) -> str fails { Stop } {
+    if folder != "~" && !folder.starts_with("~/") { return folder.clone() }
+    if person_folder == "" { fail .Say { answer: .Refused { reason: .InvalidRequest, detail: "Could not find the current user's home directory." } } }
+    "$person_folder${folder[1..folder.len()]}"
+}
+
+/// A label or a name that has only space counts as none.
+fn is_blank(text: str) -> bool { core.text.trim(text).len() == 0 }
+
+fn or_else(label: str, other: str) -> str { if label == "" { other.clone() } else { label.clone() } }

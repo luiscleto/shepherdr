@@ -1,0 +1,13 @@
+/// `serve.check`: a small server that uses every part of `serve`, to compare with Go's and to
+/// try crowds, slow clients and broken requests on.
+Package {
+    name: "serve.check"
+    entry: "serve.check.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    // Asks how many files may be open, which only a program with this may.
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "serve", caps: [.Clock, .Net, .Scheduler] }
+        Dep { name: "core", caps: [] }
+    ]
+}

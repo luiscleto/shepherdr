@@ -1,0 +1,13 @@
+open	count	middle	close	into	error
+[	9999		]	anything	
+[	9999		]	raw	
+[	10000		]	anything	
+[	10000		]	raw	
+[	10001		]	anything	exceeded max depth
+[	10001		]	raw	exceeded max depth
+{"a":	9999	1	}	anything	
+{"a":	9999	1	}	raw	
+{"a":	10000	1	}	anything	
+{"a":	10000	1	}	raw	
+{"a":	10001	1	}	anything	exceeded max depth
+{"a":	10001	1	}	raw	exceeded max depth

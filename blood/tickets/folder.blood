@@ -1,0 +1,78 @@
+/// The folder with the tickets: only its owner can read it, one program has it at a time, and each
+/// file in it is replaced as a whole.
+namespace tickets
+
+/// Why a file or the folder can't be used. The log gets the text.
+struct Broken { text: str, is_missing: bool = false }
+
+fn broken(text: str) -> Broken { Broken { text: text.clone() } }
+
+/// Starts the name of a file that is being written.
+const UNFINISHED: str = ".ticket-"
+
+/// More than this is no ticket. Agents can fill one up to 512 KiB, and a person adds up to 8 KiB at a
+/// time.
+const MOST_READ: u64 = 256 << 20
+
+priv const NOT_PRIVATE: str = "ticket file must be one owner-only 0600 regular file"
+
+/// Opens or makes the folder and locks it for this program, until it is closed. The lock is the one
+/// that today's Shepherdr takes.
+fn open_folder(path: str) -> core.folder.Folder needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+    match try core.private.open_locked(path, "the tickets folder") {
+        .Ok(.Some(folder)) => folder
+        .Err(e) => fail broken(e.text)
+        .Ok(.None) => fail broken("another Shepherdr is using the tickets folder $path; give one of them a different -share-dir")
+    }
+}
+
+/// Whether something has this name, also a link that leads nowhere.
+fn is_there(f: core.folder.Folder, name: str) -> bool needs { core.folder.Folders } {
+    try { let _ = core.folder.Folders.stat(f, std.bytes.of_str(name))?; true } catch { std.sys.IoError { kind, .. } => !(kind is .NotFound) }
+}
+
+/// Everything in a file that nobody else can read or write and that has no other name.
+fn read_file(f: core.folder.Folder, name: str) -> std.bytes.Bytes needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+    let s = core.folder.Folders.stat(f, std.bytes.of_str(name)) catch { e => fail Broken { text: "statat $name: ${core.folder.words(e)}", is_missing: e.kind is .NotFound } }
+    if s.kind is .Symlink {
+        // One that leads nowhere counts as missing, unless it leads out of the folder.
+        let to = core.text.owned(core.folder.Folders.read_link(f, name) ?? fail broken(NOT_PRIVATE))
+        if to.starts_with("/") || std.path.normalize(to).starts_with("..") { fail broken("openat $name: path escapes from parent") }
+        if !is_there(f, to) { fail Broken { text: "openat $name: no such file or directory", is_missing: true } }
+        fail broken(NOT_PRIVATE)
+    }
+    let fd = core.private.open_file(f, std.bytes.of_str(name), "ticket file") catch {
+        core.private.Refused { text } => fail Broken { text }
+        std.sys.IoError { kind, path } => fail Broken { text: "openat $name: ${core.folder.words(std.sys.IoError { kind, path })}", is_missing: kind is .NotFound }
+    }
+    defer std.sys.close_quiet(move fd)
+    let data = core.private.read_file(fd, MOST_READ) catch { e => fail broken("read $name: ${core.folder.words(e)}") }
+    data ?? fail broken("read $name: the file is too large")
+}
+
+/// Replaces a file in one step. A stop before the last step can leave a file whose name starts with
+/// `UNFINISHED`. `path` is the folder's, for what the log says.
+fn write_file(f: core.folder.Folder, path: str, name: str, data: [u8]) needs { core.folder.Folders, std.sys.Fs } fails { Broken } {
+    core.folder.replace(f, std.bytes.of_str(name), UNFINISHED, data) catch { e => fail broken(e.text(path)) }
+}
+
+/// Makes what was renamed or removed survive a power cut.
+fn sync_folder(f: core.folder.Folder) needs { std.sys.Fs } fails { Broken } {
+    std.sys.Fs.sync(f.fd, .Stable) catch { e => fail broken("sync .: ${core.folder.words(e)}") }
+}
+
+/// Removes a file. One that is gone already is fine.
+fn remove_file(f: core.folder.Folder, name: [u8]) needs { core.folder.Folders } fails { Broken } {
+    core.folder.Folders.remove(f, name) catch { e => { if !(e.kind is .NotFound) { fail broken("removeat ${core.text.repair_each(name)}: ${core.folder.words(e)}") } } }
+}
+
+/// The names in the folder, in order, after what unfinished writes left there was removed.
+fn tidy_names(f: core.folder.Folder) -> Vec<str> needs { core.folder.Folders } fails { Broken } {
+    let prefix: [u8] = UNFINISHED
+    let names: Vec<str> = []
+    for e in core.folder.Folders.list(f) catch { e => fail broken("open .: ${core.folder.words(e)}") } {
+        if e.name.view_of().starts_with(prefix) { remove_file(f, e.name)? } else { names.push(core.text.owned(e.name)) }
+    }
+    names.sort()
+    names
+}

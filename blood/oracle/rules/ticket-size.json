@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "number": 1,
+  "kind": "task",
+  "title": "Size \u003climit\u003e",
+  "state": "open",
+  "asked_by": {
+    "kind": "terminal",
+    "terminal": {
+      "herdr": "core",
+      "pane_id": "t1",
+      "terminal_id": "core-1:t1",
+      "pid": 100,
+      "start": 7,
+      "place": "lantern",
+      "tab": "art",
+      "agent": "claude-code"
+    }
+  },
+  "revision": 1,
+  "trail": [
+    {
+      "at": "2026-12-25T10:00:00.12Z",
+      "who": {
+        "kind": "terminal",
+        "terminal": {
+          "herdr": "core",
+          "pane_id": "t1",
+          "terminal_id": "core-1:t1",
+          "pid": 100,
+          "start": 7,
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code"
+        }
+      },
+      "what": "created",
+      "to": "open"
+    },
+    {
+      "at": "2026-12-25T10:00:00.12Z",
+      "who": {
+        "kind": "terminal",
+        "terminal": {
+          "herdr": "core",
+          "pane_id": "t1",
+          "terminal_id": "core-1:t1",
+          "pid": 100,
+          "start": 7,
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code"
+        }
+      },
+      "what": "commented",
+      "text": "@"
+    }
+  ]
+}

@@ -1,0 +1,259 @@
+/// Tickets, projects and terminals as agents see them: what the share socket answers and what
+/// `--json` prints.
+namespace tickets
+
+/// Who did something
+@core.json.Data(go: "tickets.WhoView")
+@derive(core.json.Data)
+pub struct WhoView {
+    kind: str = ""
+    name: str = ""
+    /// Tells terminals apart when their names are the same.
+    @core.json.Data(omit) id: str = ""
+    @core.json.Data(omit) place: str = ""
+    @core.json.Data(omit) tab: str = ""
+    @core.json.Data(omit) agent: str = ""
+    /// It is the terminal that ran the command.
+    @core.json.Data(omit) me: bool = false
+}
+
+@core.json.Data(go: "tickets.AssigneeView")
+@derive(core.json.Data)
+pub struct AssigneeView {
+    kind: str = ""
+    name: str = ""
+    @core.json.Data(omit) id: str = ""
+    @core.json.Data(omit) place: str = ""
+    @core.json.Data(omit) tab: str = ""
+    @core.json.Data(omit) agent: str = ""
+    @core.json.Data(omit) me: bool = false
+    by: WhoView
+    at: core.text.Time
+}
+
+@core.json.Data(go: "tickets.WatcherView")
+@derive(core.json.Data)
+pub struct WatcherView {
+    kind: str = ""
+    name: str = ""
+    @core.json.Data(omit) id: str = ""
+    @core.json.Data(omit) place: str = ""
+    @core.json.Data(omit) tab: str = ""
+    @core.json.Data(omit) agent: str = ""
+    @core.json.Data(omit) me: bool = false
+    why: str = ""
+    since: core.text.Time
+}
+
+fn AssigneeView.who(v: AssigneeView) -> WhoView {
+    WhoView { kind: v.kind.clone(), name: v.name.clone(), id: v.id.clone(), place: v.place.clone(), tab: v.tab.clone(), agent: v.agent.clone(), me: v.me }
+}
+
+fn WatcherView.who(v: WatcherView) -> WhoView {
+    WhoView { kind: v.kind.clone(), name: v.name.clone(), id: v.id.clone(), place: v.place.clone(), tab: v.tab.clone(), agent: v.agent.clone(), me: v.me }
+}
+
+/// The review of a task
+@core.json.Data(go: "tickets.AskingView")
+@derive(core.json.Data)
+pub struct AskingView { by: WhoView, at: core.text.Time, @core.json.Data(omit) text: str = "" }
+
+@core.json.Data(go: "tickets.FileView")
+@derive(core.json.Data)
+pub struct FileView {
+    name: str = ""
+    size: i64 = 0
+    kind: str = ""
+    /// Who linked it
+    by: WhoView
+    /// Who first shared it. It isn't known once the file is deleted.
+    @core.json.Data(omit) shared_by: Option<WhoView> = .None
+    /// What `link` takes, to link the file to another ticket
+    id: str = ""
+    /// The person deleted it from Shared files.
+    @core.json.Data(omit) deleted: bool = false
+}
+
+@core.json.Data(go: "tickets.EntryView")
+@derive(core.json.Data)
+pub struct EntryView {
+    at: core.text.Time
+    who: WhoView
+    what: str = ""
+    @core.json.Data(omit) from: str = ""
+    @core.json.Data(omit) to: str = ""
+    @core.json.Data(omit) whom: Option<WhoView> = .None
+    /// The terminal that closed, whose roles the person moved to `whom`
+    @core.json.Data(omit) was: Option<WhoView> = .None
+    @core.json.Data(omit) text: str = ""
+    @core.json.Data(omit) answer: Option<Answer> = .None
+    @core.json.Data(omit) ticket: i64 = 0
+}
+
+/// Another ticket, beside the one that it is linked to
+@core.json.Data(go: "tickets.LinkView")
+@derive(core.json.Data)
+pub struct LinkView {
+    number: i64 = 0
+    state: str = ""
+    /// Only there when the whole ticket is shown
+    @core.json.Data(omit) title: str = ""
+}
+
+/// A ticket. The IDs of its shared files let agents link a file to another ticket, not read it.
+@core.json.Data(go: "tickets.TicketView")
+@derive(core.json.Data)
+pub struct TicketView {
+    number: i64 = 0
+    /// The names of the projects it is in
+    projects: Vec<str> = []
+    /// Its space's name, or empty for none
+    @core.json.Data(omit) space: str = ""
+    kind: str = ""
+    title: str = ""
+    @core.json.Data(omit) body: str = ""
+    state: str = ""
+    asked_by: WhoView
+    asked_at: core.text.Time
+    @core.json.Data(omit) assignee: Option<AssigneeView> = .None
+    watchers: Vec<WatcherView> = []
+    @core.json.Data(omit) options: Vec<str> = []
+    /// The review of a task that was asked for last
+    @core.json.Data(omit) review: Option<AskingView> = .None
+    @core.json.Data(omit) answer: Option<Answer> = .None
+    files: Vec<FileView> = []
+    waits_on: Vec<LinkView> = []
+    /// The tasks that wait on it
+    unblocks: Vec<LinkView> = []
+    /// Open and waiting on nothing unfinished
+    ready: bool = false
+    revision: i64 = 0
+    changed_at: core.text.Time
+    @core.json.Data(omit) trail: Vec<EntryView> = []
+}
+
+@core.json.Data(go: "tickets.ProjectView")
+@derive(core.json.Data)
+pub struct ProjectView {
+    name: str = ""
+    /// It includes the caller's space.
+    @core.json.Data(name: "this_space") here: bool = false
+    created_by: WhoView
+}
+
+/// A terminal with an agent in it now
+@core.json.Data(go: "tickets.AgentView")
+@derive(core.json.Data)
+pub struct AgentView {
+    /// What `assign`, `new --for` and `list --assignee` take
+    id: str = ""
+    /// Its place and tab
+    name: str = ""
+    /// The terminal's own name in its Herdr, if it has one
+    @core.json.Data(omit) own_name: str = ""
+    @core.json.Data(omit) place: str = ""
+    @core.json.Data(omit) tab: str = ""
+    agent: str = ""
+    status: str = ""
+    /// A Herdr TUI terminal, which is never woken
+    @core.json.Data(omit) tui: bool = false
+    /// The terminal that ran the command
+    @core.json.Data(omit) me: bool = false
+}
+
+fn Who.view(w: Who, caller: Who) -> WhoView {
+    let view = WhoView { kind: w.kind.clone(), name: w.name() }
+    if w.terminal is .Some(t) {
+        view.id = t.handle()
+        view.me = w.is(caller)
+        view.place = core.text.plain_line(t.place)
+        view.tab = core.text.plain_line(t.tab)
+        view.agent = core.text.plain_line(t.agent)
+    }
+    view
+}
+
+/// The terminal's place and tab, without quotes
+fn WhoView.place_and_tab(w: WhoView) -> str { if w.tab == "" { w.place.clone() } else { "${w.place} / ${w.tab}" } }
+
+/// Other tickets as a ticket shows them
+priv fn Store.link_views(s: Store, numbers: Vec<i64>, full: bool) -> Vec<LinkView> {
+    let out: Vec<LinkView> = []
+    for n in numbers {
+        let .Some(t) = s.lookup(n) else { continue }
+        out.push(LinkView { number: n, state: t.state.clone(), title: if full { t.title.clone() } else { "" } })
+    }
+    out
+}
+
+/// The ticket without its body and trail, as a list has it, or with `full` whole. `dress` adds what
+/// Shared files know.
+fn Store.view(s: Store, t: Ticket, caller: Who, g: Groups, full: bool) -> TicketView {
+    let view = TicketView {
+        number: t.number, projects: [p.name.clone() for p in g.of_ticket(t)], space: g.space_name(t), kind: t.kind.clone(), title: t.title.clone()
+        state: t.state.clone(), asked_by: t.asked_by.view(caller), asked_at: t.first_at(), options: t.options.clone(), answer: t.answer.clone()
+        waits_on: s.link_views(s.waits_of(t), full), unblocks: s.link_views(s.unblocked_by(t.number), full), ready: s.is_ready(t), revision: t.revision
+        changed_at: t.changed_at()
+    }
+    if t.review is .Some(r) { view.review = .Some(AskingView { by: r.by.view(caller), at: r.at, text: r.text.clone() }) }
+    if t.assignee is .Some(a) {
+        let WhoView { kind, name, id, place, tab, agent, me } = a.who.view(caller)
+        view.assignee = .Some(AssigneeView { kind, name, id, place, tab, agent, me, by: a.by.view(caller), at: a.at })
+    }
+    for w in t.watchers {
+        let WhoView { kind, name, id, place, tab, agent, me } = terminal_who(w.terminal).view(caller)
+        view.watchers.push(WatcherView { kind, name, id, place, tab, agent, me, why: w.why.clone(), since: w.since })
+    }
+    for f in t.files {
+        view.files.push(FileView { id: f.share_id.clone(), name: core.text.plain_line(f.name), size: f.size, kind: f.kind.clone(), by: f.by.view(caller), deleted: true })
+    }
+    if full {
+        view.body = t.body.clone()
+        view.trail = [e.view(caller) for e in t.trail]
+    }
+    view
+}
+
+/// Adds what Shared files know now. Not while the store is locked.
+fn TicketView.dress(mut v: TicketView, caller: Who) needs { Files } {
+    for i in 0..v.files.len() {
+        if Files.shared(v.files[i].id) is .Some(kept) {
+            v.files[i].deleted = false
+            v.files[i].shared_by = .Some(who_from(kept.from).view(caller))
+        }
+    }
+}
+
+priv fn Entry.view(e: Entry, caller: Who) -> EntryView {
+    EntryView {
+        at: e.at, who: e.who.view(caller), what: e.what.clone(), from: e.from.clone(), to: e.to.clone()
+        whom: if e.whom is .Some(w) { .Some(w.view(caller)) } else { .None }
+        was: if e.was is .Some(w) { .Some(w.view(caller)) } else { .None }
+        text: if e.what == FILE_LINKED { core.text.plain_line(e.text) } else { e.text.clone() }
+        answer: e.answer.clone(), ticket: e.ticket
+    }
+}
+
+fn Project.view(p: Project, caller: Who, here: bool) -> ProjectView { ProjectView { name: p.name.clone(), here, created_by: p.by.view(caller) } }
+
+fn Live.view(l: Live, caller: Who) -> AgentView {
+    let t: view Terminal = l.terminal
+    let place = core.text.plain_line(t.place)
+    let tab = core.text.plain_line(t.tab)
+    let is_me = if caller.terminal is .Some(own) { own.herdr == t.herdr && own.pane_id == t.pane_id && own.terminal_id == t.terminal_id } else { false }
+    AgentView {
+        id: core.text.plain_line(t.pane_id), name: if tab == "" { place.clone() } else { "$place / $tab" }, own_name: core.text.plain_line(l.name), place, tab
+        agent: core.text.plain_line(t.agent), status: l.status.clone(), tui: t.herdr == "tui", me: is_me
+    }
+}
+
+/// The numbers of the unfinished tickets that this one waits on, such as "#14 and #16", or nothing
+fn TicketView.held_by(v: TicketView) -> str {
+    let numbers = [w.number for w in v.waits_on if !is_over(w.state)]
+    let out = ""
+    for i in 0..numbers.len() {
+        if i > 0 { out.push(if i + 1 == numbers.len() { " and " } else { ", " }) }
+        out.push("#${numbers[i]}")
+    }
+    out
+}

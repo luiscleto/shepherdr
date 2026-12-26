@@ -1,0 +1,260 @@
+/// Many people sign in, sign out, are removed and run out of time at once, with slow pages open.
+namespace access
+
+/// Numbers that look random and are the same for the same seed.
+priv struct Dice { state: u64 }
+
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state >> 33) % n
+}
+
+/// Trusts a new device under this name, in place of those that were removed. Gives its ID.
+priv fn trust_as(m: Manager, name: str) -> str needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { No } {
+    let e = new_ending()
+    defer drop_ending(move e)
+    m.change.with { mut _ =>
+        let state = state_of(m)
+        let id = new_token(16) catch { Broken { text } => fail .Broken { text } }
+        let passkey: access.passkey.Passkey = core.json.Data.blank()
+        passkey.id.push_str(id)
+        passkey.key.push_str("key")
+        let now = now()
+        state.credentials = [t.clone() for t in state.credentials if t.revoked_at is .None]
+        state.credentials.push(Trusted {
+            trust_id: id.clone(), label: name.clone(), created_at: now, last_used_at: now, backup_observed_at: now, revoked_at: .None, credential: Kept { passkey }
+        })
+        commit(m, state, mut e, nobody)?
+        id
+    }
+}
+
+/// As `keep_use` does once a passkey was checked: signs in, and ends the sign-in `before`.
+priv fn sign_in_as(m: Manager, trust_id: str, before: str) -> str needs { core.owner.Owner, Pages, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { No } {
+    let e = new_ending()
+    defer finish_ending(move e)
+    m.change.with { mut _ =>
+        let state = state_of(m)
+        let (made, over) = add_sign_in(mut state, trust_id, now(), before)?
+        commit(m, state, mut e) { w => is_one_of(w, over) }?
+        made.token
+    }
+}
+
+/// What went wrong, and how long the slowest end took, in milliseconds.
+priv struct Seen { late: std.sync.Atomic<u64>, failed: std.sync.Atomic<u64>, slowest: std.sync.Atomic<u64>, sent: std.sync.Atomic<u64>, ended: std.sync.Atomic<u64> }
+
+/// What a step does: mostly little, sometimes something that takes longer than writing the file and
+/// that nothing cuts off, such as a change to a file of its own. Notes if it ran after the end.
+priv fn work(is_over: std.sync.Atomic<u64>, seen: Seen, kind: u64) needs { std.sys.Clock } {
+    if is_over.load(.SeqCst) == 1 { let _ = seen.late.fetch_add(1, .SeqCst) }
+    std.sys.Clock.sleep(if kind < 4 { std.time.millis(20 + 10 * kind.to_i64()) } else { std.time.nanos(30_000) })
+    if is_over.load(.SeqCst) == 1 { let _ = seen.late.fetch_add(1, .SeqCst) }
+    let _ = seen.sent.fetch_add(1, .SeqCst)
+}
+
+/// Sends to a device until it is revoked, or `is_done`.
+priv fn phone_of(m: Manager, device: str, is_revoked: std.sync.Atomic<u64>, is_done: std.sync.Atomic<u64>, seen: Seen, seed: u64) needs { std.sys.Clock } {
+    let dice = Dice { state: seed }
+    while is_done.load(.SeqCst) == 0 {
+        let kind = dice.below(20)
+        if !m.guard_device(device, { => work(is_revoked, seen, kind) }) { return }
+    }
+}
+
+/// A page that sends until it can't. Now and then it is stuck, until its connection ends.
+priv fn page_of(m: Manager, doors: Doors<TestPage>, who: Identity, is_over: std.sync.Atomic<u64>, seen: Seen, seed: u64) needs { std.sys.Clock } {
+    let dice = Dice { state: seed }
+    let gone = std.sync.Shared.new(std.sync.WaitFlag.new())
+    if doors.enter(m, who, TestPage { gone: gone.share() }) is .Some(seat) {
+        let goes = true
+        while goes {
+            let kind = dice.below(40)
+            goes = seat.send() {
+                if kind == 0 { let _ = gone.with { f => f.wait_timeout(20_000_000_000) } }
+                work(is_over, seen, kind)
+                true
+            }
+        }
+        // It takes its time to leave.
+        std.sys.Clock.sleep(std.time.nanos(dice.below(8_000_000)))
+        doors.leave(m, move seat)
+    }
+    gone.release()
+}
+
+/// Signs out, where somebody else may just have done so.
+priv fn leave_as(m: Manager, who: Identity, may_be_over: bool) needs { core.owner.Owner, Pages, std.sys.Fs } fails { No } {
+    let done: Result<(), No> = try sign_out(m, who)
+    if done is .Err(n) && !(may_be_over && n == .SignIn) { fail n.clone() }
+}
+
+/// One person, who signs in again and again until `end`.
+priv fn person(m: Manager, doors: Doors<TestPage>, name: str, seen: Seen, seed: u64, end: u64)
+    needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { No } {
+    let dice = Dice { state: seed }
+    let device = trust_as(m, name)?
+    let token = sign_in_as(m, device, "")?
+    while std.sync.wait_clock_ns() < end {
+        let who = m.authenticate(token) ?? fail .SignIn
+        let is_over = std.sync.Atomic.new(0u64)
+        let is_revoked = std.sync.Atomic.new(0u64)
+        let is_done = std.sync.Atomic.new(0u64)
+        let way = dice.below(6)
+        // Two at once: the same person signs out in another window.
+        let twice = dice.below(3) == 0
+        let twice_after = dice.below(30_000_000)
+        let (first, second) = (dice.below(1 << 30), dice.below(1 << 30))
+        let old_device = device.clone()
+        let failure: Option<No> = .None
+        scope {
+            let one = fork { page_of(m, doors, who, is_over, seen, first) }
+            let two = fork { page_of(m, doors, who, is_over, seen, second) }
+            let phone = fork { phone_of(m, old_device, is_revoked, is_done, seen, first) }
+            let other = fork {
+                if twice {
+                    std.sys.Clock.sleep(std.time.nanos(twice_after))
+                    // It finds it over, or ends it. Either way nothing goes on afterwards.
+                    let done: Result<(), No> = try leave_as(m, who, true)
+                    if done is .Ok(_) { is_over.store(1, .SeqCst) } else { let _ = seen.failed.fetch_add(1, .SeqCst) }
+                }
+            }
+            std.sys.Clock.sleep(std.time.nanos(dice.below(15_000_000)))
+            let at = std.sync.wait_clock_ns()
+            let next: Result<(str, str), No> = try {
+                match way {
+                    0 => {
+                        leave_as(m, who, twice)?
+                        is_over.store(1, .SeqCst)
+                        (device.clone(), sign_in_as(m, device, "")?)
+                    }
+                    1 => {
+                        let t = sign_in_as(m, device, who.digest)?
+                        is_over.store(1, .SeqCst)
+                        (device.clone(), t)
+                    }
+                    2 => {
+                        revoke(m, .None, device)?
+                        is_over.store(1, .SeqCst)
+                        is_revoked.store(1, .SeqCst)
+                        let d = trust_as(m, name)?
+                        (d.clone(), sign_in_as(m, d, "")?)
+                    }
+                    3 | 4 => {
+                        // Nobody waits for this one: `keep_expiring` ends it some time later.
+                        // Within `change`, or somebody else's would undo it.
+                        m.change.with { mut _ => m.live.with { mut l =>
+                            for i in 0..l.store.state.sessions.len() {
+                                if l.store.state.sessions[i].digest != who.digest { continue }
+                                // As if it had begun 30 days earlier
+                                let made = l.store.state.sessions[i].created_at
+                                let earlier = later(made, -2592000)
+                                l.store.state.sessions[i].created_at = earlier
+                                l.store.state.sessions[i].fresh_at = earlier
+                                l.store.state.sessions[i].expires_at = .Some(made)
+                            }
+                        } }
+                        m.expire() catch { Broken { text } => fail .Broken { text } }
+                        let d = device.clone()
+                        if way == 4 {
+                            // The removal has to wait for what the expiry left.
+                            revoke(m, .None, device)?
+                            is_over.store(1, .SeqCst)
+                            is_revoked.store(1, .SeqCst)
+                            d = trust_as(m, name)?
+                        }
+                        (d.clone(), sign_in_as(m, d, "")?)
+                    }
+                    _ => {
+                        let _ = invite(m, .Some(who.clone())) catch { No.Full | No.Stale | No.SignIn => ("", core.text.NO_TIME), _ => ? }
+                        leave_as(m, who, twice)?
+                        is_over.store(1, .SeqCst)
+                        (device.clone(), sign_in_as(m, device, "")?)
+                    }
+                }
+            }
+            let took = since(at)
+            let old = seen.slowest.load(.SeqCst)
+            while took > old {
+                let (now, done) = seen.slowest.compare_exchange(old, took, .SeqCst, .SeqCst)
+                if done { break }
+                old = now
+            }
+            let _ = seen.ended.fetch_add(1, .SeqCst)
+            match move next {
+                .Ok((d, t)) => {
+                    device = d
+                    token = t
+                }
+                .Err(n) => {
+                    failure = .Some(n)
+                    let _ = try sign_out(m, who)
+                }
+            }
+            is_done.store(1, .SeqCst)
+            other.join_ok()
+            phone.join_ok()
+            one.join_ok()
+            two.join_ok()
+        }
+        let _ = std.sync.Atomic.into_inner(move is_over)
+        let _ = std.sync.Atomic.into_inner(move is_revoked)
+        let _ = std.sync.Atomic.into_inner(move is_done)
+        if failure is .Some(n) { fail n.clone() }
+    }
+}
+
+priv const PEOPLE: u64 = 12
+
+/// Answers how many sends came late, how many people failed, how long the slowest end took, how
+/// much is noted after the stop, and how many sign-ins ended.
+priv fn crowd(m: Manager, doors: Doors<TestPage>, seconds: u64, seed: u64) -> (u64, u64, u64, u64, u64)
+    needs { core.owner.Owner, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let seen = Seen { late: std.sync.Atomic.new(0u64), failed: std.sync.Atomic.new(0u64), slowest: std.sync.Atomic.new(0u64), sent: std.sync.Atomic.new(0u64), ended: std.sync.Atomic.new(0u64) }
+    let end = std.sync.wait_clock_ns() + seconds * 1_000_000_000
+    provide { TestPages(doors) } {
+        scope {
+            let expiring = fork { m.keep_expiring() }
+            let people = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for i in 0..PEOPLE {
+                people.push_linear(fork {
+                    let done: Result<(), No> = try person(m, doors, "p$i", seen, seed * 100 + i, end)
+                    if done is .Err(n) {
+                        std.sys.Stdio.eprintln("person $i: ${text_of(n)}")
+                        let _ = seen.failed.fetch_add(1, .SeqCst)
+                    }
+                })
+            }
+            people.drain_with { move t => t.join_ok() }
+            let Stopped { ended: _ } = m.stop()
+            expiring.join_ok()
+        }
+    }
+    let left = m.live.with { mut l =>
+        sweep(mut l.runs)
+        count_runs(l.runs)
+    }
+    (seen.late.load(.SeqCst), seen.failed.load(.SeqCst), seen.slowest.load(.SeqCst), left, seen.ended.load(.SeqCst))
+}
+
+test "in a crowd nothing is sent late, and nobody waits for somebody else's page" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true) } { provide { NoNotices() } {
+        let seed = std.num.parse_u64(std.sys.Env.var("CROWD_SEED") ?? "") ?? 1
+        let seconds = std.num.parse_u64(std.sys.Env.var("CROWD_SECONDS") ?? "") ?? 4
+        let got = (1u64, 1u64, 0u64, 1u64, 0u64)
+        let one_write: u64 = 0
+        let _ = with_pages(["a", "b"]) { m, doors =>
+            let at = std.sync.wait_clock_ns()
+            for _ in 0..20 { m.change.with { mut _ => write_state(m.live.with { mut l => l.store.path.clone() }, state_of(m)) ?? () } }
+            one_write = since(at) / 20
+            got = crowd(m, doors, seconds, seed)
+            true
+        }?
+        let (late, failed, slowest, left, ended) = got
+        std.sys.Stdio.eprintln("$ended sign-ins ended, the slowest in $slowest ms; one write takes $one_write ms")
+        assert (late, failed, left) == (0, 0, 0)
+        assert ended > 50
+        // A page that isn't cut off would be stuck for 20 seconds.
+        assert slowest < 5000
+    } }
+}

@@ -1,0 +1,49 @@
+/// Writes `NAME.gz` beside each file of a folder, where that saves at least a twentieth.
+///
+///     gzip FOLDER
+namespace app.gzip
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { std.sys.Stdio.eprintln("usage: gzip FOLDER"); return 2 }
+        try { pack(args[0])?; 0 } catch { e => { std.sys.Stdio.eprintln("gzip: ${e.text}"); 1 } }
+    }
+}
+
+struct Problem { text: str }
+
+fn pack(folder: str) needs { std.sys.Fs } fails { Problem } {
+    let listing = std.sys.Fs.list_lossless(folder) catch { e => fail Problem { text: "can't list $folder: ${e.kind}" } }
+    if listing.invalid.len() > 0 { fail Problem { text: "$folder has a file whose name isn't UTF-8" } }
+    let entries = listing.entries
+    // The program takes `NAME.gz` for the other form of `NAME`, so a page can't bring its own.
+    for e in entries { if e.name.ends_with(".gz") { fail Problem { text: "the page may not have the file ${e.name}" } } }
+    for e in entries {
+        // Whatever isn't a plain file is refused by the next step.
+        if !(e.kind is .File) { continue }
+        let path = std.path.join(folder, e.name)
+        let plain = std.sys.Fs.read(path) catch { e => fail Problem { text: "can't read $path: ${e.kind}" } }
+        let small = std.compress.gzip.compress_level(plain, 9)
+        if small.len() + plain.len() / 20 >= plain.len() { continue }
+        std.sys.Fs.write("$path.gz", small) catch { e => fail Problem { text: "can't write $path.gz: ${e.kind}" } }
+    }
+}
+
+test "only what gets smaller has a second form, and it holds the same" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/page")?
+        let long = ""
+        for i in 0..500 { long.push("line $i\n") }
+        std.sys.write_text("/page/a.js", long)?
+        std.sys.write_text("/page/b.txt", "short")?
+        std.sys.write_text("/page/empty", "")?
+        pack("/page")?
+        let small = std.sys.Fs.read("/page/a.js.gz")?
+        assert small.len() < long.len() / 2
+        assert std.compress.gzip.decompress(small, 100_000)? == std.bytes.of_str(long)
+        assert std.sys.Fs.list("/page")?.len() == 4
+        // A second run would find a file that isn't the page's.
+        assert (try pack("/page")) is .Err(_)
+    }
+}

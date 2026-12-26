@@ -1,0 +1,6 @@
+herdr	pane	terminal	pid	start	agent	key	place	handle
+core	t1	core-1:t1	100	7	claude-code	agent|"t1"|"core-1:t1"|"claude-code"	"core"|"t1"|"core-1:t1"	4fe48ffd9a26a2444ffa1ba4
+core	t1	core-1:t1	100	7		core|t1|core-1:t1|100|7	"core"|"t1"|"core-1:t1"	a2b53b116a3a88d5c8b2d933
+core	t|1	a"b\\c	1	18446744073709551615	n\xc3\xa9\xe2\x80\x8b\x00\xff\xf0\x9f\xab\xa8\xf0\x9f\x9b\x98	agent|"t|1"|"a\\"b\\\\c"|"n\xc3\xa9\\u200b\\x00\\xff\xf0\x9f\xab\xa8\xf0\x9f\x9b\x98"	"core"|"t|1"|"a\\"b\\\\c"	5fecdd562e5c99e8945d3c92
+tui	w1:p1	term-1	100	7	codex	tui|w1:p1|term-1|100|7	"tui"|"w1:p1"|"term-1"	eb67d970f5c83aee5a1faa0a
+			0	0		|||0|0	""|""|""	f9af816a529706697b902208

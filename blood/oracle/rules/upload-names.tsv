@@ -1,0 +1,112 @@
+function	input	output
+file name		file
+folder label		workspace
+path text		
+file name	.	file
+folder label	.	workspace
+path text	.	
+file name	..	file
+folder label	..	workspace
+path text	..	
+file name	a.png	a.png
+folder label	a.png	apng
+path text	a.png	
+file name	/etc/passwd	passwd
+folder label	/etc/passwd	etcpasswd
+path text	/etc/passwd	
+file name	C:\\x\\a.png	a.png
+folder label	C:\\x\\a.png	Cxapng
+path text	C:\\x\\a.png	
+file name	a/	file
+folder label	a/	a
+path text	a/	
+file name	a b.txt	a b.txt
+folder label	a b.txt	a-btxt
+path text	a b.txt	
+file name	 a 	a
+folder label	 a 	a
+path text	 a 	
+file name	a\x0ab	ab
+folder label	a\x0ab	a-b
+path text	a\x0ab	path contains an unsafe terminal character
+file name	a\x1b[200~b	a[200~b
+folder label	a\x1b[200~b	a200b
+path text	a\x1b[200~b	path contains an unsafe terminal character
+file name	a\xe2\x80\x8bb	ab
+folder label	a\xe2\x80\x8bb	ab
+path text	a\xe2\x80\x8bb	path contains an unsafe terminal character
+file name	a\xe2\x80\x8db	a\xe2\x80\x8db
+folder label	a\xe2\x80\x8db	ab
+path text	a\xe2\x80\x8db	
+file name	a\xe2\x80\xaeb	ab
+folder label	a\xe2\x80\xaeb	ab
+path text	a\xe2\x80\xaeb	path contains an unsafe terminal character
+file name	a\xe2\x80\xa8b	ab
+folder label	a\xe2\x80\xa8b	a-b
+path text	a\xe2\x80\xa8b	path contains an unsafe terminal character
+file name	a\xffb	a\xef\xbf\xbdb
+folder label	a\xffb	ab
+path text	a\xffb	path is not valid UTF-8
+file name	\xff	\xef\xbf\xbd
+folder label	\xff	workspace
+path text	\xff	path is not valid UTF-8
+file name	\xc3\xa9.png	\xc3\xa9.png
+folder label	\xc3\xa9.png	\xc3\xa9png
+path text	\xc3\xa9.png	
+file name	e\xcc\x81	e\xcc\x81
+folder label	e\xcc\x81	e
+path text	e\xcc\x81	
+file name	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e.txt	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e.txt
+folder label	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e.txt	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9etxt
+path text	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e.txt	
+file name	\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb	\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb
+folder label	\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb	workspace
+path text	\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb	
+file name	a'b"c$d`e;f|g&h<i>j(k)l*m?n[o]p{q}r!s#t~u=v%w^x,y+z@	abcdefghijkl*m?n[o]p{q}rs#t~u=v%w^x,y+z@
+folder label	a'b"c$d`e;f|g&h<i>j(k)l*m?n[o]p{q}r!s#t~u=v%w^x,y+z@	abcdefghijklmnopqrstuvwxyz
+path text	a'b"c$d`e;f|g&h<i>j(k)l*m?n[o]p{q}r!s#t~u=v%w^x,y+z@	
+file name	.shepherdr	.shepherdr
+folder label	.shepherdr	shepherdr
+path text	.shepherdr	
+file name	.shepherdr-upload	file
+folder label	.shepherdr-upload	shepherdr-upload
+path text	.shepherdr-upload	
+file name	-rf	-rf
+folder label	-rf	rf
+path text	-rf	
+file name	--	--
+folder label	--	workspace
+path text	--	
+file name	_a_	_a_
+folder label	_a_	a
+path text	_a_	
+file name	lantern / art	art
+folder label	lantern / art	lantern--art
+path text	lantern / art	
+file name	\xe2\x85\xa7\xc2\xbd\xc2\xb2	\xe2\x85\xa7\xc2\xbd\xc2\xb2
+folder label	\xe2\x85\xa7\xc2\xbd\xc2\xb2	workspace
+path text	\xe2\x85\xa7\xc2\xbd\xc2\xb2	
+file name	\xd9\xa3	\xd9\xa3
+folder label	\xd9\xa3	\xd9\xa3
+path text	\xd9\xa3	
+file name	\xc2\xa0a b	a b
+folder label	\xc2\xa0a b	a-b
+path text	\xc2\xa0a b	
+file name	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\xc3\xa9	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\xc3\xa9
+folder label	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\xc3\xa9	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+path text	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\xc3\xa9	
+file name	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\xc3\xa9a	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\xc3\xa9a
+folder label	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\xc3\xa9a	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\xc3\xa9
+path text	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\xc3\xa9a	
+file name	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+folder label	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+path text	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	
+file name	\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5	\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5
+folder label	\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5	\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5
+path text	\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5	
+file name	a a a a a a a a a a a a a a a a a a a a 	a a a a a a a a a a a a a a a a a a a a
+folder label	a a a a a a a a a a a a a a a a a a a a 	a-a-a-a-a-a-a-a-a-a-a-a-a-a-a-a
+path text	a a a a a a a a a a a a a a a a a a a a 	
+file name	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-y	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-y
+folder label	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-y	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+path text	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-y	

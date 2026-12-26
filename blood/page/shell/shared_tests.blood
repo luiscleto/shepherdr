@@ -1,0 +1,219 @@
+/// Shared files among the other pages.
+namespace page.shell
+
+const FILE: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+fn shared_list(files: str) -> str { "{\"epoch\":\"0123456789abcdef0123456789abcdef\",\"files\":[$files],\"type\":\"shared\"}" }
+
+fn one_file(name: str) -> str { "{\"id\":\"$FILE\",\"kind\":\"image\",\"name\":\"$name\",\"seen\":false,\"shared_at\":1600000000000,\"size\":7,\"tag\":\"PNG\"}" }
+
+/// The browser answers what the page asked for about the times.
+fn Browser.zones(mut b: Browser) {
+    let n = b.p.shared.view.zones.asked().len()
+    let r = b.head(128)
+    put32(mut r, n)
+    for _ in 0..n { put64(mut r, 0.0) }
+    b.p.event(r)
+}
+
+fn Browser.opens(mut b: Browser) {
+    let r = b.head(114)
+    put32(mut r, b.p.live.socket.to_u64())
+    r.push(0)
+    put32(mut r, 0)
+    put_str(mut r, "")
+    b.p.event(r)
+}
+
+priv fn at_shared(hash: str) -> Browser {
+    let b = started(hash)
+    b.fetched(404)
+    b.opens()
+    b.said(1, one_terminal())
+    b
+}
+
+test "Shared files opens from Home, which counts what is new" {
+    let b = at_shared("")
+    b.said(1, shared_list(one_file("a.png")))
+    let tray = [n for n in b.p.d.find(page.dom.ROOT, [page.dom.Tag.Button]) if b.p.d.value_of(n, .AriaLabel) == "Shared files, 1 new"]
+    assert tray.len() == 1
+    let hash = b.p.hash.clone()
+    b.heard(0, tray[0], 0, "", "", hash)
+    assert b.p.asked.len() == 1 && b.p.asked[0].1 is .Open { hash, .. } && hash == "shared"
+}
+
+test "the page shows its list, and the server hears which one is in view" {
+    let b = at_shared("#shared")
+    assert b.told_to("shared.view") && !b.shows("a.png")
+    b.said(1, shared_list(one_file("a.png")))
+    b.zones()
+    assert b.shows("a.png") && b.shows("Sep 13, 2020")
+    assert !b.told_to("shared.view")
+    b.said(1, shared_list(""))
+    assert b.shows("Nothing shared yet") && !b.shows("a.png")
+    // A new connection hears it again.
+    b.p.hang_up_home()
+    assert b.p.shared.told.is_none()
+}
+
+test "a file from before 1970 leaves the list, the count and the tickets as they are" {
+    let old = one_file("old.png").replace("1600000000000", "-62135596800000").replace(FILE, "b".repeat(32))
+    let b = at_shared("#shared")
+    b.said(1, shared_list("${one_file("a.png")},$old"))
+    b.zones()
+    assert b.shows("a.png") && b.shows("old.png") && b.shows("Jan 1, 1")
+    let home = at_shared("")
+    home.said(1, shared_list("${one_file("a.png")},$old"))
+    assert [n for n in home.p.d.find(page.dom.ROOT, [page.dom.Tag.Button]) if home.p.d.value_of(n, .AriaLabel) == "Shared files, 2 new"].len() == 1
+}
+
+test "an address with a file opens its preview, and a sign-out forgets the files" {
+    let b = at_shared("#shared=$FILE")
+    b.said(1, shared_list(one_file("a.png")))
+    b.zones()
+    assert b.p.shared.view.viewer.file() == FILE
+    b.p.forget_tickets()
+    assert b.p.shared.view.files.is_none() && !b.shows("a.png") && b.p.shared.view.viewer.file() == ""
+}
+
+priv fn from_here(id: str, name: str) -> str {
+    "{\"from\":{\"agent\":\"Codex\",\"current\":{\"pane_id\":\"t1\",\"terminal_id\":\"e:t1\",\"workspace_id\":\"w\"},\"herdr\":\"core\",\"place\":\"work\",\"source\":\"0123456789abcdef01234567\",\"tab\":\"\"},\"id\":\"$id\",\"kind\":\"image\",\"name\":\"$name\",\"seen\":false,\"shared_at\":1600000000000,\"size\":7,\"tag\":\"PNG\"}"
+}
+
+priv fn Browser.named(b: Browser, label: str) -> page.dom.Node {
+    for n in b.p.d.find(page.dom.ROOT, [page.dom.Tag.Button]) { if b.p.d.value_of(n, .AriaLabel) == label || whole(b.p.d, n) == label { return n } }
+    page.dom.NONE
+}
+
+priv fn Browser.hides(b: Browser, n: page.dom.Node) -> bool { b.p.d.has(n, .Hidden) }
+
+test "a terminal's page counts its new files and says when one comes" {
+    let b = at_shared("#terminal=t1&terminal_id=e%3At1&herdr=core")
+    assert b.p.term.is_some()
+    b.said(1, shared_list(from_here(FILE, "old.png")))
+    let .Some(t) = b.p.term else { return }
+    let notice = t.here.notice
+    assert b.named("Shared files from this terminal, 1 new") != page.dom.NONE && b.named("More, 1 new shared file") != page.dom.NONE
+    // It was there before the page was.
+    assert b.hides(notice)
+    // Leaving would lose what becomes of files on their way.
+    for sending in [true, false] {
+        b.p.with_term { t, d, _ =>
+            t.desk.files = if sending { .Requesting } else { .Ready }
+            t.show(mut d)
+            assert d.has(t.here.button.button, .Disabled) == sending && d.has(t.here.show, .Disabled) == sending
+        }
+    }
+    let (second, third) = (from_here("b".repeat(32), "new.png"), from_here("c".repeat(32), "newer.png"))
+    b.said(1, shared_list("${from_here(FILE, "old.png")},$second,$third"))
+    assert !b.hides(notice) && whole(b.p.d, notice).starts_with("|Shared from here:  and 1 more|new.png|Show files")
+    b.now += 1000.0
+    let hash = b.p.hash.clone()
+    b.heard(0, b.named("Dismiss"), 0, "", "", hash)
+    assert b.hides(notice)
+    b.said(1, shared_list("$second,$third"))
+    assert b.hides(notice) && b.named("More, 2 new shared files") != page.dom.NONE
+    b.now += 1000.0
+    b.heard(0, b.named("Shared files from this terminal, 2 new"), 0, "", "", hash)
+    assert b.p.asked.len() == 1 && b.p.asked[0].1 is .Open { hash: to, .. } && shared_route("#${to.strip_prefix("#") ?? to}").back is .Some(at) && at.pane == "t1" && at.id == "e:t1"
+}
+
+test "asking for a file puts the message in that terminal, once" {
+    let b = at_shared("#terminal=t1&terminal_id=e%3At1&herdr=core")
+    b.p.put_terminal_away()
+    b.p.asking = .Some(exact(.Core, "t1", "e:t1"))
+    b.p.draw()
+    assert b.p.asking.is_none() && b.p.term is .Some(t) && t.ready_text == ASK_MESSAGE
+    // On a computer it is pasted once the page controls the terminal, and not again.
+    b.p.with_term { t, d, a => t.said(mut d, mut a, TELL_SIZE, [80, 0, 24, 0]) }
+    b.wired(0, "")
+    let _ = b.told_to("")
+    b.wired(1, FRAMES[0])
+    let sent = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())
+    assert sent.contains("shepherdr share --help") && !sent.contains("--help`).\\r") && b.p.term is .Some(t) && t.ready_text == ""
+    b.p.put_terminal_away()
+    // Another terminal doesn't get it, and it isn't kept for later.
+    b.p.asking = .Some(exact(.Core, "t1", "e:t2"))
+    b.p.draw()
+    assert b.p.term is .Some(t) && t.ready_text == "" && b.p.asking.is_none()
+}
+
+test "Ask for a file is offered for a terminal that is there, and opens it" {
+    let b = at_shared("#shared&terminal=t1&terminal_id=e%3At1&herdr=core")
+    b.said(1, shared_list(from_here(FILE, "a.png")))
+    b.zones()
+    let route = page.shared.Route { back: .None, file: "", filter: .Some(page.shared.Filter { herdr: .Core, source: "", terminal: .Some(exact(.Core, "t1", "e:t1")) }) }
+    b.p.hash = "#${shared_address(route)}"
+    b.p.draw()
+    assert b.p.shared.view.at.can_ask
+    b.p.want_shared(.AskForFile)
+    assert b.p.asking == .Some(exact(.Core, "t1", "e:t1"))
+    assert b.p.asked[b.p.asked.len() - 1].1 is .Open { hash, .. } && hash == terminal_address(.Core, "t1", .Some("e:t1"))
+}
+
+/// Ticket 5 with one file, which the server answers when it is asked.
+priv fn over_ticket(linked: str) -> Browser {
+    let b = at_shared("#ticket=5&file=$FILE")
+    b.said(1, shared_list(from_here(FILE, "a.png")))
+    let who = "{\"kind\":\"person\"}"
+    let file = "{\"by\":$who,\"id\":\"$linked\",\"kind\":\"image\",\"name\":\"a.png\",\"round\":1,\"size\":7,\"tag\":\"PNG\"}"
+    let ticket = "{\"asked_at\":1,\"asked_by\":$who,\"changed_at\":1,\"changes\":1,\"files\":[$file],\"kind\":\"task\",\"number\":5,\"projects\":[],\"revision\":1,\"state\":\"open\",\"title\":\"T\",\"waits_on\":[],\"watchers\":[],\"written_by\":$who"
+    b.said(1, "{\"assigning\":true,\"epoch\":\"0123456789abcdef0123456789abcdef\",\"gone\":[],\"latest\":[],\"projects\":[],\"spaces\":[],\"tickets\":[$ticket}],\"type\":\"tickets\",\"waking\":true}")
+    b.ticket_times()
+    if b.p.tickets.loading is .Some(l) {
+        let r = b.head(124)
+        put32(mut r, l.0.to_u64())
+        put32(mut r, 200)
+        put_str(mut r, "{\"ticket\":$ticket,\"body\":\"\",\"trail\":[]}}")
+        b.p.event(r)
+    }
+    b.ticket_times()
+    b
+}
+
+priv fn Browser.ticket_times(mut b: Browser) {
+    let n = b.p.tickets.zones.asked().len()
+    if n == 0 { return }
+    let r = b.head(128)
+    put32(mut r, n)
+    for _ in 0..n { put64(mut r, 0.0) }
+    b.p.event(r)
+}
+
+test "a ticket's file shows over the ticket until Back, Escape, or it is gone" {
+    let b = over_ticket(FILE)
+    assert b.p.shared.over && b.p.shared.view.viewer.file() == FILE && b.named("Back to the ticket") != page.dom.NONE
+    assert b.named("Download") != page.dom.NONE && b.named("Delete") == page.dom.NONE && b.named("Open terminal") == page.dom.NONE
+    let _ = b.told_to("")
+    b.now += 1000.0
+    let hash = b.p.hash.clone()
+    b.heard(0, b.named("Back to the ticket"), 0, "", "", hash)
+    assert !b.p.shared.over && b.p.shared.view.viewer.file() == "" && b.told_to("#ticket=5")
+
+    let c = over_ticket(FILE)
+    c.now += 1000.0
+    c.heard(1, page.dom.ROOT, 0, "Escape", "", hash)
+    assert !c.p.shared.over
+
+    // It was deleted while it showed.
+    let e = over_ticket(FILE)
+    let _ = e.told_to("")
+    e.said(1, shared_list(""))
+    assert !e.p.shared.over && e.told_to("#ticket=5")
+    // A file of another ticket never shows.
+    let f = over_ticket("c".repeat(32))
+    assert !f.p.shared.over && f.p.shared.view.viewer.file() == ""
+}
+
+test "on a phone the message for a file goes after what is in the box" {
+    let b = at_shared("")
+    b.matches(TOUCH.to_u64(), true)
+    b.p.hash = "#terminal=t1&terminal_id=e%3At1&herdr=core"
+    b.p.draw()
+    b.p.with_term { t, d, a => t.fill(mut d, mut a, "hello") }
+    b.p.put_terminal_away()
+    b.p.asking = .Some(exact(.Core, "t1", "e:t1"))
+    b.p.draw()
+    assert b.p.term is .Some(t) && t.desk.reads() && t.desk.view is .Some(v) && v.text.starts_with("hello") && v.text.ends_with(ASK_MESSAGE)
+}

@@ -207,4 +207,8 @@ Upload and share size flags accept bytes, `KiB`/`MiB`/`GiB`, or `none`.
 | `-share-total` | `10GiB` | Total cap for shared files; refuses new shares past it. |
 | `-share-socket` | `$XDG_RUNTIME_DIR/shepherdr/share.sock` | Owner-only socket for `shepherdr share` and `shepherdr ticket` (`-socket` to match). Without `XDG_RUNTIME_DIR`, sits beside Shepherdr's state. |
 
+## Bloodhound
+
+[Bloodhound](blood/README.md) is an experimental Shepherdr written in Blood, in this repository and with its own pre-releases. For daily use, take this one.
+
 Apache License 2.0.

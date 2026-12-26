@@ -1,0 +1,114 @@
+/// Why a request changed nothing, and the checks of what people and agents write.
+namespace tickets
+
+pub const MOST_TITLE: u64 = 120
+pub const MOST_LABEL: u64 = 60
+pub const MOST_PROJECT_NAME: u64 = 40
+pub const FEWEST_OPTIONS: u64 = 2
+pub const MOST_OPTIONS: u64 = 5
+pub const MOST_FILES: u64 = 20
+/// Besides the assignee
+pub const MOST_WATCHERS: u64 = 20
+/// Questions of one terminal that wait for the person
+pub const MOST_UNANSWERED: u64 = 20
+/// Tasks that one terminal made and nobody finished
+pub const MOST_UNFINISHED: u64 = 50
+pub const MOST_WAITS: u64 = 20
+/// Tickets in one `show`, and in one line that wakes
+pub const MOST_SHOWN: u64 = 20
+/// How large agents can make a ticket with its trail, as it is on disk. What the person and
+/// Shepherdr add is never refused for it.
+pub const MOST_BYTES: u64 = 512 << 10
+
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    Invalid
+    NotFound
+    NotAllowed
+    /// The ticket's state doesn't have that action.
+    WrongState
+    /// The first answer stands.
+    AlreadyAnswered
+    /// It has changed since the person saw it.
+    Stale
+    /// What would be typed now isn't what the page showed.
+    Differs
+    Full
+}
+
+/// As the page gets it
+pub fn Reason.word(r: Reason) -> str {
+    match r {
+        .Invalid => "invalid"
+        .NotFound => "not_found"
+        .NotAllowed => "not_allowed"
+        .WrongState => "wrong_state"
+        .AlreadyAnswered => "already_answered"
+        .Stale => "stale"
+        .Differs => "differs"
+        .Full => "full"
+    }
+}
+
+/// A request that changed nothing, with why in plain words. Without a reason Shepherdr failed, such
+/// as on a full disk, and its log says how.
+pub struct Refusal {
+    reason: Option<Reason>
+    text: str
+    /// The terminal that `text` names
+    names: Option<Who> = .None
+}
+
+fn refused(reason: Reason, text: str) -> Refusal { Refusal { reason: .Some(reason), text: text.clone() } }
+
+fn failed(text: str) -> Refusal { Refusal { reason: .None, text: text.clone() } }
+
+/// One line of plain text, of at most `limit` characters.
+fn check_line(what: str, text: str, limit: u64) -> str fails { Refusal } {
+    core.text.check_line(what, text, limit) catch { core.text.Refused { text: why } => fail refused(.Invalid, why) }
+}
+
+/// An agent's text of any number of lines
+fn clean_text(what: str, text: str) -> str fails { Refusal } {
+    core.text.clean_text(what, text) catch { core.text.Refused { text: why } => fail refused(.Invalid, why) }
+}
+
+/// The person's text exactly as they typed it
+fn person_text(what: str, text: str) -> str fails { Refusal } {
+    core.text.person_text(what, text) catch { core.text.Refused { text: why } => fail refused(.Invalid, why) }
+}
+
+/// A name in the quotes that it can't close itself
+fn in_quotes(name: str) -> str { core.text.quoted(core.text.plain_line(name)) }
+
+/// What a ticket asks. Parts that are missing stay as they are in one that exists. A new question
+/// needs a title, and options or `review`; a task is a title and a body.
+@core.json.Data(go: "tickets.Question")
+@derive(core.json.Data)
+pub struct Question {
+    @core.json.Data(omit) title: Option<str> = .None
+    @core.json.Data(omit) body: Option<str> = .None
+    /// The name of one of the space's projects, for a new ticket only
+    @core.json.Data(omit) project: Option<str> = .None
+    @core.json.Data(omit) options: Vec<str> = []
+    @core.json.Data(omit) review: bool = false
+}
+
+/// The question as it will be kept, or why it can't be.
+fn Question.check(q: Question) -> Question fails { Refusal } {
+    let out = Question { review: q.review }
+    if q.title is .Some(title) { out.title = .Some(check_line("the title", title, MOST_TITLE)?) }
+    if q.project is .Some(project) { out.project = .Some(check_line("the project", project, MOST_PROJECT_NAME)?) }
+    if q.body is .Some(body) { out.body = .Some(clean_text("the body", body)?) }
+    if q.review && q.options.len() > 0 { fail refused(.Invalid, "ask for a review or give options, not both") }
+    if q.options.len() == 0 { return out }
+    if q.options.len() < FEWEST_OPTIONS || q.options.len() > MOST_OPTIONS {
+        fail refused(.Invalid, "a decision needs $FEWEST_OPTIONS to $MOST_OPTIONS options")
+    }
+    for option in q.options {
+        let checked = check_line("an option", option, MOST_LABEL)?
+        for other in out.options { if core.text.same_label(other, checked) { fail refused(.Invalid, "two options are the same or look the same") } }
+        out.options.push(checked)
+    }
+    out
+}

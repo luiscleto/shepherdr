@@ -1,0 +1,149 @@
+namespace core.json
+
+/// What was expected where a character was wrong.
+@derive(Eq, Show)
+pub enum Place { Value, Name, AfterName, AfterPair, AfterElement, Word { word: str, next: u8 }, String, Number, Rest }
+
+/// Why a document can't be read, or only in part. `text` gives Go's words for it.
+@derive(Eq, Show)
+pub enum Fault {
+    /// There is nothing but space.
+    Nothing
+    /// The document ends too early.
+    Cut
+    TooDeep
+    Strange { at: u64, place: Place }
+    Escape { from: u64, to: u64 }
+    /// A name nobody knows, where only known ones are taken.
+    Unknown { at: u64 }
+    /// A name that has to be there and isn't.
+    Missing { at: u64 }
+    /// A value of another kind than what it is for, which is a `go`. `spelled` if what it says
+    /// is wrong, not its kind.
+    Unfit { at: u64, go: str, spelled: bool, more: str }
+    /// A text that a type with rules of its own refuses, such as a time.
+    Own { text: str }
+}
+
+/// Whether the document isn't JSON at all. Other faults leave everything else read.
+pub fn Fault.is_syntax(f: Fault) -> bool {
+    match f { .Unknown { .. } | .Missing { .. } | .Unfit { .. } | .Own { .. } => false, _ => true }
+}
+
+/// The fault in Go's words, which some answers show. `doc` is what was read, `how` is how and
+/// `root` the Go name of what it was read into.
+pub fn Fault.text(f: Fault, doc: [u8], how: How, root: str) -> str {
+    match f {
+        .Nothing => if how is .Whole { "unexpected end of JSON input" } else { "EOF" }
+        .Cut => if how is .Whole { "unexpected end of JSON input" } else { "unexpected EOF" }
+        .TooDeep => "exceeded max depth"
+        .Strange { at, place } => {
+            let c = core.text.char_at(doc, at)
+            let shown = if c.is_broken() { "'\\x${std.text.fmt_hex_u64(doc[at].to_u64(), 2)}'" } else { core.text.quote_char(c.cp) }
+            let where_ = match place {
+                .Value => "looking for beginning of value"
+                .Name => "looking for beginning of object key string"
+                .AfterName => "after object key"
+                .AfterPair => "after object key:value pair"
+                .AfterElement => "after array element"
+                .Word { word, next } => "in literal $word (expecting '${std.text.from_scalar(next.to_u32())}')"
+                .String => "in string"
+                .Number => "in numeric literal"
+                .Rest => "after top-level value"
+            }
+            "invalid character $shown $where_"
+        }
+        .Escape { from, to } => "invalid escape sequence ${escape_shown(doc[from..to])} in string"
+        .Unknown { at } => "json: unknown field ${core.text.quote(name_at(doc, at))}"
+        .Missing { at } => "a name is missing in the object at $at"
+        .Unfit { at, go, spelled, more } => {
+            let b = byte_at(doc, at)
+            let value = match b {
+                '"' => "string"
+                '{' => "object"
+                '[' => "array"
+                't' | 'f' => "bool"
+                'n' => "null"
+                _ => "number"
+            }
+            let end = scan(doc, at) ?? at
+            let said = if spelled { " ${core.text.owned(doc[at..end])}" } else { "" }
+            let path = path_to(doc, at)
+            let into_ = if path == "" {
+                "Go value"
+            } else {
+                // The path to a list's element has no name to be a field's.
+                let last = path.split(".")[path.split(".").len() - 1].clone()
+                let digits = last != "" && last.trim_matches("0123456789") == ""
+                "${if digits { "" } else { "Go struct field " }}${short_name(root)}.$path"
+            }
+            "json: cannot unmarshal $value$said into $into_ of type $go${if more == "" { "" } else { ": $more" }}"
+        }
+        .Own { text } => text.clone()
+    }
+}
+
+/// Go puts a sequence between backquotes unless something in it has to be escaped.
+priv fn escape_shown(bytes: [u8]) -> str {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let c = core.text.char_at(bytes, at)
+        if c.cp == 96 || c.cp == core.text.BAD || core.text.is_space(c.cp) || !core.text.is_print(c.cp) {
+            return core.text.quote(bytes)
+        }
+        at += c.width
+    }
+    "`${core.text.owned(bytes)}`"
+}
+
+/// `herdr.Home` is `Home`. Lists, maps and structs written out in place have no name.
+priv fn short_name(go: str) -> str {
+    if go.starts_with("[") || go.starts_with("*") || go.starts_with("map[") || go.starts_with("struct {") { return "" }
+    let at = go.rfind(".") ?? return go.clone()
+    go[at + 1..go.len()].clone()
+}
+
+/// The names and numbers that lead to the value at `target`, with points between them.
+priv fn path_to(doc: [u8], target: u64) -> str {
+    let steps: Vec<str> = []
+    // For each open list how many elements came before, and -1 for an object.
+    let counts: Vec<i64> = []
+    let at = after_gap(doc, 0)
+    while at < target && at < doc.len() {
+        let b = doc[at]
+        if b == '{' || b == '[' {
+            counts.push(if b == '[' { 0 } else { -1 })
+            steps.push("0")
+            at += 1
+        } else if b == '}' || b == ']' {
+            counts.truncate(counts.len().saturating_sub(1))
+            steps.truncate(counts.len())
+            at += 1
+        } else if b == ',' && counts.len() > 0 {
+            let last = counts.len() - 1
+            if counts[last] >= 0 {
+                counts[last] = counts[last] + 1
+                steps[last] = "${counts[last]}"
+            }
+            at += 1
+        } else if b == '"' {
+            let end = scan_string(doc, at) ?? doc.len()
+            let next = after_gap(doc, end)
+            if byte_at(doc, next) == ':' && steps.len() > 0 {
+                // As in a JSON pointer, where these two have another meaning.
+                steps[steps.len() - 1] = name_at(doc, at).replace("~", "~0").replace("/", "~1")
+            }
+            at = end
+        } else {
+            at += 1
+        }
+    }
+    std.text.join(steps, ".")
+}
+
+priv fn name_at(doc: [u8], at: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = at
+    push_string(mut out, doc, mut i)
+    core.text.owned(out.view_of())
+}

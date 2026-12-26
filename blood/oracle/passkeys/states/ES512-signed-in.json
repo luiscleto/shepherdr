@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "public_origin": "https://shepherdr.example",
+  "rp_id": "shepherdr.example",
+  "session_lifetime": "30d",
+  "user_handle": "oij43iyNFJBdOnSPtKFSc-d3UAQeMJHbtSd3Y5hIlll7ghP9VIbO2GX11ModvR2EEZtSIrwcsPOn0xNefiKPIQ",
+  "credentials": [
+    {
+      "trust_id": "lvnZOH6eIpRk6KfA05FHbQ",
+      "label": "Sample",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:02:00Z",
+      "backup_observed_at": "2026-12-25T10:02:00Z",
+      "credential": {
+        "id": "vg3Mniqu3HIAWHoRBCe7COXgZj8lXocxePUAbVCOadE=",
+        "publicKey": "pQECAzgjIAMhWEIAXoZrBLi36n4f/RjYhPRSyIbZ4TY0R2wgsBlCyodO8UARziuc1IxV3apWwqeMzN2pT0niBy9rj+LbcnEgqGA62SsiWEIAxYZO/JT32YPNfWg/rq8wu6opNcnlI8VX5XNJS0wmhdQDuPKuEpKKzva0vp59/NqUoWNwVJwer9OglSUYdx+mhqM=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 6
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiQXpaVVQxQXA5aFBBUXJZUk81OFN1SHpLZ3BpWmw4bnF5R3ZVVmkyQmJHSSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "l7G/rfoFJMtTj31SSjw1M4uXHl6+S5+I0GK+xK1dIBM=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIL4NzJ4qrtxyAFh6EQQnuwjl4GY/JV6HMXj1AG1QjmnRpQECAzgjIAMhWEIAXoZrBLi36n4f/RjYhPRSyIbZ4TY0R2wgsBlCyodO8UARziuc1IxV3apWwqeMzN2pT0niBy9rj+LbcnEgqGA62SsiWEIAxYZO/JT32YPNfWg/rq8wu6opNcnlI8VX5XNJS0wmhdQDuPKuEpKKzva0vp59/NqUoWNwVJwer9OglSUYdx+mhqM="
+        }
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "digest": "ysj6BNhyo2DEiwQk9iVh7rwW9RH3jWlfAqodvZBwkEc",
+      "trust_id": "lvnZOH6eIpRk6KfA05FHbQ",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "lvnZOH6eIpRk6KfA05FHbQ",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "dXDMbKhrkC-rElFl9pKQnwi6rtCCwe3TrIEoXGt6CJc",
+      "trust_id": "lvnZOH6eIpRk6KfA05FHbQ",
+      "created_at": "2026-12-25T10:02:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:02:00Z",
+      "fresh_trust_id": "lvnZOH6eIpRk6KfA05FHbQ",
+      "fresh_at": "2026-12-25T10:02:00Z"
+    }
+  ],
+  "invitations": []
+}

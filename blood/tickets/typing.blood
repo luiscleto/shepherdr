@@ -1,0 +1,68 @@
+/// What may be typed into a terminal now, by what Home shows or by a fresh read.
+namespace tickets
+
+/// What may be typed to `asker`, whose terminal has this agent and status now
+priv fn reply_to(asker: Terminal, agent: str, status: str) -> Reply {
+    if agent == "" { return no_reply(UNSENT_NO_AGENT) }
+    if agent != asker.agent { return no_reply(UNSENT_OTHER_AGENT) }
+    form_for(status)
+}
+
+/// Why this asker is never typed to, wherever its terminal is, or empty
+priv fn Home.never_typed(h: Home, asker: Who) -> str {
+    let .Some(t) = asker.terminal else { return UNSENT_OUTSIDE }
+    if t.herdr != "core" { return UNSENT_TUI }
+    if !h.can_type { return UNSENT_UNSUPPORTED }
+    if h.core.is_live && h.core.is_old { return UNSENT_OLD_CORE }
+    ""
+}
+
+/// The reply by what Home shows
+pub fn Home.shown_reply(h: Home, asker: Who) -> Reply needs { Herdrs } {
+    let why = h.never_typed(asker)
+    if why != "" { return no_reply(why) }
+    // Its terminal may well be there.
+    if !h.core.is_live { return no_reply(UNSENT_UNREACHABLE) }
+    let .Some(t) = asker.terminal else { return no_reply(UNSENT_OUTSIDE) }
+    if h.target(t) is .Some(pane) { reply_to(t, pane.agent, pane.status) } else { no_reply(UNSENT_CLOSED) }
+}
+
+/// The reply by one fresh read of that terminal's Herdr, and the status that it had. Not while the
+/// store is locked.
+pub fn fresh_reply(asker: Who) -> (Reply, str) needs { Herdrs } {
+    let why = Herdrs.home().never_typed(asker)
+    if why != "" { return (no_reply(why), "") }
+    let .Some(t) = asker.terminal else { return (no_reply(UNSENT_OUTSIDE), "") }
+    let live = Herdrs.terminal(t.herdr, t.pane_id) catch { gone => return (no_reply(gone.unsent()), "") }
+    if same_terminal(live.terminal, t) { return (reply_to(t, live.terminal.agent, live.status), live.status.clone()) }
+    // Its terminal is there, after a restart, with another kind of agent.
+    if t.reconnects() && live.terminal.terminal_id == t.terminal_id { return (no_reply(UNSENT_OTHER_AGENT), "") }
+    (no_reply(UNSENT_CLOSED), "")
+}
+
+/// Why nothing can be typed to a terminal that was just read
+pub fn NoAgent.unsent(n: NoAgent) -> str {
+    match n {
+        .NoTerminal => UNSENT_CLOSED
+        .Empty => UNSENT_NO_AGENT
+        .Unread => UNSENT_UNREACHABLE
+    }
+}
+
+/// Whether a change wakes this watcher, at once or when its agent's status allows it. A terminal of
+/// the Herdr app without its agent now is woken once the same kind is back.
+pub fn Home.can_wake(h: Home, watcher: Terminal) -> bool needs { Herdrs } {
+    let reply = h.shown_reply(terminal_who(watcher))
+    if reply.form != .Nothing { return true }
+    if reply.why == UNSENT_BLOCKED || reply.why == UNSENT_ERROR || reply.why == UNSENT_UNKNOWN { return true }
+    (reply.why == UNSENT_NO_AGENT || reply.why == UNSENT_OTHER_AGENT) && watcher.reconnects()
+}
+
+/// Whether a watcher's wake waits for its agent, or for the minute since the last one. One that is
+/// about to be typed into a working agent doesn't.
+fn Store.waits_to_wake(s: Store, h: Home, t: Ticket, watcher: Terminal) -> bool needs { Herdrs } {
+    if !t.is_waking(watcher) { return false }
+    let is_working = false
+    if h.core.is_live { for p in h.core.panes { if p.pane_id == watcher.pane_id && p.terminal_id == watcher.terminal_id && p.status == "working" { is_working = true } } }
+    !is_working || !h.can_wake(watcher) || !s.wakes_soon(t, watcher)
+}

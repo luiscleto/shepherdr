@@ -1,0 +1,111 @@
+/// RSA signatures and public keys, as crypto/rsa of today's version takes them.
+namespace access.key
+
+/// Every authenticator's keys are shorter. Testing a far larger number for a prime takes minutes.
+pub const MOST_RSA_BITS: u64 = 8192
+
+pub struct Rsa { n: Around, bits: u64, e: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Hash { Sha256, Sha384, Sha512 }
+
+pub fn Hash.of(h: Hash, data: [u8]) -> Vec<u8> {
+    match h {
+        .Sha256 => std.crypto.sha256(data).to_vec()
+        .Sha384 => std.crypto.sha384(data).to_vec()
+        .Sha512 => std.crypto.sha512(data).to_vec()
+    }
+}
+
+/// A key that signatures can be checked with. Its number and exponent are bytes with the highest
+/// first.
+pub fn Rsa.new(modulus: [u8], e: u64) -> Rsa fails { Trouble } {
+    let from: u64 = 0
+    while from < modulus.len && modulus[from] == 0 { from += 1 }
+    let digits = modulus[from..modulus.len]
+    if digits.len * 8 > MOST_RSA_BITS || digits.len < 128 { fail .Unusable }
+    let n = from_bytes(digits, (digits.len + 7) / 8) ?? fail .Unusable
+    let size = bits(n)
+    if size < 1024 || e < 3 || e % 2 == 0 || e > 0x7FFF_FFFF { fail .Unusable }
+    Rsa { n: Around.new(n) ?? fail .Unusable, bits: size, e }
+}
+
+/// Refuses a number that is a prime or has a tiny prime factor: its private key then follows from
+/// the public one. A sound number is the product of large primes.
+pub fn Rsa.check(k: Rsa) fails { Trouble } {
+    let factor: u64 = 3
+    while factor < 1000 {
+        if rest(k.n.n, factor) == 0 { fail .Forgeable }
+        factor += 2
+    }
+    if is_prime(k.n.n) { fail .Forgeable }
+}
+
+/// What a signature stands for, as many bytes as the key has, if it has the right length.
+priv fn Rsa.open(k: Rsa, sig: [u8]) -> Option<Vec<u8>> {
+    let len = (k.bits + 7) / 8
+    if sig.len != len { return .None }
+    let s = from_bytes(sig, k.n.parts()) ?? return .None
+    if !less(s, k.n.n) { return .None }
+    .Some(to_bytes(k.n.leave(k.n.power(k.n.enter(s), [k.e])), len))
+}
+
+/// PKCS #1 v1.5.
+pub fn Rsa.verify(k: Rsa, hash: Hash, message: [u8], sig: [u8]) -> bool {
+    let got = k.open(sig) ?? return false
+    let digest = hash.of(message)
+    // The digest's name and length in DER. The three differ in four bytes.
+    let (name, size) = match hash {
+        .Sha256 => (1u8, 32u8)
+        .Sha384 => (2u8, 48u8)
+        .Sha512 => (3u8, 64u8)
+    }
+    let tail: Vec<u8> = [0x30, 17 + size, 0x30, 13, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, name, 5, 0, 4, size]
+    for b in digest { tail.push(b) }
+    // At least 1024 bits, so there is room.
+    let want = Vec.filled(got.len(), 0xFFu8)
+    want[0] = 0
+    want[1] = 1
+    let from = got.len() - tail.len()
+    want[from - 1] = 0
+    for i in 0..tail.len() { want[from + i] = tail[i] }
+    got == want
+}
+
+/// PSS with the same hash for its mask, and a salt of any length.
+pub fn Rsa.verify_pss(k: Rsa, hash: Hash, message: [u8], sig: [u8]) -> bool {
+    let all = k.open(sig) ?? return false
+    let digest = hash.of(message)
+    let len = (k.bits - 1 + 7) / 8
+    if all.len() > len && all[0] != 0 { return false }
+    let em: [u8] = all[all.len() - len..all.len()]
+    // At least 1024 bits: only SHA-512 with a long salt could come near.
+    if len < digest.len() + 2 || em[len - 1] != 0xBC { return false }
+    let db_len = len - digest.len() - 1
+    let h = em[db_len..len - 1]
+    let spare = (8 * len - (k.bits - 1)).to_u8()
+    let kept = 0xFFu8 >> spare
+    if em[0] & ~kept != 0 { return false }
+
+    let db = em[0..db_len].to_vec()
+    let counter: u32 = 0
+    let at: u64 = 0
+    while at < db_len {
+        let seed = h.to_vec()
+        for shift in [24u32, 16, 8, 0] { seed.push(((counter >> shift) & 0xFF).to_u8()) }
+        for b in hash.of(seed) {
+            if at < db_len { db[at] = db[at] ^ b }
+            at += 1
+        }
+        counter += 1
+    }
+    db[0] = db[0] & kept
+    let salt: u64 = 0
+    while salt < db_len && db[salt] == 0 { salt += 1 }
+    if salt == db_len || db[salt] != 1 { return false }
+
+    let whole: Vec<u8> = Vec.filled(8, 0u8)
+    for b in digest { whole.push(b) }
+    for b in db[salt + 1..db_len] { whole.push(b) }
+    std.crypto.ct_eq(hash.of(whole), h)
+}

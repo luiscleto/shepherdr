@@ -1,0 +1,334 @@
+sample	step	row	text	widths	looks	painted
+a long line	written	bytes	word00 word01 word02 word03 word04 word05 word06 word07 word08 word09 word10 word11 word12 word13 			
+a long line	written	screen	46 by 9, cursor 6,2, scrollback 0, shown from 0, normal			
+a long line	written	0	word00 word01 word02 word03 word04 word05 word			
+a long line	written	1+	06 word07 word08 word09 word10 word11 word12 w			
+a long line	written	2+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line	window 260 by 300	screen	27 by 9, cursor 6,2, scrollback 0, shown from 0, normal			
+a long line	window 260 by 300	0	word00 word01 word02 word03			
+a long line	window 260 by 300	1+	06 word07 word08 word09 wor			
+a long line	window 260 by 300	2+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line	window 180 by 300	screen	17 by 9, cursor 6,2, scrollback 0, shown from 0, normal			
+a long line	window 180 by 300	0	word00 word01 wor			
+a long line	window 180 by 300	1+	06 word07 word08			
+a long line	window 180 by 300	2+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line	window 560 by 300	screen	63 by 10, cursor 6,2, scrollback 0, shown from 0, normal			
+a long line	window 560 by 300	0	word00 word01 wor			
+a long line	window 560 by 300	1+	06 word07 word08			
+a long line	window 560 by 300	2+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line	window 560 by 220	screen	63 by 5, cursor 6,2, scrollback 0, shown from 0, normal			
+a long line	window 560 by 220	0	word00 word01 wor			
+a long line	window 560 by 220	1+	06 word07 word08			
+a long line	window 560 by 220	2+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line	window 420 by 300	screen	46 by 9, cursor 6,2, scrollback 0, shown from 0, normal			
+a long line	window 420 by 300	0	word00 word01 wor			
+a long line	window 420 by 300	1+	06 word07 word08			
+a long line	window 420 by 300	2+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line, then more	written	bytes	word00 word01 word02 word03 word04 word05 word06 word07 word08 word09 word10 word11 word12 word13 \x0d\x0ashort\x0d\x0a012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\x0d\x0aend			
+a long line, then more	written	screen	46 by 9, cursor 3,6, scrollback 0, shown from 0, normal			
+a long line, then more	written	0	word00 word01 word02 word03 word04 word05 word			
+a long line, then more	written	1+	06 word07 word08 word09 word10 word11 word12 w			
+a long line, then more	written	2+	ord13			
+a long line, then more	written	3	short			
+a long line, then more	written	4	0123456789012345678901234567890123456789012345			
+a long line, then more	written	5+	67890123456789012345678901234567890123456789			
+a long line, then more	written	6	end			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line, then more	window 260 by 300	screen	27 by 9, cursor 3,8, scrollback 1, shown from 1, normal			
+a long line, then more	window 260 by 300	0	word00 word01 word02 word03			
+a long line, then more	window 260 by 300	1+	 word04 word05 word06 word0			
+a long line, then more	window 260 by 300	2+	7 word08 word09 word10 word			
+a long line, then more	window 260 by 300	3+	11 word12 word13			
+a long line, then more	window 260 by 300	4	short			
+a long line, then more	window 260 by 300	5	012345678901234567890123456			
+a long line, then more	window 260 by 300	6+	789012345678901234567890123			
+a long line, then more	window 260 by 300	7+	456789012345678901234567890			
+a long line, then more	window 260 by 300	8+	123456789			
+a long line, then more	window 260 by 300	9	end			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line, then more	window 180 by 300	screen	17 by 9, cursor 3,8, scrollback 5, shown from 5, normal			
+a long line, then more	window 180 by 300	0	word00 word01 wor			
+a long line, then more	window 180 by 300	1+	d02 word03 word04			
+a long line, then more	window 180 by 300	2+	 word05 word06 wo			
+a long line, then more	window 180 by 300	3+	rd07 word08 word0			
+a long line, then more	window 180 by 300	4+	9 word10 word11 w			
+a long line, then more	window 180 by 300	5+	ord12 word13			
+a long line, then more	window 180 by 300	6	short			
+a long line, then more	window 180 by 300	7	01234567890123456			
+a long line, then more	window 180 by 300	8+	78901234567890123			
+a long line, then more	window 180 by 300	9+	45678901234567890			
+a long line, then more	window 180 by 300	10+	12345678901234567			
+a long line, then more	window 180 by 300	11+	89012345678901234			
+a long line, then more	window 180 by 300	12+	56789			
+a long line, then more	window 180 by 300	13	end			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line, then more	window 560 by 300	screen	63 by 10, cursor 3,5, scrollback 0, shown from 0, normal			
+a long line, then more	window 560 by 300	0	word00 word01 word02 word03 word04 word05 word06 word07 word08			
+a long line, then more	window 560 by 300	1+	word09 word10 word11 word12 word13			
+a long line, then more	window 560 by 300	2	short			
+a long line, then more	window 560 by 300	3	012345678901234567890123456789012345678901234567890123456789012			
+a long line, then more	window 560 by 300	4+	345678901234567890123456789			
+a long line, then more	window 560 by 300	5	end			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line, then more	window 560 by 220	screen	63 by 5, cursor 3,4, scrollback 1, shown from 1, normal			
+a long line, then more	window 560 by 220	0	word00 word01 word02 word03 word04 word05 word06 word07 word08			
+a long line, then more	window 560 by 220	1+	word09 word10 word11 word12 word13			
+a long line, then more	window 560 by 220	2	short			
+a long line, then more	window 560 by 220	3	012345678901234567890123456789012345678901234567890123456789012			
+a long line, then more	window 560 by 220	4+	345678901234567890123456789			
+a long line, then more	window 560 by 220	5	end			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a long line, then more	window 420 by 300	screen	46 by 9, cursor 3,6, scrollback 0, shown from 0, normal			
+a long line, then more	window 420 by 300	0	word00 word01 word02 word03 word04 word05 word			
+a long line, then more	window 420 by 300	1+	06 word07 word08 word09 word10 word11 word12 w			
+a long line, then more	window 420 by 300	2+	ord13			
+a long line, then more	window 420 by 300	3	short			
+a long line, then more	window 420 by 300	4	0123456789012345678901234567890123456789012345			
+a long line, then more	window 420 by 300	5+	67890123456789012345678901234567890123456789			
+a long line, then more	window 420 by 300	6	end			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide characters at the edge	written	bytes	ab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xac			
+wide characters at the edge	written	screen	46 by 9, cursor 4,2, scrollback 0, shown from 0, normal			
+wide characters at the edge	written	0	ab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5	1120201120201120201120201120201120201120201120		
+wide characters at the edge	written	1+	\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab	20112020112020112020112020112020112020112020		
+wide characters at the edge	written	2+	\xe6\x97\xa5\xe6\x9c\xac	2020		4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide characters at the edge	window 260 by 300	screen	27 by 9, cursor 4,2, scrollback 0, shown from 0, normal			
+wide characters at the edge	window 260 by 300	0	ab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5	112020112020112020112020112		
+wide characters at the edge	window 260 by 300	1+	\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xaca	20112020112020112020112020		
+wide characters at the edge	window 260 by 300	2+	\xe6\x97\xa5\xe6\x9c\xac	2020		4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide characters at the edge	window 180 by 300	screen	17 by 9, cursor 4,2, scrollback 0, shown from 0, normal			
+wide characters at the edge	window 180 by 300	0	ab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xac	11202011202011202		
+wide characters at the edge	window 180 by 300	1+	\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5	20112020112020112		
+wide characters at the edge	window 180 by 300	2+	\xe6\x97\xa5\xe6\x9c\xac	2020		4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide characters at the edge	window 560 by 300	screen	63 by 10, cursor 4,2, scrollback 0, shown from 0, normal			
+wide characters at the edge	window 560 by 300	0	ab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xac	11202011202011202		
+wide characters at the edge	window 560 by 300	1+	\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5	20112020112020112		
+wide characters at the edge	window 560 by 300	2+	\xe6\x97\xa5\xe6\x9c\xac	2020		4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide characters at the edge	window 560 by 220	screen	63 by 5, cursor 4,2, scrollback 0, shown from 0, normal			
+wide characters at the edge	window 560 by 220	0	ab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xac	11202011202011202		
+wide characters at the edge	window 560 by 220	1+	\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5	20112020112020112		
+wide characters at the edge	window 560 by 220	2+	\xe6\x97\xa5\xe6\x9c\xac	2020		4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide characters at the edge	window 420 by 300	screen	46 by 9, cursor 4,2, scrollback 0, shown from 0, normal			
+wide characters at the edge	window 420 by 300	0	ab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xac	11202011202011202		
+wide characters at the edge	window 420 by 300	1+	\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5\xe6\x9c\xacab\xe6\x97\xa5	20112020112020112		
+wide characters at the edge	window 420 by 300	2+	\xe6\x97\xa5\xe6\x9c\xac	2020		4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+coloured text that wraps	written	bytes	\x1b[41mred red red red red red red red red red red red red red red red red red red red \x1b[0m\x0d\x0a\x1b[44mto the end\x1b[K\x1b[0m			
+coloured text that wraps	written	screen	46 by 9, cursor 10,2, scrollback 0, shown from 0, normal			
+coloured text that wraps	written	0	red red red red red red red red red red red re		0-45 bg 1	0-45 #323230 on #df8271
+coloured text that wraps	written	1+	d red red red red red red red red		0-33 bg 1	0-33 #323230 on #df8271
+coloured text that wraps	written	2	to the end		0-45 bg 4	0-9 #383836 on #83a6c9; 10 #383836 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block; 11-45 #383836 on #83a6c9
+coloured text that wraps	window 260 by 300	screen	27 by 9, cursor 10,3, scrollback 0, shown from 0, normal			
+coloured text that wraps	window 260 by 300	0	red red red red red red red		0-26 bg 1	0-26 #323230 on #df8271
+coloured text that wraps	window 260 by 300	1+	 red red red red red red re		0-26 bg 1	0-26 #323230 on #df8271
+coloured text that wraps	window 260 by 300	2+	d red red red red red red		0-25 bg 1	0-25 #323230 on #df8271
+coloured text that wraps	window 260 by 300	3	to the end		0-26 bg 4	0-9 #383836 on #83a6c9; 10 #383836 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block; 11-26 #383836 on #83a6c9
+coloured text that wraps	window 180 by 300	screen	17 by 9, cursor 10,5, scrollback 0, shown from 0, normal			
+coloured text that wraps	window 180 by 300	0	red red red red r		0-16 bg 1	0-16 #323230 on #df8271
+coloured text that wraps	window 180 by 300	1+	ed red red red re		0-16 bg 1	0-16 #323230 on #df8271
+coloured text that wraps	window 180 by 300	2+	d red red red red		0-16 bg 1	0-16 #323230 on #df8271
+coloured text that wraps	window 180 by 300	3+	 red red red red		0-16 bg 1	0-16 #323230 on #df8271
+coloured text that wraps	window 180 by 300	4+	red red red		0-11 bg 1	0-11 #323230 on #df8271
+coloured text that wraps	window 180 by 300	5	to the end		0-16 bg 4	0-9 #383836 on #83a6c9; 10 #383836 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block; 11-16 #383836 on #83a6c9
+coloured text that wraps	window 560 by 300	screen	63 by 10, cursor 10,2, scrollback 0, shown from 0, normal			
+coloured text that wraps	window 560 by 300	0	red red red red red red red red red red red red red red red red		0-62 bg 1	0-62 #323230 on #df8271
+coloured text that wraps	window 560 by 300	1+	 red red red red		0-16 bg 1	0-16 #323230 on #df8271
+coloured text that wraps	window 560 by 300	2	to the end		0-16 bg 4	0-9 #383836 on #83a6c9; 10 #383836 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block; 11-16 #383836 on #83a6c9
+coloured text that wraps	window 560 by 220	screen	63 by 5, cursor 10,2, scrollback 0, shown from 0, normal			
+coloured text that wraps	window 560 by 220	0	red red red red red red red red red red red red red red red red		0-62 bg 1	0-62 #323230 on #df8271
+coloured text that wraps	window 560 by 220	1+	 red red red red		0-16 bg 1	0-16 #323230 on #df8271
+coloured text that wraps	window 560 by 220	2	to the end		0-16 bg 4	0-9 #383836 on #83a6c9; 10 #383836 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block; 11-16 #383836 on #83a6c9
+coloured text that wraps	window 420 by 300	screen	46 by 9, cursor 10,2, scrollback 0, shown from 0, normal			
+coloured text that wraps	window 420 by 300	0	red red red red red red red red red red red re		0-45 bg 1	0-45 #323230 on #df8271
+coloured text that wraps	window 420 by 300	1+	d red red red red red red red red		0-33 bg 1	0-33 #323230 on #df8271
+coloured text that wraps	window 420 by 300	2	to the end		0-16 bg 4	0-9 #383836 on #83a6c9; 10 #383836 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block; 11-16 #383836 on #83a6c9
+more lines than the screen	written	bytes	abcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aabcdefghij\x0d\x0aword00 word01 word02 word03 word04 word05 word06 word07 word08 word09 word10 word11 word12 word13 			
+more lines than the screen	written	screen	46 by 9, cursor 6,8, scrollback 8, shown from 8, normal			
+more lines than the screen	written	0	abcdefghij			
+more lines than the screen	written	1	abcdefghij			
+more lines than the screen	written	2	abcdefghij			
+more lines than the screen	written	3	abcdefghij			
+more lines than the screen	written	4	abcdefghij			
+more lines than the screen	written	5	abcdefghij			
+more lines than the screen	written	6	abcdefghij			
+more lines than the screen	written	7	abcdefghij			
+more lines than the screen	written	8	abcdefghij			
+more lines than the screen	written	9	abcdefghij			
+more lines than the screen	written	10	abcdefghij			
+more lines than the screen	written	11	abcdefghij			
+more lines than the screen	written	12	abcdefghij			
+more lines than the screen	written	13	abcdefghij			
+more lines than the screen	written	14	word00 word01 word02 word03 word04 word05 word			
+more lines than the screen	written	15+	06 word07 word08 word09 word10 word11 word12 w			
+more lines than the screen	written	16+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+more lines than the screen	window 260 by 300	screen	27 by 9, cursor 6,8, scrollback 8, shown from 8, normal			
+more lines than the screen	window 260 by 300	0	abcdefghij			
+more lines than the screen	window 260 by 300	1	abcdefghij			
+more lines than the screen	window 260 by 300	2	abcdefghij			
+more lines than the screen	window 260 by 300	3	abcdefghij			
+more lines than the screen	window 260 by 300	4	abcdefghij			
+more lines than the screen	window 260 by 300	5	abcdefghij			
+more lines than the screen	window 260 by 300	6	abcdefghij			
+more lines than the screen	window 260 by 300	7	abcdefghij			
+more lines than the screen	window 260 by 300	8	abcdefghij			
+more lines than the screen	window 260 by 300	9	abcdefghij			
+more lines than the screen	window 260 by 300	10	abcdefghij			
+more lines than the screen	window 260 by 300	11	abcdefghij			
+more lines than the screen	window 260 by 300	12	abcdefghij			
+more lines than the screen	window 260 by 300	13	abcdefghij			
+more lines than the screen	window 260 by 300	14	word00 word01 word02 word03			
+more lines than the screen	window 260 by 300	15+	06 word07 word08 word09 wor			
+more lines than the screen	window 260 by 300	16+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+more lines than the screen	window 180 by 300	screen	17 by 9, cursor 6,8, scrollback 8, shown from 8, normal			
+more lines than the screen	window 180 by 300	0	abcdefghij			
+more lines than the screen	window 180 by 300	1	abcdefghij			
+more lines than the screen	window 180 by 300	2	abcdefghij			
+more lines than the screen	window 180 by 300	3	abcdefghij			
+more lines than the screen	window 180 by 300	4	abcdefghij			
+more lines than the screen	window 180 by 300	5	abcdefghij			
+more lines than the screen	window 180 by 300	6	abcdefghij			
+more lines than the screen	window 180 by 300	7	abcdefghij			
+more lines than the screen	window 180 by 300	8	abcdefghij			
+more lines than the screen	window 180 by 300	9	abcdefghij			
+more lines than the screen	window 180 by 300	10	abcdefghij			
+more lines than the screen	window 180 by 300	11	abcdefghij			
+more lines than the screen	window 180 by 300	12	abcdefghij			
+more lines than the screen	window 180 by 300	13	abcdefghij			
+more lines than the screen	window 180 by 300	14	word00 word01 wor			
+more lines than the screen	window 180 by 300	15+	06 word07 word08			
+more lines than the screen	window 180 by 300	16+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+more lines than the screen	window 560 by 300	screen	63 by 10, cursor 6,9, scrollback 7, shown from 7, normal			
+more lines than the screen	window 560 by 300	0	abcdefghij			
+more lines than the screen	window 560 by 300	1	abcdefghij			
+more lines than the screen	window 560 by 300	2	abcdefghij			
+more lines than the screen	window 560 by 300	3	abcdefghij			
+more lines than the screen	window 560 by 300	4	abcdefghij			
+more lines than the screen	window 560 by 300	5	abcdefghij			
+more lines than the screen	window 560 by 300	6	abcdefghij			
+more lines than the screen	window 560 by 300	7	abcdefghij			
+more lines than the screen	window 560 by 300	8	abcdefghij			
+more lines than the screen	window 560 by 300	9	abcdefghij			
+more lines than the screen	window 560 by 300	10	abcdefghij			
+more lines than the screen	window 560 by 300	11	abcdefghij			
+more lines than the screen	window 560 by 300	12	abcdefghij			
+more lines than the screen	window 560 by 300	13	abcdefghij			
+more lines than the screen	window 560 by 300	14	word00 word01 wor			
+more lines than the screen	window 560 by 300	15+	06 word07 word08			
+more lines than the screen	window 560 by 300	16+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+more lines than the screen	window 560 by 220	screen	63 by 5, cursor 6,4, scrollback 12, shown from 12, normal			
+more lines than the screen	window 560 by 220	0	abcdefghij			
+more lines than the screen	window 560 by 220	1	abcdefghij			
+more lines than the screen	window 560 by 220	2	abcdefghij			
+more lines than the screen	window 560 by 220	3	abcdefghij			
+more lines than the screen	window 560 by 220	4	abcdefghij			
+more lines than the screen	window 560 by 220	5	abcdefghij			
+more lines than the screen	window 560 by 220	6	abcdefghij			
+more lines than the screen	window 560 by 220	7	abcdefghij			
+more lines than the screen	window 560 by 220	8	abcdefghij			
+more lines than the screen	window 560 by 220	9	abcdefghij			
+more lines than the screen	window 560 by 220	10	abcdefghij			
+more lines than the screen	window 560 by 220	11	abcdefghij			
+more lines than the screen	window 560 by 220	12	abcdefghij			
+more lines than the screen	window 560 by 220	13	abcdefghij			
+more lines than the screen	window 560 by 220	14	word00 word01 wor			
+more lines than the screen	window 560 by 220	15+	06 word07 word08			
+more lines than the screen	window 560 by 220	16+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+more lines than the screen	window 420 by 300	screen	46 by 9, cursor 6,8, scrollback 8, shown from 8, normal			
+more lines than the screen	window 420 by 300	0	abcdefghij			
+more lines than the screen	window 420 by 300	1	abcdefghij			
+more lines than the screen	window 420 by 300	2	abcdefghij			
+more lines than the screen	window 420 by 300	3	abcdefghij			
+more lines than the screen	window 420 by 300	4	abcdefghij			
+more lines than the screen	window 420 by 300	5	abcdefghij			
+more lines than the screen	window 420 by 300	6	abcdefghij			
+more lines than the screen	window 420 by 300	7	abcdefghij			
+more lines than the screen	window 420 by 300	8	abcdefghij			
+more lines than the screen	window 420 by 300	9	abcdefghij			
+more lines than the screen	window 420 by 300	10	abcdefghij			
+more lines than the screen	window 420 by 300	11	abcdefghij			
+more lines than the screen	window 420 by 300	12	abcdefghij			
+more lines than the screen	window 420 by 300	13	abcdefghij			
+more lines than the screen	window 420 by 300	14	word00 word01 wor			
+more lines than the screen	window 420 by 300	15+	06 word07 word08			
+more lines than the screen	window 420 by 300	16+	ord13			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the cursor in the middle of a wrapped line	written	bytes	word00 word01 word02 word03 word04 word05 word06 word07 word08 word09 word10 word11 word12 word13 \x1b[2;5H			
+the cursor in the middle of a wrapped line	written	screen	46 by 9, cursor 4,1, scrollback 0, shown from 0, normal			
+the cursor in the middle of a wrapped line	written	0	word00 word01 word02 word03 word04 word05 word			
+the cursor in the middle of a wrapped line	written	1+	06 word07 word08 word09 word10 word11 word12 w			4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the cursor in the middle of a wrapped line	written	2+	ord13			
+the cursor in the middle of a wrapped line	window 260 by 300	screen	27 by 9, cursor 4,1, scrollback 0, shown from 0, normal			
+the cursor in the middle of a wrapped line	window 260 by 300	0	word00 word01 word02 word03			
+the cursor in the middle of a wrapped line	window 260 by 300	1+	06 word07 word08 word09 wor			4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the cursor in the middle of a wrapped line	window 260 by 300	2+	ord13			
+the cursor in the middle of a wrapped line	window 180 by 300	screen	17 by 9, cursor 4,1, scrollback 0, shown from 0, normal			
+the cursor in the middle of a wrapped line	window 180 by 300	0	word00 word01 wor			
+the cursor in the middle of a wrapped line	window 180 by 300	1+	06 word07 word08			4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the cursor in the middle of a wrapped line	window 180 by 300	2+	ord13			
+the cursor in the middle of a wrapped line	window 560 by 300	screen	63 by 10, cursor 4,1, scrollback 0, shown from 0, normal			
+the cursor in the middle of a wrapped line	window 560 by 300	0	word00 word01 wor			
+the cursor in the middle of a wrapped line	window 560 by 300	1+	06 word07 word08			4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the cursor in the middle of a wrapped line	window 560 by 300	2+	ord13			
+the cursor in the middle of a wrapped line	window 560 by 220	screen	63 by 5, cursor 4,1, scrollback 0, shown from 0, normal			
+the cursor in the middle of a wrapped line	window 560 by 220	0	word00 word01 wor			
+the cursor in the middle of a wrapped line	window 560 by 220	1+	06 word07 word08			4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the cursor in the middle of a wrapped line	window 560 by 220	2+	ord13			
+the cursor in the middle of a wrapped line	window 420 by 300	screen	46 by 9, cursor 4,1, scrollback 0, shown from 0, normal			
+the cursor in the middle of a wrapped line	window 420 by 300	0	word00 word01 wor			
+the cursor in the middle of a wrapped line	window 420 by 300	1+	06 word07 word08			4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the cursor in the middle of a wrapped line	window 420 by 300	2+	ord13			
+the alternate screen	written	bytes	main word00 word01 word02 word03 word04 word05 word06 word07 word08 word09 word10 word11 word12 word13 \x1b[?1049h\x1b[Hword00 word01 word02 word03 word04 word05 word06 word07 word08 word09 word10 word11 word12 word13 \x1b[3;3Halt			
+the alternate screen	written	screen	46 by 9, cursor 5,2, scrollback 0, shown from 0, alternate			
+the alternate screen	written	0	word00 word01 word02 word03 word04 word05 word			
+the alternate screen	written	1+	06 word07 word08 word09 word10 word11 word12 w			
+the alternate screen	written	2+	oralt			5 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the alternate screen	window 260 by 300	screen	27 by 9, cursor 5,2, scrollback 0, shown from 0, alternate			
+the alternate screen	window 260 by 300	0	word00 word01 word02 word03			
+the alternate screen	window 260 by 300	1+	06 word07 word08 word09 wor			
+the alternate screen	window 260 by 300	2+	oralt			5 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the alternate screen	window 180 by 300	screen	17 by 9, cursor 5,2, scrollback 0, shown from 0, alternate			
+the alternate screen	window 180 by 300	0	word00 word01 wor			
+the alternate screen	window 180 by 300	1+	06 word07 word08			
+the alternate screen	window 180 by 300	2+	oralt			5 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the alternate screen	window 560 by 300	screen	63 by 10, cursor 5,2, scrollback 0, shown from 0, alternate			
+the alternate screen	window 560 by 300	0	word00 word01 word02 word03 word04 word05 word			
+the alternate screen	window 560 by 300	1+	06 word07 word08 word09 word10 word11 word12 w			
+the alternate screen	window 560 by 300	2+	oralt			5 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the alternate screen	window 560 by 220	screen	63 by 5, cursor 5,2, scrollback 0, shown from 0, alternate			
+the alternate screen	window 560 by 220	0	word00 word01 word02 word03 word04 word05 word			
+the alternate screen	window 560 by 220	1+	06 word07 word08 word09 word10 word11 word12 w			
+the alternate screen	window 560 by 220	2+	oralt			5 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the alternate screen	window 420 by 300	screen	46 by 9, cursor 5,2, scrollback 0, shown from 0, alternate			
+the alternate screen	window 420 by 300	0	word00 word01 word02 word03 word04 word05 word			
+the alternate screen	window 420 by 300	1+	06 word07 word08 word09 word10 word11 word12 w			
+the alternate screen	window 420 by 300	2+	oralt			5 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide and joined characters	written	bytes	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xed\x95\x9c\xea\xb5\xad\xec\x96\xb4 \xef\xbc\xa1\xef\xbc\xa2\x0d\x0a\xf0\x9f\x91\x8d\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\xf0\x9f\x87\xb5\xf0\x9f\x87\xb9\xf0\x9f\x87\xb5e\xcc\x81\x0d\x0a\xe2\x9c\x8d\xef\xb8\x8f\xe2\x9c\x8d1\xef\xb8\x8f\xe2\x83\xa3\xe2\x98\xba\xef\xb8\x8e\xe2\x98\xba\xef\xb8\x8f\x0d\x0a\xe0\xb8\x81\xe0\xb9\x87\xe0\xb8\xb2 \xe0\xa4\xa8\xe0\xa4\xbf \xe0\xa6\x95\xe0\xa7\x8d\xe0\xa6\xb7\x0d\x0a\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d			
+wide and joined characters	written	screen	46 by 9, cursor 10,4, scrollback 0, shown from 0, normal			
+wide and joined characters	written	0	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xed\x95\x9c\xea\xb5\xad\xec\x96\xb4 \xef\xbc\xa1\xef\xbc\xa2	202020120202012020		
+wide and joined characters	written	1	\xf0\x9f\x91\x8d\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\xf0\x9f\x87\xb5\xf0\x9f\x87\xb9\xf0\x9f\x87\xb5e\xcc\x81	20202020		
+wide and joined characters	written	2	\xe2\x9c\x8d\xef\xb8\x8f\xe2\x9c\x8d1\xef\xb8\x8f\xe2\x83\xa3\xe2\x98\xba\xef\xb8\x8e\xe2\x98\xba\xef\xb8\x8f	20120120		
+wide and joined characters	written	3	\xe0\xb8\x81\xe0\xb9\x87\xe0\xb8\xb2 \xe0\xa4\xa8\xe0\xa4\xbf \xe0\xa6\x95\xe0\xa7\x8d\xe0\xa6\xb7			
+wide and joined characters	written	4	\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d			9 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide and joined characters	window 260 by 300	screen	27 by 9, cursor 10,4, scrollback 0, shown from 0, normal			
+wide and joined characters	window 260 by 300	0	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xed\x95\x9c\xea\xb5\xad\xec\x96\xb4 \xef\xbc\xa1\xef\xbc\xa2	202020120202012020		
+wide and joined characters	window 260 by 300	1	\xf0\x9f\x91\x8d\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\xf0\x9f\x87\xb5\xf0\x9f\x87\xb9\xf0\x9f\x87\xb5e\xcc\x81	20202020		
+wide and joined characters	window 260 by 300	2	\xe2\x9c\x8d\xef\xb8\x8f\xe2\x9c\x8d1\xef\xb8\x8f\xe2\x83\xa3\xe2\x98\xba\xef\xb8\x8e\xe2\x98\xba\xef\xb8\x8f	20120120		
+wide and joined characters	window 260 by 300	3	\xe0\xb8\x81\xe0\xb9\x87\xe0\xb8\xb2 \xe0\xa4\xa8\xe0\xa4\xbf \xe0\xa6\x95\xe0\xa7\x8d\xe0\xa6\xb7			
+wide and joined characters	window 260 by 300	4	\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d			9 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide and joined characters	window 180 by 300	screen	17 by 9, cursor 10,5, scrollback 0, shown from 0, normal			
+wide and joined characters	window 180 by 300	0	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xed\x95\x9c\xea\xb5\xad\xec\x96\xb4 \xef\xbc\xa1	2020201202020120		
+wide and joined characters	window 180 by 300	1+	\xef\xbc\xa2	20		
+wide and joined characters	window 180 by 300	2	\xf0\x9f\x91\x8d\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\xf0\x9f\x87\xb5\xf0\x9f\x87\xb9\xf0\x9f\x87\xb5e\xcc\x81	20202020		
+wide and joined characters	window 180 by 300	3	\xe2\x9c\x8d\xef\xb8\x8f\xe2\x9c\x8d1\xef\xb8\x8f\xe2\x83\xa3\xe2\x98\xba\xef\xb8\x8e\xe2\x98\xba\xef\xb8\x8f	20120120		
+wide and joined characters	window 180 by 300	4	\xe0\xb8\x81\xe0\xb9\x87\xe0\xb8\xb2 \xe0\xa4\xa8\xe0\xa4\xbf \xe0\xa6\x95\xe0\xa7\x8d\xe0\xa6\xb7			
+wide and joined characters	window 180 by 300	5	\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d			9 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide and joined characters	window 560 by 300	screen	63 by 10, cursor 10,4, scrollback 0, shown from 0, normal			
+wide and joined characters	window 560 by 300	0	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xed\x95\x9c\xea\xb5\xad\xec\x96\xb4 \xef\xbc\xa1\xef\xbc\xa2	202020120202012020		
+wide and joined characters	window 560 by 300	1	\xf0\x9f\x91\x8d\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\xf0\x9f\x87\xb5\xf0\x9f\x87\xb9\xf0\x9f\x87\xb5e\xcc\x81	20202020		
+wide and joined characters	window 560 by 300	2	\xe2\x9c\x8d\xef\xb8\x8f\xe2\x9c\x8d1\xef\xb8\x8f\xe2\x83\xa3\xe2\x98\xba\xef\xb8\x8e\xe2\x98\xba\xef\xb8\x8f	20120120		
+wide and joined characters	window 560 by 300	3	\xe0\xb8\x81\xe0\xb9\x87\xe0\xb8\xb2 \xe0\xa4\xa8\xe0\xa4\xbf \xe0\xa6\x95\xe0\xa7\x8d\xe0\xa6\xb7			
+wide and joined characters	window 560 by 300	4	\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d			9 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide and joined characters	window 560 by 220	screen	63 by 5, cursor 10,4, scrollback 0, shown from 0, normal			
+wide and joined characters	window 560 by 220	0	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xed\x95\x9c\xea\xb5\xad\xec\x96\xb4 \xef\xbc\xa1\xef\xbc\xa2	202020120202012020		
+wide and joined characters	window 560 by 220	1	\xf0\x9f\x91\x8d\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\xf0\x9f\x87\xb5\xf0\x9f\x87\xb9\xf0\x9f\x87\xb5e\xcc\x81	20202020		
+wide and joined characters	window 560 by 220	2	\xe2\x9c\x8d\xef\xb8\x8f\xe2\x9c\x8d1\xef\xb8\x8f\xe2\x83\xa3\xe2\x98\xba\xef\xb8\x8e\xe2\x98\xba\xef\xb8\x8f	20120120		
+wide and joined characters	window 560 by 220	3	\xe0\xb8\x81\xe0\xb9\x87\xe0\xb8\xb2 \xe0\xa4\xa8\xe0\xa4\xbf \xe0\xa6\x95\xe0\xa7\x8d\xe0\xa6\xb7			
+wide and joined characters	window 560 by 220	4	\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d			9 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+wide and joined characters	window 420 by 300	screen	46 by 9, cursor 10,4, scrollback 0, shown from 0, normal			
+wide and joined characters	window 420 by 300	0	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e \xed\x95\x9c\xea\xb5\xad\xec\x96\xb4 \xef\xbc\xa1\xef\xbc\xa2	202020120202012020		
+wide and joined characters	window 420 by 300	1	\xf0\x9f\x91\x8d\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7\xf0\x9f\x87\xb5\xf0\x9f\x87\xb9\xf0\x9f\x87\xb5e\xcc\x81	20202020		
+wide and joined characters	window 420 by 300	2	\xe2\x9c\x8d\xef\xb8\x8f\xe2\x9c\x8d1\xef\xb8\x8f\xe2\x83\xa3\xe2\x98\xba\xef\xb8\x8e\xe2\x98\xba\xef\xb8\x8f	20120120		
+wide and joined characters	window 420 by 300	3	\xe0\xb8\x81\xe0\xb9\x87\xe0\xb8\xb2 \xe0\xa4\xa8\xe0\xa4\xbf \xe0\xa6\x95\xe0\xa7\x8d\xe0\xa6\xb7			
+wide and joined characters	window 420 by 300	4	\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d			9 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block

@@ -1,0 +1,117 @@
+/// One connection of the share socket, from either side: lines of JSON, and files' bytes.
+namespace shares
+
+priv const SECOND: u64 = 1_000_000_000
+/// The longest line, with its end. An answer to a ticket may be longer.
+const LONGEST_LINE: u64 = 64 << 10
+/// How long a line may take to arrive, and how long one may take to be sent.
+const LINE_NS: u64 = 10 * SECOND
+/// A file's bytes have this long to start. Then they must keep coming at the slowest rate allowed.
+const GRACE_NS: u64 = 30 * SECOND
+
+linear struct Talk {
+    fd: std.os.Fd
+    slot: std.sync.IoSlot
+    ready: std.sync.WaitSource
+    priv waits_to_write: bool
+    /// What has arrived and isn't used yet.
+    got: std.bytes.Bytes
+    /// All that has arrived since this was last set to 0.
+    count: u64
+}
+
+fn Talk.open(move fd: std.os.Fd) -> Option<Talk> needs { std.sys.Net, std.sys.Poll } {
+    let slot = std.sync.IoSlot.new()
+    let ready: Result<std.sync.WaitSource, std.sys.IoError> = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        slot.io(fd.borrow(), std.sys.Interest.of(.Readable))?
+    }
+    match ready {
+        .Ok(source) => .Some(Talk { fd, slot, ready: source, waits_to_write: false, got: std.bytes.Bytes.new(), count: 0 })
+        .Err(_) => {
+            slot.close() catch { _ => {} }
+            std.sys.Net.close_quiet(move fd)
+            .None
+        }
+    }
+}
+
+fn Talk.close(move t: Talk) needs { std.sys.Net, std.sys.Poll } { std.sys.Net.close_quiet(t.into_fd()) }
+
+/// Ends the talk but not the connection.
+fn Talk.into_fd(move t: Talk) -> std.os.Fd needs { std.sys.Poll } {
+    let Talk { fd, slot, ready, waits_to_write: _, got: _, count: _ } = move t
+    let _ = try slot.remove(ready)
+    slot.close() catch { _ => {} }
+    fd
+}
+
+/// Waits until it can go on, or answers `false` at `until`, or when Shepherdr stops.
+priv fn Talk.wait(mut t: Talk, to_write: bool, until: Option<u64>) -> bool needs { std.sys.Poll } {
+    try {
+        if to_write != t.waits_to_write {
+            t.slot.remove(t.ready)?
+            t.ready = t.slot.io(t.fd.borrow(), std.sys.Interest.of(if to_write { .Writable } else { .Readable }))?
+            t.waits_to_write = to_write
+        }
+        std.sync.wait_any(mut t.slot, [t.ready], until)? is .Some(_)
+    } catch {
+        std.sys.IoError { .. } => false
+        std.tasks.Cancelled => false
+    }
+}
+
+/// Takes what arrives next. `false` at the end of the connection, or if nothing came until `until`.
+fn Talk.fill(mut t: Talk, until: Option<u64>) -> bool needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        if until is .Some(at) && std.sync.wait_clock_ns() >= at { return false }
+        match try std.sys.Net.recv_upto(t.fd, mut t.got, LONGEST_LINE) {
+            .Ok(0) => return false
+            .Ok(n) => { t.count += n; return true }
+            .Err(e) => if !(e.kind is .WouldBlock) || !t.wait(false, until) { return false }
+        }
+    }
+}
+
+/// The next line, without its end, if it comes within `ns` and isn't longer than `most`.
+fn Talk.line(mut t: Talk, ns: u64, most: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll } {
+    let until: Option<u64> = if ns == std.u64.MAX { .None } else { .Some(std.sync.wait_clock_ns() + ns) }
+    let at: u64 = 0
+    loop {
+        let bytes = t.got.view_of()
+        while at < bytes.len() && at < most {
+            if bytes[at] == '\n' {
+                let line = bytes[0..at].to_vec()
+                t.got.consume(at + 1)
+                return .Some(line)
+            }
+            at += 1
+        }
+        if at >= most || !t.fill(until) { return .None }
+    }
+}
+
+/// Sends all of it, if the other side takes it until `until`.
+fn Talk.send(mut t: Talk, data: std.bytes.Bytes, until: Option<u64>) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let at: u64 = 0
+    while at < data.len() {
+        match try std.sys.Net.send_from(t.fd, data, at) {
+            .Ok(n) => at += n
+            .Err(e) => if !(e.kind is .WouldBlock) || !t.wait(true, until) { return false }
+        }
+    }
+    true
+}
+
+/// Sends a value as a line.
+fn Talk.say<T: core.json.Data>(mut t: Talk, value: T) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let data = core.json.write(value, .Line) catch { _ => return false }
+    t.send(data, .Some(std.sync.wait_clock_ns() + LINE_NS))
+}
+
+/// Sends a line that is ready but for its end.
+fn Talk.send_line(mut t: Talk, line: std.bytes.Bytes) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let data = line.clone()
+    data.push_byte('\n')
+    t.send(data, .Some(std.sync.wait_clock_ns() + LINE_NS))
+}

@@ -1,0 +1,120 @@
+/// Tests of Move tickets.
+namespace page.tickets
+
+test "only the server's own answer to a move is read" {
+    let good = read_moved("{\"moved\":[3],\"skipped\":[{\"number\":4,\"why\":\"dropped\"}]}")
+    assert good is .Some(m) && m.moved == [3u64] && m.skipped.len() == 1
+    for bad in ["", "null", "{}", "{\"moved\":[3]}", "{\"moved\":[0],\"skipped\":[]}", "{\"moved\":[-1],\"skipped\":[]}", "{\"moved\":[1],\"skipped\":[{\"number\":4,\"why\":\"lost\"}]}"] {
+        assert read_moved(bad) is .None
+    }
+}
+
+priv const GONE: str = "aaaaaaaaaaaaaaaaaaaaaaaa"
+
+/// Two tickets of a terminal that closed, two agents that run, and Move tickets open on ticket 1.
+priv fn moving() -> Try {
+    let t = started()
+    let who = "{\"kind\":\"terminal\",\"from\":{\"herdr\":\"core\",\"source\":\"$GONE\",\"place\":\"lantern\",\"agent\":\"pi\"}}"
+    let mine = [decision(n, 5, "for_you", 2).replace("\"asked_by\":{\"kind\":\"person\"}", "\"asked_by\":$who") for n in 1..=2u64]
+    let list = "{\"type\":\"tickets\",\"epoch\":\"0123456789abcdef0123456789abcdef\",\"tickets\":[${mine[0]}},${mine[1]}},${decision(3, 6, "for_you", 1)}}],\"projects\":[],\"spaces\":[],\"latest\":[],\"gone\":[\"$GONE\"],\"waking\":true}"
+    let known = read_list(list)
+    assert known.is_some()
+    if known is .Some(l) { t.b.take(l) }
+    for name in ["one", "two"] {
+        let from = From { agent: "codex", current: .None, herdr: .Core, place: name.clone(), source: "", tab: "" }
+        t.b.terminals.push(Live { from, herdr: .Core, hint: "", place_hint: "", pane: "p-$name", id: "t-$name", status: .Some(.Idle), space: "s" })
+    }
+    t.settle()
+    if t.v.loading is .Some(l) { t.reply(l.0, 200, false, "{\"ticket\":${mine[0]},\"trail\":[$ASKED]}}") }
+    t.tap(OPEN_MOVE)
+    assert t.v.moving is .Some(m) && m.rows.len() == 2 && t.d.has(t.button(RUN_MOVE), .Disabled)
+    t
+}
+
+priv fn Try.ask(t: Try) -> u32 { if t.v.moving is .Some(m) { m.ask ?? 0 } else { 0 } }
+
+priv fn Try.told(t: Try) -> str { if t.v.moving is .Some(m) { std.text.join([if e.tag is .None { e.text.clone() } else { "<${e.kids[0].text}>" } for e in m.said], "") } else { "" } }
+
+test "a move without an answer is sent again with its key, and only what stays ticked moves" {
+    let t = moving()
+    t.tap(PICK_AGENT)
+    assert t.text(t.button(RUN_MOVE)) == "Move 2 tickets to one · codex"
+    t.v.typed_in(mut t.d, t.b, t.button(TICK_ROW), "", t.now)
+    // A tap meant for what the button said before.
+    t.v.press(mut t.d, t.b, t.button(RUN_MOVE), t.now + 100.0, false)
+    assert t.ask() == 0
+    t.tap(RUN_MOVE)
+    let first: Option<MoveBody> = if t.v.moving is .Some(m) { m.sent.clone() } else { .None }
+    assert first is .Some(s) && s.gone == GONE && s.numbers == [2u64] && s.to.pane_id == "p-one" && s.key.len() == 32
+    assert t.d.has(t.button(CANCEL), .Disabled)
+    t.reply(t.ask(), 0, true, "")
+    assert t.told().starts_with("Shepherdr took too long to answer, so they may have moved already.")
+    t.tap(RUN_MOVE)
+    assert t.v.moving is .Some(m) && m.sent == first
+    t.reply(t.ask(), 200, false, "{\"moved\":[2],\"skipped\":[]}")
+    assert t.v.moving.is_none() && t.v.over.what == Over.Nothing
+    assert t.v.open is .Some(o) && t.d.active == o.notice_box && t.text(o.notice_box) == "Moved 1 ticket to .#1 stayed with .one · codexlantern · pi".replace(".#1", ". #1")
+}
+
+test "a refused move says why, and an agent that isn't there leaves the list" {
+    let t = moving()
+    t.tap(PICK_AGENT)
+    t.tap(RUN_MOVE)
+    t.reply(t.ask(), 409, false, "{\"moved\":[],\"skipped\":[],\"reason\":\"target_gone\",\"text\":\"x\"}")
+    assert t.told() == "<> isn't there now, so nothing moved. Pick another agent." || t.told().contains("isn't there now")
+    assert t.v.moving is .Some(m) && m.picked.is_none() && t.d.item(t.button(PICK_AGENT)).of == "core\np-two\nt-two"
+    t.tap(PICK_AGENT)
+    t.tap(RUN_MOVE)
+    t.reply(t.ask(), 409, false, "{\"moved\":[],\"skipped\":[],\"reason\":\"unreachable\",\"text\":\"no\\nanswer\"}")
+    assert t.told() == "No answer."
+    // Closed while it is on its way, it still says what it did.
+    t.tap(RUN_MOVE)
+    let ask = t.ask()
+    assert t.v.escape(mut t.d, t.now) && t.v.moving.is_none()
+    t.reply(ask, 200, false, "{\"moved\":[],\"skipped\":[{\"number\":1,\"why\":\"deleted\"},{\"number\":2,\"why\":\"deleted\"}]}")
+    assert t.v.open is .Some(o) && t.text(o.notice_box) == "Nothing moved. #1 and #2 were deleted, so they didn't move."
+}
+
+test "no order of taps and answers stops Move tickets, or sends a second move while one is on its way" {
+    let answers: [str; 8] = [
+        "{\"moved\":[1],\"skipped\":[{\"number\":2,\"why\":\"changed\"}]}", "{\"moved\":[],\"skipped\":[]}", "[]", ""
+        "{\"moved\":[],\"skipped\":[],\"reason\":\"target_gone\"}", "{\"moved\":[],\"skipped\":[],\"reason\":\"other_agent\"}"
+        "{\"moved\":[],\"skipped\":[],\"reason\":\"already_moved\"}", "{\"moved\":[18446744073709551615],\"skipped\":[],\"text\":\"\\u0000\"}"
+    ]
+    let codes: [u32; 5] = [200, 200, 409, 500, 0]
+    let t = moving()
+    let (sent, closed) = (0u64, 0u64)
+    let state = 7919u64
+    for _ in 0..4000 {
+        state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+        let r = state / 65_536
+        t.now += (r % 900).to_f64()
+        let before = t.ask()
+        match r / 7 % 9 {
+            0 | 1 => if t.v.moving.is_none() && t.button(OPEN_MOVE) != page.dom.NONE { t.v.press(mut t.d, t.b, t.button(OPEN_MOVE), t.now, false) }
+            2 => {
+                let agents = [n for n in t.d.find(t.v.sheet.panel, [.Button]) if t.d.item(n).act == PICK_AGENT]
+                if agents.len() > 0 { t.v.press(mut t.d, t.b, agents[r % agents.len()], t.now, false) }
+            }
+            3 => {
+                let boxes = t.d.find(t.v.sheet.panel, [.Input])
+                if boxes.len() > 0 { t.v.typed_in(mut t.d, t.b, boxes[r % boxes.len()], if r % 3 == 0 { "" } else { "on" }, t.now) }
+            }
+            4 | 5 => if t.button(RUN_MOVE) != page.dom.NONE { t.v.press(mut t.d, t.b, t.button(RUN_MOVE), t.now, false) }
+            6 => if r % 4 == 0 && t.v.escape(mut t.d, t.now) { closed += 1 }
+            _ => {
+                let asks: Vec<u32> = [t.ask()]
+                for m in t.v.moves { asks.push(m.ask ?? 0) }
+                let ask = asks[r % asks.len()]
+                if ask != 0 { t.reply(ask, codes[r / 11 % 5], r % 13 == 0, answers[r / 3 % 8]) }
+            }
+        }
+        if before != 0 && t.v.moving.is_some() { assert t.ask() == before || t.ask() == 0 }
+        if t.ask() != before && t.ask() != 0 { sent += 1 }
+        t.v.wants.clear()
+        t.settle()
+        t.d.sweep(t.v.nodes())
+        t.d.out.bytes.clear()
+    }
+    assert sent > 100 && closed > 50 && t.v.moves.len() < 10 && t.d.items.len() < 1000
+}

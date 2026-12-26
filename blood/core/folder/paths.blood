@@ -1,0 +1,41 @@
+namespace core.folder
+
+priv fn os(path: str) -> std.path.OsPath { std.path.OsPath.from_str(path) }
+
+/// The folder that a path is in.
+pub fn folder_of(path: str) -> str {
+    let at = path.rfind("/") ?? return "."
+    if at == 0 { "/" } else { path[0..at].clone() }
+}
+
+/// The last part of a path.
+pub fn name_of(path: str) -> str {
+    let at = path.rfind("/") ?? return path.clone()
+    path[at + 1..path.len()].clone()
+}
+
+/// An error of the system in Go's words, which differ from C's in their first letter.
+pub fn words(e: std.sys.IoError) -> str {
+    let text = e.kind.message()
+    if text == "" { return text }
+    "${core.text.lower(text[0..1])}${text[1..text.len()]}"
+}
+
+/// Makes a folder and those above it, for nobody else. One that is there already stays as it is, so
+/// look at whose it is and who may use it before you trust it.
+pub fn make_folders(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match try std.sys.Fs.stat_follow_os(os(path)) {
+        .Ok(s) => { if !(s.kind is .Dir) { fail std.sys.io(.NotDir, path) }; return }
+        // Whatever kept it from being found, a folder above that is wrong is named first, as in Go.
+        .Err(_) => {}
+    }
+    let above = folder_of(path)
+    if above != path && above != "." { make_folders(above)? }
+    std.sys.Fs.create_dir_mode_os(os(path), 0o700) catch {
+        e => {
+            // Another program may have made it just now. A link that leads nowhere is no folder.
+            let s = std.sys.Fs.stat_os(os(path)) ?? fail e
+            if !(s.kind is .Dir) { fail e }
+        }
+    }
+}

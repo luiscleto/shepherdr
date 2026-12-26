@@ -1,0 +1,86 @@
+/// Small helpers for text that came from the network. None of them can stop the program.
+namespace serve
+
+pub fn find(text: [u8], from: u64, want: u8) -> Option<u64> {
+    for i in from..text.len() { if text[i] == want { return .Some(i) } }
+    .None
+}
+
+pub fn starts(text: [u8], head: [u8]) -> bool {
+    if text.len() < head.len() { return false }
+    for i in 0..head.len() { if text[i] != head[i] { return false } }
+    true
+}
+
+priv fn is_space(c: u8) -> bool { c == 32 || c == 9 }
+
+/// The text without the spaces and tabs around it.
+priv fn trimmed(text: [u8]) -> [u8] from { text } {
+    let a: u64 = 0
+    let b = text.len()
+    while a < b && is_space(text[a]) { a += 1 }
+    while b > a && is_space(text[b - 1]) { b -= 1 }
+    text[a..b]
+}
+
+priv fn lower(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+/// Equal, whatever the case of ASCII letters.
+priv fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if lower(a[i]) != lower(b[i]) { return false } }
+    true
+}
+
+pub fn equal(a: [u8], b: [u8]) -> bool { a.len() == b.len() && starts(a, b) }
+
+priv fn is_letter(c: u8) -> bool { (c >= 97 && c <= 122) || (c >= 65 && c <= 90) }
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+priv fn hex_value(c: u8) -> Option<u8> {
+    if is_digit(c) { return .Some(c - 48) }
+    let l = lower(c)
+    if l >= 97 && l <= 102 { .Some(l - 87) } else { .None }
+}
+
+/// Characters of a method or header name.
+priv fn is_token_byte(c: u8) -> bool {
+    is_letter(c) || is_digit(c) || match c {
+        33 | 35 | 36 | 37 | 38 | 39 | 42 | 43 | 45 | 46 | 94 | 95 | 96 | 124 | 126 => true
+        _ => false
+    }
+}
+
+priv fn is_token(text: [u8]) -> bool {
+    for i in 0..text.len() { if !is_token_byte(text[i]) { return false } }
+    text.len() > 0
+}
+
+/// Whether a list separated by commas holds `word`, which is in lower case.
+priv fn list_has(list: [u8], word: [u8]) -> bool {
+    let from: u64 = 0
+    while from <= list.len() {
+        let to = find(list, from, 44) ?? list.len()
+        if same(trimmed(list[from..to]), word) { return true }
+        from = to + 1
+    }
+    false
+}
+
+/// The same, also accepting spaces between words, as Go does for Connection and Expect.
+priv fn has_word(list: [u8], word: [u8]) -> bool {
+    let from: u64 = 0
+    for i in 0..list.len() + 1 {
+        if i == list.len() || is_space(list[i]) || list[i] == 44 {
+            if same(list[from..i], word) { return true }
+            from = i + 1
+        }
+    }
+    false
+}
+
+pub fn copy(text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(text)
+    out
+}

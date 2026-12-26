@@ -1,0 +1,239 @@
+namespace herdr.core
+
+priv fn no_repository(_: str) -> str { "" }
+
+priv fn home_of(r: Read) -> core.model.home.Home fails { Failure } { project(r, "/home/user", no_repository)?.home }
+
+/// `space | tab: terminals | tab: terminals` for each space.
+priv fn space_rows(h: core.model.home.Home) -> str {
+    let out = ""
+    for w in h.workspaces {
+        out.push(w.label)
+        for tab in w.tabs { out.push(" | ${tab.label}: ${std.text.join([t.pane_id.clone() for t in tab.terminals], " ")}") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn title_rows(h: core.model.home.Home) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in h.workspaces {
+        for tab in w.tabs {
+            for t in tab.terminals {
+                let agent = if t.agent is .Some(a) { " | ${a.kind} ${a.name} ${a.status}" } else { "" }
+                out.push("${w.label} | ${tab.label} | ${t.pane_id} | ${t.title}$agent")
+            }
+        }
+    }
+    out
+}
+
+priv fn json<T: core.json.Data>(x: T) -> str { core.text.owned((core.json.write(x, .Compact) ?? std.bytes.Bytes.new()).view_of()) }
+
+/// Answers what Shepherdr finds on the disk of the recordings: only `lantern` is a repository.
+priv fn recorded_repository(folder: str) -> str {
+    let path = "$folder/"
+    let at = path.find("/home/work/lantern/") ?? return ""
+    "${path[0..at]}/home/work/lantern"
+}
+
+@derive(core.json.Data)
+pub struct RawSide { connection: str, home: core.json.Raw }
+@derive(core.json.Data)
+pub struct RawState { core: Option<RawSide> }
+
+/// Any of the answers that Home needs.
+@derive(core.json.Data)
+pub struct Answer { core: Identity, terminals: Option<Vec<Terminal>>, value: core.json.Raw, version: core.json.Raw }
+
+/// The state after each reply of the recording is projected, with and without its repositories,
+/// and each recorded Home has to be one of those, byte for byte.
+priv fn check_scene(file: str, window: Window) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let r = Read { id: "", version: "", terminals: [], document: core.json.Raw { doc: [] }, window: window.clone() }
+    let homes: Vec<str> = []
+    let found: u64 = 0
+    let person = ""
+    let lines = core.samples.messages(file)
+    for row in lines {
+        if row.between == "core" && row.from == "core" {
+            let reply: Response = core.json.read(row.payload, .Whole) ?? continue
+            if reply.result.doc.len() == 0 { continue }
+            let answer: Answer = core.json.read(reply.result.doc, .Whole) ?? continue
+            if answer.core.id != "" {
+                r.id = answer.core.id.clone()
+                continue
+            } else if answer.terminals is .Some(terminals) {
+                r.terminals = terminals.clone()
+                for t in r.terminals { if (try t.cwd.find("/home/work")) is .Ok(at) { person = t.cwd[0..at + 5].clone() } }
+            } else if answer.version.doc.len() > 0 {
+                r.document = core.json.Raw { doc: answer.value.doc.clone() }
+            } else {
+                continue
+            }
+            if (try project(r, person, no_repository)) is .Ok(p) { homes.push(json(p.home)) }
+            if (try project(r, person, recorded_repository)) is .Ok(p) { homes.push(json(p.home)) }
+        }
+        if row.between != "page" || row.from != "shepherdr" { continue }
+        let state: RawState = core.json.read(row.payload, .Whole) ?? continue
+        let .Some(side) = state.core else { continue }
+        if side.connection != "live" { continue }
+        let want = core.text.owned(side.home.doc)
+        if !homes.contains(want) {
+            std.sys.Stdio.eprintln("$file line ${row.line}: no reply gives $want\n   the last gave ${homes[homes.len() - 1]}")
+            assert false
+        }
+        found += 1
+    }
+    std.sys.Stdio.eprintln("$file: $found Home messages")
+    assert lines.len() == 0 || found > 0
+}
+
+test "every recorded Home follows from what Herdr Core said, byte for byte" {
+    provide { std.sys.Host } {
+        check_scene("home.tsv", .Unpaired)
+        check_scene("home-lost.tsv", .Unpaired)
+        check_scene("home-app-closed.tsv", .Closed)
+    }
+}
+
+test "terminals are where the app shows them, and each is there once" {
+    provide { std.sys.Host } {
+        let p = project(samples.reads("core-read-app.json")?[0], "/home/user", no_repository)?
+        assert title_rows(p.home) == [
+            "alpha | main | t3 | user@host:/tmp/w1/work/repo 1", "alpha | main | t9 | worker1", "alpha | main | t4 | user@host:/tmp/w1/work/repo 2"
+            "alpha | bash | t5 | user@host:/tmp/w1/work/repo", "repo | bash | t6 | repo", "~ | bash | t7 | ~"
+            "Other terminals | Other terminals | t8 | outside"
+        ]
+        assert [s.label.clone() for s in p.snapshot.spaces] == ["alpha", "repo", "~"]
+        assert [t.name.clone() for t in p.snapshot.tabs] == ["main", "", "", "", ""]
+        assert p.snapshot.panes.len() == 7 && p.snapshot.version == "0.1.15" && !p.snapshot.no_layout
+        assert p.home.workspaces[3].id == OTHER && p.home.workspaces[3].actions.len() == 0
+    }
+}
+
+test "hostile names stay data" {
+    provide { std.sys.Host } {
+        let h = home_of(samples.reads("core-read-hostile.json")?[0])?
+        assert h.workspaces[0].label == "<img src=x onerror=alert(1)>" && h.workspaces[0].tabs[1].label == "\"><script>alert(2)</script>"
+        assert title_rows(h)[0] == "<img src=x onerror=alert(1)> | main | t3 | demo-agent | demo-agent demo-agent Status.Working"
+        assert h.working_count == 1 && json(h).contains("\\u003cimg src=x")
+    }
+}
+
+/// Home's actions and each space's; a terminal that can be split has a `+`.
+priv fn actions(h: core.model.home.Home) -> str {
+    let out = json(h.actions)
+    for w in h.workspaces {
+        out.push("\n${w.label} ${w.manual_name ?? "-"} ${json(w.actions)}")
+        for tab in w.tabs { for t in tab.terminals { out.push(" ${t.pane_id}${if json(t.actions).contains("split") { "+" } else { "" }}") } }
+    }
+    out
+}
+
+test "the app's actions are offered as its window is" {
+    provide { std.sys.Host } {
+        let r = samples.reads("core-read-app.json")?[0].clone()
+        assert actions(home_of(r)?) == "null\nalpha alpha [\"close_workspace\"] t3 t9 t4 t5\nrepo - [\"close_workspace\"] t6\n~ - [\"close_workspace\"] t7\nOther terminals - [] t8"
+        r.window = .Open { since: 0 }
+        assert actions(home_of(r)?) == "[\"create_space\"]\nalpha alpha [\"new_tab\",\"rename_space\",\"rename_tab\",\"close_workspace\"] t3+ t9 t4+ t5+\nrepo - [\"new_tab\",\"rename_space\",\"close_workspace\"] t6+\n~ - [\"new_tab\",\"rename_space\",\"close_workspace\"] t7+\nOther terminals - [] t8"
+        r.window = .Closed
+        let h = home_of(r)?
+        assert h.app_window is .Some(.Closed)
+        assert actions(h) == "[\"create_space\"]\nalpha alpha [\"new_tab\",\"close_workspace\"] t3+ t9 t4+ t5+\nrepo - [\"new_tab\",\"close_workspace\"] t6+\n~ - [\"new_tab\",\"close_workspace\"] t7+\nOther terminals - [] t8"
+    }
+}
+
+test "terminals that wait for the app are shown where it puts them" {
+    provide { std.sys.Host } {
+        let start = "plain | Shell: t4\nplain | Shell: t10\nrepo | Shell: t8 t9\nplain | Shell: t11\nplain | Shell: t16\n"
+        let alpha = "alpha | main: t1 t18 t2 t6 t17 t1b | third: t14 | Shell: t15\n"
+        let reads = samples.reads("core-reads-closed-reopen.jsonl")?
+        let got: Vec<str> = []
+        for r in reads {
+            let closed = Read { window: .Closed, id: r.id.clone(), version: r.version.clone(), terminals: r.terminals.clone(), document: core.json.Raw { doc: r.document.doc.clone() } }
+            got.push(space_rows(home_of(closed)?))
+        }
+        assert got == [
+            "alpha | main: t1 t18 t2 t6 t17 | third: t14 | Shell: t15\n$start", "$alpha${start}sub | Shell: t19 t1c\n", "$alpha${start}sub | Shell: t19 t1c\n"
+            "$alpha${start}repo | Shell: t19 t1c\n", "$alpha${start}repo | Shell: t19 t1c\n"
+        ]
+        // The app itself adds a space that it starts while its window is open.
+        let r = reads[1].clone()
+        r.window = .Open { since: 1793483005000 }
+        assert space_rows(home_of(r)?) == "$alpha${start}sub | Shell: t19 t1c\n"
+        r.window = .Open { since: 1793483004368 }
+        assert space_rows(home_of(r)?) == "$alpha${start}Other terminals | Other terminals: t19 t1c\n"
+        // Labels that the app wouldn't follow either.
+        let odd = reads[0].clone()
+        for (address, labels) in [
+            ("t30", "{\"herdr.space\":\"spffff\",\"herdr.tab\":\"tbc2b3d86003d0cee53a0395d6272dea94\"}"), ("t31", "{\"herdr.space\":\"other\",\"herdr.tab\":\"tbffff\"}")
+            ("t32", "{\"herdr.space\":\"sp034c04caa6b61d2a58e5a07df15f9f97\"}"), ("t33", "{\"herdr.space\":\"sp034c04caa6b61d2a58e5a07df15f9f97\",\"herdr.tab\":\"tbeeee\"}")
+        ] { odd.terminals.push(terminal("{\"address\":\"$address\",\"cwd\":\"/tmp/w3/work/plain\",\"created_ms\":1793483100000,\"title\":\"$address\",\"labels\":$labels}")) }
+        assert space_rows(home_of(odd)?) == "alpha | main: t1 t18 t2 t6 t17 | third: t14 | Shell: t15 | Shell: t33\n${start}Other terminals | Other terminals: t30 t31 t32\n"
+    }
+}
+
+test "a layout that isn't one is refused, and unknown parts are passed over" {
+    provide { std.sys.Host } {
+        let r = samples.reads("core-read-app.json")?[0].clone()
+        for doc in ["[]", "{}", "{\"spaces\":{}}", "{\"spaces\":[1]}", "{\"spaces\":[{\"tabs\":[]}]}", "{\"spaces\":[{\"id\":\"sp1\"}]}", "{\"spaces\":[{\"id\":\"sp1\",\"tabs\":[{\"name\":\"x\"}]}]}"] {
+            r.document = core.json.Raw { doc: std.bytes.of_str(doc) }
+            assert (try home_of(r)) is .Err(.Unfit { text }) && text == "The Herdr app's layout could not be read."
+        }
+        for (doc, detail) in [
+            ("{\"spaces\":[{\"id\":\"a\",\"tabs\":[]},{\"id\":\"a\",\"tabs\":[]}]}", "space id is duplicated"), ("{\"spaces\":[{\"id\":\"other\",\"tabs\":[]}]}", "space id is duplicated")
+            ("{\"spaces\":[{\"id\":\"a\",\"tabs\":[{\"id\":\"b\"},{\"id\":\"b\"}]}]}", "tab id is duplicated")
+            ("{\"spaces\":[{\"id\":\"a\",\"tabs\":[{\"id\":\"b\",\"root\":{\"type\":\"row\",\"children\":[{\"type\":\"block\",\"content\":{\"terminal\":\"t3\"}},{\"type\":\"block\",\"content\":{\"terminal\":\"t3\"}}]}}]}]}", "terminal is placed twice")
+        ] {
+            r.document = core.json.Raw { doc: std.bytes.of_str(doc) }
+            assert (try home_of(r)) is .Err(e) && e.text() == "Herdr returned an incoherent snapshot: $detail"
+        }
+        // No layout, or one without a space, is noted: a space may then be open that isn't shown.
+        for (doc, none) in [("", true), ("null", true), ("{\"spaces\":[]}", true), ("{\"spaces\":[{\"id\":\"a\",\"tabs\":[]}]}", false)] {
+            r.document = core.json.Raw { doc: std.bytes.of_str(doc) }
+            assert project(r, "/home/user", no_repository)?.snapshot.no_layout == none
+        }
+        for i in 0..r.terminals.len() { r.terminals[i].labels = core.json.Object { entries: std.BTreeMap.new() } }
+        r.document = core.json.Raw { doc: std.bytes.of_str("{\"spaces\":[{\"id\":\"sp1\",\"folder\":\"/srv/api\",\"extra\":1,\"tabs\":[{\"id\":\"tb1\",\"root\":{\"type\":\"grid\",\"children\":[{\"type\":\"block\",\"content\":{\"terminal\":\"t3\"}}]}},{\"id\":\"tb2\",\"root\":{\"type\":\"column\",\"children\":[{\"type\":\"block\",\"content\":{\"terminal\":\"t99\"}},{\"type\":\"block\",\"content\":{\"mod\":\"x\"}},{\"type\":\"stack\",\"children\":[{\"type\":\"block\",\"content\":{\"terminal\":\"t4\"}}]}]}}]},{\"id\":\"sp2\",\"name\":\"empty\",\"tabs\":[]}]}") }
+        let p = project(r, "/home/user", no_repository)?
+        assert space_rows(p.home).starts_with("api | Shell: t4\nOther terminals | ") && p.snapshot.spaces.len() == 2
+    }
+}
+
+test "statuses and addresses that can't be are refused" {
+    for (doc, text) in [
+        ("[{\"address\":\"t1\",\"status\":{\"state\":\"waiting\"}}]", "Herdr returned unsupported agent status \"waiting\"")
+        ("[{\"address\":\"t1\",\"status\":{\"state\":\"unknown\"}}]", "Herdr returned unsupported agent status \"unknown\"")
+        ("[{\"address\":\"t1\"},{\"address\":\"t1\"}]", "Herdr returned an incoherent snapshot: terminal address is duplicated")
+    ] {
+        let r = Read { id: "core", version: "", terminals: core.json.read(doc, .Whole)?, document: core.json.Raw { doc: [] } }
+        assert (try home_of(r)) is .Err(e) && e.text() == text
+    }
+    let away = Read { id: "core", version: "", terminals: core.json.read("[{\"address\":\"vps/t1\",\"status\":{\"state\":\"x\"}},{\"address\":\"\"}]", .Whole)?, document: core.json.Raw { doc: [] } }
+    assert home_of(away)?.workspaces.len() == 0
+}
+
+test "workers follow their nearest placed parent in the order they started" {
+    let doc = "[{\"address\":\"t1\",\"created_ms\":1},{\"address\":\"t9\",\"created_ms\":50,\"parent\":\"t1\"},{\"address\":\"t21\",\"created_ms\":80,\"parent\":\"t9\"},{\"address\":\"t20\",\"created_ms\":30,\"parent\":\"t1\"},{\"address\":\"a\",\"parent\":\"b\"},{\"address\":\"b\",\"parent\":\"a\"},{\"address\":\"c\",\"parent\":\"gone\"}]"
+    let r = Read { id: "core", version: "", terminals: core.json.read(doc, .Whole)?, document: core.json.Raw { doc: std.bytes.of_str("{\"spaces\":[{\"id\":\"s\",\"name\":\"s\",\"tabs\":[{\"id\":\"t\",\"name\":\"t\",\"root\":{\"type\":\"block\",\"content\":{\"terminal\":\"t1\"}}}]}]}") } }
+    assert space_rows(home_of(r)?) == "s | t: t1 t20 t9 t21\nOther terminals | Other terminals: a b c\n"
+}
+
+test "what ends with a terminal are its workers that die with it" {
+    let list: Vec<Terminal> = core.json.read("[{\"address\":\"t1\"},{\"address\":\"t2\",\"parent\":\"t1\",\"die_with_parent\":true},{\"address\":\"t3\",\"parent\":\"t2\",\"die_with_parent\":true},{\"address\":\"t4\",\"parent\":\"t1\"},{\"address\":\"t5\"}]", .Whole)?
+    assert ends_with(list, "t1") == ["t1", "t2", "t3"] && ends_with(list, "t9").len() == 0
+}
+
+test "a split names the app's pane" {
+    provide { std.sys.Host } {
+        let r = samples.reads("core-read-app.json")?[0].clone()
+        let (alpha, tab) = ("sp4d15c560d9928dee4d7842adfe949cb6", "tba5ed0454645e0dac10d29a4b83da7df7")
+        assert pane_of(r, alpha, tab, "t4") == .Some("p20daff1ca339f27e18f44423f49f4290")
+        for address in ["t9", "t5", "t8"] { assert pane_of(r, alpha, tab, address) is .None }
+        assert find_space(r, alpha) is .Some(f) && f.tabs == 2
+    }
+}
+
+test "paths are cleaned as Go cleans them" {
+    for (path, want) in [("/a//b/./c/..", "/a/b"), ("/..", "/"), ("a/../..", ".."), ("", "."), ("/", "/"), ("x/", "x"), ("../../a", "../../a")] { assert clean_path(path) == want }
+}

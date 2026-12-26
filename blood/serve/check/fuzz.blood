@@ -1,0 +1,144 @@
+/// Feeds broken requests and WebSocket messages to the readers. Each input is read twice, whole
+/// and in random pieces, and both must give the same.
+///
+///     fuzz SECONDS SEED
+namespace serve.check.fuzz
+
+priv struct Dice { state: u64 }
+
+priv fn Dice.next(mut d: Dice) -> u64 {
+    d.state ^= d.state << 13
+    d.state ^= d.state >> 7
+    d.state ^= d.state << 17
+    d.state
+}
+
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 { if n == 0 { 0 } else { (d.next() >> 8) % n } }
+
+priv fn heads() -> Vec<str> {
+    [
+        "GET /a/../b?x=%31 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nConnection: keep-alive, Upgrade\r\n\r\n",
+        "POST http://a:1/%41 HTTP/1.0\r\nHost: a\r\nContent-Length: 12\r\nExpect: 100-continue\r\n\r\n",
+        "PUT * HTTP/1.1\nHost: [::1]:80\nTransfer-Encoding: chunked\nTrailer: A\n\n",
+        "GET / HTTP/1.1\r\nHost: a\r\nA: b\r\n c\r\n\td\r\nB:\r\nC:  d  \r\n\r\n",
+        "CONNECT a:1 HTTP/1.1\r\nHost: a:1\r\n\r\n",
+        "GET //a/%2F/%zz/./.. HTTP/9.9\r\nHost: x y\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n",
+        "\r\n\r\nGET / HTTP/1.1\r\n\r\n",
+        "OPTIONS http://[::1%25a]:80/?q#f HTTP/1.1\r\nHost: \r\nUpgrade: websocket\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a\r\nAccept-Encoding: br;q=0.5, gzip;q=1.0, *;q=0\r\nIf-None-Match: W/\"a\", \"b\"\r\nIf-Match: *\r\n\r\n",
+        "GET /?a;b HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\nConnection: close\r\n\r\n",
+    ]
+}
+
+/// A few random changes: a byte, a cut, a repeat or something that matters to a reader.
+priv fn spoil(mut d: Dice, data: std.bytes.Bytes) -> std.bytes.Bytes {
+    let out = data.clone()
+    for _ in 0..d.below(6) {
+        let at = d.below(out.len() + 1)
+        let head = serve.copy(out.view_range(0, at))
+        let tail = serve.copy(out.view_range(at, out.len()))
+        match d.below(6) {
+            0 => { head.push_byte((d.next() >> 8 & 255).to_u8()) }
+            1 => { tail.consume(d.below(std.num.min(tail.len(), 9) + 1)) }
+            2 => { let n = d.below(std.num.min(tail.len(), 40) + 1); let again = serve.copy(tail.view_range(0, n)); head.push_bytes(again) }
+            3 => { let words = ["\r\n", "\n", ":", " ", "%", "\0", "\t", ",", "0", "chunked", "/../", "\r\n\r\n", "HTTP/1.1", "["]; head.push_str(words[d.below(14)]) }
+            4 => { if tail.len() > 0 { let b = tail.byte(0) ^ (1u8 << d.below(8).to_u8()); tail.set(0, b) } }
+            _ => { for _ in 0..d.below(700) { head.push_str("a: b\r\n") } }
+        }
+        head.push_bytes(tail)
+        out = head
+    }
+    out
+}
+
+/// Everything there is to know of a request, as text.
+priv fn read_head(data: std.bytes.Bytes, mut d: Dice, whole: bool, last: serve.Ended) -> str {
+    let h = serve.Head.new()
+    let have = if whole { data.len() } else { 0 }
+    loop {
+        let ended: serve.Ended = if have >= data.len() { last } else { .Not }
+        match h.step(data.view_range(0, have), ended) {
+            .More => { if have >= data.len() { return "more" }; have = std.num.min(data.len(), have + 1 + d.below(if d.below(4) == 0 { 2000 } else { 9 })) }
+            .Gone => { return "gone" }
+            .Refused { status, detail } => { return "$status $detail" }
+            .Done => { return describe(h) }
+        }
+    }
+}
+
+priv fn describe(h: serve.Head) -> str {
+    let out = core.text.quote(h.method)
+    out.push(" ${core.text.quote(h.target.path)} ${core.text.quote(h.target.escaped)} ${core.text.quote(h.target.query)} ${core.text.quote(h.host())} ${h.major}.${h.minor} ${h.close} ${h.framing} ${h.size()}")
+    for name in ["host", "a", "connection", "content-length"] {
+        for i in 0..h.count(name) { out.push(" ${core.text.quote(h.nth(name, i) ?? b"")}") }
+    }
+    out.push(" ${core.text.quote(serve.clean(h.target.path))} ${serve.wants_socket(h)} ${serve.takes_gzip(h)}")
+    for name in ["if-match", "if-none-match"] { out.push(" ${serve.names_tag(h, name, b"\"b\"", name == "if-match")}") }
+    out
+}
+
+priv fn seed_frames(mut d: Dice) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..1 + d.below(5) {
+        let opcodes: [u8; 8] = [0, 1, 2, 8, 9, 10, 1, 0]
+        let opcode = opcodes[d.below(8)]
+        let sizes: [u64; 8] = [0, 1, 2, 5, 125, 126, 400, 1023]
+        let n = sizes[d.below(8)]
+        out.push_byte(opcode | (if d.below(3) == 0 { 0 } else { 128 }))
+        if n < 126 { out.push_byte(128 | n.to_u8()) } else { out.push_byte(254); out.push_u16_be(n.to_u16()) }
+        for _ in 0..4 { out.push_byte((d.next() >> 8 & 255).to_u8()) }
+        for _ in 0..n { out.push_byte(if d.below(9) == 0 { (d.next() >> 8 & 255).to_u8() } else { 97 }) }
+    }
+    out
+}
+
+priv fn read_frames(data: std.bytes.Bytes, mut d: Dice, whole: bool) -> str {
+    let f = serve.Frames.new(1024)
+    let rx = if whole { data.clone() } else { std.bytes.Bytes.new() }
+    let have = rx.len()
+    let answers = std.bytes.Bytes.new()
+    let out = ""
+    loop {
+        match f.step(mut rx, mut answers) {
+            .More => {
+                if have >= data.len() { break }
+                let to = std.num.min(data.len(), have + 1 + d.below(if d.below(4) == 0 { 500 } else { 5 }))
+                rx.push_bytes(data.view_range(have, to))
+                have = to
+            }
+            .Text(m) => { assert m.len() <= 1024; out.push(" text ${core.text.quote(m)}") }
+            .Binary(m) => { assert m.len() <= 1024; out.push(" binary ${core.text.quote(m)}") }
+            .Pong => out.push(" pong")
+            .Closed => { out.push(" closed"); break }
+        }
+    }
+    "$out answers ${core.text.quote(answers)}"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let seconds = std.num.parse_u64(args[0]) ?? 1
+        let d = Dice { state: (std.num.parse_u64(args[1]) ?? 1) * 0x9E37_79B9 | 1 }
+        let until = std.sys.Clock.now() + seconds * 1_000_000_000
+        let done: u64 = 0
+        let seeds = heads()
+        while std.sys.Clock.now() < until {
+            for _ in 0..200 {
+                let head = spoil(mut d, serve.copy(seeds[d.below(seeds.len())]))
+                let ends: [serve.Ended; 4] = [.Not, .Closed, .Lost, .Full]
+                let last = ends[d.below(4)]
+                let (a, b) = (read_head(head, mut d, true, last), read_head(head, mut d, false, last))
+                // With `Full` every mistake is "too large", so there it matters when it is seen.
+                if a != b && last != .Full { std.sys.Stdio.eprintln("heads differ: ${core.text.quote(head)} $last\n$a\n$b"); return 1 }
+                let seed = seed_frames(mut d)
+                let frames = spoil(mut d, seed)
+                let (c, e) = (read_frames(frames, mut d, true), read_frames(frames, mut d, false))
+                if c != e { std.sys.Stdio.eprintln("messages differ: ${core.text.quote(frames)}\n$c\n$e"); return 1 }
+                done += 2
+            }
+        }
+        std.sys.Stdio.eprintln("$done inputs, nothing wrong")
+        0
+    }
+}

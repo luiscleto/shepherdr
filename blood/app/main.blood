@@ -1,0 +1,87 @@
+/// Shepherdr's program.
+///
+/// What a person starts is the parent. It checks the command line and then runs the same program
+/// again as the server, so that a fault in the server doesn't end Shepherdr.
+namespace app
+
+/// The first argument that makes this process the server, if the parent gives `core.SERVER_MARK`
+/// with it. From anyone else it is a word like any other.
+const SERVER: str = ":server"
+/// The variables that say where things are.
+priv const PLACES: [str; 6] = ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "TMPDIR", "PATH"]
+
+/// What the program uses of the machine.
+pub bundle Machine = {
+    core.folder.Folders, core.mac.System, core.open_files.System, core.owner.Owner, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots, std.sys.Unix,
+    terminal.tui.child.Children,
+}
+
+/// Something the program can't start or go on with, ready to print.
+pub struct Stop { pub text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, core.folder.System, core.mac.System, core.open_files.System, core.owner.System, terminal.tui.child.System } {
+        let args = std.os.args()
+        let first = if args.len() > 0 { args[0].clone() } else { "" }
+        // A process of its own for one small picture, which `shares` starts.
+        if first == shares.DECODER && args.len() == 2 { return provide { std.tasks.PoolTasks } { shares.decode_picture() } }
+        // These two are for agents. They take none of the server's flags.
+        if first == "share" { return provide { std.tasks.PoolTasks } { shares.share_command(std.os.args_bytes()[1..]) } }
+        if first == "ticket" { return provide { std.tasks.PoolTasks } { run_ticket() } }
+        let as_server = first == SERVER && std.sys.Env.var(core.SERVER_MARK) is .Some(_)
+        if as_server { let _ = args.remove(0) ?? "" }
+        match try prepare(args, as_server) {
+            .Ok(.Done { code }) => code
+            .Ok(.Access { words, path, notices_path }) => match provide { std.tasks.PoolTasks } { try run_access(words, path, notices_path) } {
+                .Ok(code) => code
+                .Err(stop) => { say_stopped(stop.text); 1 }
+            }
+            .Ok(.Run { settings, signals }) => {
+                // Tasks only from here on: on Linux, a thread from before the signals were held
+                // would still end the program with one.
+                let ended: Result<u8, Stop> = provide { std.tasks.PoolTasks } { if as_server { try run_server(settings) } else { try watch(args, signals) } }
+                // The process ends right after this, whether it works or not.
+                signals.close() ?? ()
+                match ended { .Ok(code) => code, .Err(stop) => { say_stopped(stop.text); 1 } }
+            }
+            .Err(stop) => { say_stopped(stop.text); 1 }
+        }
+    }
+}
+
+priv enum Next { Done { code: u8 }, Access { words: Vec<str>, path: str, notices_path: str }, Run { settings: Settings, signals: std.sys.SignalWatcher } }
+
+/// Reads the command line, does what is done at once, and holds the signals for the rest. The
+/// server only holds them: its parent hears them for both and passes them on, so that one to the
+/// whole group doesn't count twice. It does so first, so that none can end it while it starts. A
+/// command such as `access` must still end with one.
+priv fn prepare(args: Vec<str>, as_server: bool) -> Next needs { Machine } fails { Stop } {
+    if !as_server {
+        refuse_unreadable()?
+        return match read_command(args)? {
+            .Done { code } => .Done { code }
+            .Access { words, path, notices_path } => .Access { words, path, notices_path }
+            .Serve { settings } => .Run { settings, signals: hold_signals()? }
+        }
+    }
+    let signals = hold_signals()?
+    let command: Result<Command, Stop> = try read_command(args)
+    match command {
+        .Ok(.Serve { settings }) => .Run { settings, signals }
+        .Ok(.Done { code }) => { signals.close() ?? (); .Done { code } }
+        .Ok(.Access { words, path, notices_path }) => { signals.close() ?? (); .Access { words, path, notices_path } }
+        .Err(stop) => { signals.close() ?? (); fail stop }
+    }
+}
+
+/// Blood's paths are UTF-8. Another one would become a different path, and with it a new, empty state.
+priv fn refuse_unreadable() needs { std.sys.Env } fails { Stop } {
+    for a in std.os.args_bytes() { if (try std.bytes.to_str(a)) is .Err(_) { fail Stop { text: "the argument ${core.text.quote(a)} isn't UTF-8, which Shepherdr needs" } } }
+    for name in PLACES {
+        if std.sys.Env.var_bytes(name) is .Some(value) && (try std.bytes.to_str(value)) is .Err(_) { fail Stop { text: "$name isn't UTF-8, which Shepherdr needs: ${core.text.quote(value)}" } }
+    }
+}
+
+priv fn hold_signals() -> std.sys.SignalWatcher needs { Machine } fails { Stop } {
+    std.sys.Signals.open([.Int, .Term]) catch { e => fail Stop { text: "$e" } }
+}

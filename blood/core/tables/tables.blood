@@ -1,0 +1,314 @@
+/// Writes `core/text/tables.blood` from Go's own Unicode 17 tables, as recorded in
+/// `blood/oracle/rules/unicode.tsv`. From `blood/`:
+///
+///     tables oracle/rules/unicode.tsv core/text/tables.blood
+///
+/// The tables also ship to the page, so each is a row of small numbers, seven bits to a byte
+/// (`varint`). Code points are written as the gap to the one before. So that a lookup doesn't
+/// have to read a long table from its start, each has an index of places to start from.
+namespace tables
+
+priv const NAMES: [str; 9] = [
+    "Cf", "IsPrint", "L", "Mn", "Nd", "Other_Default_Ignorable_Code_Point", "Quotes", "Variation_Selector", "White_Space",
+]
+
+/// Why the generator stopped, ready to print.
+@derive(Eq, Show)
+pub struct Problem { text: str }
+
+/// One line of the recording: a set has no values.
+@derive(Eq, Show)
+pub struct Row { table: str, from: u32, to: u32, values: Vec<u32> }
+
+/// Code points that map to others: `cp` to `to`.
+@derive(Eq, Show)
+pub struct Pair { cp: u32, to: Vec<u32> }
+
+/// How many bytes of a table a place in its index stands for. The entry that reaches this many
+/// is still finished.
+priv const BLOCK: u64 = 128
+
+/// A table and its index: pairs of the first code point that the entries from there on can be
+/// about, and where they are.
+pub struct Packed { data: Vec<u8> = [], index: Vec<u32> = [], start: u64 = 0 }
+
+/// To be called before each entry. Whether it is the first of a place in the index.
+priv fn Packed.entry(mut p: Packed, next: u32) -> bool {
+    if p.data.len() - p.start < BLOCK { return false }
+    p.start = p.data.len()
+    p.index.push(next)
+    p.index.push(p.start.to_u32())
+    true
+}
+
+pub fn push_varint(mut out: Vec<u8>, value: u32) {
+    let rest = value
+    while rest >= 128 {
+        out.push((rest & 127).to_u8() | 128)
+        rest = rest >> 7
+    }
+    out.push(rest.to_u8())
+}
+
+/// A signed difference with its sign in the lowest bit.
+pub fn zigzag(from: u32, to: u32) -> u32 { if to >= from { (to - from) * 2 } else { (from - to) * 2 - 1 } }
+
+/// Ranges: the gap since the last one ended, then how many more code points it has than one.
+pub fn pack_set(rows: Vec<Row>) -> Packed {
+    let out = Packed {}
+    let next: u32 = 0
+    for r in rows {
+        out.entry(next)
+        push_varint(mut out.data, r.from - next)
+        push_varint(mut out.data, r.to - r.from)
+        next = r.to + 1
+    }
+    out
+}
+
+/// Runs of code points that move by the same distance: the gap, then the count and whether
+/// every second one is meant (upper and lower case often alternate), then the distance.
+pub fn pack_shift(pairs: Vec<Pair>) -> Packed {
+    let out = Packed {}
+    let next: u32 = 0
+    let i: u64 = 0
+    while i < pairs.len() {
+        let first = pairs[i].cp
+        let move_by = zigzag(first, pairs[i].to[0])
+        let step: u32 = 1
+        let count: u32 = 1
+        for wide: u32 in 1..3 {
+            let n: u32 = 1
+            while i + n.to_u64() < pairs.len() && pairs[i + n.to_u64()].cp == first + n * wide
+                && zigzag(pairs[i + n.to_u64()].cp, pairs[i + n.to_u64()].to[0]) == move_by { n += 1 }
+            if n > count {
+                count = n
+                step = wide
+            }
+        }
+        out.entry(next)
+        push_varint(mut out.data, first - next)
+        push_varint(mut out.data, (count - 1) * 2 + (step - 1))
+        push_varint(mut out.data, move_by)
+        next = first + (count - 1) * step + 1
+        i += count.to_u64()
+    }
+    out
+}
+
+/// Runs of neighbours with the same value: the gap, how many more than one, the value.
+pub fn pack_classes(rows: Vec<Row>) -> Packed {
+    let out = Packed {}
+    let next: u32 = 0
+    let i: u64 = 0
+    while i < rows.len() {
+        let j = i + 1
+        while j < rows.len() && rows[j].from == rows[j - 1].from + 1 && rows[j].values == rows[i].values { j += 1 }
+        out.entry(next)
+        push_varint(mut out.data, rows[i].from - next)
+        push_varint(mut out.data, (j - i - 1).to_u32())
+        push_varint(mut out.data, rows[i].values[0])
+        next = rows[j - 1].from + 1
+        i = j
+    }
+    out
+}
+
+/// Decompositions: runs of neighbours that move by the same distance to one code point
+/// (`count * 2 + 1`, distance), and others written out (`count * 2`, then for each the length
+/// and its code points, each as the distance from the one before it that was also first, second
+/// or later). At a place in the index those distances start from 0 again.
+pub fn pack_decompositions(pairs: Vec<Pair>) -> Packed {
+    let out = Packed {}
+    let next: u32 = 0
+    let last: [u32; 3] = [0, 0, 0]
+    let i: u64 = 0
+    while i < pairs.len() {
+        if out.entry(next) { last = [0, 0, 0] }
+        push_varint(mut out.data, pairs[i].cp - next)
+        let j = same_move(pairs, i)
+        if j - i >= 3 {
+            push_varint(mut out.data, ((j - i) * 2 + 1).to_u32())
+            push_varint(mut out.data, zigzag(pairs[i].cp, pairs[i].to[0]))
+        } else {
+            j = i + 1
+            while j < pairs.len() && j - i < 16 && pairs[j].cp == pairs[j - 1].cp + 1 && same_move(pairs, j) - j < 3 { j += 1 }
+            push_varint(mut out.data, ((j - i) * 2).to_u32())
+            for k in i..j {
+                push_varint(mut out.data, pairs[k].to.len().to_u32())
+                for n in 0..pairs[k].to.len() {
+                    let place = std.num.min(n, 2)
+                    push_varint(mut out.data, zigzag(last[place], pairs[k].to[n]))
+                    last[place] = pairs[k].to[n]
+                }
+            }
+        }
+        next = pairs[j - 1].cp + 1
+        i = j
+    }
+    out
+}
+
+/// Where the run of neighbours that each become one code point the same distance away ends.
+priv fn same_move(pairs: Vec<Pair>, start: u64) -> u64 {
+    if pairs[start].to.len() != 1 { return start }
+    let move_by = zigzag(pairs[start].cp, pairs[start].to[0])
+    let end = start + 1
+    while end < pairs.len() && pairs[end].cp == pairs[end - 1].cp + 1 && pairs[end].to.len() == 1
+        && zigzag(pairs[end].cp, pairs[end].to[0]) == move_by { end += 1 }
+    end
+}
+
+/// What joins with what: for each second code point the gap, how many first ones it has, and
+/// for each of those the gap and the distance to the code point they become.
+pub fn pack_compositions(rows: Vec<Row>) -> Packed {
+    let joins = rows.clone()
+    joins.sort_by(|a, b| if a.to == b.to { a.from.cmp(b.from) } else { a.to.cmp(b.to) })
+    let out = Packed {}
+    let next: u32 = 0
+    let i: u64 = 0
+    while i < joins.len() {
+        let j = i
+        while j < joins.len() && joins[j].to == joins[i].to { j += 1 }
+        out.entry(next)
+        push_varint(mut out.data, joins[i].to - next)
+        push_varint(mut out.data, (j - i).to_u32())
+        next = joins[i].to + 1
+        let last: u32 = 0
+        for k in i..j {
+            push_varint(mut out.data, joins[k].from - last)
+            push_varint(mut out.data, zigzag(joins[k].from, joins[k].values[0]))
+            last = joins[k].from
+        }
+        i = j
+    }
+    out
+}
+
+/// The smallest code point `strings.EqualFold` takes as the same as `cp`.
+priv fn smallest(next: std.Map<u32, u32>, cp: u32) -> u32 {
+    let least = cp
+    let at = next.get(cp) ?? cp
+    while at != cp {
+        least = std.num.min(least, at)
+        at = next.get(at) ?? cp
+    }
+    least
+}
+
+priv fn read_code(text: str, line: u64) -> u32 fails { Problem } {
+    let at: u64 = 0
+    let bytes: [u8] = text
+    let v = bytes.parse_u64(16, mut at) catch { _ => fail Problem { text: "line $line: '$text' isn't a code point" } }
+    if at != text.len() || v > 0x10FFFF { fail Problem { text: "line $line: '$text' isn't a code point" } }
+    v.to_u32()
+}
+
+pub fn parse(text: str) -> Vec<Row> fails { Problem } {
+    let rows: Vec<Row> = []
+    let line: u64 = 0
+    for l in text.lines() {
+        line += 1
+        let cells = l.split("\t")
+        if line == 1 || cells[0] == "version" || cells[0] == "normal version" { continue }
+        if cells.len() != 4 { fail Problem { text: "line $line doesn't have four cells" } }
+        let values: Vec<u32> = []
+        if cells[0] == "ccc" {
+            values.push((cells[3].parse_u64() catch { _ => fail Problem { text: "line $line: bad class" } }).to_u32())
+        } else if cells[3] != "" {
+            for word in cells[3].split(" ") { values.push(read_code(word, line)?) }
+        }
+        rows.push(Row { table: cells[0].clone(), from: read_code(cells[1], line)?, to: read_code(cells[2], line)?, values })
+    }
+    rows
+}
+
+priv fn rows_of(rows: Vec<Row>, table: str) -> Vec<Row> { [r.clone() for r in rows if r.table == table] }
+
+priv fn pairs_of(rows: Vec<Row>, table: str) -> Vec<Pair> {
+    let pairs: Vec<Pair> = []
+    for r in rows { if r.table == table { for cp in r.from..=r.to { pairs.push(Pair { cp, to: r.values.clone() }) } } }
+    pairs
+}
+
+/// `Quotes` is every quotation mark, opening and closing ones among them.
+priv fn quotes(rows: Vec<Row>) -> Vec<Row> {
+    let marks: Vec<u32> = []
+    for r in rows {
+        if r.table == "Quotation_Mark" || r.table == "Pi" || r.table == "Pf" { for cp in r.from..=r.to { marks.push(cp) } }
+    }
+    marks.sort()
+    let out: Vec<Row> = []
+    for cp in marks {
+        if out.len() > 0 && out[out.len() - 1].to + 1 >= cp {
+            out[out.len() - 1].to = cp
+        } else {
+            out.push(Row { table: "Quotes", from: cp, to: cp, values: [] })
+        }
+    }
+    out
+}
+
+priv fn render(mut out: str, name: str, about: str, packed: Packed) {
+    out.push("\n/// $about\npub const $name: [u8; ${packed.data.len()}] = [\n")
+    push_rows(mut out, ["$b" for b in packed.data])
+    out.push("pub const ${name}_INDEX: [u32; ${packed.index.len()}] = [\n")
+    push_rows(mut out, ["$n" for n in packed.index])
+}
+
+priv fn push_rows(mut out: str, numbers: Vec<str>) {
+    let row = "   "
+    for n in numbers {
+        if row.len() > 108 {
+            out.push("$row\n")
+            row = "   "
+        }
+        row.push(" $n,")
+    }
+    out.push(if numbers.len() == 0 { "]\n" } else { "$row\n]\n" })
+}
+
+/// The whole source file.
+pub fn generate(text: str) -> str fails { Problem } {
+    let rows = parse(text)?
+    let out = "// Written by core/tables. Do not edit.\nnamespace core.text.tables\n"
+    for name in NAMES {
+        let set = if name == "Quotes" { quotes(rows) } else { rows_of(rows, name) }
+        if set.len() == 0 { fail Problem { text: "the recording has no $name" } }
+        render(mut out, name.upper(), "Unicode 17: $name, as ranges.", pack_set(set))
+    }
+    render(mut out, "LOWER", "Unicode 17: simple lower case, as distances.", pack_shift(pairs_of(rows, "lower")))
+    render(mut out, "UPPER", "Unicode 17: simple upper case, as distances.", pack_shift(pairs_of(rows, "upper")))
+    let next: std.Map<u32, u32> = std.Map.new()
+    for p in pairs_of(rows, "fold") { next.insert(p.cp, p.to[0]) }
+    let folds: Vec<Pair> = []
+    for p in pairs_of(rows, "fold") {
+        let least = smallest(next, p.cp)
+        if least != p.cp { folds.push(Pair { cp: p.cp, to: [least] }) }
+    }
+    render(mut out, "FOLD", "Unicode 17: the smallest code point that is the same in another case, as distances.", pack_shift(folds))
+    render(mut out, "CLASSES", "Unicode 17: canonical combining classes, as ranges with a value.", pack_classes(rows_of(rows, "ccc")))
+    render(mut out, "DECOMPOSITIONS", "Unicode 17: whole compatibility decompositions, without Hangul.", pack_decompositions(pairs_of(rows, "nfkd")))
+    render(mut out, "COMPOSITIONS", "Unicode 17: canonical compositions, without Hangul.", pack_compositions(rows_of(rows, "compose")))
+    out
+}
+
+pub fn run(source: str, out: str) needs { std.sys.Fs } fails { Problem } {
+    let data = std.sys.Fs.read(source) catch { e => fail Problem { text: "can't read $source: ${e.kind}" } }
+    let text = data.to_str() catch { _ => fail Problem { text: "$source isn't text" } }
+    let made = generate(text)?
+    std.sys.Fs.write(out, std.bytes.of_str(made)) catch { e => fail Problem { text: "can't write $out: ${e.kind}" } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 {
+            std.sys.Stdio.eprintln("usage: tables UNICODE_TSV OUT_FILE")
+            return 2
+        }
+        try { run(args[0], args[1])?; 0 } catch {
+            Problem { text } => { std.sys.Stdio.eprintln("tables: $text"); 1 }
+        }
+    }
+}

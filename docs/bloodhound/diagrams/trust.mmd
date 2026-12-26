@@ -1,0 +1,27 @@
+flowchart LR
+  accTitle: Who may do what, with sign-in on
+  accDescr: Only a signed-in device can use terminals, files and tickets. Reaching the address gives nothing but the sign-in page. Agents can share files and use tickets. The person at the machine can always invite, remove or reset devices.
+
+  anyone["Anyone who reaches<br>your address"]
+  signed["A trusted device,<br>signed in with its passkey"]
+  you["You, at the machine,<br>with Shepherdr stopped"]
+  agent["An agent"]
+  shown["Text from terminals,<br>files and tickets"]
+
+  subgraph boundary["Shepherdr checks each request: address, page and sign-in"]
+    signin["Load the page and sign in,<br>or use an invitation"]
+    use["See and control terminals,<br>send and open files,<br>answer tickets"]
+    devices["Invite or remove devices"]
+  end
+
+  subgraph local["Only on the machine, only your account"]
+    command["shepherdr access<br>invite, revoke, reset"]
+    socket["shepherdr share and ticket<br>share files, ask, comment"]
+  end
+
+  anyone --> signin
+  signed --> use
+  signed -->|"after using the passkey again"| devices
+  you --> command
+  agent --> socket
+  shown -.->|"only shown, allows nothing"| use

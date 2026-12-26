@@ -1,0 +1,16 @@
+/// The files agents share with the person, their small pictures, the socket and the command.
+/// Knows nothing about HTTP. README.md is its interface.
+Package {
+    name: "shares"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "core", caps: [] }
+        Dep { name: "core.dial", caps: [.Net, .Scheduler] }
+        Dep { name: "core.folder", caps: [.Fs] }
+        Dep { name: "core.mac", caps: [] }
+        Dep { name: "core.owner", caps: [] }
+        Dep { name: "core.private", caps: [.Env, .Fs, .Random] }
+        Dep { name: "uploads", caps: [.Clock, .Env, .Fs, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood, caps: [] }
+    ]
+}

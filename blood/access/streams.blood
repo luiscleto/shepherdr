@@ -1,0 +1,198 @@
+namespace access
+
+/// Whose sign-in it is: the digest of its token, and the device. Only this package makes one.
+@derive(Eq, Show)
+pub struct Identity { priv digest: str, pub trust_id: str }
+
+/// Without a signal it is a page.
+priv linear struct Stream { id: u64, signal: Option<std.sync.InboxSignal> }
+
+priv const OVER: u64 = 1 << 63
+
+/// Counts the steps that are under way for a sign-in, or for a device as a whole. Passing it takes
+/// no lock.
+priv struct Gate {
+    /// `OVER` and the number of steps
+    priv word: std.sync.Atomic<u64>
+    /// When the sign-in ends by itself. That never changes.
+    priv ends: Option<core.text.Time>
+    /// Set when it is over and no step is under way.
+    priv still: std.sync.WaitFlag
+}
+
+priv fn Gate.new(ends: Option<core.text.Time>) -> Gate { Gate { word: std.sync.Atomic.new(0u64), ends, still: std.sync.WaitFlag.new() } }
+
+/// Runs `step` unless it is over, and answers whether it did.
+priv fn pass_gate(g: Gate, now: core.text.Time, step: || -> ()) -> bool {
+    // The step counts before the look at `OVER`. So whoever sets that afterwards waits for it.
+    let is_open = g.word.fetch_add(1, .SeqCst) & OVER == 0
+    defer g.leave()
+    if !is_open || (if g.ends is .Some(at) { !is_before(now, at) } else { false }) { return false }
+    step()
+    true
+}
+
+priv fn Gate.leave(g: Gate) { if g.word.fetch_sub(1, .SeqCst) == OVER + 1 { g.still.notify_all() } }
+
+/// Lets no step in any more.
+priv fn Gate.end(g: Gate) { if g.word.fetch_or(OVER, .SeqCst) & ~OVER == 0 { g.still.notify_all() } }
+
+priv fn Gate.is_still(g: Gate) -> bool { g.word.load(.SeqCst) == OVER }
+
+/// What goes on for a sign-in, or for a device as a whole.
+priv linear struct Run {
+    /// Without a digest it is the device as a whole.
+    priv who: Identity
+    priv gate: std.sync.Shared<Gate>
+    priv streams: Vec<Stream>
+    /// It stays noted until nothing goes on in it any more, so that others can wait for that.
+    priv is_over: bool
+    /// Set when it is over and no stream is left.
+    priv left: std.sync.Shared<std.sync.WaitFlag>
+}
+
+/// Everything that goes on. It is always behind the same lock as the state, so nothing begins
+/// for a sign-in that has just ended.
+priv linear struct Runs { priv all: Vec<Run>, priv last_id: u64 }
+
+priv fn new_runs() -> Runs { Runs { all: Vec.new_linear<Run>(), last_id: 0 } }
+
+/// A device as a whole, whatever its sign-ins.
+priv fn device_itself(trust_id: str) -> Identity { Identity { digest: "", trust_id: trust_id.clone() } }
+
+priv fn next_number(mut r: Runs) -> u64 {
+    r.last_id += 1
+    r.last_id
+}
+
+/// The run of `who`, which starts here if there is none.
+priv fn Runs.of(mut r: Runs, who: Identity, ends: Option<core.text.Time>) -> u64 {
+    for i in 0..r.all.len() { if !r.all[i].is_over && same(r.all[i].who.digest, who.digest) && r.all[i].who.trust_id == who.trust_id { return i } }
+    r.all.push_linear(Run {
+        who: who.clone(), gate: std.sync.Shared.new(Gate.new(ends)), streams: Vec.new_linear<Stream>(), is_over: false
+        left: std.sync.Shared.new(std.sync.WaitFlag.new())
+    })
+    r.all.len() - 1
+}
+
+priv fn has_step(r: Runs, who: Identity) -> bool {
+    for i in 0..r.all.len() {
+        if same(r.all[i].who.digest, who.digest) && (r.all[i].gate.with { g => g.word.load(.SeqCst) & ~OVER != 0 }) { return true }
+    }
+    false
+}
+
+/// The gate of a run, for a step or for as long as a page is open.
+priv fn gate_of(mut r: Runs, who: Identity, ends: Option<core.text.Time>) -> std.sync.Shared<Gate> {
+    let i = r.of(who, ends)
+    r.all[i].gate.share()
+}
+
+/// Notes a stream, or without a signal a page.
+priv fn join_run(mut r: Runs, who: Identity, ends: Option<core.text.Time>, id: u64, move signal: Option<std.sync.InboxSignal>) {
+    let i = r.of(who, ends)
+    r.all[i].streams.push_linear(Stream { id, signal })
+}
+
+priv fn leave_run(mut r: Runs, id: u64) {
+    for i in 0..r.all.len() {
+        for j in 0..r.all[i].streams.len() {
+            if r.all[i].streams[j].id == id {
+                if r.all[i].streams.try_remove(j) is .Some(s) { release_stream(move s) }
+                if r.all[i].is_over && r.all[i].streams.len() == 0 { r.all[i].left.with { f => f.notify_all() } }
+                return sweep(mut r)
+            }
+        }
+    }
+}
+
+priv fn release_stream(move s: Stream) {
+    let Stream { id: _, signal } = move s
+    if move signal is .Some(x) { x.release() }
+}
+
+/// Drops the runs that are over and in which nothing goes on.
+priv fn sweep(mut r: Runs) {
+    let i: u64 = 0
+    while i < r.all.len() {
+        if r.all[i].is_over && r.all[i].streams.len() == 0 && (r.all[i].gate.with { g => g.is_still() }) {
+            if r.all.try_remove(i) is .Some(run) { release_run(move run) }
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn release_run(move run: Run) {
+    let Run { who: _, gate, streams, is_over: _, left } = move run
+    streams.drain_with { move s => release_stream(move s) }
+    gate.release()
+    left.release()
+}
+
+/// What has to end after a change. Nobody may hold a lock while they wait for it.
+priv linear struct Ending {
+    priv gates: Vec<std.sync.Shared<Gate>>
+    priv left: Vec<std.sync.Shared<std.sync.WaitFlag>>
+    priv pages: Vec<u64>
+}
+
+priv fn new_ending() -> Ending { Ending { gates: Vec.new_linear<std.sync.Shared<Gate>>(), left: Vec.new_linear<std.sync.Shared<std.sync.WaitFlag>>(), pages: [] } }
+
+/// Ends the runs that `which` names: nothing begins in them any more, and their streams are told.
+/// Whoever does this has to wait for all of them, also for those that something else ended before
+/// and in which something still goes on. So none is left out for being over.
+priv fn end_runs(mut r: Runs, mut e: Ending, which: |Identity| -> bool) {
+    for i in 0..r.all.len() {
+        if !which(r.all[i].who) { continue }
+        r.all[i].is_over = true
+        r.all[i].gate.with { g => g.end() }
+        for j in 0..r.all[i].streams.len() {
+            match r.all[i].streams[j].signal {
+                .Some(s) => { let _ = s.signal() }
+                .None => e.pages.push(r.all[i].streams[j].id)
+            }
+        }
+        if r.all[i].streams.len() == 0 { r.all[i].left.with { f => f.notify_all() } }
+        e.gates.push_linear(r.all[i].gate.share())
+        e.left.push_linear(r.all[i].left.share())
+    }
+    sweep(mut r)
+}
+
+/// How many have something noted.
+priv fn count_runs(r: Runs) -> u64 { r.all.len() }
+
+priv fn close_runs(move r: Runs) {
+    let Runs { all, last_id: _ } = move r
+    all.drain_with { move run => release_run(move run) }
+}
+
+priv const SECOND: u64 = 1_000_000_000
+
+/// Ends the pages at once. That also breaks off what they are sending.
+priv fn hang_up(mut e: Ending) needs { Pages } {
+    if e.pages.len() == 0 { return }
+    let _ = Pages.hang_up(e.pages)
+    e.pages = []
+}
+
+/// Ends the pages and waits until no step is under way.
+priv fn settle_ending(mut e: Ending) needs { Pages } {
+    hang_up(mut e)
+    for i in 0..e.gates.len() { e.gates[i].with { g => while !g.still.wait_timeout(SECOND) {} } }
+}
+
+/// Ends the pages and waits until no step is under way and every stream has left.
+priv fn finish_ending(move e: Ending) needs { Pages } {
+    settle_ending(mut e)
+    for i in 0..e.left.len() { e.left[i].with { f => while !f.wait_timeout(SECOND) {} } }
+    drop_ending(move e)
+}
+
+/// Waits for nothing.
+priv fn drop_ending(move e: Ending) {
+    let Ending { gates, left, pages: _ } = move e
+    gates.drain_with { move g => g.release() }
+    left.drain_with { move f => f.release() }
+}

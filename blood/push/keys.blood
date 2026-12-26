@@ -1,0 +1,46 @@
+namespace push
+
+/// The keys that the push services know this Shepherdr by, both in base64.
+@derive(Eq)
+pub struct Keys { priv secret: str, priv open: str }
+
+priv fn new_keys() -> Keys needs { std.sys.Random } fails { Broken } {
+    let secret = new_secret("generate notification keys")?
+    let open = std.bytes.Bytes.new()
+    tls.p256_public(secret, mut open)
+    Keys { secret: core.text.Base64.write(.RawUrl, secret), open: core.text.Base64.write(.RawUrl, open.view_of()) }
+}
+
+priv fn new_secret(what: str) -> [u8; 32] needs { std.sys.Random } fails { Broken } {
+    loop { if scalar(random(32, what)?) is .Some(secret) { return secret } }
+}
+
+/// 32 bytes as a private key, if they are one.
+priv fn scalar(bytes: [u8]) -> Option<[u8; 32]> {
+    if bytes.len() != 32 { return .None }
+    let d: [u8; 32] = [0; 32]
+    for i in 0..32 { d[i] = bytes[i] }
+    if tls.p256_scalar_valid(d) { .Some(d) } else { .None }
+}
+
+/// Bytes that nobody can guess, or a refusal: there is no other source to fall back on.
+priv fn random(count: u64, what: str) -> Vec<u8> needs { std.sys.Random } fails { Broken } {
+    let bytes = std.sys.Random.bytes(count) catch { e => fail broken("$what: ${e.message()}") }
+    if bytes.len() != count { fail broken("$what: too few bytes") }
+    bytes
+}
+
+priv fn check_keys(k: Keys) fails { Broken } {
+    let secret = scalar(core.text.Base64.read(.RawUrl, k.secret) ?? []) ?? fail broken("notification state has an invalid VAPID private key")
+    let open = core.text.Base64.read(.RawUrl, k.open) ?? []
+    if open.len() != 65 || open[0] != 4 { fail broken("notification state has an invalid VAPID public key") }
+    let right = std.bytes.Bytes.new()
+    tls.p256_public(secret, mut right)
+    if !right.view_of().eq(open) { fail broken("notification state VAPID keys do not match") }
+}
+
+/// A browser's keys, which it can write with `=` at the end or without.
+priv fn browser_key(text: str) -> Vec<u8> {
+    if text.len() == 0 || text.len() > 256 { return [] }
+    core.text.Base64.read(.RawUrl, text) ?? (core.text.Base64.read(.Url, text) ?? [])
+}

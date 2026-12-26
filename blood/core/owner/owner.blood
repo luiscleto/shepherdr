@@ -1,0 +1,26 @@
+/// Whether an open file is ours.
+///
+/// In Blood 0.0.23 only `main` and tests may hand out `std.os.Libc`, the right to call the system
+/// directly, and only in a package that declares `ffi`. So a package that opens private files asks
+/// `Owner` this one question and never has that right. The program connects the two:
+///
+///     provide { std.os.Libc, core.owner.System } { ... }
+///
+/// and its package.blood has `ffi: .Some { value: Ffi { symbols: [] } }` and
+/// `Dep { name: "core.owner", caps: [], allow_ffi: true }`.
+namespace core.owner
+
+pub shareable service Owner {
+    /// Whether the file, folder or whatever else is open here belongs to the user that this
+    /// program runs as. That goes for root too. If the system doesn't say, it isn't ours.
+    fn is_ours(fd: std.os.Fd) -> bool;
+}
+
+/// Asks the system.
+pub layer System(): Owner needs { std.os.Libc } {
+    fn is_ours(fd: std.os.Fd) -> bool {
+        let me = std.os.current_euid() ?? return false
+        let stat = fd.fstat() catch { std.os.Errno { .. } => return false }
+        std.sys.stat_uid(stat) == me
+    }
+}

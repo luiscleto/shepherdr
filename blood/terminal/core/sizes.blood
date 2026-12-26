@@ -1,0 +1,91 @@
+/// Who decides a terminal's size. Herdr Core gives it the size of the viewer used last, and in the
+/// Herdr app's window focus, layout, typing and a program's own answers all count. Each change of
+/// the width leaves a program's redrawn screen in the history. So a page that is in view and
+/// controls takes its size back.
+///
+/// It may do so once for each `keep` that the page says: on coming into view, with a person's
+/// input, and on switching the view. A program can answer every change with something that the
+/// app replies to, which gives the app the size again, so a second foreign size before the next
+/// `keep` leaves it with the app.
+namespace terminal.core
+
+@derive(Copy, Eq, Show)
+pub struct Size { cols: u64, rows: u64 }
+
+/// How many of a page's own sizes are remembered, for those that arrive late.
+const MOST_OWN: u64 = 8
+
+priv struct Holder {
+    id: u64
+    address: str
+    holding: bool
+    may_take: bool
+    /// The order of its last `keep` among all pages.
+    kept: u64
+    /// The sizes it asked for, the newest first.
+    own: Vec<Size>
+}
+
+/// All pages that control a terminal, for every thread as `Shared<Mutex<Sizes>>`.
+pub struct Sizes { priv last_id: u64, priv keeps: u64, priv holders: Vec<Holder> }
+
+pub fn Sizes.new() -> Sizes { Sizes { last_id: 0, keeps: 0, holders: [] } }
+
+priv fn Sizes.find(s: Sizes, id: u64) -> Option<u64> {
+    for i in 0..s.holders.len() { if s.holders[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Notes a page with its first size before it attaches, so nobody takes that for a foreign one.
+fn Sizes.join(mut s: Sizes, address: str, size: Size) -> u64 {
+    s.last_id += 1
+    s.holders.push(Holder { id: s.last_id, address: address.clone(), holding: false, may_take: false, kept: 0, own: [size] })
+    s.last_id
+}
+
+fn Sizes.leave(mut s: Sizes, id: u64) { if s.find(id) is .Some(i) { let _ = try s.holders.remove(i) } }
+
+/// Notes a size that this page asked for.
+fn Sizes.asked(mut s: Sizes, id: u64, size: Size) {
+    let i = s.find(id) ?? return
+    let own: Vec<Size> = [size]
+    for old in s.holders[i].own { if old != size && own.len() < MOST_OWN { own.push(old) } }
+    s.holders[i].own = own
+}
+
+fn Sizes.keep(mut s: Sizes, id: u64) {
+    let i = s.find(id) ?? return
+    s.keeps += 1
+    s.holders[i].holding = true
+    s.holders[i].may_take = true
+    s.holders[i].kept = s.keeps
+}
+
+/// The page went out of view.
+fn Sizes.stop(mut s: Sizes, id: u64) {
+    let i = s.find(id) ?? return
+    s.holders[i].holding = false
+    s.holders[i].may_take = false
+}
+
+/// Whether this page takes back what the terminal has now. That is only for a size that no
+/// controlling page of the terminal asked for, and only for the page whose `keep` came last.
+fn Sizes.takes_back(mut s: Sizes, id: u64, size: Size) -> bool {
+    let i = s.find(id) ?? return false
+    let last: Option<u64> = .None
+    for j in 0..s.holders.len() {
+        if s.holders[j].address != s.holders[i].address { continue }
+        if s.holders[j].own.contains(size) { return false }
+        if s.holders[j].holding && (last is .None || last is .Some(k) && s.holders[j].kept > s.holders[k].kept) { last = .Some(j) }
+    }
+    if last != .Some(i) { return false }
+    let may = s.holders[i].may_take
+    s.holders[i].may_take = false
+    may
+}
+
+/// The size to keep, while it holds one.
+fn Sizes.wanted(s: Sizes, id: u64) -> Option<Size> {
+    let i = s.find(id) ?? return .None
+    if s.holders[i].holding { .Some(s.holders[i].own[0]) } else { .None }
+}

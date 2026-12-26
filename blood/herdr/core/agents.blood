@@ -1,0 +1,76 @@
+/// Which agents Shepherdr knows, whether a person has seen their last turn, and which are pinned.
+namespace herdr.core
+
+/// The agents of the shortcut row by the key that the page gets, each with the other names that
+/// Herdr, the Herdr app or the agent itself use. The page has the same keys.
+pub const AGENTS: [str; 26] = [
+    "claude claude-code", "codex", "gemini", "antigravity agy", "grok grok-build", "omp oh-my-pi", "opencode", "amp", "cline"
+    "copilot github-copilot", "crush", "cursor cursor-agent", "devin", "droid", "goose", "hermes", "kilo"
+    "kimi kimi-code kimicodecli", "kiro kiro-cli", "letta", "maki", "mastracode", "muse", "pi", "qoder qodercli", "qwen"
+]
+
+/// The key of the known agent with that name, or nothing.
+pub fn known_agent(name: str) -> str {
+    let wanted = core.text.lower(name)
+    for names in AGENTS {
+        for each in names.split(" ") { if each == wanted { return names.split(" ")[0].clone() } }
+    }
+    ""
+}
+
+/// The agent a terminal runs: the one its program reports, or else the program itself, for agents
+/// that report nothing. A reported name that Shepherdr doesn't know gives no key.
+pub fn agent_key(t: Terminal) -> str {
+    let p = program(t)
+    let key = known_agent(p.key)
+    if key != "" { key } else { known_agent(p.name) }
+}
+
+/// Holds the last turn that a person looked at. All Herdr clients share it.
+pub const SEEN: str = "herdr.seen"
+/// There and not empty while the agent is pinned.
+pub const PINNED: str = "herdr.pinned"
+
+/// Reads `SEEN` as the Herdr app does: digits, with one `+` in front or not. Anything else counts
+/// as missing.
+priv fn seen_turn(t: Terminal) -> Option<u64> {
+    let .Some(value) = t.labels.entries.get_view(SEEN) else { return .None }
+    let digits: [u8] = value
+    let at: u64 = if digits.len() > 0 && digits[0] == '+' { 1 } else { 0 }
+    if at == digits.len() { return .None }
+    for b in digits[at..digits.len()] { if !std.text.is_ascii_digit(b) { return .None } }
+    let from = at
+    let turn = digits.parse_u64(10, mut from) ?? return .None
+    .Some(turn)
+}
+
+/// The words Herdr Core uses for an agent's status.
+pub fn read_status(word: str) -> Option<core.model.home.Status> {
+    match word {
+        "working" => .Some(.Working)
+        "blocked" => .Some(.Blocked)
+        "idle" => .Some(.Idle)
+        "done" => .Some(.Done)
+        "error" => .Some(.Error)
+        _ => .None
+    }
+}
+
+/// The status that Home shows, by the Herdr app's rule: an agent that is done or idle is done
+/// while its last turn hasn't been seen, and idle once somebody has looked. Notifications keep
+/// Herdr Core's own word.
+pub fn shown_status(t: Terminal) -> Option<core.model.home.Status> {
+    let .Some(s) = t.status else { return .None }
+    let status = read_status(s.state)?
+    let .Some(seen) = seen_turn(t) else { return .Some(status) }
+    match status {
+        .Done | .Idle => .Some(if t.turn > seen { .Done } else { .Idle })
+        _ => .Some(status)
+    }
+}
+
+/// Whether somebody who looks at the terminal now should write its turn: `SEEN` only goes up, and
+/// is written when it is missing.
+pub fn needs_seen(t: Terminal) -> bool { if seen_turn(t) is .Some(seen) { seen < t.turn } else { true } }
+
+pub fn is_pinned(t: Terminal) -> bool { t.label(PINNED) != "" }

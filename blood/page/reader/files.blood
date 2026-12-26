@@ -1,0 +1,326 @@
+/// The files that wait to be sent, with a message or alone, and the sending of them. Their bytes stay in the
+/// browser, which knows each by a number. No message is ever sent again by itself.
+namespace page.reader
+
+pub const SEND_FILES: u32 = 205
+
+priv const LOST: str = "The input may have reached the terminal, but the result could not be confirmed. Check the terminal before sending it again."
+
+@derive(core.json.Data)
+priv struct NameAndSize { name: str, size: u64 }
+
+/// The line before the files' bytes.
+@derive(core.json.Data)
+priv struct FilesLine {
+    controller: str
+    intent: str
+    files: Vec<NameAndSize>
+    pane_id: str
+    takeover: bool
+    terminal_id: str
+    text: str
+    workspace_id: str
+}
+
+pub fn files_line(controller: str, insert: bool, files: Vec<page.dom.File>, pane: str, terminal: str, text: str, space: str) -> str {
+    let list: Vec<NameAndSize> = []
+    for f in files { list.push(NameAndSize { name: f.name.clone(), size: f.size }) }
+    let line = plain_json(FilesLine {
+        controller: controller.clone(), intent: if insert { "insert" } else { "submit" }, files: move list, pane_id: pane.clone(), takeover: false
+        terminal_id: terminal.clone(), text: text.clone(), workspace_id: space.clone()
+    })
+    "$line\n"
+}
+
+@derive(Copy, Eq)
+priv enum FilesResult { Forwarded, NotSent, Unknown }
+
+@derive(core.json.Data)
+priv struct FilesAnswer {
+    @core.json.Data(omit) message: Option<str>
+    @core.json.Data(omit) result: Option<str>
+}
+
+/// What became of the files, and what to say about it. Any answer that isn't right may stand for
+/// files that arrived.
+priv fn read_files_answer(status: u32, text: str) -> (FilesResult, str) {
+    if status == page.dom.UNREADABLE { return (.NotSent, "The selected files could not be read, so nothing was sent.") }
+    let a: FilesAnswer = core.json.read(text, .Whole) ?? return (.Unknown, LOST)
+    let .Some(message) = a.message else { return (.Unknown, LOST) }
+    match a.result ?? "" {
+        "forwarded" => (.Forwarded, message.clone())
+        "not_sent" | "occupied" => (.NotSent, message.clone())
+        "unknown" => (.Unknown, message.clone())
+        _ => (.Unknown, LOST)
+    }
+}
+
+/// A size as people read it, to a tenth while that is below ten.
+fn size_text(size: u64) -> str {
+    if size < 1024 { return "$size B" }
+    let (unit, name) = if size < 1_048_576 { (1024u64, "KiB") } else { (1_048_576u64, "MiB") }
+    if size >= 10 * unit { return "${(size + unit / 2) / unit} $name" }
+    let tenths = (size * 10 + unit / 2) / unit
+    "${tenths / 10}.${tenths % 10} $name"
+}
+
+/// Chosen files, with the browser's two pickers for more. The message box has one and the panel for
+/// files alone another, so no file is ever in both. `node` is only there while there are files.
+struct FileList { node: page.dom.Node, photos: page.dom.Node, others: page.dom.Node, files: Vec<page.dom.File>, sending: bool }
+
+fn FileList.new(mut d: page.dom.Tree, label: str) -> FileList {
+    let others = file_picker(mut d, "reader-file-input")
+    let photos = file_picker(mut d, "reader-photo-input")
+    d.attr(photos, .Accept, "image/*")
+    let node = d.make(.Div, "reader-file-list", "")
+    d.attr(node, .AriaLabel, label)
+    d.flag(node, .Hidden, true)
+    d.out.hear(node, .Broken, true)
+    FileList { node, photos, others, files: [], sending: false }
+}
+
+priv fn file_picker(mut d: page.dom.Tree, class: str) -> page.dom.Node {
+    let n = d.make(.Input, class, "")
+    d.attr(n, .Type, "file")
+    d.flag(n, .Multiple, true)
+    d.flag(n, .Hidden, true)
+    n
+}
+
+fn FileList.has(l: FileList) -> bool { l.files.len() > 0 }
+
+fn FileList.draw(l: FileList, mut d: page.dom.Tree) {
+    d.fill(l.node, [])
+    d.flag(l.node, .Hidden, !l.has())
+    for f in l.files {
+        let chip = d.make(.Div, "reader-file-chip", "")
+        if f.preview != "" {
+            let picture = d.make(.Img, "", "")
+            d.attr(picture, .Alt, "")
+            d.attr(picture, .Src, f.preview)
+            d.on(picture, 0, "${f.id}", "")
+            d.put(picture, chip, NONE)
+        }
+        let name = if f.name == "" { "file" } else { f.name.clone() }
+        let remove = icon_button(mut d, "reader-file-remove reader-icon-button", "Remove $name", CLOSE_ICON, REMOVE_FILE)
+        d.on(remove, REMOVE_FILE, "${f.id}", "")
+        d.flag(remove, .Disabled, l.sending)
+        d.add(chip, [d.make(.Span, "", "$name · ${size_text(f.size)}"), remove])
+        d.put(chip, l.node, NONE)
+    }
+}
+
+/// Gives whether that was its last one.
+fn FileList.remove(mut l: FileList, mut d: page.dom.Tree, id: str) -> bool {
+    let had = l.files.len()
+    for f in l.files { if "${f.id}" == id { d.out.drop_file(f.id) } }
+    l.files.retain { f => "${f.id}" != id }
+    if l.files.len() == had { return false }
+    l.draw(mut d)
+    !l.has()
+}
+
+/// A picture that the browser can't show goes, and its file stays.
+fn FileList.picture_failed(mut l: FileList, mut d: page.dom.Tree, picture: page.dom.Node) {
+    if !d.is_in(picture, l.node) { return }
+    let id = d.item(picture).of.clone()
+    for i in 0..l.files.len() { if "${l.files[i].id}" == id { l.files[i].preview = "" } }
+    d.lift(picture)
+}
+
+fn FileList.drop(mut l: FileList, mut d: page.dom.Tree) {
+    drop_all(mut d, l.files)
+    l.files.clear()
+}
+
+priv fn drop_all(mut d: page.dom.Tree, files: Vec<page.dom.File>) { for f in files { d.out.drop_file(f.id) } }
+
+/// A draft that won't come back gives its files back to the browser.
+pub fn Draft.forget(x: Draft, mut d: page.dom.Tree) {
+    drop_all(mut d, x.files)
+    drop_all(mut d, x.panel)
+}
+
+// In the message box
+
+fn View.has_files(v: View) -> bool { v.list.has() }
+
+fn View.draw_files(v: View, mut d: page.dom.Tree) {
+    v.list.draw(mut d)
+    v.panel.list.draw(mut d)
+    v.sync(mut d)
+}
+
+/// Files were chosen with this picker, or none.
+fn View.picked(mut v: View, mut d: page.dom.Tree, input: page.dom.Node, files: Vec<page.dom.File>) {
+    let in_panel = d.is_in(input, v.panel.node)
+    for f in files { if in_panel { v.panel.list.files.push(f.clone()) } else { v.list.files.push(f.clone()) } }
+    if files.len() > 0 { v.draw_files(mut d) }
+    if !in_panel { v.focus_add(mut d) }
+}
+
+// The menu that Add files opens
+
+fn View.menu_open(v: View, d: page.dom.Tree) -> bool { !d.has(v.file_menu, .Hidden) }
+
+fn View.toggle_menu(v: View, mut d: page.dom.Tree) {
+    if v.menu_open(d) { v.close_menu(mut d, true) } else { v.open_menu(mut d) }
+}
+
+priv fn View.open_menu(v: View, mut d: page.dom.Tree) {
+    if d.has(v.add, .Disabled) || d.has(v.add, .Hidden) { return }
+    d.flag(v.file_menu, .Hidden, false)
+    d.attr(v.add, .AriaExpanded, "true")
+    d.focus(d.find(v.file_menu, [.Button])[0])
+}
+
+fn View.close_menu(v: View, mut d: page.dom.Tree, focus: bool) {
+    if !v.menu_open(d) { return }
+    d.flag(v.file_menu, .Hidden, true)
+    d.attr(v.add, .AriaExpanded, "false")
+    if focus { v.focus_add(mut d) }
+}
+
+/// The person pressed or went to something else.
+fn View.left_menu(v: View, mut d: page.dom.Tree, to: page.dom.Node, focus: bool) {
+    if !d.is_in(to, v.file_menu) && !d.is_in(to, v.add) { v.close_menu(mut d, focus) }
+}
+
+priv fn View.focus_add(v: View, mut d: page.dom.Tree) {
+    if v.open(d) && !d.has(v.add, .Hidden) && !d.has(v.add, .Disabled) { d.focus(v.add) }
+}
+
+/// The browser's own picker opens only while it handles the tap.
+fn View.choose(v: View, mut d: page.dom.Tree, n: page.dom.Node, photos: bool) {
+    let (from, others) = if d.is_in(n, v.panel.node) { (v.panel.list.photos, v.panel.list.others) } else { (v.list.photos, v.list.others) }
+    d.out.pick_files(if photos { from } else { others })
+    v.close_menu(mut d, true)
+}
+
+/// Whether files can go to who runs here now.
+fn View.allow_files(mut v: View, mut d: page.dom.Tree, yes: bool) {
+    let focused = d.is_in(d.active, v.add) || d.is_in(d.active, v.file_menu)
+    if !yes { v.close_menu(mut d, false) }
+    v.takes_files = yes
+    d.flag(v.add, .Hidden, !yes)
+    if !yes && focused && v.open(d) {
+        if !d.has(v.input, .Disabled) { d.focus(v.input) } else if !d.has(v.close, .Disabled) { d.focus(v.close) }
+    }
+    v.sync(mut d)
+}
+
+// Sending
+
+/// The message with its files, or with `from_panel` the panel's files alone.
+fn Desk.send_files(mut k: Desk, mut d: page.dom.Tree, insert: bool, from_panel: bool, takeover: bool) {
+    let .Some(v) = k.view else { return }
+    let has = if from_panel { v.panel.list.has() } else { v.has_files() }
+    let may = k.files == State.Ready || k.files == State.Occupied || k.files == State.Failed
+    if !has || !k.has_agent || k.state != State.Ready || !may { return }
+    k.insert = insert
+    k.from_panel = from_panel
+    if takeover {
+        k.takes_for_files = true
+        k.wants.push(.TakeOver)
+        return
+    }
+    if k.owner == Owner.Controlling {
+        if k.told.len() == 0 && k.typed.len() == 0 { return k.want_files() }
+        k.files_out(mut d)
+        k.files_wait = true
+        d.out.wait(WAIT_FILES, CONFIRM)
+    } else if k.owner == Owner.Occupied {
+        k.files = .Occupied
+        k.say_files(mut d, "Someone else is controlling this terminal, so the files were not sent.", "", k.take_over_words())
+    }
+}
+
+fn Desk.want_files(mut k: Desk) {
+    let .Some(v) = k.view else { return }
+    let (text, files) = if k.from_panel { ("", v.panel.list.files.clone()) } else { (v.text.clone(), v.list.files.clone()) }
+    k.wants.push(.SendFiles { insert: k.insert, text, files: move files })
+}
+
+/// Files that still waited can't go out any more.
+pub fn Desk.files_stay(mut k: Desk, mut d: page.dom.Tree) {
+    if !std.mem.replace(mut k.files_wait, false) { return }
+    d.out.stop_wait(WAIT_FILES)
+    k.files = .Failed
+    k.say_files(mut d, "The terminal input stream was not available, so your input was not sent.", "Try again", "")
+}
+
+/// Files that still waited are as if nobody had sent them.
+fn Desk.files_stop(mut k: Desk, mut d: page.dom.Tree) {
+    if !std.mem.replace(mut k.files_wait, false) { return }
+    d.out.stop_wait(WAIT_FILES)
+    k.files = .Ready
+    k.with_view { v => v.sent_files(mut d) }
+}
+
+priv fn Desk.say_files(mut k: Desk, mut d: page.dom.Tree, text: str, again: str, takes: str) {
+    k.about_files = true
+    k.with_view { v =>
+        v.sent_files(mut d)
+        v.say(mut d, text, again, takes)
+    }
+}
+
+/// The files are on their way.
+pub fn Desk.files_out(mut k: Desk, mut d: page.dom.Tree) {
+    k.files = .Requesting
+    k.files_wait = false
+    k.about_files = true
+    let from_panel = k.from_panel
+    k.with_view { v =>
+        if from_panel { v.panel.list.sending = true } else { v.list.sending = true }
+        v.draw_files(mut d)
+        v.say(mut d, "Sending files…", "", "")
+    }
+}
+
+/// The answer to `SEND_FILES`.
+pub fn Desk.files_answered(mut k: Desk, mut d: page.dom.Tree, status: u32, text: str) {
+    if k.files != State.Requesting { return }
+    let (result, message) = read_files_answer(status, text)
+    match result {
+        .Forwarded => {
+            k.files = .Ready
+            let from_panel = k.from_panel
+            k.with_view { v =>
+                if from_panel { v.panel.list.drop(mut d) } else { v.list.drop(mut d) }
+                v.sent_files(mut d)
+                v.say_nothing(mut d)
+                if from_panel { v.hide_panel(mut d) } else {
+                    v.set_text(mut d, "")
+                    v.hide_composer(mut d)
+                }
+            }
+        }
+        .NotSent => {
+            k.files = .Failed
+            k.say_files(mut d, message, "Try again", "")
+        }
+        .Unknown => {
+            k.files = .Uncertain
+            k.say_files(mut d, message, "Dismiss", "")
+        }
+    }
+}
+
+fn Desk.remove_file(mut k: Desk, mut d: page.dom.Tree, id: str) {
+    let last = false
+    let from_panel = k.from_panel
+    k.with_view { v =>
+        let (box, panel) = (v.list.remove(mut d, id), v.panel.list.remove(mut d, id))
+        last = if from_panel { panel } else { box }
+        v.sync(mut d)
+    }
+    // Without files there is nothing to try again or to look for. What was typed may still be unconfirmed.
+    if last && k.files != State.Ready && k.files != State.Requesting {
+        k.files = .Ready
+        k.with_view { v => v.say_nothing(mut d) }
+    }
+}
+
+/// Leaving now would leave it unknown whether the files arrived.
+pub fn Desk.sends_files(k: Desk) -> bool { k.files == State.Requesting }

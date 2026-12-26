@@ -1,0 +1,94 @@
+/// The one way in which Shepherdr writes a file that it keeps.
+namespace core.folder
+
+/// What `replace` was at when it failed.
+@derive(Copy, Eq, Show)
+pub enum Step { Create, Protect, Write, Sync, Close, Rename, SyncFolder }
+
+/// `new` is the file that was being written, `name` the one it was to replace.
+pub struct NotReplaced { pub step: Step, pub why: std.sys.IoError, priv new: str, priv name: str }
+
+/// What the system refused, in Go's words, for the log. `path` is the folder's.
+pub fn NotReplaced.text(e: NotReplaced, path: str) -> str {
+    let new = "$path/${e.new}"
+    let what = match e.step {
+        .Create => "open $new", .Protect => "chmod $new", .Write => "write $new", .Sync => "sync $new", .Close => "close $new"
+        .Rename => "rename $new $path/${e.name}", .SyncFolder => "sync $path"
+    }
+    // Go looks for a folder in the way first, and calls it that.
+    "$what: ${if e.step is .Rename && e.why.kind is .IsDir { "file exists" } else { words(e.why) }}"
+}
+
+/// The same after what Shepherdr was doing, such as "write access state: write …".
+pub fn NotReplaced.about(e: NotReplaced, what: str, path: str) -> str {
+    let doing = match e.step { .Create => "create", .Protect => "protect", .Write => "write", .Sync | .SyncFolder => "sync", .Close => "close", .Rename => "replace" }
+    "$doing $what: ${e.text(path)}"
+}
+
+/// Replaces a file in one step, for nobody else to read. Whoever reads it, also after a stop at any
+/// moment, finds all of the old one or all of the new one. After a failure it is the old one, except at
+/// `.SyncFolder`: then the new one is there, but may not survive a power cut.
+///
+/// Nobody else may be able to write into the folder. A stop can leave a file there whose name is
+/// `unfinished` and up to ten digits.
+pub fn replace(f: Folder, name: [u8], unfinished: str, data: [u8]) needs { Folders, std.sys.Fs } fails { NotReplaced } {
+    replace_with(core.text.owned(name), unfinished, data
+        { new => try Folders.create_file(f, std.bytes.of_str(new)) }
+        { new => try Folders.rename(f, std.bytes.of_str(new), f, name) }
+        { new => try Folders.remove(f, std.bytes.of_str(new)) }
+        { => try std.sys.Fs.sync(f.fd, .Stable) }
+    )?
+}
+
+/// The same by the file's path. The caller has made sure that nobody else can swap the folder.
+pub fn replace_at(path: str, unfinished: str, data: [u8]) needs { std.sys.Fs } fails { NotReplaced } {
+    let folder = folder_of(path)
+    replace_with(name_of(path), unfinished, data
+        { new => try std.sys.Fs.open_mode_os(os("$folder/$new"), .CreateNew, 0o600) }
+        { new => try std.sys.Fs.rename_os(os("$folder/$new"), os(path)) }
+        { new => try std.sys.Fs.remove_os(os("$folder/$new")) }
+        { => try std.sys.Fs.sync_dir_os(os(folder)) }
+    )?
+}
+
+priv fn replace_with(name: str, unfinished: str, data: [u8], create: |str| -> Result<std.os.Fd, std.sys.IoError>, rename: |str| -> Result<(), std.sys.IoError>,
+    remove: |str| -> Result<(), std.sys.IoError>, sync_folder: || -> Result<(), std.sys.IoError>) needs { std.sys.Fs } fails { NotReplaced } {
+    let start = std.sync.wait_clock_ns()
+    let tries: u64 = 0
+    loop {
+        // As many digits as Go's `os.CreateTemp` has, which today's Shepherdr looks for.
+        let new = "$unfinished${start.wrapping_add(tries) % (1 << 32)}"
+        tries += 1
+        let fd = match move create(new) {
+            .Ok(fd) => move fd
+            .Err(e) => {
+                // What has the name is left from a write that a stop broke off.
+                if e.kind is .Exists && tries < 1000 { continue }
+                fail NotReplaced { step: .Create, why: e, new, name: name.clone() }
+            }
+        }
+        let step: Step = .Protect
+        let written: Result<(), std.sys.IoError> = try {
+            // The usual mask of new files could take away even our own permissions.
+            std.sys.set_file_mode(fd, 0o600)?
+            step = .Write
+            std.sys.Fs.write_all(fd, data)?
+            step = .Sync
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+        let closed = try std.sys.Fs.close(move fd)
+        let done: Result<(), std.sys.IoError> = try {
+            written?
+            step = .Close
+            closed?
+            step = .Rename
+            rename(new)?
+        }
+        if done is .Err(e) {
+            let _ = remove(new)
+            fail NotReplaced { step, why: std.sys.io(e.kind, e.path), new, name: name.clone() }
+        }
+        if sync_folder() is .Err(e) { fail NotReplaced { step: .SyncFolder, why: std.sys.io(e.kind, e.path), new, name: name.clone() } }
+        return
+    }
+}

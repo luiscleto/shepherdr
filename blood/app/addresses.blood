@@ -1,0 +1,108 @@
+/// Every address of the program and what answers it. A new part adds its addresses here and nowhere
+/// else: a name in one of the two enums, a line in `add_routes`, and a line where that name is
+/// answered. Blood refuses to compile a name that nothing answers.
+namespace app
+
+/// Open to everyone.
+@derive(Copy)
+priv enum Public { Health, Page, Tickets, Access { act: access.OpenAct } }
+
+/// Behind sign-in.
+@derive(Copy)
+priv enum Private { Home, Terminal, TerminalRead, SendFiles, Ticket, TicketChange { which: u64 }, SharedFile { small: bool }, DeleteShared, Access { act: access.Act }, Notices { what: Notice }, Act { what: Doing } }
+
+/// Where tickets are. Their numbers and the names of changes follow.
+const TICKETS: str = "/api/tickets/"
+
+priv fn add_routes(mut l: serve.RouteList<Public, Private>, sign_in: bool) {
+    l.open(.Get, "/healthz", .Health)
+    l.open(.Get, "/", .Page)
+    l.socket("/api/home", .Home)
+    l.socket("/api/terminal", .Terminal)
+    l.signed_in(.Get, "/api/terminal/read", .TerminalRead)
+    l.signed_in(.Post { sends: "application/octet-stream" }, "/api/terminal/files", .SendFiles)
+    add_notices(mut l)
+    add_actions(mut l)
+    l.signed_in(.Get, "$TICKETS{number}", .Ticket)
+    for i in 0..tickets.PERSON_CHANGES.len() { l.signed_in(.Post { sends: serve.JSON }, "$TICKETS${tickets.PERSON_CHANGES[i]}", .TicketChange { which: i }) }
+    l.signed_in(.Get, "$SHARED{id}", .SharedFile { small: false })
+    l.signed_in(.Get, "$SHARED{id}$THUMB", .SharedFile { small: true })
+    l.signed_in(.Post { sends: serve.JSON }, DELETE_SHARED, .DeleteShared)
+    // Go leads here from the address without its last slash, except behind sign-in, where that one
+    // isn't there for anybody.
+    if !sign_in { l.open(.Get, TICKETS[0..TICKETS.len() - 1], .Tickets); return }
+    for (path, act) in access.open_addresses() { l.open(.Post { sends: serve.JSON }, path, .Access { act }) }
+    for (path, act) in access.addresses() {
+        l.signed_in(if act == .Devices { .Get } else { .Post { sends: serve.JSON } }, path, .Access { act })
+    }
+}
+
+fn App.answer(a: App, mut x: serve.Exchange) needs { Handler } {
+    x.body_within(a.body_time)
+    set_security_headers(mut x)
+    confine(mut x)
+    match a.routes.enter(mut x, a.boundary, { mut x, to => a.let_in(mut x, to) }) {
+        .Answered => {}
+        .Open { to } => match to {
+            .Health => { x.set("Content-Type", "text/plain; charset=utf-8"); x.reply(200, "ok\n") }
+            .Page => a.pages.answer(mut x)
+            .Tickets => {
+                let to = std.bytes.Bytes.new()
+                to.push_str(TICKETS)
+                if x.query_text().len() > 0 { to.push_str("?"); to.push_bytes(x.query_text()) }
+                x.redirect(to)
+            }
+            .Access { act } => a.answer_open_access(mut x, act)
+        }
+        .SignedIn { to, who } => a.answer_signed_in(mut x, to, move who)
+        .Socket { to, who, permit } => match to {
+            .Home => a.home(mut x, move who, move permit)
+            .Terminal => a.terminal(mut x, move who, move permit)
+            .TerminalRead | .SendFiles | .Ticket | .TicketChange { .. } | .SharedFile { .. } | .DeleteShared | .Access { .. } | .Notices { .. } | .Act { .. } => { permit.release(); x.error(404, "404 page not found") }
+        }
+    }
+}
+
+/// Whatever a handler answers goes out here, in one step of the sign-in. Whatever ends that sign-in
+/// breaks it off, also when the browser doesn't take it, and answers only after that.
+priv fn App.answer_signed_in(a: App, mut x: serve.Exchange, to: Private, move who: access.Caller) needs { Handler } {
+    let asks = who.clone()
+    x.hold_back()
+    match to {
+        .TerminalRead => a.read_terminal(mut x, move who)
+        .SendFiles => a.send_files(mut x, move who)
+        .Ticket => a.show_ticket(mut x)
+        .TicketChange { which } => a.change_ticket(mut x, tickets.PERSON_CHANGES[which], move who)
+        .SharedFile { small } => a.show_file(mut x, small, move who)
+        .DeleteShared => a.delete_shared(mut x, move who)
+        .Access { act } => a.answer_access(mut x, act, who)
+        .Notices { what } => a.answer_notice(mut x, what, move who)
+        .Act { what } => a.act(mut x, what, move who)
+        // `Routes` gives these as `Socket`.
+        .Home | .Terminal => x.error(404, "404 page not found")
+    }
+    x.seal()
+    // These may end the sign-in that asks. And what was done with a Herdr is told even to somebody
+    // who has been signed out since, as today.
+    if to is .Access { act: .SignOut } | .Access { act: .Revoke } | .Access { act: .AgainFinish } | .Act { what: Doing { prepare: false, .. } } { return }
+    if !a.send_signed_in(mut x, move asks) && x.take_back() {
+        set_security_headers(mut x)
+        confine(mut x)
+        sign_in_again(mut x)
+    }
+}
+
+/// On `false` nothing was sent, as the sign-in is over.
+priv fn App.send_signed_in(a: App, mut x: serve.Exchange, move who: access.Caller) -> bool needs { Handler } {
+    let .Some(visit) = a.sit(mut x, move who) else { return false }
+    defer a.leave(move visit)
+    a.guard(visit, { => x.send_sealed() })
+}
+
+/// Who asks, or `.None` once this has answered. An address that no ticket or shared file can
+/// have isn't there for anybody, whoever asks.
+priv fn App.let_in(a: App, mut x: serve.Exchange, to: Private) -> Option<access.Caller> needs { Handler } {
+    let is_none = to is .Ticket && ticket_number(x) is .None || to is .SharedFile { .. } && shared_id(x) is .None
+    if a.protects() && is_none { x.refuse(404, "Not found."); return .None }
+    a.sign_in(mut x)
+}

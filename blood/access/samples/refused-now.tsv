@@ -1,0 +1,99 @@
+case
+key: a point that isn't on the curve
+key: a coordinate not below the field's prime
+key: the point 0, 0
+key: x of 31 bytes
+key: x with a zero in front
+key: y as a sign only
+key: no y
+key: no kind
+key: an unknown kind
+key: kind of another algorithm
+key: algorithm of a larger curve
+key: another curve's number
+key: no curve
+ES384 key: a point that isn't on the curve
+ES384 key: the point 0, 0
+ES384 key: x and y swapped
+ES384 key: a point of the curve, its x written above the field's prime
+ES384 key: x and y are the field's prime
+ES384 key: all bits set
+ES384 key: x of 47 bytes
+ES384 key: y of 47 bytes
+ES384 key: x of 49 bytes, with a zero in front
+ES384 key: y of 49 bytes, with a zero in front
+ES384 key: x and y of no bytes
+ES384 key: y as a sign only
+ES384 key: no y
+ES384 key: no curve
+ES384 key: the number of P-256
+ES384 key: named as ES256
+ES384 key: named as ES256, and the number of P-256
+ES512 key: a point that isn't on the curve
+ES512 key: the point 0, 0
+ES512 key: x and y swapped
+ES512 key: a point of the curve, its x written above the field's prime
+ES512 key: x and y are the field's prime
+ES512 key: all bits set
+ES512 key: x plus the field's prime
+ES512 key: y plus the field's prime
+ES512 key: x with a bit above the field's size
+ES512 key: y with its first bit set
+ES512 key: x of 65 bytes
+ES512 key: y of 65 bytes
+ES512 key: x of 67 bytes, with a zero in front
+ES512 key: y of 67 bytes, with a zero in front
+ES512 key: x and y of no bytes
+ES512 key: y as a sign only
+ES512 key: no y
+ES512 key: no curve
+ES512 key: the number of P-256
+ES512 key: named as ES256
+ES512 key: named as ES256, and the number of P-256
+RS256 key: exponent 1
+RS256 key: exponent 0
+RS256 key: no exponent
+RS256 key: an even exponent
+RS256 key: an exponent of 32 bits
+RS256 key: an exponent of 9 bytes
+RS256 key: no modulus
+RS256 key: a modulus of zeros
+RS256 key: modulus 1
+RS256 key: 512 bits
+RS256 key: 1023 bits
+RS256 key: a modulus that is a prime, signed without a private key
+packed by the key itself, RS256 key: a modulus that is a prime, signed without a private key
+RS256 key: an even modulus
+PS256 key: exponent 1
+PS256 key: exponent 0
+PS256 key: no exponent
+PS256 key: an even exponent
+signs in with RS256 key: a modulus that is a prime, signed without a private key
+EdDSA key: all zeros, signed without a private key
+packed by the key itself, EdDSA key: all zeros, signed without a private key
+EdDSA key: the neutral point, signed without a private key
+packed by the key itself, EdDSA key: the neutral point, signed without a private key
+EdDSA key: the neutral point written with a sign, signed without a private key
+packed by the key itself, EdDSA key: the neutral point written with a sign, signed without a private key
+EdDSA key: the neutral point written above the prime, signed without a private key
+packed by the key itself, EdDSA key: the neutral point written above the prime, signed without a private key
+EdDSA key: the prime, which is 0, signed without a private key
+packed by the key itself, EdDSA key: the prime, which is 0, signed without a private key
+EdDSA key: a point of order 2, signed without a private key
+packed by the key itself, EdDSA key: a point of order 2, signed without a private key
+EdDSA key: a point of order 8, signed without a private key
+packed by the key itself, EdDSA key: a point of order 8, signed without a private key
+EdDSA key: 31 bytes
+EdDSA key: 33 bytes
+EdDSA key: no bytes
+EdDSA key: not a point
+EdDSA key: another curve's number
+EdDSA key: no curve
+EdDSA key: named as ES256
+signs in with EdDSA key: all zeros, signed without a private key
+signs in with EdDSA key: the neutral point, signed without a private key
+signs in with EdDSA key: the neutral point written with a sign, signed without a private key
+signs in with EdDSA key: the neutral point written above the prime, signed without a private key
+signs in with EdDSA key: the prime, which is 0, signed without a private key
+signs in with EdDSA key: a point of order 2, signed without a private key
+signs in with EdDSA key: a point of order 8, signed without a private key

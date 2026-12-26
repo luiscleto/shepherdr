@@ -1,0 +1,133 @@
+/// The address to listen on. Only this machine's own addresses are allowed.
+namespace app
+
+@derive(Copy)
+struct Listen { ip: std.sys.IpAddr, port: u16 }
+
+/// Reads and checks `127.0.0.1:8787`, `[::1]:8787` or `localhost:8787`.
+fn read_listen(text: str) -> Listen needs { std.sys.Fs } fails { Stop } {
+    let (host, port) = split_port(text)?
+    let ip: std.sys.IpAddr = .V4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]))
+    if host != "localhost" {
+        let v4: Option<std.sys.Ipv4Addr> = try std.sys.Ipv4Addr.parse(host)
+        let v6: Option<std.sys.Ipv6Addr> = try std.sys.Ipv6Addr.parse(host)
+        let own = if v4 is .Some(a) {
+            ip = .V4(a)
+            a.octets()[0] == 127
+        } else if v6 is .Some(a) {
+            let b = a.octets()
+            let zeros = true
+            for i in 0..10 { zeros = zeros && b[i] == 0 }
+            if zeros && b[10] == 255 && b[11] == 255 {
+                ip = .V4(std.sys.Ipv4Addr.from_octets([b[12], b[13], b[14], b[15]]))
+                b[12] == 127
+            } else {
+                ip = .V6(a)
+                a.text() == "::1"
+            }
+        } else { false }
+        if !own { fail Stop { text: "Shepherdr must listen on localhost (127.0.0.1, [::1], or localhost)" } }
+    }
+    // Go hears of a wrong port only when it listens, after every other check.
+    Listen { ip, port: match read_port(port) { .Port { number } => number, .Wrong => 0, .Name => port_by_name(port) ?? 0 } }
+}
+
+@derive(Copy)
+priv enum Port { Port { number: u16 }, Wrong, Name }
+
+/// Reads a port as Go's `net` does: a sign is fine, and so is nothing at all.
+priv fn read_port(text: str) -> Port {
+    let from: u64 = if text.starts_with("+") || text.starts_with("-") { 1 } else { 0 }
+    let n: u64 = 0
+    for i in from..text.len() {
+        let c = text.byte(i)
+        if c < 48 || c > 57 { return .Name }
+        // Go stops reading at a number this long, whatever follows it.
+        if n >= 1 << 30 { return .Wrong }
+        n = n * 10 + (c - 48).to_u64()
+    }
+    if n > 65_535 || (n > 0 && text.starts_with("-")) { .Wrong } else { .Port { number: n.to_u16() } }
+}
+
+/// The names Go knows by itself. `/etc/services` can add to them and change them.
+priv const NAMED: [(str, u16); 14] = [
+    ("ftp", 21), ("ftps", 990), ("gopher", 70), ("http", 80), ("https", 443), ("imap2", 143), ("imap3", 220),
+    ("imaps", 993), ("pop3", 110), ("pop3s", 995), ("smtp", 25), ("submissions", 465), ("ssh", 22), ("telnet", 23),
+]
+
+/// The port that a name such as `http` stands for.
+priv fn port_by_name(name: str) -> Option<u16> needs { std.sys.Fs } {
+    let wanted = core.text.lower(name)
+    let found: Option<u16> = .None
+    for (known, port) in NAMED { if known == wanted { found = .Some(port) } }
+    // As in Go, a machine without the file has the list above.
+    let services = std.sys.Fs.read_text("/etc/services") ?? ""
+    for line in services.split("\n") {
+        // "http 80/tcp www www-http # World Wide Web HTTP"
+        let words = [w.clone() for w in line.split("#")[0].replace("\t", " ").replace("\r", " ").split(" ") if w != ""]
+        if words.len() < 2 || !words[1].ends_with("/tcp") || words[1].starts_with("+") { continue }
+        let .Port { number } = read_port(words[1][0..words[1].len() - 4]) else { continue }
+        if number == 0 { continue }
+        for i in 0..words.len() { if i != 1 && words[i] == wanted { found = .Some(number) } }
+    }
+    found
+}
+
+/// Why this port can't be listened on, if it is no port.
+priv fn port_fault(text: str) -> Option<str> needs { std.sys.Fs } {
+    let (_, port) = split_port(text) ?? ("", "")
+    match read_port(port) {
+        .Port { .. } => .None
+        .Wrong => .Some("address $port: invalid port")
+        .Name => if port_by_name(port) is .Some(_) { .None } else { .Some("lookup tcp/$port: unknown port") }
+    }
+}
+
+priv fn wrong_address(text: str, why: str) -> Stop {
+    Stop { text: if text == "" { "invalid listen address: $why" } else { "invalid listen address: address $text: $why" } }
+}
+
+/// The host and the port, with Go's words for a mistake.
+priv fn split_port(text: str) -> (str, str) fails { Stop } {
+    let last: Option<u64> = .None
+    for i in 0..text.len() { if text.byte(i) == 58 { last = .Some(i) } }
+    let .Some(colon) = last else { fail wrong_address(text, "missing port in address") }
+    let from: u64 = 0
+    let host = ""
+    let after: u64 = 0
+    if text.byte(0) == 91 {
+        let .Some(end) = serve.find(text, 0, 93) else { fail wrong_address(text, "missing ']' in address") }
+        if end + 1 == text.len() { fail wrong_address(text, "missing port in address") }
+        if end + 1 != colon {
+            if text.byte(end + 1) == 58 { fail wrong_address(text, "too many colons in address") }
+            fail wrong_address(text, "missing port in address")
+        }
+        host = text[1..end].clone()
+        from = 1
+        after = end + 1
+    } else {
+        host = text[0..colon].clone()
+        if serve.find(host, 0, 58) is .Some(_) { fail wrong_address(text, "too many colons in address") }
+    }
+    if serve.find(text, from, 91) is .Some(_) { fail wrong_address(text, "unexpected '[' in address") }
+    if serve.find(text, after, 93) is .Some(_) { fail wrong_address(text, "unexpected ']' in address") }
+    (host, text[colon + 1..].clone())
+}
+
+/// Opens the listening socket.
+fn open_listener(text: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Net } fails { Stop } {
+    let listen = read_listen(text)?
+    if port_fault(text) is .Some(why) { fail Stop { text: "listen: listen tcp: $why" } }
+    let at = std.sys.SocketAddr.from_ip(listen.ip, listen.port)
+    match try std.sys.Net.listen(at, std.sys.ListenOptions { reuse_addr: true, backlog: 4096 }) {
+        .Ok(fd) => {
+            let set = try std.sys.Net.set_nonblocking(fd, true)
+            if set is .Err(e) {
+                std.sys.Net.close_quiet(move fd)
+                fail Stop { text: "listen: ${core.text.lower(e.kind.message())}" }
+            }
+            fd
+        }
+        .Err(e) => fail Stop { text: "listen: listen tcp ${at.text()}: bind: ${core.text.lower(e.kind.message())}" }
+    }
+}

@@ -1,0 +1,72 @@
+namespace push.check
+
+/// Like sign-in, where only ONE is trusted.
+priv layer OnlyOne(): push.Devices {
+    fn guard(trust_id: str, step: || -> ()) -> bool {
+        if trust_id != ONE { return false }
+        step()
+        true
+    }
+}
+
+/// No connection comes about. It notes the attempts.
+priv layer Nowhere(calls: std.sync.Atomic<u64>): std.sys.Net needs { std.sys.Net } {
+    fn connect_start(_to: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        calls.fetch_add(1, .AcqRel)
+        std.sys.Net.connect_start(std.sys.SocketAddr.localhost(1))?
+    }
+    ..
+}
+
+/// How many connections are tried for these browsers while many things happen.
+priv fn calls_after(m: push.Manager, notes: Notes, calls: std.sync.Atomic<u64>, names: Vec<str>, stops: bool) -> u64
+    needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } {
+    provide { Noted(notes), Names(names), Authority(""), OnlyOne(), Nowhere(calls) } {
+        scope {
+            let t = fork { m.run() }
+            let others = fork { for _ in 0..200 { m.shared(.None, "") } }
+            for _ in 0..200 { m.trusted("Phone") }
+            others.join_ok()
+            if stops { m.stop() } else { m.finish() }
+            t.join_ok()
+            // Too late.
+            m.trusted("Phone")
+        }
+    }
+    calls.load(.Acquire)
+}
+
+priv fn count(lines: Vec<str>, text: str) -> u64 {
+    let n: u64 = 0
+    for l in lines { if l.starts_with(text) { n += 1 } }
+    n
+}
+
+test "who gets a notification" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.os.Libc } { provide { core.folder.System, core.owner.System } {
+        let above = "${std.sys.Env.var("TMPDIR") ?? "."}/push-test-${std.sync.wait_clock_ns()}"
+        defer { let _ = try std.sys.Fs.remove_tree(above) }
+        for (owner, names, stops) in [(ONE, "8.8.8.8", false), (TWO, "8.8.8.8", false), (ONE, "127.0.0.1", false), (ONE, "8.8.8.8", true)] {
+            let folder = "$above/$owner-$names-$stops"
+            let (contact, saved) = (push.Contact.read("mailto:a@example.com")?, browser(0)?)
+            let s = push.Store.open("$folder/notifications.json", .Some(contact))
+            assert (try s.save(saved, .Some(owner.clone()))) is .Ok(_)
+            let m = push.Manager.new(move s)
+            let notes = Notes { log: std.sync.Mutex.new([]), called: std.sync.Mutex.new([]) }
+            let calls = std.sync.Atomic.new(0u64)
+            let got = calls_after(m, notes, calls, [names.clone()], stops)
+            m.close()
+            let Notes { log, called } = move notes
+            let _ = std.sync.Mutex.into_inner(move called)
+            let lines = std.sync.Mutex.into_inner(move log)
+            // Everything that happened is told once, sent or not.
+            assert count(lines, "DEBUG Notification candidate enqueued") + count(lines, "INFO Notification candidate dropped") == 401
+            assert lines.len() >= 802
+            if owner == TWO || names == "127.0.0.1" { assert got == 0 }
+            if owner == ONE && names == "8.8.8.8" && !stops {
+                // `usual` has trusted devices but not shared files.
+                assert got > 0 && count(lines, "INFO Notification push failed") == got
+            }
+        }
+    } } }
+}

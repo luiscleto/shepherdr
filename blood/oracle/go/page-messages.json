@@ -1,0 +1,1257 @@
+{
+  "move": {
+    "moved": [
+      3
+    ],
+    "skipped": [
+      {
+        "number": 4,
+        "why": "finished"
+      },
+      {
+        "number": 5,
+        "why": "dropped"
+      },
+      {
+        "number": 6,
+        "why": "deleted"
+      },
+      {
+        "number": 7,
+        "why": "changed"
+      }
+    ],
+    "reason": "already_moved",
+    "text": "these tickets were already moved"
+  },
+  "shared": {
+    "type": "shared",
+    "epoch": "dddddddddddddddddddddddddddddddd",
+    "files": [
+      {
+        "id": "cccccccccccccccccccccccccccccccc",
+        "name": "bay.png",
+        "size": 2048,
+        "shared_at": 1,
+        "seen": true,
+        "kind": "image",
+        "tag": "PNG",
+        "from": {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        }
+      }
+    ]
+  },
+  "ticket": {
+    "ticket": {
+      "number": 3,
+      "kind": "decision",
+      "state": "for_you",
+      "title": "Which colour?",
+      "space": "1111111111111111",
+      "projects": [
+        "2222222222222222"
+      ],
+      "put_by": {
+        "kind": "terminal",
+        "from": {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        }
+      },
+      "asked_by": {
+        "kind": "terminal",
+        "from": {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        }
+      },
+      "written_by": {
+        "kind": "terminal",
+        "from": {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        }
+      },
+      "asked_at": 1,
+      "changed_at": 4,
+      "assignee": {
+        "who": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "at": 2
+      },
+      "watchers": [
+        {
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          },
+          "why": "asked",
+          "since": 1,
+          "wakes": true,
+          "waiting": true
+        },
+        {
+          "from": {
+            "herdr": "tui",
+            "source": "bbbbbbbbbbbbbbbbbbbbbbbb",
+            "place": "harbor"
+          },
+          "why": "person",
+          "since": 2
+        },
+        {
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          },
+          "why": "asked",
+          "since": 0
+        },
+        {
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          },
+          "why": "assigned",
+          "since": 1
+        },
+        {
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          },
+          "why": "itself",
+          "since": 2
+        },
+        {
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          },
+          "why": "person",
+          "since": 3
+        },
+        {
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          },
+          "why": "moved",
+          "since": 4
+        }
+      ],
+      "removed": [
+        {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        }
+      ],
+      "waking_stopped": true,
+      "options": [
+        "Blue",
+        "Green"
+      ],
+      "review": {
+        "by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "written_by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "at": 3,
+        "text": "Look at the edges."
+      },
+      "answer": {
+        "kind": "choice",
+        "option": "Blue",
+        "note": "Keep the **old** one too.",
+        "at": 4
+      },
+      "files": [
+        {
+          "id": "cccccccccccccccccccccccccccccccc",
+          "name": "bay.png",
+          "size": 2048,
+          "kind": "image",
+          "tag": "PNG",
+          "by": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "round": 1
+        }
+      ],
+      "waits_on": [
+        2
+      ],
+      "revision": 5,
+      "reply": {
+        "form": "nothing",
+        "why": "other_agent"
+      },
+      "delivery": {
+        "result": "not_sent",
+        "to": {
+          "herdr": "core",
+          "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+          "place": "lantern",
+          "tab": "art",
+          "agent": "claude-code",
+          "current": {
+            "workspace_id": "w1",
+            "pane_id": "t5",
+            "terminal_id": "core:t5"
+          }
+        },
+        "why": "blocked"
+      },
+      "changes": 2,
+      "body": "Pick one.",
+      "trail": [
+        {
+          "at": 4,
+          "who": {
+            "kind": "person"
+          },
+          "what": "answered",
+          "whom": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "text": "Keep it",
+          "answer": {
+            "kind": "choice",
+            "option": "Blue",
+            "note": "Keep the **old** one too.",
+            "at": 4
+          },
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "person"
+          },
+          "what": "terminal_moved",
+          "whom": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "was": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          }
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "what": "created",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "outside"
+          },
+          "what": "asked",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "person"
+          },
+          "what": "question_changed",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "shepherdr"
+          },
+          "what": "asked_again",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "what": "answered",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "outside"
+          },
+          "what": "review_asked",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "person"
+          },
+          "what": "review_withdrawn",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "shepherdr"
+          },
+          "what": "task_changed",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "what": "commented",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "outside"
+          },
+          "what": "file_linked",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "person"
+          },
+          "what": "assigned",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "shepherdr"
+          },
+          "what": "started",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "what": "paused",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "outside"
+          },
+          "what": "finished",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "person"
+          },
+          "what": "dropped",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "shepherdr"
+          },
+          "what": "watched",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "what": "unwatched",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "outside"
+          },
+          "what": "watcher_removed",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "person"
+          },
+          "what": "watcher_closed",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "shepherdr"
+          },
+          "what": "moved",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "what": "terminal_moved",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "outside"
+          },
+          "what": "sent",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "person"
+          },
+          "what": "not_sent",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "shepherdr"
+          },
+          "what": "unconfirmed",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "what": "woke",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "outside"
+          },
+          "what": "not_woken",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "person"
+          },
+          "what": "wake_unconfirmed",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "shepherdr"
+          },
+          "what": "waits_on",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "what": "waits_on_removed",
+          "ticket": 2
+        },
+        {
+          "at": 5,
+          "who": {
+            "kind": "outside"
+          },
+          "what": "unblocked",
+          "ticket": 2
+        }
+      ],
+      "full": true
+    },
+    "reason": "stale",
+    "text": "the ticket changed; look at it again"
+  },
+  "tickets": {
+    "type": "tickets",
+    "epoch": "dddddddddddddddddddddddddddddddd",
+    "tickets": [
+      {
+        "number": 3,
+        "kind": "decision",
+        "state": "for_you",
+        "title": "Which colour?",
+        "space": "1111111111111111",
+        "projects": [
+          "2222222222222222"
+        ],
+        "put_by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "asked_by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "written_by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "asked_at": 1,
+        "changed_at": 4,
+        "assignee": {
+          "who": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "by": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "at": 2
+        },
+        "watchers": [
+          {
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            },
+            "why": "asked",
+            "since": 1,
+            "wakes": true,
+            "waiting": true
+          },
+          {
+            "from": {
+              "herdr": "tui",
+              "source": "bbbbbbbbbbbbbbbbbbbbbbbb",
+              "place": "harbor"
+            },
+            "why": "person",
+            "since": 2
+          },
+          {
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            },
+            "why": "asked",
+            "since": 0
+          },
+          {
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            },
+            "why": "assigned",
+            "since": 1
+          },
+          {
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            },
+            "why": "itself",
+            "since": 2
+          },
+          {
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            },
+            "why": "person",
+            "since": 3
+          },
+          {
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            },
+            "why": "moved",
+            "since": 4
+          }
+        ],
+        "removed": [
+          {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        ],
+        "waking_stopped": true,
+        "options": [
+          "Blue",
+          "Green"
+        ],
+        "review": {
+          "by": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "written_by": {
+            "kind": "terminal",
+            "from": {
+              "herdr": "core",
+              "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+              "place": "lantern",
+              "tab": "art",
+              "agent": "claude-code",
+              "current": {
+                "workspace_id": "w1",
+                "pane_id": "t5",
+                "terminal_id": "core:t5"
+              }
+            }
+          },
+          "at": 3,
+          "text": "Look at the edges."
+        },
+        "answer": {
+          "kind": "choice",
+          "option": "Blue",
+          "note": "Keep the **old** one too.",
+          "at": 4
+        },
+        "files": [
+          {
+            "id": "cccccccccccccccccccccccccccccccc",
+            "name": "bay.png",
+            "size": 2048,
+            "kind": "image",
+            "tag": "PNG",
+            "by": {
+              "kind": "terminal",
+              "from": {
+                "herdr": "core",
+                "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+                "place": "lantern",
+                "tab": "art",
+                "agent": "claude-code",
+                "current": {
+                  "workspace_id": "w1",
+                  "pane_id": "t5",
+                  "terminal_id": "core:t5"
+                }
+              }
+            },
+            "round": 1
+          }
+        ],
+        "waits_on": [
+          2
+        ],
+        "revision": 5,
+        "reply": {
+          "form": "nothing",
+          "why": "other_agent"
+        },
+        "delivery": {
+          "result": "not_sent",
+          "to": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          },
+          "why": "blocked"
+        },
+        "changes": 2
+      },
+      {
+        "number": 4,
+        "kind": "decision",
+        "state": "open",
+        "title": "Boats",
+        "projects": [],
+        "asked_by": {
+          "kind": "person"
+        },
+        "written_by": {
+          "kind": "person"
+        },
+        "asked_at": 0,
+        "changed_at": 0,
+        "watchers": [],
+        "files": [],
+        "waits_on": [],
+        "revision": 0,
+        "changes": 0
+      },
+      {
+        "number": 5,
+        "kind": "review",
+        "state": "started",
+        "title": "Boats",
+        "projects": [],
+        "asked_by": {
+          "kind": "person"
+        },
+        "written_by": {
+          "kind": "person"
+        },
+        "asked_at": 0,
+        "changed_at": 0,
+        "watchers": [],
+        "files": [],
+        "waits_on": [],
+        "revision": 0,
+        "changes": 0
+      },
+      {
+        "number": 6,
+        "kind": "task",
+        "state": "paused",
+        "title": "Boats",
+        "projects": [],
+        "asked_by": {
+          "kind": "person"
+        },
+        "written_by": {
+          "kind": "person"
+        },
+        "asked_at": 0,
+        "changed_at": 0,
+        "watchers": [],
+        "files": [],
+        "waits_on": [],
+        "revision": 0,
+        "changes": 0
+      },
+      {
+        "number": 7,
+        "kind": "decision",
+        "state": "for_you",
+        "title": "Boats",
+        "projects": [],
+        "asked_by": {
+          "kind": "person"
+        },
+        "written_by": {
+          "kind": "person"
+        },
+        "asked_at": 0,
+        "changed_at": 0,
+        "watchers": [],
+        "files": [],
+        "waits_on": [],
+        "revision": 0,
+        "changes": 0
+      },
+      {
+        "number": 8,
+        "kind": "review",
+        "state": "finished",
+        "title": "Boats",
+        "projects": [],
+        "asked_by": {
+          "kind": "person"
+        },
+        "written_by": {
+          "kind": "person"
+        },
+        "asked_at": 0,
+        "changed_at": 0,
+        "watchers": [],
+        "files": [],
+        "waits_on": [],
+        "revision": 0,
+        "changes": 0
+      },
+      {
+        "number": 9,
+        "kind": "task",
+        "state": "dropped",
+        "title": "Boats",
+        "projects": [],
+        "asked_by": {
+          "kind": "person"
+        },
+        "written_by": {
+          "kind": "person"
+        },
+        "asked_at": 0,
+        "changed_at": 0,
+        "watchers": [],
+        "files": [],
+        "waits_on": [],
+        "revision": 0,
+        "changes": 0
+      }
+    ],
+    "projects": [
+      {
+        "id": "2222222222222222",
+        "name": "Boats",
+        "spaces": [
+          "1111111111111111"
+        ],
+        "by": {
+          "kind": "terminal",
+          "from": {
+            "herdr": "core",
+            "source": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "place": "lantern",
+            "tab": "art",
+            "agent": "claude-code",
+            "current": {
+              "workspace_id": "w1",
+              "pane_id": "t5",
+              "terminal_id": "core:t5"
+            }
+          }
+        },
+        "revision": 1
+      }
+    ],
+    "spaces": [
+      {
+        "key": "1111111111111111",
+        "herdr": "core",
+        "id": "w1",
+        "name": "lantern",
+        "closed": true,
+        "parent": "3333333333333333"
+      }
+    ],
+    "latest": [
+      {
+        "herdr": "core",
+        "pane_id": "t5",
+        "terminal_id": "core:t5",
+        "project": "2222222222222222"
+      }
+    ],
+    "gone": [
+      "bbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "projects_unreadable": true,
+    "waking": true,
+    "assigning": true,
+    "old_core": true
+  }
+}

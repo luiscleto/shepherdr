@@ -1,0 +1,525 @@
+/// One page at one terminal of Herdr Core, without a socket or a clock: it is told what each side
+/// sent and what time it is, and it has what is to be sent to each. `run.blood` moves the bytes.
+///
+/// To control is an attach that types, to watch is one that observes. Nobody has to be thrown out:
+/// Herdr Core lets several type, so there is no Take over here.
+namespace terminal.core
+
+/// How much history a page gets when it opens a terminal. Herdr Core has no way to scroll, so the
+/// page scrolls this in its own list.
+pub const HISTORY: u64 = 2000
+/// How often the page is told that all is well.
+pub const HEARTBEAT_NS: u64 = 2_000_000_000
+/// How long Herdr Core may take to attach, to take input and to press a key. It can wait about
+/// three seconds after the last typing before it presses one.
+pub const PATIENCE_NS: u64 = 5_000_000_000
+/// How much may wait for a slow page before Herdr Core isn't listened to any more: so many pieces,
+/// and so many bytes in them. It stops by itself before long: it is told that output was used only
+/// once the page has it.
+const MOST_WAITING: u64 = 32
+const MOST_HELD: u64 = 16 << 20
+
+/// Something for the page.
+@derive(Eq, Show)
+pub struct ToPage {
+    text: str
+    /// Whether a ping goes with it, whose answer shows that the page is still there.
+    ping: bool = false
+    /// The answer to somebody whose session isn't valid any more. Everything else goes out only
+    /// while it is.
+    signed_out: bool = false
+    /// How much output is in it.
+    priv used: Option<u64> = .None
+    /// Whether it answers a command. The next command waits until the page has it.
+    priv answers: bool = false
+}
+
+pub fn ToPage.new(text: str) -> ToPage { ToPage { text: text.clone() } }
+
+/// What became of a command.
+@derive(Copy, Eq, Show)
+priv enum Outcome { Forwarded, NotSent, Refused, Unknown }
+
+/// The command that is being done. The next one waits for it.
+priv enum Busy {
+    No
+    /// Input that Herdr Core's socket hasn't taken yet. `ends` says where each piece of it ends,
+    /// counted in all the bytes that were ever for Herdr Core.
+    Input { request_id: u64, ends: Vec<u64> }
+    /// A key, and where it ends in all the bytes for Herdr Core.
+    Key { request_id: u64, id: u64, end: u64 }
+    /// Somebody else has the turn, to check what is to be typed for them.
+    Lent
+    /// That is being typed. `start` and `end` count all the bytes for Herdr Core.
+    Typing { start: u64, end: u64 }
+}
+
+/// What else is true at the moment.
+@derive(Copy)
+pub struct Facts {
+    now: u64
+    /// Home still has this very terminal.
+    current: bool
+    signed_in: bool
+}
+
+pub struct Session {
+    stream: herdr.core.Attach
+    priv control: bool
+    /// Its place among the pages that decide the size.
+    priv place: u64
+    /// Proves to other parts of Shepherdr that this page controls.
+    priv handle: str
+
+    /// What Herdr Core said, until the page has room.
+    priv events: std.VecDeque<herdr.core.Event>
+    priv held: u64
+    /// The size that Herdr Core told last, and the one that the page got with its last output.
+    priv size: Size
+    priv shown: (i64, i64)
+    priv frames: u64
+    /// All bytes that Herdr Core's socket took.
+    priv taken: u64
+
+    priv said: std.VecDeque<Vec<u8>>
+    priv busy: Busy
+    /// When the attach, or then `busy`, has taken too long.
+    priv until: u64
+    /// Nothing that the page says is heard any more. Input ends that for a page that only
+    /// watches, although it goes on watching (ODD-50).
+    priv deaf: bool
+    priv take_back: bool
+
+    priv for_page: std.VecDeque<ToPage>
+    /// The message that the page hasn't written yet.
+    priv writing: Option<ToPage>
+    priv beat_at: u64
+    /// Whether the page is in view, for who marks the agent seen. It is taken from here.
+    view: Option<bool>
+    /// What broke the connection to Herdr Core.
+    priv broken: Option<str>
+    /// How much Herdr Core had taken when it last took something of `stream.out`, and until when it
+    /// has to take more.
+    priv stuck_at: u64
+    priv stuck_until: Option<u64>
+    /// Nobody hears what is said to the page: it left, or its session is over.
+    priv gone: bool
+    /// The session is over, but a key that Herdr Core has already is still waited for.
+    priv leaving: bool
+    /// Something for Herdr Core was dropped, perhaps in the middle.
+    priv cut: bool
+    priv over: bool
+    /// Why it ended, for the log.
+    why: str
+}
+
+/// `place` is its number in `Sizes`, which only a page that controls has. `handle` is a secret.
+pub fn Session.new(address: str, control: bool, size: Size, place: u64, handle: str, now: u64) -> Session fails { herdr.core.Failure } {
+    let wish = herdr.core.Wish { address: address.clone(), cols: size.cols, rows: size.rows, observe: !control, events: true, history: HISTORY }
+    Session {
+        stream: herdr.core.Attach.new(move wish)?, control, place, handle: handle.clone(), events: std.VecDeque.new(), held: 0, size, shown: (0, 0), frames: 0, taken: 0
+        said: std.VecDeque.new(), busy: .No, until: now + PATIENCE_NS, deaf: false, take_back: false, for_page: std.VecDeque.new(), writing: .None, beat_at: 0
+        view: .None, broken: .None, stuck_at: 0, stuck_until: .None, gone: false, leaving: false, cut: false, over: false, why: ""
+    }
+}
+
+/// Whether it ended and the page has all it was to be told.
+pub fn Session.is_done(s: Session) -> bool { s.over && s.for_page.len() == 0 && s.writing is .None }
+
+/// Whether it wants to hear more from Herdr Core.
+pub fn Session.hears_core(s: Session) -> bool { !s.over && s.broken is .None && s.events.len() < MOST_WAITING && s.held < MOST_HELD }
+
+/// Whether it wants the page's next message.
+pub fn Session.hears_page(s: Session) -> bool { s.stream.is_open() && !s.over && !s.leaving && (s.deaf || s.said.len() == 0 && s.takes_command()) }
+
+/// Lets somebody else type between two commands, if that is possible now.
+fn Session.lend(mut s: Session, facts: Facts) -> bool {
+    if !s.control || !s.stream.is_open() || s.over || s.leaving || s.broken is .Some(_) || !facts.current || !facts.signed_in || !s.takes_command() { return false }
+    s.busy = .Lent
+    s.until = facts.now + PATIENCE_NS
+    true
+}
+
+fn Session.is_lent(s: Session) -> bool { s.busy is .Lent }
+
+fn Session.take_back_turn(mut s: Session) { if s.is_lent() { s.busy = .No } }
+
+/// Types for whoever has the turn.
+fn Session.type_in(mut s: Session, pieces: [str]) {
+    let start = s.taken + s.stream.out.len()
+    for piece in pieces { s.stream.write(std.bytes.of_str(piece).view_of()) }
+    s.busy = .Typing { start, end: s.taken + s.stream.out.len() }
+    // `look_at_core` sees when Herdr Core takes nothing more.
+    s.until = std.u64.MAX
+}
+
+/// Whether Herdr Core has all of it. Then the next command may come.
+fn Session.has_typed(mut s: Session) -> bool {
+    if !(s.busy.clone() is .Typing { end, .. } && s.taken >= end) { return false }
+    s.busy = .No
+    true
+}
+
+/// What became of it when the session has ended, and nothing more goes to Herdr Core.
+fn Session.what_was_typed(s: Session) -> Typed {
+    let .Typing { start, end } = s.busy.clone() else { return .Forwarded }
+    if s.taken >= end { return .Forwarded }
+    let why = s.broken.clone() ?? ENDED
+    if s.taken <= start { .NotSent { why } } else { .Unknown { why } }
+}
+
+/// Whether it can start on a command: the one before is done, and the page has its answer.
+priv fn Session.takes_command(s: Session) -> bool {
+    if s.deaf || !(s.busy is .No) { return false }
+    if s.writing is .Some(m) && m.answers { return false }
+    for i in 0..s.for_page.len() { if s.for_page.get(i) is .Some(m) && m.answers { return false } }
+    true
+}
+
+/// Whether Herdr Core still has to hear something. After the end it doesn't.
+pub fn Session.has_more(s: Session) -> bool { s.stream.out.len() > 0 && s.broken is .None && !s.leaving }
+
+/// When it has to look again even if nothing happens.
+pub fn Session.wakes_at(s: Session) -> u64 {
+    // All that is left is that the page takes its last message.
+    if s.over { return std.u64.MAX }
+    if !s.stream.is_open() || s.leaving { return s.until }
+    // While the page is slow there is nothing to tell it.
+    let beat = std.num.min<u64>(if s.is_free() { s.beat_at } else { std.u64.MAX }, s.stuck_until ?? std.u64.MAX)
+    if s.busy is .No { beat } else { std.num.min<u64>(beat, s.until) }
+}
+
+pub fn Session.core_said(mut s: Session, bytes: [u8]) { s.stream.receive(bytes) }
+
+/// The connection to Herdr Core ended.
+pub fn Session.core_left(mut s: Session, why: str) { if s.broken is .None { s.broken = .Some(why.clone()) } }
+
+/// Herdr Core's socket took so many of the bytes in `stream.out`.
+pub fn Session.core_took(mut s: Session, bytes: u64) {
+    s.taken += bytes
+    s.stream.out.consume(bytes)
+}
+
+pub fn Session.page_said(mut s: Session, move message: Vec<u8>) { if !s.deaf { s.said.push_back(message) } }
+
+/// Whether Herdr Core let it attach.
+pub fn Session.is_open(s: Session) -> bool { s.stream.is_open() }
+
+/// What broke the connection to Herdr Core, if anything did.
+pub fn Session.broken_by(s: Session) -> Option<str> { s.broken.clone() }
+
+/// The page's connection wrote the message that it got last. Only now does Herdr Core hear that
+/// its output was used, so a slow page holds it back.
+pub fn Session.page_wrote(mut s: Session) {
+    if s.writing is .Some(m) && m.used is .Some(bytes) { s.stream.credit(bytes) }
+    s.writing = .None
+}
+
+/// Nobody reads any more. What the page said before still counts.
+pub fn Session.page_closed(mut s: Session) {
+    s.gone = true
+    s.for_page.clear()
+    s.writing = .None
+}
+
+/// The page is gone, and nothing that it said is left.
+pub fn Session.page_left(mut s: Session) {
+    s.page_closed()
+    s.end("the page left")
+}
+
+/// The page's session is over. Nothing more goes to anybody. Only a key that Herdr Core has already
+/// is waited for, because it may be pressed a while later.
+pub fn Session.signed_out(mut s: Session) {
+    s.page_closed()
+    s.said.clear()
+    s.drop_events()
+    if s.stream.out.len() > 0 { s.cut = true }
+    s.stream.out.clear()
+    if s.busy is .Key { end, .. } && end <= s.taken && s.broken is .None { s.leaving = !s.over } else { s.end("signed out") }
+}
+
+/// Herdr Core may have nothing more from this page, because the session isn't valid any more. If
+/// that was found out with input, the page is told, as long as nobody signed out.
+pub fn Session.refused(mut s: Session, facts: Facts) {
+    s.cut = true
+    s.stream.out.clear()
+    if s.over { return }
+    if s.busy.clone() is .Input { request_id, .. } && request_id != 0 {
+        s.busy = .No
+        s.input_done(request_id, .NotSent, Facts { now: facts.now, current: facts.current, signed_in: false })
+    } else { s.signed_out() }
+}
+
+/// Whether Herdr Core got all that was for it, so that it can be told of the end.
+pub fn Session.is_whole(s: Session) -> bool { !s.cut && s.broken is .None && s.stream.out.len() == 0 }
+
+priv fn Session.drop_events(mut s: Session) {
+    s.events.clear()
+    s.held = 0
+}
+
+/// The next message for the page, if it has written the one before.
+pub fn Session.next_for_page(mut s: Session) -> Option<ToPage> {
+    if s.writing is .Some(_) { return .None }
+    let m = s.for_page.pop_front() ?? return .None
+    s.writing = .Some(m.clone())
+    .Some(m)
+}
+
+priv fn Session.is_free(s: Session) -> bool { s.writing is .None && s.for_page.len() == 0 }
+
+priv fn Session.end(mut s: Session, why: str) {
+    if s.over { return }
+    s.over = true
+    s.why = why.clone()
+}
+
+priv fn Session.give(mut s: Session, move m: ToPage) { if !s.gone { s.for_page.push_back(m) } }
+
+priv fn Session.tell(mut s: Session, e: core.model.terminal.Event) { s.give(ToPage { text: e.write() }) }
+
+priv fn Session.end_with(mut s: Session, message: str, why: str) {
+    if s.over { return }
+    s.tell(.Status { message: message.clone() })
+    s.end(why)
+}
+
+/// Does all that can be done now.
+pub fn Session.turn(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, facts: Facts) {
+    if s.over { return }
+    s.listen(sizes, facts)
+    if s.leaving {
+        s.drop_events()
+        s.stream.out.clear()
+        s.look_after(facts)
+        if s.busy is .No { s.end("signed out") }
+        return
+    }
+    if !s.stream.is_open() {
+        if s.broken is .None && facts.now >= s.until { s.core_left("i/o timeout") }
+        if s.broken is .Some(why) { if facts.signed_in { s.end_with("Could not open this Herdr terminal", why.clone()) } else { s.end("signed out") } }
+        return
+    }
+    s.look_at_core(facts)
+    // Before any input goes anywhere.
+    if !facts.current { return s.end_with("This terminal is no longer current", "the terminal is no longer current") }
+    s.look_after(facts)
+    // The sign that all is well comes before the rest, output before the next command, and that
+    // command before more output. So none of them can keep the others waiting.
+    if !s.over && s.is_free() && facts.now >= s.beat_at {
+        if !facts.signed_in { return s.end("signed out") }
+        s.beat_at = facts.now + HEARTBEAT_NS
+        s.give(ToPage { text: core.model.terminal.Event.Heartbeat.write(), ping: true })
+    }
+    s.show_next(facts)
+    while !s.over && s.takes_command() {
+        let message = s.said.pop_front() ?? break
+        s.command(sizes, message, facts)
+        s.look_after(facts)
+    }
+    if !s.over && s.take_back && s.busy is .No && !s.deaf { s.take_size_back(sizes, facts) }
+    s.show_next(facts)
+    if s.over || !s.is_free() { return }
+    if s.broken is .Some(why) { if facts.signed_in { s.end_with("Herdr terminal stream exited", why.clone()) } else { s.end("signed out") } }
+}
+
+/// Passes on what Herdr Core said, up to the next message for the page.
+priv fn Session.show_next(mut s: Session, facts: Facts) {
+    while !s.over && s.is_free() {
+        let e = s.events.pop_front() ?? break
+        if e is .Data { bytes } { s.held -= bytes.len() }
+        s.show(e, facts)
+    }
+}
+
+/// Takes what Herdr Core said. Sizes and answers don't wait for the page.
+priv fn Session.listen(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, facts: Facts) {
+    while s.events.len() < MOST_WAITING && s.held < MOST_HELD {
+        let heard: Result<Option<herdr.core.Event>, herdr.core.Failure> = try s.stream.next()
+        let next = match heard {
+            .Ok(next) => next
+            .Err(f) => return s.core_left(f.text())
+        }
+        let .Some(e) = next else { return }
+        match e {
+            .Opened { cols, rows } => {
+                s.size = Size { cols: cols.to_u64(), rows: rows.to_u64() }
+                s.shown = (cols, rows)
+                s.beat_at = facts.now + HEARTBEAT_NS
+            }
+            .Size { cols, rows } => {
+                let size = Size { cols: cols.to_u64(), rows: rows.to_u64() }
+                if s.control && size != s.size {
+                    let place = s.place
+                    if sizes.with_mutex({ mut all => all.takes_back(place, size) }) { s.take_back = true }
+                }
+                s.size = size
+                s.events.push_back(e)
+            }
+            .Answer { id, refused } => {
+                if s.busy is .Key { request_id, id: asked, .. } && asked == id {
+                    let outcome: Outcome = match refused {
+                        .None => .Forwarded
+                        .Some("invalid_params") => .Refused
+                        .Some(_) => .NotSent
+                    }
+                    s.busy = .No
+                    s.key_done(request_id, outcome, facts)
+                }
+            }
+            _ => {
+                if e is .Data { bytes } { s.held += bytes.len() }
+                s.events.push_back(e)
+            }
+        }
+    }
+}
+
+/// Gives up a Herdr Core that takes nothing any more.
+priv fn Session.look_at_core(mut s: Session, facts: Facts) {
+    if s.stream.out.len() == 0 {
+        s.stuck_until = .None
+    } else if s.stuck_until is .None || s.stuck_at != s.taken {
+        s.stuck_at = s.taken
+        s.stuck_until = .Some(facts.now + PATIENCE_NS)
+    } else if s.stuck_until is .Some(until) && facts.now >= until {
+        s.stuck_until = .None
+        s.core_left("i/o timeout")
+    }
+}
+
+/// Sees whether the command that is being done has ended.
+priv fn Session.look_after(mut s: Session, facts: Facts) {
+    let late = facts.now >= s.until || s.broken is .Some(_)
+    match s.busy.clone() {
+        .No | .Typing { .. } => {}
+        .Lent => if late { s.busy = .No }
+        .Key { request_id, .. } => if late {
+            s.busy = .No
+            s.key_done(request_id, .Unknown, facts)
+        }
+        .Input { request_id, ends } => {
+            let left = [end for end in ends if end > s.taken]
+            if left.len() == 0 {
+                s.busy = .No
+                s.input_done(request_id, .Forwarded, facts)
+            } else if late {
+                s.busy = .No
+                s.input_done(request_id, .Unknown, facts)
+            } else if left.len() < ends.len() {
+                // Each piece has its own time.
+                s.until = facts.now + PATIENCE_NS
+                s.busy = .Input { request_id, ends: left }
+            }
+        }
+    }
+}
+
+priv fn Session.key_done(mut s: Session, request_id: u64, outcome: Outcome, facts: Facts) {
+    if !facts.signed_in { return s.end("signed out") }
+    let result: core.model.terminal.KeyResult = match outcome {
+        .Forwarded => .Accepted
+        .NotSent => .NotSent
+        .Refused => .Refused
+        .Unknown => .Unknown
+    }
+    s.give(ToPage { text: core.model.terminal.Event.KeyDone { request_id, result }.write(), answers: true })
+}
+
+/// Every command but a key. Only one with a number gets an answer.
+priv fn Session.input_done(mut s: Session, request_id: u64, outcome: Outcome, facts: Facts) {
+    if request_id == 0 { return }
+    if outcome != .Forwarded { s.deaf = true }
+    if !s.control { return s.tell(.Status { message: "An observing terminal cannot send input" }) }
+    if !facts.signed_in {
+        s.give(ToPage { text: core.model.terminal.Event.Status { message: "Sign in again" }.write(), signed_out: true })
+        return s.end("signed out")
+    }
+    if outcome != .Forwarded { return s.end_with("Herdr input stream closed", "input was ${outcome}") }
+    s.give(ToPage { text: core.model.terminal.Event.InputForwarded { request_id }.write(), answers: true })
+}
+
+/// Starts to do what the page says.
+priv fn Session.command(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, message: [u8], facts: Facts) {
+    if core.model.commands.read_view(message) is .Some(visible) {
+        s.view = .Some(visible)
+        return
+    }
+    let r = core.model.commands.read(message) catch {
+        refusal => return if refusal.key { s.key_done(refusal.request_id, .NotSent, facts) } else { s.input_done(refusal.request_id, .NotSent, facts) }
+    }
+    let id = r.request_id
+    match r.command {
+        .Release => s.end("released")
+        .Key { key } => {
+            let name = if s.control && facts.signed_in { key.core_name() ?? "" } else { "" }
+            if name == "" { return s.key_done(id, .NotSent, facts) }
+            let pressed: Result<u64, herdr.core.Failure> = try s.stream.press(name)
+            match pressed {
+                .Ok(asked) => {
+                    s.busy = .Key { request_id: id, id: asked, end: s.taken + s.stream.out.len() }
+                    s.until = facts.now + PATIENCE_NS
+                }
+                .Err(_) => s.key_done(id, .NotSent, facts)
+            }
+        }
+        .Resize { cols, rows, keep } => {
+            if s.control && facts.signed_in { s.resize(sizes, Size { cols, rows }, keep) }
+            s.input_done(id, .NotSent, facts)
+        }
+        _ => {
+            let pieces = r.command.input()
+            // Herdr Core has no way to scroll: that has no pieces.
+            if !s.control || !facts.signed_in || pieces.len() == 0 { return s.input_done(id, .NotSent, facts) }
+            let ends: Vec<u64> = []
+            for piece in pieces {
+                s.stream.write(piece)
+                ends.push(s.taken + s.stream.out.len())
+            }
+            s.busy = .Input { request_id: id, ends }
+            s.until = facts.now + PATIENCE_NS
+        }
+    }
+}
+
+/// Gives the terminal the page's size, unless it has that already: Herdr Core takes it as a sign
+/// that somebody uses this page, and the page asks again whenever a person does. One that goes
+/// out of view only lets go.
+priv fn Session.resize(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, size: Size, keep: Option<bool>) {
+    let place = s.place
+    sizes.with_mutex { mut all =>
+        all.asked(place, size)
+        if keep is .Some(true) { all.keep(place) }
+        if keep is .Some(false) { all.stop(place) }
+    }
+    if keep is .Some(false) || size == s.size { return }
+    s.stream.resize(size.cols, size.rows)
+}
+
+priv fn Session.take_size_back(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, facts: Facts) {
+    s.take_back = false
+    let place = s.place
+    let wanted = sizes.with_mutex { mut all => all.wanted(place) }
+    if s.control && facts.signed_in && wanted is .Some(size) && size != s.size { s.stream.resize(size.cols, size.rows) }
+}
+
+/// Passes on something that Herdr Core said, in its turn.
+priv fn Session.show(mut s: Session, move e: herdr.core.Event, facts: Facts) {
+    match e {
+        .Size { cols, rows } => s.shown = (cols, rows)
+        .Closed { reason } => if facts.signed_in { s.end_with(reason, "Herdr Core closed the stream: $reason") } else { s.end("signed out") }
+        .Data { bytes } => {
+            if !facts.signed_in { return s.end("signed out") }
+            s.frames += 1
+            if s.frames == 1 && s.control { s.tell(.Controller { handle: s.handle.clone() }) }
+            let (cols, rows) = s.shown
+            // Every paint clears the screen itself, so only the first piece is a full one.
+            let frame = core.model.terminal.frame(bytes, s.frames == 1, s.frames, shown_side(cols), shown_side(rows))
+            s.give(ToPage { text: core.model.terminal.Event.Frame { frame }.write(), used: .Some(bytes.len()) })
+        }
+        _ => {}
+    }
+}
+
+priv fn shown_side(n: i64) -> u64 { std.num.clamp(n, 1, 1000).to_u64() }

@@ -1,0 +1,75 @@
+namespace page.shared
+
+priv const ODD: str = "\"{}[],:0-9eEnulltrue\\\u{1}x"
+priv const PIECES: [str; 16] = ["a", " ", "\n\n", "---\n", "**", "`", "```\n", "[", "](", ")", "https://a.example", "- ", "|", "|-|-|\n", "é\u{202e}", "<b>"]
+
+priv fn stirred(x: u64) -> u64 {
+    let a = x ^ (x << 13)
+    let b = a ^ (a >> 7)
+    b ^ (b << 17)
+}
+
+priv fn pieces(mut x: u64, count: u64) -> str {
+    let s = ""
+    for _ in 0..count {
+        x = stirred(x)
+        s.push(PIECES[x / 31 % 16])
+    }
+    s
+}
+
+priv fn one(id: str, name: str, kind: str, tag: str, more: str) -> str {
+    "{\"id\":\"${id_of(id)}\",\"kind\":\"$kind\",\"name\":\"$name\",\"seen\":false,\"shared_at\":5,\"size\":7,\"tag\":\"$tag\"$more}"
+}
+
+/// Some of the files of `four()`, as the server says them.
+priv fn some(x: u64) -> str {
+    let here = ",\"from\":{\"agent\":\"codex\",\"herdr\":\"core\",\"place\":\"site\",\"source\":\"${"a".repeat(24)}\",\"current\":{\"pane_id\":\"t3\",\"terminal_id\":\"core:t3\",\"workspace_id\":\"sp1\"}}"
+    let all = [one("a", "a.png", "image", "PNG", here), one("b", "b.mp4", "video", "MP4", here), one("c", "notes.md", "text", "MD", ""), one("d", "site.zip", "other", "ZIP", "")]
+    listed(std.text.join([all[i].clone() for i in 0..4u64 if (x >> i) % 4 != 0], ","))
+}
+
+test "no list, address, answer or order of taps stops the page" (seed: u64) {
+    let x = seed | 1
+    let v = visit(.Some(four()), everything())
+    let (lists, opened) = (0u64, 0u64)
+    for _ in 0..60 {
+        x = stirred(x)
+        v.now += (x >> 32 % 900).to_f64()
+        match x / 101 % 8 {
+            // A list with a few bytes changed. Only one that is still right is shown.
+            0 => {
+                let b = std.bytes.of_str(some(x >> 9)).view_of().to_vec()
+                for _ in 0..x / 7 % 3 {
+                    x = stirred(x)
+                    b[x % b.len()] = ODD.byte(x / 7919 % ODD.len())
+                }
+                if page.tickets.read_files(core.text.owned(b.view_of())) is .Some(files) {
+                    lists += 1
+                    v.v.files = .Some(files.clone())
+                    v.update()
+                }
+            }
+            1 => {
+                let words = pieces(mut x, 4)
+                let r = read_route([("shared", if x % 2 == 0 { id_of("c") } else { words.clone() }), ("herdr", "core"), ("source", words.clone()), ("terminal", words.clone()), ("terminal_id", words)])
+                assert read_route([]) == everything()
+                v.route = r.clone()
+                v.update()
+            }
+            2 => v.reads([0u32, 200, 206, 404, 409][x / 3 % 5], pieces(mut x, 60))
+            3 => { let _ = v.v.escape(mut v.d, v.tickets, v.now) }
+            _ => {
+                let all = [n for n in v.everything() if v.d.item(n).tag == page.dom.Tag.Button && v.d.shown(n)]
+                if all.len() > 0 { v.press(all[x / 11 % all.len()]) }
+            }
+        }
+        if v.v.viewer.file() != "" {
+            opened += 1
+            assert (v.v.files ?? []).any(|f| f.id == v.v.viewer.file())
+        }
+        v.d.out.bytes.clear()
+        v.heard.clear()
+    }
+    assert lists + opened > 0
+}

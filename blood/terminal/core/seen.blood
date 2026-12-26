@@ -1,0 +1,203 @@
+/// Marks an agent's last turn as seen while the page that shows it is in view, as every Herdr
+/// client does: on coming into view, and each time a turn ends while it stays there. Only an
+/// agent is marked, only to raise the mark or when it has none, and only while the page's exact
+/// terminal is there. The turn comes from Herdr Core and never from the page.
+///
+/// It follows the terminal on a connection of its own, in the page's one loop.
+namespace terminal.core
+
+const RETRY_NS: u64 = 1_000_000_000
+
+linear struct Seen {
+    address: str
+    in_view: bool
+    /// The connection that tells about the terminal, if there is one.
+    follow: Vec<herdr.core.Talk>
+    /// The terminal, once Herdr Core told about it.
+    watched: Option<herdr.core.Watched>
+    /// When to follow again.
+    at: u64
+    /// The connection that writes the mark, if there is one.
+    marking: Vec<herdr.core.Talk>
+    /// A turn ended while that was still going on.
+    owed: bool
+}
+
+fn Seen.new(address: str) -> Seen {
+    Seen { address: address.clone(), in_view: false, follow: Vec.new_linear<herdr.core.Talk>(), watched: .None, at: std.u64.MAX, marking: Vec.new_linear<herdr.core.Talk>(), owed: false }
+}
+
+fn Seen.close(move s: Seen, mut slot: std.sync.IoSlot) needs { std.sys.Net, std.sys.Poll } {
+    let Seen { address: _, in_view: _, follow, watched: _, at: _, marking, owed: _ } = move s
+    follow.drain_with { move t => t.close(mut slot) }
+    marking.drain_with { move t => t.close(mut slot) }
+}
+
+/// What it waits for.
+fn Seen.add_sources(s: Seen, mut all: Vec<std.sync.WaitSource>) {
+    for i in 0..s.follow.len() { s.follow[i].add_sources(mut all) }
+    for i in 0..s.marking.len() { s.marking[i].add_sources(mut all) }
+}
+
+/// When it has to look again even if nothing happens.
+fn Seen.wakes_at(s: Seen) -> u64 {
+    let at = if s.follow.len() > 0 { s.follow[0].wakes_at() } else { s.at }
+    if s.marking.len() > 0 { std.num.min<u64>(at, s.marking[0].wakes_at()) } else { at }
+}
+
+/// The page came into view or went out of it.
+fn Seen.show(mut s: Seen, mut slot: std.sync.IoSlot, visible: bool, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    if !visible {
+        s.leave(mut slot, std.u64.MAX)
+        s.in_view = false
+    } else if s.follow.len() == 0 {
+        s.in_view = true
+        s.at = now
+    }
+}
+
+/// The page is gone. A mark that is being written is still finished.
+fn Seen.finish(mut s: Seen, mut slot: std.sync.IoSlot) needs { std.sys.Net, std.sys.Poll } {
+    s.leave(mut slot, std.u64.MAX)
+    s.in_view = false
+}
+
+/// The page's session is over. Only a mark that Herdr Core has already is waited for.
+fn Seen.signed_out(mut s: Seen, mut slot: std.sync.IoSlot) needs { std.sys.Net, std.sys.Poll } {
+    s.finish(mut slot)
+    s.owed = false
+    if s.marking.len() > 0 && !s.marking[0].is_asked() { s.stop_marking(mut slot) }
+}
+
+/// Whether nothing is being written.
+fn Seen.is_quiet(s: Seen) -> bool { s.marking.len() == 0 }
+
+/// Follows the terminal no more, until `at`.
+priv fn Seen.leave(mut s: Seen, mut slot: std.sync.IoSlot, at: u64) needs { std.sys.Net, std.sys.Poll } {
+    while s.follow.try_pop() is .Some(t) { t.close(mut slot) }
+    s.watched = .None
+    s.at = at
+}
+
+priv fn Seen.stop_marking(mut s: Seen, mut slot: std.sync.IoSlot) needs { std.sys.Net, std.sys.Poll } { while s.marking.try_pop() is .Some(t) { t.close(mut slot) } }
+
+priv fn Seen.note(s: Seen, text: str, error: str) needs { herdr.core.Log } {
+    herdr.core.Log.write(.Debug, text, [herdr.core.fact("herdr", "core"), herdr.core.fact("pane", s.address), herdr.core.fact("error", error)])
+}
+
+/// Sends what a connection has for Herdr Core, while the page may.
+priv fn send(mut t: herdr.core.Talk, mut slot: std.sync.IoSlot) needs { access.session.SignIn, std.sys.Net, std.sys.Poll } fails { herdr.core.Failure } {
+    if t.has_more() {
+        let sent: Result<(), herdr.core.Failure> = .Ok(())
+        if !access.session.SignIn.guard({ || sent = try t.push() }) { fail herdr.core.Failure.Wrong { text: "signed out" } }
+        sent?
+    }
+    t.settle(mut slot)?
+}
+
+/// Does what can be done now. `ready` is the connection that has something to read, if one has.
+fn Seen.turn(mut s: Seen, c: herdr.core.Client, mut slot: std.sync.IoSlot, ready: Option<std.sync.WaitSource>, facts: Facts) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    if s.marking.len() > 0 { s.mark(c, mut slot, ready, facts) }
+    if s.follow.len() == 0 {
+        if !s.in_view || facts.now < s.at || !facts.signed_in { return }
+        let began: Result<herdr.core.Talk, herdr.core.Failure> = try c.watch(s.address)
+        match move began {
+            .Ok(t) => s.follow.push_linear(move t)
+            .Err(f) => {
+                s.note("terminal seen follow failed", f.text())
+                s.at = facts.now + RETRY_NS
+                return
+            }
+        }
+    }
+    let heard: Result<bool, herdr.core.Failure> = try s.hear(c, mut slot, ready, facts)
+    match heard {
+        .Ok(true) => {}
+        .Ok(false) => {
+            s.leave(mut slot, std.u64.MAX)
+            s.in_view = false
+        }
+        .Err(f) => {
+            s.note(if s.watched is .None { "terminal seen follow failed" } else { "terminal seen follow ended" }, f.text())
+            s.leave(mut slot, facts.now + RETRY_NS)
+        }
+    }
+}
+
+/// Takes what Herdr Core tells. Answers whether the terminal is still there.
+priv fn Seen.hear(mut s: Seen, c: herdr.core.Client, mut slot: std.sync.IoSlot, ready: Option<std.sync.WaitSource>, facts: Facts) -> bool needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.Failure } {
+    if s.watched is .None {
+        match s.follow[0].hear<herdr.core.Followed>(c, mut slot, ready, facts.now)? {
+            .Nothing => {}
+            .Greeted => s.follow[0].ask()
+            .Answer { value } => {
+                s.watched = .Some(herdr.core.Watched.start(value, s.address)?)
+                s.follow[0].until = facts.now + herdr.core.SILENCE_NS
+                s.raise(c, facts)
+            }
+        }
+        send(mut s.follow[0], mut slot)?
+        if s.watched is .None { return true }
+    } else if facts.now >= s.follow[0].until {
+        fail herdr.core.Failure.Away { text: "i/o timeout" }
+    } else {
+        s.follow[0].receive(ready)?
+    }
+    while s.follow[0].next()? is .Some(value) {
+        // Only something whole shows that Herdr Core is still there.
+        s.follow[0].until = facts.now + herdr.core.SILENCE_NS
+        let .Some(w) = s.watched.clone() else { break }
+        let change = w.take(value)?
+        s.watched = .Some(w)
+        match change {
+            .Nothing => {}
+            .TurnEnded => s.raise(c, facts)
+            .Gone => return false
+        }
+    }
+    true
+}
+
+/// Marks the terminal's turn, if that is to be done.
+priv fn Seen.raise(mut s: Seen, c: herdr.core.Client, facts: Facts) needs { herdr.core.Log } {
+    let .Some(w) = s.watched else { return }
+    if w.terminal.status is .None || !herdr.core.needs_seen(w.terminal) || !facts.current || !facts.signed_in { return }
+    if s.marking.len() > 0 {
+        s.owed = true
+        return
+    }
+    let labels: std.BTreeMap<str, str> = std.BTreeMap.new()
+    labels.insert(herdr.core.SEEN.clone(), "${w.terminal.turn}")
+    let began: Result<herdr.core.Talk, herdr.core.Failure> = try c.begin("terminal.label", herdr.core.LabelParams { labels: core.json.Object { entries: labels }, terminal: s.address.clone() })
+    match move began {
+        .Ok(t) => s.marking.push_linear(move t)
+        .Err(f) => s.note("terminal not marked seen", f.text())
+    }
+}
+
+/// Goes on with writing the mark. The terminal has to be the same one still when it goes out.
+priv fn Seen.mark(mut s: Seen, c: herdr.core.Client, mut slot: std.sync.IoSlot, ready: Option<std.sync.WaitSource>, facts: Facts) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    let done: Result<bool, herdr.core.Failure> = try {
+        let written = match s.marking[0].hear<herdr.core.Terminal>(c, mut slot, ready, facts.now)? {
+            .Nothing => false
+            .Greeted => {
+                if !facts.current { fail herdr.core.Failure.Wrong { text: "the terminal is no longer current" } }
+                s.marking[0].ask()
+                false
+            }
+            .Answer { value } => {
+                if value.address != s.address { fail herdr.core.Failure.Wrong { text: "Herdr Core answered the label for ${core.text.quote(value.address)}" } }
+                true
+            }
+        }
+        if !written { send(mut s.marking[0], mut slot)? }
+        written
+    }
+    if done is .Ok(false) { return }
+    if done is .Err(f) { s.note("terminal not marked seen", f.text()) }
+    s.stop_marking(mut slot)
+    if s.owed {
+        s.owed = false
+        s.raise(c, facts)
+    }
+}

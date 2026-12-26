@@ -1,0 +1,46 @@
+namespace serve
+
+test "a ring wakes everyone who joined, once for many rings" {
+    provide { std.sys.Poll.Live } {
+    let p = std.sys.Poll.open()?
+    let waker = p.waker(std.sys.WAKE_TOKEN)?
+    let mail = Mail.new(move waker)
+    let bell = Bell.new()
+    let seat = bell.join(mail.own.share())
+    assert !mail.woken()
+    bell.ring()
+    bell.ring()
+    let out: Vec<std.sys.PollEvent> = []
+    assert (std.sys.Poll.wait(mut p, mut out, .Some(0)) ?? 0) == 1
+    assert mail.woken()
+    assert !mail.woken()
+    bell.leave(move seat)
+    bell.ring()
+    assert !mail.woken()
+    bell.close()
+    mail.close()
+    std.sys.Poll.close(mut p)?
+    }
+}
+
+test "a post after the end is refused" {
+    provide { std.sys.Poll.Live } {
+    let p = std.sys.Poll.open()?
+    let waker = p.waker(std.sys.WAKE_TOKEN)?
+    let mail = Mail.new(move waker)
+    let post = mail.own.share()
+    let one = std.bytes.Bytes.new()
+    one.push_str("one")
+    assert post.send(move one)
+    assert mail.take() is .Some(_)
+    assert mail.take() is .None
+    assert !mail.hung_up()
+    post.hang_up()
+    assert mail.hung_up()
+    mail.close()
+    let two = std.bytes.Bytes.new()
+    assert !post.send(move two)
+    post.release()
+    std.sys.Poll.close(mut p)?
+    }
+}

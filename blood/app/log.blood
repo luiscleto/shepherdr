@@ -1,0 +1,47 @@
+/// The log: Go's text form, one line for each event, on standard error. Every part of the program
+/// writes through Blood's own `std.Log`; `emit` gives those calls this form.
+namespace app
+
+pub layer Log(least: std.log.Level): std.Log needs { std.sys.Clock, std.sys.Stdio } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { level >= least }
+    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let t = now()
+        let whole = core.text.Time { seconds: t.seconds, nanos: 0, offset: t.offset }.rfc3339()
+        let ms = "${1000 + t.nanos / 1_000_000}"[1..]
+        let line = "time=${whole[0..19]}.$ms${whole[19..]} level=${name(level)} msg=${core.text.log_value(msg)}"
+        for f in fields {
+            line.push(" ${core.text.log_value(f.key())}=")
+            line.push(match f {
+                .Str(_, text) => core.text.log_value(text)
+                .Int(_, n) => "$n"
+                .Uint(_, n) => "$n"
+                .Float(_, n) => "$n"
+                .Bool(_, yes) => "$yes"
+            })
+        }
+        write_line(line)
+    }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+
+priv fn name(level: std.log.Level) -> str {
+    match level { .Trace | .Debug => "DEBUG", .Info => "INFO", .Warn => "WARN", .Error => "ERROR" }
+}
+
+/// The time here and now, with this machine's zone.
+priv fn now() -> core.text.Time needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    // Without a known zone the time is told in UTC, and says so.
+    let offset = std.sys.Clock.zone_offset(wall) ?? 0
+    core.text.Time { seconds: wall.ns / 1_000_000_000, nanos: (wall.ns % 1_000_000_000).to_u32(), offset: offset.to_i32() }
+}
+
+/// A log that can't be written must not stop the server.
+priv fn write_line(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_err_bytes("$line\n") }
+
+/// The last line before the program ends on a mistake. Go writes it in its older form.
+fn say_stopped(why: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let whole = now().rfc3339()
+    write_line("${whole[0..4]}/${whole[5..7]}/${whole[8..10]} ${whole[11..19]} ERROR Shepherdr stopped error=${core.text.log_value(why)}")
+}

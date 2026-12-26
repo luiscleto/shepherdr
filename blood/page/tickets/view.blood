@@ -1,0 +1,926 @@
+/// The Tickets page: the list and one open ticket, beside each other on a wide screen and one at a
+/// time on a phone.
+namespace page.tickets
+
+// What a press does.
+const GO_HOME: u32 = 200
+const GO_BACK: u32 = 201
+const SHOW_FOR_YOU: u32 = 202
+const SHOW_ALL: u32 = 203
+const OPEN_TICKET: u32 = 204
+const FOLD_GROUP: u32 = 205
+const NO_FILTER: u32 = 206
+const TRY_AGAIN: u32 = 207
+const PICK_PICTURE: u32 = 208
+const OPEN_TERMINAL: u32 = 209
+const FOLD_WATCHERS: u32 = 210
+const FOLD_TRAIL: u32 = 211
+const OPEN_LINK: u32 = 212
+const DOWNLOAD: u32 = 213
+const OPEN_LINKED: u32 = 214
+const SAVE: u32 = 215
+const SAVE_AND_SEND: u32 = 216
+const PICK_OPTION: u32 = 217
+const PICK_VERDICT: u32 = 218
+const READ_AGAIN: u32 = 219
+const ADD_COMMENT: u32 = 220
+const MARK_FINISHED: u32 = 221
+const SHOW_SAVED: u32 = 222
+const OPEN_MENU: u32 = 223
+const MENU_FILTER: u32 = 224
+const OPEN_EDIT: u32 = 225
+const OPEN_DROP: u32 = 226
+const OPEN_DELETE: u32 = 227
+const OPEN_FILTER: u32 = 228
+const CHOOSE_FILTER: u32 = 229
+const OPEN_WAIT_ON: u32 = 230
+const OPEN_ASSIGN: u32 = 231
+const OPEN_WATCH: u32 = 232
+const OPEN_PROJECT: u32 = 233
+const CANCEL: u32 = 234
+/// Makes the change that the open sheet is for.
+const RUN: u32 = 235
+const EDIT_TITLE: u32 = 236
+const EDIT_DETAILS: u32 = 237
+const STOP_WAITING: u32 = 238
+const REMOVE_WATCHER: u32 = 239
+const OPEN_FILE: u32 = 240
+const EDIT_PROJECTS: u32 = 241
+const OPEN_MOVE: u32 = 280
+const PICK_AGENT: u32 = 281
+const TICK_ROW: u32 = 282
+const RUN_MOVE: u32 = 283
+const NEW_TICKET: u32 = 290
+
+/// For `page.dom.Out.wait`: times like "2 min ago" move on while the page is open.
+pub const WAIT: u32 = 20
+/// Its requests have numbers above this one, and the other parts of the page have lower ones.
+pub const ASKS: u32 = 4_000_000
+pub const TICK: f64 = 30_000.0
+
+/// The rest of a double tap comes within this many milliseconds.
+const DOUBLE_TAP: f64 = 600.0
+priv const NEVER: f64 = -1.0e15
+
+/// Where the person is, from the address and the browser's history.
+pub struct At {
+    route: Route
+    /// The list to show.
+    which: Which
+    /// The page was opened from another one here.
+    back: bool
+    /// How far down the list was when the person left it.
+    scroll: f64
+    /// A sheet somewhere on the page closed just now.
+    early: bool
+}
+
+/// What the page asks of the shell around it.
+pub enum Want {
+    Back, Home, Go(Route),
+    /// Opens a place instead of this one, so that Back still goes where it did.
+    Instead(Route),
+    Which(Which), Terminal { herdr: page.home.Herdr, pane: str, id: str }, Link(str), NewTicket, EditProjects,
+    /// A sheet closed. With `rest`, what is left of the press that did it does nothing.
+    Closed { rest: bool }
+}
+
+/// What is said below the choices.
+enum Said { Nothing, Text(str), LookAgain }
+
+/// The open ticket.
+struct One {
+    number: u64
+    /// Which opening of a ticket this is.
+    visit: u32
+    detail: Option<Ticket>
+    /// What the person wrote and chose, and the question they last saw.
+    note: str, comment: str, option: Option<str>, approval: Option<Verdict>, seen: Option<u64>
+    /// The question changed while the person had it open.
+    changed: bool
+    /// What the buttons below the answer do, and when that last changed under the person's eyes.
+    offer: Option<str>, offered: f64
+    notice: Vec<El>, noticed: Vec<El>, said: Said, comment_said: str
+    /// What was last said about a change that wasn't saved, and that waking stopped.
+    lost: str, stopped: bool, stopped_said: str
+    /// Why a wait or a watcher wasn't taken away.
+    waits_said: str, watch_said: str, waits_box: page.dom.Node, watch_box: page.dom.Node
+    element: page.dom.Node
+    notice_box: page.dom.Node, lost_box: page.dom.Node, head: page.dom.Node, details: page.dom.Node, decided: page.dom.Node, delivery: page.dom.Node, review: page.dom.Node
+    review_by: page.dom.Node, review_text: page.dom.Node, pictures: page.dom.Node, files: page.dom.Node
+    assigned: page.dom.Node, waits: page.dom.Node, unblocks: page.dom.Node, project: page.dom.Node, watchers: Fold, trail: Fold
+    main: page.dom.Node, side: page.dom.Node, answer: page.dom.Node, choices: page.dom.Node, note_head: page.dom.Node, note_box: page.dom.Node
+    sending: page.dom.Node, answer_foot: page.dom.Node
+    comment_box: page.dom.Node, stopped_box: page.dom.Node, comment_hint: page.dom.Node, comment_foot: page.dom.Node
+    /// The picture the person chose, and one from an earlier visit that wasn't looked at yet.
+    picked: str, kept: Option<Pick>
+    excerpts: Vec<Excerpt>
+    broken: Vec<str>
+}
+
+/// A picture the person chose, and the newest round of pictures then. On a later visit it gives way
+/// to a newer round.
+priv struct Pick { number: u64, id: str, round: u64 }
+
+/// A part that starts closed on a phone, under a heading with how much is in it. Elsewhere the
+/// styles show the part as it is, and hide this heading.
+priv struct Fold { element: page.dom.Node, toggle: page.dom.Node, label: page.dom.Node, part: page.dom.Node }
+
+priv fn Fold.new(mut d: page.dom.Tree, id: str, act: u32) -> Fold {
+    let toggle = d.button("settings-section-toggle", "", act)
+    d.attr(toggle, .AriaExpanded, "false")
+    d.attr(toggle, .AriaControls, id)
+    let label = d.make(.Span, "", "")
+    d.add(toggle, [label])
+    let heading = d.make(.H3, "", "")
+    d.add(heading, [toggle])
+    let part = d.make(.Section, "", "")
+    d.attr(part, .Id, id)
+    let element = d.make(.Section, "t-fold", "")
+    d.add(element, [heading, part])
+    Fold { element, toggle, label, part }
+}
+
+pub struct View {
+    wants: Vec<Want>
+    page: page.dom.Node
+    home: page.dom.Node, count: page.dom.Node, new_ticket: page.dom.Node, filter_button: page.dom.Node, yours: page.dom.Node, all: page.dom.Node, list_saved: page.dom.Node, elsewhere: page.dom.Node, list: page.dom.Node, list_body: page.dom.Node
+    back: page.dom.Node, title: page.dom.Node, about: page.dom.Node, body: page.dom.Node, ticket_saved: page.dom.Node, missing: page.dom.Node, holder: page.dom.Node
+    painter: Painter, zones: Zones, asked_links: Vec<str>, marks: Marks
+    /// Only what is typed waits for `marks`.
+    typed: bool
+    at: At
+    /// What shows: nothing yet, the list, or a ticket.
+    shown: Option<Option<u64>>
+    filter: Option<Filter>
+    open: Option<One>
+    /// Some texts of the open ticket may have addresses the browser hasn't read.
+    fresh: bool
+    /// The question to the server that is under way and the ticket it is about.
+    asks: u32, loading: Option<(u32, u64)>
+    /// Loading failed with this list. A newer one tries again.
+    failed: Option<u64>
+    picks: Vec<Pick>
+    /// The groups that are over and that the person opened.
+    groups: Vec<State>
+    /// When the person came to the ticket, and when something moved under their finger.
+    entered: f64, moved: f64
+    /// When the open ticket first showed, if it opened by itself.
+    appeared: Option<f64>
+    /// This press may be the rest of one that closed a sheet over the page.
+    closed: bool
+    visits: u32, keys: Keys
+    drafts: Vec<Draft>, going: Vec<Going>
+    /// Answers and comments without a reply, which may have been saved.
+    unsure: Vec<SentChange>
+    /// The last change to a ticket that failed with nobody there to be told. It is said when they are
+    /// back on it.
+    unsaved: Vec<Unsaved>
+    saved: Option<Saved>
+    /// Where the sheets go, beside the page, and the one that is open.
+    layer: page.dom.Node, sheet: Sheet, over: Opened, sheet_closed: f64
+    /// The open Move tickets, and those that closed while their move was on its way.
+    moving: Option<Moving>, moves: Vec<Moving>
+    menu: Menu
+    /// Edits of tasks that weren't saved, for the next Edit.
+    edits: Vec<Edited>
+}
+
+pub fn View.new(mut d: page.dom.Tree, key: std.crypto.SipKey) -> View {
+    let page = d.make(.Main, "tickets-page", "")
+    let side = d.make(.Section, "tickets-side", "")
+    d.attr(side, .AriaLabel, "Ticket list")
+    let home = d.button("terminal-home", "Home", GO_HOME)
+    let (list_title, _, count) = title_of(mut d, "Tickets")
+    let list_head = d.make(.Header, "terminal-header shared-header", "")
+    let new_ticket = d.button("t-new", "New ticket", NEW_TICKET)
+    d.attr(new_ticket, .AriaHaspopup, "dialog")
+    d.flag(new_ticket, .Hidden, true)
+    d.add(list_head, [home, list_title, new_ticket])
+    let lists = d.make(.Div, "t-switch", "")
+    d.attr(lists, .Role, "group")
+    d.attr(lists, .AriaLabel, "Tickets to show")
+    let yours = d.button("", "For you", SHOW_FOR_YOU)
+    let all = d.button("", "All tickets", SHOW_ALL)
+    d.add(lists, [yours, all])
+    let list_saved = d.make(.Div, "", "")
+    let elsewhere = d.make(.Div, "", "")
+    let list = d.make(.Div, "", "")
+    let list_body = d.make(.Div, "tickets-scroll", "")
+    let filter_button = d.button("t-filter", "", OPEN_FILTER)
+    d.attr(filter_button, .AriaHaspopup, "dialog")
+    d.flag(filter_button, .Hidden, true)
+    d.add(list_body, [filter_button, lists, list_saved, elsewhere, list])
+    d.add(side, [list_head, list_body])
+
+    let open = d.make(.Section, "tickets-open", "")
+    d.attr(open, .AriaLabel, "Ticket")
+    let back = d.button("terminal-home", "Back", GO_BACK)
+    let (ticket_title, title, about) = title_of(mut d, "")
+    let head = d.make(.Header, "terminal-header shared-header", "")
+    let menu = Menu.new(mut d)
+    d.add(head, [back, ticket_title, menu.element])
+    let ticket_saved = d.make(.Div, "", "")
+    let missing = d.make(.Section, "shared-empty", "")
+    d.flag(missing, .Hidden, true)
+    let holder = d.make(.Div, "", "")
+    let body = d.make(.Div, "tickets-scroll", "")
+    d.add(body, [ticket_saved, missing, holder])
+    d.add(open, [head, body])
+    // Beside a ticket the page is a grid, and in today's this empty part takes a share of its height.
+    d.add(page, [side, open, d.make(.Div, "", "")])
+    for n in [list_body, body] { d.out.hear(n, .MouseDown, true) }
+    View {
+        wants: [], page, home, count, new_ticket, filter_button, yours, all, list_saved, elsewhere, list, list_body, back, title, about, body, ticket_saved, missing, holder
+        painter: Painter.new(key, OPEN_LINK), zones: Zones.new(key), asked_links: [], marks: Marks.new(), typed: false, at: At { route: nowhere(), which: .ForYou, back: false, scroll: 0.0, early: false }
+        shown: .None, filter: .None, open: .None, fresh: false, asks: ASKS, loading: .None, failed: .None, picks: [], groups: [], entered: NEVER, moved: NEVER
+        appeared: .None, closed: false, visits: 0, keys: Keys.new(key), drafts: [], going: [], unsure: [], unsaved: [], saved: .None
+        layer: d.make(.Div, "shared-layer", ""), sheet: Sheet.new(mut d), over: opened(.Nothing, "", [], NEVER), sheet_closed: NEVER, moving: .None, moves: [], menu: move menu, edits: []
+    }
+}
+
+priv fn title_of(mut d: page.dom.Tree, text: str) -> (page.dom.Node, page.dom.Node, page.dom.Node) {
+    let box = d.make(.Div, "terminal-title", "")
+    let title = d.make(.H1, "shared-title", text)
+    let more = d.make(.Span, "terminal-connection", "")
+    d.add(box, [title, more])
+    (box, title, more)
+}
+
+priv fn One.new(mut d: page.dom.Tree, number: u64, visit: u32, move draft: Option<Draft>) -> One {
+    let side = d.make(.Div, "t-page t-side", "")
+    let main = d.make(.Div, "t-page t-main", "")
+    let (notice_box, lost_box) = (d.make(.Div, "t-notice", ""), d.make(.Div, "t-notice", ""))
+    for n in [notice_box, lost_box] {
+        d.attr(n, .Role, "status")
+        d.flag(n, .Hidden, true)
+    }
+    d.attr(notice_box, .Tabindex, "-1")
+    let (head, details) = (d.make(.Div, "", ""), d.make(.Div, "", ""))
+    let review = d.make(.Section, "", "")
+    let (review_by, review_text) = (d.make(.P, "t-by", ""), d.make(.Div, "", ""))
+    d.add(review, [review_by, review_text])
+    let pictures = d.make(.Section, "", "")
+    d.attr(pictures, .AriaLabel, "Images")
+    let files = d.make(.Section, "", "")
+    let decided = d.make(.Section, "", "")
+    let delivery = d.make(.P, "t-sent", "")
+    d.attr(delivery, .Role, "status")
+    d.add(main, [notice_box, lost_box, head, details, decided, delivery, review, pictures, files])
+    let (assigned, waits, unblocks, project) = (d.make(.Section, "", ""), d.make(.Section, "", ""), d.make(.Section, "", ""), d.make(.Section, "", ""))
+    let watchers = Fold.new(mut d, "ticket-watchers", FOLD_WATCHERS)
+    let trail = Fold.new(mut d, "ticket-trail", FOLD_TRAIL)
+    let (waits_box, watch_box) = (d.make(.P, "t-feedback", ""), d.make(.P, "t-feedback", ""))
+    for n in [waits_box, watch_box] {
+        d.attr(n, .Role, "status")
+        d.flag(n, .Hidden, true)
+    }
+    d.add(side, [assigned, waits, waits_box, unblocks, project, watchers.element, watch_box, trail.element])
+
+    let answer = d.make(.Section, "t-answer", "")
+    let choices = d.make(.Div, "", "")
+    let note_head = d.make(.H3, "", "Note (optional)")
+    d.attr(note_head, .Id, "ticket-note-heading")
+    let note_box = d.make(.Textarea, "t-note", "")
+    d.attr(note_box, .AriaLabelledby, "ticket-note-heading")
+    let (sending, answer_foot) = (d.make(.Div, "", ""), d.make(.Div, "t-foot", ""))
+    d.add(answer, [choices, note_head, note_box, sending, answer_foot])
+    // The page forgets an element that is in nothing.
+    d.flag(answer, .Hidden, true)
+    d.put(answer, main, page.dom.NONE)
+
+    let commenting = d.make(.Section, "t-page t-comment", "")
+    let comment_head = d.make(.H3, "", "Comment")
+    d.attr(comment_head, .Id, "ticket-comment-heading")
+    let comment_box = d.make(.Textarea, "t-note", "")
+    d.attr(comment_box, .AriaLabelledby, "ticket-comment-heading")
+    d.attr(comment_box, .Placeholder, "Write to everyone on this ticket")
+    let stopped_box = d.make(.P, "t-stopped", "")
+    d.attr(stopped_box, .Role, "status")
+    d.flag(stopped_box, .Hidden, true)
+    let (comment_hint, comment_foot) = (d.make(.P, "t-hint", ""), d.make(.Div, "", ""))
+    d.add(commenting, [comment_head, comment_box, stopped_box, comment_hint, comment_foot])
+
+    let element = d.make(.Div, "cols", "")
+    d.add(element, [main, side, commenting])
+    let was = move draft ?? Draft { number, comment: "", note: "", option: .None, approval: .None, revision: 0 }
+    if was.note != "" { d.out.value(note_box, was.note) }
+    if was.comment != "" { d.out.value(comment_box, was.comment) }
+    One {
+        number, visit, detail: .None, note: was.note.clone(), comment: was.comment.clone(), option: was.option.clone(), approval: was.approval
+        seen: if was.revision > 0 { .Some(was.revision) } else { .None }, changed: false, offer: .None, offered: NEVER
+        notice: [], noticed: [], said: .Nothing, comment_said: "", lost: "", stopped: false, stopped_said: "", waits_said: "", watch_said: "", waits_box, watch_box
+        main, side, answer, choices, note_head, note_box, sending, answer_foot, comment_box, stopped_box, comment_hint, comment_foot
+        element, notice_box, lost_box, head, details, decided, delivery, review, review_by, review_text, pictures, files
+        assigned, waits, unblocks, project, watchers: move watchers, trail: move trail, picked: "", kept: .None, excerpts: [], broken: []
+    }
+}
+
+/// What the page keeps while it isn't shown, or not all of it.
+pub fn View.nodes(v: View) -> [page.dom.Node; 3] { [v.page, v.layer, v.sheet.layer] }
+
+/// Takes the page away.
+pub fn View.hide(mut v: View, mut d: page.dom.Tree) {
+    if v.shown is .None { return }
+    v.close_over(mut d, NEVER)
+    v.menu.close(mut d, false)
+    v.leave_ticket(mut d)
+    v.shown = .None
+    v.saved = .None
+    d.out.stop_wait(WAIT)
+}
+
+/// Forgets what was read and opened.
+pub fn View.forget(mut v: View, mut d: page.dom.Tree) {
+    v.painter.paint(mut d, v.list, [])
+    v.groups = []
+    v.picks = []
+    v.loading = .None
+    v.at = At { route: nowhere(), which: v.at.which, back: false, scroll: 0.0, early: false }
+    for n in [v.title, v.about] { d.text(n, "") }
+    // It names the project or space that was chosen.
+    v.painter.paint(mut d, v.filter_button, [])
+    d.attr(v.filter_button, .AriaLabel, "")
+    d.class(v.filter_button, "t-filter")
+    d.flag(v.filter_button, .Hidden, true)
+    // Its items can name projects.
+    v.painter.paint(mut d, v.menu.popover, [])
+    v.menu.filters = []
+    v.failed = .None
+    v.painter.paint(mut d, v.missing, [])
+    d.flag(v.missing, .Hidden, true)
+    v.drafts = []
+    v.going = []
+    v.unsure = []
+    v.unsaved = []
+    v.edits = []
+    v.moves = []
+}
+
+priv fn View.leave_ticket(mut v: View, mut d: page.dom.Tree) {
+    let .Some(o) = std.mem.replace(mut v.open, .None) else { return }
+    // What they were told on the ticket they leave isn't said again.
+    let number = o.number
+    if o.detail.is_some() { v.unsaved.retain { u => u.number != number } }
+    v.keep_draft(o)
+    v.drop_view(mut d, o.element)
+}
+
+fn View.drop_view(mut v: View, mut d: page.dom.Tree, element: page.dom.Node) {
+    d.lift(element)
+    let page = v.page
+    v.painter.shown.retain { s => d.is_in(s.0, page) }
+}
+
+/// Shows where the person is now.
+pub fn View.update(mut v: View, mut d: page.dom.Tree, b: Board, move at: At, now: f64) {
+    v.at = move at
+    if b.loaded { v.at.route.filter = known_filter(b.list, v.at.route.filter) }
+    v.draw(mut d, b, now)
+}
+
+/// Draws the page, or asks the browser what it needs to know first. The answer comes before the
+/// browser shows anything, and whoever takes it draws again.
+pub fn View.draw(mut v: View, mut d: page.dom.Tree, b: Board, now: f64) {
+    v.typed = false
+    if v.lacks(mut d, b, now) { return }
+    let place = v.at.route.number
+    let moved = v.shown != .Some(place)
+    if moved {
+        if v.shown is .None { d.out.wait(WAIT, TICK) }
+        v.shown = .Some(place)
+        v.close_over(mut d, now)
+        v.menu.close(mut d, false)
+        v.leave_ticket(mut d)
+        if v.saved is .Some(s) && s.on != place { v.saved = .None }
+        if place is .Some(n) {
+            let draft: Option<Draft> = .None
+            for x in v.drafts { if x.number == n { draft = .Some(x.clone()) } }
+            v.visits += 1
+            let one = One.new(mut d, n, v.visits, move draft)
+            for p in v.picks { if p.number == n { one.kept = .Some(p.clone()) } }
+            d.fill(v.holder, [one.element])
+            v.open = .Some(move one)
+            v.entered = now
+            v.moved = NEVER
+            v.appeared = .None
+            v.failed = .None
+        }
+    }
+    v.render(mut d, b, now)
+    if moved {
+        // Back on the list, the person is where they left it, unless it has something to say at the
+        // top.
+        d.out.scroll_to(page.dom.DOCUMENT, if place is .None && v.saved is .None { v.at.scroll } else { 0.0 })
+        d.out.scroll_to(v.body, 0.0)
+        if place is .Some(n) {
+            for x in d.find(v.list, [page.dom.Tag.Button]) { if d.value_of(x, .DataKeep) == "$n" { d.out.bring_into_view(x) } }
+        }
+        // After a sheet, such as Delete, the person may still be holding Enter. On these buttons that
+        // would go Home and into a terminal.
+        if !v.at.early && now - v.sheet_closed >= DOUBLE_TAP { d.focus(if place is .None { v.home } else { v.back }) }
+    } else if place is .None && !same_filter(v.filter, v.at.route.filter) {
+        d.out.scroll_to(page.dom.DOCUMENT, v.at.scroll)
+    }
+    v.filter = v.at.route.filter.clone()
+}
+
+/// Whether something about the times or links to show isn't known yet.
+priv fn View.lacks(mut v: View, mut d: page.dom.Tree, b: Board, now: f64) -> bool {
+    v.zones.want(now.to_i64())
+    for t in b.list.tickets {
+        v.zones.want(t.asked_at)
+        if t.review is .Some(r) { v.zones.want(r.at) }
+    }
+    if v.fresh && v.open is .Some(o) && o.detail is .Some(t) {
+        v.fresh = false
+        for f in t.files { if find_file(b.files, f.id) is .Some(i) { v.zones.want(b.files[i].shared_at) } }
+        let texts: Vec<str> = [body_text(t)]
+        if t.review is .Some(r) { texts.push(r.text.clone()) }
+        if t.answer is .Some(a) { v.zones.want(a.at) }
+        if t.assignee is .Some(a) { v.zones.want(a.at) }
+        for w in t.watchers { v.zones.want(w.since) }
+        if t.trail is .Some(trail) {
+            for e in trail {
+                v.zones.want(e.at)
+                if e.what == What.Commented { texts.push(e.text.clone()) }
+            }
+        }
+        for text in texts { let _ = v.painter.known.want(page.markdown.read(text)) }
+    }
+    let times = v.zones.asked()
+    if times.len() > 0 { d.out.read_zones(times) }
+    // The answer about the times comes first, and drawing waits for both.
+    if v.asked_links.len() == 0 && v.painter.known.wanted.len() > 0 {
+        v.asked_links = std.mem.take(mut v.painter.known.wanted)
+        d.out.read_links(v.asked_links)
+    }
+    let unmarked = v.lacks_marks(mut d, b)
+    times.len() > 0 || v.asked_links.len() > 0 || unmarked
+}
+
+/// Whether the browser must first say what a person couldn't see in the answer.
+priv fn View.lacks_marks(mut v: View, mut d: page.dom.Tree, b: Board) -> bool {
+    let texts: Vec<str> = []
+    if v.open is .Some(o) && o.detail is .Some(t) && t.state == State.ForYou {
+        if t.kind == Kind.Decision { for x in t.options { if !texts.contains(x) { texts.push(x.clone()) } } }
+        if text_to_send(t, latest(b, t), o.chosen()) is .Some(s) && !texts.contains(s) { texts.push(s) }
+    }
+    v.marks.want(mut d, texts)
+}
+
+/// The browser said what a person couldn't see.
+pub fn View.marked(mut v: View, mut d: page.dom.Tree, b: Board, move answers: Vec<Vec<page.dom.Piece>>, now: f64) {
+    v.marks.learn(move answers)
+    if v.typed { v.draw_answer(mut d, b, now) } else { v.draw(mut d, b, now) }
+}
+
+pub fn View.links(mut v: View, answers: Vec<str>) { v.painter.known.learn(std.mem.take(mut v.asked_links), answers) }
+
+priv fn View.render(mut v: View, mut d: page.dom.Tree, b: Board, clock: f64) {
+    let now = clock.to_i64()
+    let number = v.at.route.number
+    let visible = filtered(b.list, v.at.route.filter)
+    let yours = for_you(b.list.tickets, visible)
+    let all = v.at.which == Which.All
+    // Beside an open ticket, whose own button is Back, this one goes Home.
+    d.text(v.home, if number is .None && v.at.back { "Back" } else { "Home" })
+    let class = "tickets-page"
+    if number is .Some(n) {
+        class.push(" has-ticket")
+        // A ticket that isn't on the list in view opens on its own.
+        if v.held(n) || (if all { visible } else { yours }).any(|i| b.list.tickets[i].number == n) { class.push(" in-list") }
+    } else {
+        class.push(" in-list")
+    }
+    d.class(v.page, class)
+    let left = visible.count(|i| !is_over(b.list.tickets[i]))
+    d.text(v.count, if b.loaded { "${yours.len()} for you · $left not finished" } else { "" })
+    d.flag(v.new_ticket, .Hidden, !b.loaded)
+    d.text(v.yours, if b.loaded { "For you · ${yours.len()}" } else { "For you" })
+    d.attr(v.yours, .AriaPressed, if all { "false" } else { "true" })
+    d.attr(v.all, .AriaPressed, if all { "true" } else { "false" })
+    let name = filter_name(b.list, v.at.route.filter, b.terminals, b.herdrs, b.word)
+    let (said, label) = filter_label(name)
+    d.flag(v.filter_button, .Hidden, !b.loaded)
+    d.class(v.filter_button, if v.at.route.filter.is_some() { "t-filter on" } else { "t-filter" })
+    v.painter.paint(mut d, v.filter_button, [move said])
+    d.attr(v.filter_button, .AriaLabel, label)
+    let everything = [i for i in 0..b.list.tickets.len()]
+    let other = if v.at.route.filter.is_some() && yours.len() == 0 { for_you(b.list.tickets, everything).len() } else { 0 }
+    v.painter.paint(mut d, v.elsewhere, elsewhere(if all { other } else { 0 }))
+    v.painter.paint(mut d, v.list, list_els(b, v.at, v.zones, now, v.groups, other))
+    let saved: Vec<El> = if v.saved is .Some(s) { saved_els(b, s) } else { [] }
+    v.painter.paint(mut d, v.list_saved, if number is .None { saved.clone() } else { [] })
+    v.painter.paint(mut d, v.ticket_saved, if number is .None { [] } else { move saved })
+    let .Some(n) = number else { return }
+
+    let held = v.held(n)
+    let summary = find(b.list.tickets, n)
+    let gone = b.loaded && summary is .None
+    let .Some(o) = std.mem.replace(mut v.open, .None) else { return }
+    let old = o.detail is .None || (summary is .Some(i) && o.detail is .Some(t) && b.list.tickets[i].changes > t.changes)
+    let busy = v.loading is .Some(l) && l.1 == n
+    if !gone && old && !busy && !held && v.failed != .Some(b.version) {
+        v.asks += 1
+        v.loading = .Some((v.asks, n))
+        d.out.ask_tickets(v.asks, "$n", "")
+    }
+    let place = 0u64
+    for i in 0..yours.len() { if b.list.tickets[yours[i]].number == n { place = i + 1 } }
+    let about = if place > 0 {
+        "$place of ${yours.len()} for you"
+    } else if gone {
+        ""
+    } else if o.detail is .Some(t) {
+        about_text(b.list, t)
+    } else if summary is .Some(i) {
+        about_text(b.list, b.list.tickets[i])
+    } else {
+        ""
+    }
+    d.text(v.title, "Ticket #$n")
+    d.flag(v.menu.element, .Hidden, gone || (o.detail is .None && summary is .None))
+    d.text(v.about, about)
+    let failed = o.detail is .None && v.failed.is_some()
+    d.flag(v.missing, .Hidden, !gone && !failed)
+    v.painter.paint(mut d, v.missing, if gone {
+        [el(.H2, "", "There's no ticket #$n"), el(.P, "", "It may have been deleted.")]
+    } else if failed {
+        [el(.H2, "", "This ticket couldn't be loaded"), press("", "Try again", TRY_AGAIN, "", "")]
+    } else {
+        []
+    })
+    let shows = !gone && o.detail.is_some()
+    d.flag(o.element, .Hidden, !shows)
+    if shows && o.detail is .Some(t) {
+        let ticket = t.clone()
+        v.render_ticket(mut d, b, mut o, ticket, latest(b, ticket), with_links(b, ticket), clock)
+    }
+    v.open = .Some(move o)
+}
+
+/// The ticket in the live list while it is the same one.
+fn latest(b: Board, t: Ticket) -> Ticket {
+    if find(b.list.tickets, t.number) is .Some(i) && b.list.tickets[i].changes == t.changes { return b.list.tickets[i].clone() }
+    t.clone()
+}
+
+/// The live list has new files first, so the picture and Files change together with it.
+priv fn with_links(b: Board, t: Ticket) -> Ticket {
+    if find(b.list.tickets, t.number) is .Some(i) && b.list.tickets[i].changes >= t.changes { return b.list.tickets[i].clone() }
+    t.clone()
+}
+
+/// Fills a part, or hides it if it has nothing to show.
+priv fn View.part(mut v: View, mut d: page.dom.Tree, host: page.dom.Node, move list: Vec<El>) {
+    d.flag(host, .Hidden, list.len() == 0)
+    v.painter.paint(mut d, host, move list)
+}
+
+priv fn View.render_ticket(mut v: View, mut d: page.dom.Tree, b: Board, mut o: One, t: Ticket, l: Ticket, linked: Ticket, clock: f64) {
+    let now = clock.to_i64()
+    d.out.hold_place(o.element)
+    v.draw_notice(mut d, mut o)
+    v.tell_lost(mut d, mut o)
+    v.answer_part(mut d, b, mut o, t, l, clock)
+    v.painter.paint(mut d, o.head, head_els(b, t, l, v.zones, now))
+    v.painter.paint(mut d, o.details, details_els(t))
+    let by = review_by_els(b, t, l, v.zones, now)
+    let text = if l.review is .Some(r) { r.text.clone() } else { "" }
+    d.flag(o.review, .Hidden, by.len() == 0)
+    v.painter.paint(mut d, o.review_text, if by.len() == 0 || text == "" { [] } else { [markdown(text)] })
+    v.painter.paint(mut d, o.review_by, move by)
+    if newest_picture(linked, b.files) is .Some(round) && std.mem.replace(mut o.kept, .None) is .Some(p) && p.round >= round { o.picked = p.id.clone() }
+    v.part(mut d, o.pictures, pictures_els(b, linked, o.picked))
+    if b.files_known { v.read_excerpts(mut d, b, mut o, linked) }
+    v.part(mut d, o.files, files_els(b, linked, o.excerpts, o.broken, v.zones, now))
+    v.part(mut d, o.decided, decided_els(t, v.zones, now))
+    v.part(mut d, o.delivery, delivery_els(b, l))
+    v.part(mut d, o.assigned, assigned_els(b, t, l, v.zones, now))
+    v.part(mut d, o.waits, waits_els(b, t, l, v.going))
+    v.part(mut d, o.unblocks, unblocks_els(b, t))
+    v.part(mut d, o.project, project_els(b, l))
+    v.painter.paint(mut d, o.watchers.part, watchers_els(b, t, l, v.going, v.zones, now))
+    for (n, text) in [(o.waits_box, o.waits_said.clone()), (o.watch_box, o.watch_said.clone())] {
+        d.flag(n, .Hidden, text == "")
+        d.text(n, text)
+    }
+    v.painter.paint(mut d, o.trail.part, trail_els(b, t, v.zones, now))
+    v.comment_part(mut d, b, mut o, t, l)
+    d.text(o.watchers.label, "Watchers (${l.watchers.len()})")
+    d.text(o.trail.label, "Trail (${if t.trail is .Some(trail) { trail.len() } else { 0 }})")
+    d.out.put_place()
+}
+
+/// Says above the ticket that a change wasn't saved, and why beside what to tap again, since the
+/// top can be off the screen. What it asks the person to check opens.
+priv fn View.tell_lost(mut v: View, mut d: page.dom.Tree, mut o: One) {
+    let lost: Option<Unsaved> = .None
+    for u in v.unsaved { if u.number == o.number { lost = .Some(u.clone()) } }
+    let text = if lost is .Some(u) { unsaved_text(u) } else { "" }
+    if o.lost == text { return }
+    o.lost = text.clone()
+    d.flag(o.lost_box, .Hidden, text == "")
+    d.text(o.lost_box, text)
+    let .Some(u) = lost else { return }
+    match u.change {
+        .Answer => if !o.changed { o.said = .Text(u.text.clone()) }
+        .Comment => {
+            o.comment_said = u.text.clone()
+            if u.unsure { d.attr(o.trail.toggle, .AriaExpanded, "true") }
+        }
+        .Finish => o.comment_said = u.text.clone()
+        .AddWatcher | .RemoveWatcher => d.attr(o.watchers.toggle, .AriaExpanded, "true")
+        _ => {}
+    }
+}
+
+/// The person's answer: the choices, their note, and what will be sent.
+priv fn View.answer_part(mut v: View, mut d: page.dom.Tree, b: Board, mut o: One, t: Ticket, l: Ticket, now: f64) {
+    // A decision's answer sits beside its pictures on a wide screen. A review's, also of a task,
+    // follows the files it is about.
+    let home = if t.kind == Kind.Decision { o.side } else { o.main }
+    if d.parent(o.answer) != home { d.put(o.answer, home, if home == o.side { o.assigned } else { page.dom.NONE }) }
+    let asks = t.state == State.ForYou
+    d.flag(o.answer, .Hidden, !asks)
+    // What is being saved stays as it was sent.
+    let saving = v.saves(o.number)
+    d.flag(o.choices, .Inert, saving == .Some(.Answer))
+    d.flag(o.note_box, .Readonly, saving == .Some(.Answer))
+    if !asks { return }
+    let decides = t.kind == Kind.Decision
+    d.flag(o.note_head, .Hidden, !decides)
+    d.text(o.note_head, if decides { "Note (optional)" } else { "Note" })
+    d.attr(o.note_box, .Placeholder, if decides { "" } else if o.approval == .Some(.Changes) { "Say what should change" } else { "Add a note (optional)" })
+    v.painter.paint(mut d, o.choices, choices_els(t, o.option, o.approval, o.changed, v.marks))
+    let s = sending(b, t, l, o.chosen(), v.marks)
+    let form = match l.reply { .Some(r) => match r.form { .Whole => "whole", .Notice => "notice", .Nothing => "nothing" }, .None => "nothing" }
+    let offer = "$form ${if s.to is .Some(f) { f.source } else { "" }}"
+    if o.offer != .Some(offer.clone()) {
+        if o.offer.is_some() { o.offered = now }
+        o.offer = .Some(offer)
+    }
+    v.painter.paint(mut d, o.sending, s.els)
+    let busy = saving.is_some()
+    let save = press(if s.to.is_some() { "" } else { "home-action-primary" }, if s.to.is_some() { "Save only" } else { "Save" }, SAVE, "", "").waits(busy)
+    let send = press("home-action-primary", "", SAVE_AND_SEND, "", "").waits(busy)
+    if s.to is .Some(f) { send.kids = [words("Send to "), place_el(f, b.terminals)] } else { send.attrs.push((.Hidden, "")) }
+    let said = match o.said {
+        .Nothing => feedback("")
+        .Text(text) => feedback(text)
+        .LookAgain => el(.P, "t-feedback", "").with(.Role, "status").holds([press("", "The ${question_word(t.kind)} changed. Read it again.", READ_AGAIN, "", "")])
+    }
+    v.painter.paint(mut d, o.answer_foot, [move said, move save, move send])
+}
+
+/// Shows the answer again after something was typed or chosen.
+priv fn View.draw_answer(mut v: View, mut d: page.dom.Tree, b: Board, now: f64) {
+    if v.lacks_marks(mut d, b) {
+        v.typed = true
+        return
+    }
+    v.typed = false
+    let .Some(o) = std.mem.replace(mut v.open, .None) else { return }
+    if o.detail.clone() is .Some(t) { v.answer_part(mut d, b, mut o, t, latest(b, t), now) }
+    v.open = .Some(move o)
+}
+
+priv fn View.comment_part(mut v: View, mut d: page.dom.Tree, b: Board, mut o: One, t: Ticket, l: Ticket) {
+    // The notification that waking stopped opens the ticket, and why is in Watchers. Opening that
+    // would move the comment box away while the person writes in it.
+    let stopped = has_stopped(b, l)
+    if stopped && !o.stopped {
+        if d.active == o.comment_box || o.comment != "" {
+            o.stopped_said = watchers_hint(b, l)
+        } else {
+            d.attr(o.watchers.toggle, .AriaExpanded, "true")
+        }
+    }
+    if !stopped { o.stopped_said = "" }
+    o.stopped = stopped
+    d.flag(o.stopped_box, .Hidden, o.stopped_said == "")
+    d.text(o.stopped_box, o.stopped_said)
+    v.painter.paint(mut d, o.comment_hint, comment_hint(b, l))
+    v.comment_buttons(mut d, o, t)
+}
+
+/// The ticket's main action stays at the bottom of the screen: the answer while there is one to
+/// give, else the comment.
+priv fn View.comment_buttons(mut v: View, mut d: page.dom.Tree, o: One, t: Ticket) {
+    let asks = t.state == State.ForYou
+    let busy = v.saves(o.number).is_some()
+    d.class(o.comment_foot, if asks { "t-inline" } else { "t-foot" })
+    let finish = press("", "Mark finished", MARK_FINISHED, "", "").waits(busy)
+    if asks || is_over(t) { finish.attrs.push((.Hidden, "")) }
+    v.painter.paint(mut d, o.comment_foot, [feedback(o.comment_said), press(if asks { "" } else { "home-action-primary" }, "Add comment", ADD_COMMENT, "", "").waits(busy), finish])
+}
+
+/// The person typed or chose something.
+pub fn View.typed_in(mut v: View, mut d: page.dom.Tree, b: Board, n: page.dom.Node, text: str, now: f64) {
+    if v.typed_over(mut d, n, text, now) { return }
+    let .Some(o) = std.mem.replace(mut v.open, .None) else { return }
+    let answers = n == o.note_box || d.is_in(n, o.choices)
+    if n == o.note_box {
+        o.note = text.clone()
+        o.touched()
+    } else if answers {
+        if d.item(n).act == PICK_OPTION {
+            o.option = .Some(d.item(n).of.clone())
+            o.touched()
+        }
+    } else if n == o.comment_box {
+        o.comment = text.clone()
+        o.comment_said = ""
+        if o.detail is .Some(t) { v.comment_buttons(mut d, o, t) }
+    }
+    v.open = .Some(move o)
+    if answers { v.draw_answer(mut d, b, now) }
+}
+
+/// Reads the start of each text file once.
+priv fn View.read_excerpts(mut v: View, mut d: page.dom.Tree, b: Board, mut o: One, t: Ticket) {
+    for f in t.files {
+        let .Some(i) = find_file(b.files, f.id) else { continue }
+        if b.files[i].kind != FileKind.Text || o.excerpts.any(|e| e.id == f.id) { continue }
+        v.asks += 1
+        o.excerpts.push(Excerpt { id: f.id.clone(), key: v.asks, text: "" })
+        d.out.read_file(v.asks, f.id, 2048)
+    }
+}
+
+/// The notice has names among its words, so it is made anew when it changes.
+fn View.draw_notice(v: View, mut d: page.dom.Tree, mut o: One) {
+    if o.noticed == o.notice { return }
+    o.noticed = o.notice.clone()
+    d.flag(o.notice_box, .Hidden, o.notice.len() == 0)
+    d.fill(o.notice_box, [])
+    d.text(o.notice_box, "")
+    v.painter.fill(mut d, o.notice_box, o.notice)
+}
+
+/// Takes an answer of the server. Whether there is something new to draw.
+pub fn View.replied(mut v: View, mut d: page.dom.Tree, b: Board, key: u32, status: u32, late: bool, body: str, now: f64) -> bool {
+    if v.moved_reply(mut d, key, status, late, body, now) { return true }
+    if v.changed(mut d, b, key, read_outcome(status, late, body), now) { return true }
+    let held = v.at.route.number is .Some(n) && v.held(n)
+    let .Some(o) = std.mem.replace(mut v.open, .None) else { return false }
+    let changed = false
+    if v.loading is .Some(l) && l.0 == key {
+        v.loading = .None
+        changed = l.1 == o.number
+        let ticket: Option<Ticket> = if status >= 200 && status < 300 { read_reply(body) } else { .None }
+        if held {
+        } else if ticket is .Some(t) && t.number == o.number {
+            // An older one can come late.
+            v.failed = .None
+            v.fresh = true
+            v.take(mut d, mut o, t, .None, now)
+        } else if changed {
+            v.failed = .Some(b.version)
+        }
+    }
+    for i in 0..o.excerpts.len() {
+        if o.excerpts[i].key != key { continue }
+        // One that couldn't be read is asked for again later.
+        if status < 200 || status >= 300 {
+            let _ = o.excerpts.try_remove(i)
+            break
+        }
+        o.excerpts[i].text = excerpt_of(body)
+        changed = true
+    }
+    v.open = .Some(move o)
+    changed
+}
+
+/// Whether the open ticket has this file, once the ticket is known.
+pub fn View.has_file(v: View, id: str) -> Option<bool> {
+    if v.open is .Some(o) && o.detail is .Some(t) { .Some(t.files.any(|f| f.id == id)) } else { .None }
+}
+
+/// This browser can't play a sound.
+pub fn View.broken(mut v: View, b: Board, d: page.dom.Tree, n: page.dom.Node) {
+    let .Some(o) = std.mem.replace(mut v.open, .None) else { return }
+    let label = d.value_of(n, .AriaLabel)
+    for f in b.files { if f.kind == FileKind.Audio && f.name == label && d.is_in(n, o.files) { o.broken.push(f.id.clone()) } }
+    v.open = .Some(move o)
+}
+
+/// Whether a tap was meant for what was there before something moved. It presses nothing and gives
+/// nothing the focus.
+pub fn View.drops(mut v: View, d: page.dom.Tree, target: page.dom.Node, now: f64) -> bool {
+    if now - v.moved >= DOUBLE_TAP || !(d.is_in(target, v.list_body) || d.is_in(target, v.body)) { return false }
+    v.moved = now
+    true
+}
+
+/// `closed` says that a tap may be the rest of one that closed something over the page.
+pub fn View.press(mut v: View, mut d: page.dom.Tree, b: Board, target: page.dom.Node, now: f64, closed: bool) {
+    if v.menu.is_open(d) && !d.is_in(target, v.menu.element) { v.menu.close(mut d, false) }
+    // Beside the sheet nothing has an act, but a tap there closes it.
+    if target == v.sheet.layer {
+        v.dismiss(mut d, now)
+        return
+    }
+    let n = d.actor(target)
+    if n == page.dom.NONE { return }
+    v.closed = closed
+    let (act, of) = (d.item(n).act, d.item(n).of.clone())
+    let early = closed || now - v.entered < DOUBLE_TAP
+    if v.press_over(mut d, b, target, act, of, now) { return }
+    if act == STOP_WAITING && early { return }
+    match act {
+        GO_HOME => v.wants.push(if v.at.route.number is .None { .Back } else { .Home })
+        GO_BACK => v.wants.push(.Back)
+        SHOW_FOR_YOU | SHOW_ALL => {
+            let which = if act == SHOW_ALL { Which.All } else { Which.ForYou }
+            v.wants.push(.Which(which))
+            // A ticket that isn't on For you closes, so that list shows.
+            let .Some(number) = v.at.route.number else { return }
+            let yours = for_you(b.list.tickets, filtered(b.list, v.at.route.filter))
+            if which == Which.ForYou && !yours.any(|i| b.list.tickets[i].number == number) { v.go(.None) }
+        }
+        OPEN_TICKET => v.go(read_number(of))
+        OPEN_FILE => v.wants.push(.Go(Route { file: of, filter: v.at.route.filter.clone(), list: .None, number: v.at.route.number }))
+        OPEN_LINKED => if !early { v.go(read_number(of)) }
+        NEW_TICKET => v.wants.push(.NewTicket)
+        NO_FILTER => v.wants.push(.Go(nowhere()))
+        FOLD_GROUP => {
+            let state = if of == "finished" { State.Finished } else { State.Dropped }
+            if v.groups.contains(state) { v.groups.retain { s => s != state } } else { v.groups.push(state) }
+            v.draw(mut d, b, now)
+            v.moved = now
+        }
+        TRY_AGAIN => {
+            v.failed = .None
+            v.draw(mut d, b, now)
+        }
+        PICK_PICTURE => {
+            let .Some(o) = std.mem.replace(mut v.open, .None) else { return }
+            if o.detail is .Some(t) {
+                let linked = with_links(b, t)
+                let number = o.number
+                v.picks.retain { p => p.number != number }
+                v.picks.push(Pick { number, id: of.clone(), round: newest_picture(linked, b.files) ?? 0 })
+                v.painter.paint(mut d, o.pictures, pictures_els(b, linked, of))
+            }
+            o.picked = of
+            v.open = .Some(move o)
+        }
+        FOLD_WATCHERS | FOLD_TRAIL => if !early {
+            d.attr(n, .AriaExpanded, if d.value_of(n, .AriaExpanded) == "true" { "false" } else { "true" })
+            v.moved = now
+        }
+        OPEN_TERMINAL => {
+            let parts = of.split("\n")
+            if !early && parts.len() == 3 {
+                v.wants.push(.Terminal { herdr: if parts[0] == "core" { .Core } else { .Tui }, pane: parts[1].clone(), id: parts[2].clone() })
+            }
+        }
+        OPEN_LINK => if !early { v.wants.push(.Link(of)) }
+        DOWNLOAD => d.out.download(of)
+        SHOW_SAVED => v.go(read_number(of))
+        PICK_OPTION => {}
+        _ => {
+            let .Some(o) = std.mem.replace(mut v.open, .None) else { return }
+            v.press_ticket(mut d, b, mut o, act, of, now)
+            v.open = .Some(move o)
+            v.draw(mut d, b, now)
+        }
+    }
+}
+
+priv fn View.press_ticket(mut v: View, mut d: page.dom.Tree, b: Board, mut o: One, act: u32, of: str, now: f64) {
+    match act {
+        PICK_VERDICT => {
+            o.approval = .Some(if of == "approved" { Verdict.Approved } else { .Changes })
+            o.touched()
+        }
+        READ_AGAIN => {
+            d.out.bring_into_view(o.notice_box)
+            d.focus(o.notice_box)
+        }
+        SAVE | SAVE_AND_SEND => v.save_answer(mut d, b, mut o, act == SAVE_AND_SEND, now)
+        ADD_COMMENT => v.save_comment(mut d, mut o, now)
+        MARK_FINISHED => v.finish(mut d, mut o, now)
+        STOP_WAITING => {
+            o.waits_said = ""
+            let body = body_for(o.number)
+            body.ticket = read_number(of)
+            let _ = v.change(mut d, mut o, .StopWaiting, body, .None, now)
+        }
+        REMOVE_WATCHER => {
+            o.watch_said = ""
+            let body = body_for(o.number)
+            body.watcher = .Some(of.clone())
+            let _ = v.change(mut d, mut o, .RemoveWatcher, body, .None, now)
+        }
+        _ => {}
+    }
+}
+
+/// Opens a place in Tickets with the filter that is on now.
+priv fn View.go(mut v: View, number: Option<u64>) {
+    v.wants.push(.Go(Route { file: "", filter: v.at.route.filter.clone(), list: .None, number }))
+}

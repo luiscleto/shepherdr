@@ -1,0 +1,164 @@
+namespace push
+
+/// An HTTPS address, read as today's Shepherdr reads one.
+priv struct Link {
+    /// With its port, if it has one.
+    host: str
+    /// The path and the query.
+    target: str
+}
+
+/// Nothing if it isn't one, or if it has a user, a password or a fragment.
+priv fn read_link(whole: str) -> Option<Link> {
+    let end = whole.find("#") ?? whole.len()
+    if end + 1 < whole.len() { return .None }
+    let text = std.bytes.of_str(whole)[0..end]
+    for b in text { if b < ' ' || b == 127 { return .None } }
+    if text.len() < 8 { return .None }
+    for i in 0..8 { if std.text.ascii_lower(text[i]) != "https://".byte(i) { return .None } }
+    let query = std.bytes.find_byte(text, 8, text.len(), '?')
+    let slash = std.bytes.find_byte(text, 8, query, '/')
+    let host = read_host(text[8..slash]) ?? return .None
+    let path = text[slash..query]
+    // A path stays as it is written if everything in it may stand in one.
+    let plain = true
+    for b in path { if !(fits_path(b) || b == '%' || is_one_of(b, b"!'()*[]")) { plain = false } }
+    let written = written_again(path, .Path) ?? return .None
+    if plain { written = core.text.owned(path) }
+    written.push(core.text.owned(text[query..text.len()]))
+    .Some(Link { host, target: written })
+}
+
+priv fn link_text(l: Link) -> str { "https://${l.host}${l.target}" }
+
+/// How long the query is, without its `?`.
+priv fn query_size(l: Link) -> u64 {
+    let text = std.bytes.of_str(l.target)
+    text.len().saturating_sub(std.bytes.find_byte(text, 0, text.len(), '?') + 1)
+}
+
+priv fn is_one_of(b: u8, all: [u8]) -> bool {
+    for each in all { if b == each { return true } }
+    false
+}
+
+priv fn is_letter_or_digit(b: u8) -> bool { std.text.is_ascii_digit(b) || (b | 32) >= 'a' && (b | 32) <= 'z' }
+
+priv fn fits_path(b: u8) -> bool { is_letter_or_digit(b) || is_one_of(b, b"-_.~$&+,/:;=@") }
+
+priv fn fits_host(b: u8) -> bool { is_letter_or_digit(b) || is_one_of(b, b"-_.~!$&'()*+,;=:[]<>\"") }
+
+@derive(Copy)
+priv enum Part { Path, Host, Zone }
+
+priv fn hex(b: u8) -> Option<u8> {
+    if std.text.is_ascii_digit(b) { return .Some(b - '0') }
+    let c = b | 32
+    if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) } else { .None }
+}
+
+/// A part of an address with exactly those bytes escaped that Go escapes in it. A host may have
+/// escapes only for `%` and for bytes beyond ASCII.
+priv fn written_again(text: [u8], part: Part) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text[at]
+        let escaped = b == '%'
+        if escaped {
+            if at + 2 >= text.len() { return .None }
+            b = (hex(text[at + 1]) ?? return .None) << 4 | (hex(text[at + 2]) ?? return .None)
+        }
+        at += if escaped { 3 } else { 1 }
+        let fits = match part { .Path => fits_path(b), _ => fits_host(b) }
+        let allowed = match part {
+            .Path => true
+            .Host => b >= 128 || (if escaped { b == '%' } else { fits })
+            .Zone => fits || (if escaped { b == '%' || b == ' ' } else { b >= 128 })
+        }
+        if !allowed { return .None }
+        if fits {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte("0123456789ABCDEF".byte((b >> 4).to_u64()))
+            out.push_byte("0123456789ABCDEF".byte((b & 15).to_u64()))
+        }
+    }
+    .Some(core.text.owned(out.view_of()))
+}
+
+priv fn is_port(text: [u8]) -> bool {
+    if text.len() == 0 { return true }
+    if text[0] != ':' { return false }
+    for b in text[1..text.len()] { if !std.text.is_ascii_digit(b) { return false } }
+    true
+}
+
+/// A name or an IP address, with a port or without.
+priv fn read_host(text: [u8]) -> Option<str> {
+    if std.bytes.find_byte_opt(text, '@') is .Some(_) { return .None }
+    let open = std.bytes.rfind_byte(text, '[')
+    if open is .None {
+        let colon = std.bytes.find_byte(text, 0, text.len(), ':')
+        if colon == 0 || text.len() == 0 || !is_port(text[colon..text.len()]) { return .None }
+        return written_again(text, .Host)
+    }
+    if open != .Some(0) { return .None }
+    let close = std.bytes.rfind_byte(text, ']') ?? return .None
+    if !is_port(text[close + 1..text.len()]) { return .None }
+    let inside = text[1..close]
+    let zone = std.bytes.find(inside, 0, inside.len(), b"%25")
+    if zone + 3 == inside.len() { return .None }
+    let _ = std.sys.Ipv6Addr.parse_bytes(inside[0..zone]) ?? return .None
+    let zone_text = written_again(inside[zone..inside.len()], .Zone) ?? return .None
+    .Some("[${core.text.owned(inside[0..zone])}$zone_text]${core.text.owned(text[close + 1..text.len()])}")
+}
+
+/// Who a push service can write to about these notifications: a mail address or a page.
+@derive(Eq, Show)
+pub struct Contact { priv text: str }
+
+pub fn Contact.text(c: Contact) -> str { c.text.clone() }
+
+/// Reads what `-vapid-contact` has.
+pub fn Contact.read(text: str) -> Contact fails { Broken } {
+    if text.len() == 0 || text.len() > 2048 || core.text.trim(text).len() != text.len() { fail broken("-vapid-contact must be a real mailto: or HTTPS URI") }
+    if text.starts_with("mailto:") {
+        if !is_plain_address(text[7..text.len()]) { fail broken("-vapid-contact must contain one valid mailto: address") }
+        return Contact { text: text.clone() }
+    }
+    let link = read_link(text) ?? fail broken("-vapid-contact must be an absolute HTTPS URI without credentials or a fragment")
+    Contact { text: link_text(link) }
+}
+
+/// Whether it is a mail address and nothing around it.
+priv fn is_plain_address(address: str) -> bool {
+    let text = std.bytes.of_str(address)
+    let at = std.bytes.find_byte_opt(text, '@') ?? return false
+    let place = text[at + 1..text.len()]
+    for b in text { if b == '?' || b == '#' { return false } }
+    is_words(text[0..at]) && (is_words(place) || is_literal(place))
+}
+
+/// Words with single dots between them.
+priv fn is_words(text: [u8]) -> bool {
+    let after_dot = true
+    for b in text {
+        if b == '.' && after_dot { return false }
+        if b <= ' ' || b == 127 || is_one_of(b, b"()<>[]:;@\\,\"") { return false }
+        after_dot = b == '.'
+    }
+    !after_dot
+}
+
+/// An IP address in brackets.
+priv fn is_literal(text: [u8]) -> bool {
+    if text.len() < 2 || text[0] != '[' || text[text.len() - 1] != ']' { return false }
+    let inside = text[1..text.len() - 1]
+    if inside.starts_with(b"IPv6:") { return (try std.sys.IpAddr.parse_bytes(inside[5..inside.len()])) is .Ok(_) }
+    match std.sys.IpAddr.parse_bytes(inside) ?? return false {
+        .V4(_) => true
+        .V6(ip) => ip.octets()[0..12].eq([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255])
+    }
+}

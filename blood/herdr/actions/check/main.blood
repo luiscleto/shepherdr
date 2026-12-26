@@ -1,0 +1,107 @@
+///     side TUI_SOCKET CORE_SOCKET FOLDER
+///
+/// It takes one order a line:
+///
+///     prepare N space BODY, run N space BODY      or `terminal`; it answers `N STATUS BODY`
+///     signout                                     it answers `signout`
+namespace herdr.actions.check
+
+priv layer Log(): herdr.core.Log needs { std.sys.Stdio } {
+    fn write(level: herdr.core.Level, text: str, facts: [herdr.core.Fact]) { std.sys.Stdio.eprintln("$level $text") }
+}
+
+priv layer CoreListener(): herdr.core.Listener {
+    fn heard(s: herdr.core.Snapshot, first: bool) {}
+    fn changed() {}
+    fn published(s: herdr.core.Snapshot, first: bool) {}
+    fn ask_window() {}
+}
+
+priv layer Listener(): herdr.tui.Listener {
+    fn heard(s: herdr.tui.Snapshot, first: bool) {}
+    fn changed() {}
+    fn published(s: herdr.tui.Snapshot, first: bool) {}
+}
+
+struct Side {
+    actions: herdr.actions.Actions
+    tui: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>
+    core_board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
+    door: std.sync.Shared<std.sync.Mutex<terminal.core.check.Door>>
+    /// Each order's task takes one.
+    lines: std.sync.Channel<str>
+}
+
+/// The first word of a line, and the rest.
+priv fn word(line: str) -> (str, str) {
+    let at = line.find(" ") ?? return (line.clone(), "")
+    (line[0..at].clone(), line[at + 1..line.len()].clone())
+}
+
+priv fn Side.act(s: Side, line: str) needs { herdr.core.Log, access.session.SignIn, terminal.tui.child.Children, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } {
+    let (order, rest) = word(line)
+    let (number, more) = word(rest)
+    let (kind, body) = word(more)
+    let bytes = std.bytes.of_str(body)
+    let got = if order == "prepare" { s.actions.prepare(bytes, kind == "terminal") } else { s.actions.run(s.tui, s.core_board, bytes, kind == "terminal") }
+    let said = match got {
+        .Some(a) => "${a.status()} ${core.text.owned(core.text.trim(a.write()))}"
+        .None => "401"
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$number $said\n")) ?? ()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System, Log() } {
+        let args = std.os.args()
+        if args.len() != 3 { return 2 }
+        let app = herdr.actions.App.find(herdr.core.REPLY_LIMIT)
+        if app is .Some(a) && (try a.check()) is .Err(why) {
+            std.sys.Stdio.eprintln("Herdr app actions are off: ${why.text()}")
+            app = .None
+        }
+        let side = std.sync.Shared.new(Side {
+            actions: herdr.actions.Actions {
+                tui: herdr.actions.Tui.new(herdr.tui.Client.new(args[0], herdr.core.REPLY_LIMIT), args[2])
+                core: [herdr.actions.Core.new(herdr.core.Client.new(args[1], herdr.core.REPLY_LIMIT), move app, args[2])]
+            }
+            tui: herdr.tui.Board.new(true), core_board: herdr.core.Board.new(true), door: terminal.core.check.Door.new(), lines: std.sync.Channel.new<str>(1000)
+        })
+        scope {
+            let home = fork { provide { CoreListener() } { side.with { s => herdr.core.follow(s.core_board, herdr.core.Client.new(args[1], herdr.core.REPLY_LIMIT), args[2]) } } }
+            let tui = fork { provide { Listener() } { side.with { s => herdr.tui.follow(s.tui, herdr.tui.Client.new(args[0], herdr.core.REPLY_LIMIT)) } } }
+            let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            let input = std.bytes.Bytes.new()
+            loop {
+                if (std.sys.Stdio.read_in(mut input) ?? 0u64) == 0 { break }
+                while std.bytes.find_byte_opt(input.view_of(), 10) is .Some(end) {
+                    let line = core.text.owned(input.view_of()[0..end])
+                    input.consume(end + 1)
+                    side.with { s => { let _ = s.lines.try_send(line.clone()) } }
+                    tasks.push_linear(fork {
+                        side.with { s =>
+                            let line = s.lines.recv() ?? ""
+                            if line == "signout" {
+                                let _ = terminal.core.check.Door.sign_out(s.door, { || () })
+                                std.sys.Stdio.write_out(std.bytes.of_str("signout\n")) ?? ()
+                            } else {
+                                provide { terminal.core.check.SignedIn(s.door) } { s.act(line) }
+                            }
+                        }
+                    })
+                }
+            }
+            tasks.drain_with { move t => t.join_ok() }
+            home.cancel()
+            tui.cancel()
+        }
+        side.release_with { move s =>
+            let Side { actions: _, tui, core_board, door, lines } = move s
+            herdr.tui.Board.release(move tui)
+            herdr.core.Board.release(move core_board)
+            terminal.core.check.Door.release(move door)
+            lines.release()
+        }
+        0
+    } }
+}

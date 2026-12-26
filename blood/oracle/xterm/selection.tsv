@@ -1,0 +1,47 @@
+screen	gesture	selected	copied	sends
+words	drag from 1,0 to 6,0	ne tw	ne tw	
+words	drag from 2,0 to 5,1	e two(three) [four]{five} 'six',"seven"` eight\x0a  ind	e two(three) [four]{five} 'six',"seven"` eight\x0a  ind	
+words	Shift and drag from 2,0 to 5,1			
+words	Alt and drag from 2,0 to 6,2	e tw\x0ainde\x0a\xe6\x9c\xac\xe8\xaa\x9e	e tw\x0ainde\x0a\xe6\x9c\xac\xe8\xaa\x9e	
+words	click			
+words	click at 1,0, then Shift and click at 7,0	ne two	ne two	
+words	double click at 5,0	two	two	
+words	double click at 8,0	three	three	
+words	triple click at 5,0	one two(three) [four]{five} 'six',"seven"` eight	one two(three) [four]{five} 'six',"seven"` eight	
+words	triple click at 5,1	  indented line   	  indented line   	
+words	double click at 12,0	three	three	
+words	double click at 17,0	four	four	
+words	double click at 1,2	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e	
+words	double click at 12,2	\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd	\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd	
+words	double click at 5,3	nbsp here	nbsp here	
+words	double click at 3,4	/usr/lib/file.txt:10	/usr/lib/file.txt:10	
+words	double click at 23,4	a-b_c	a-b_c	
+words	drag over rows 0 to 4	one two(three) [four]{five} 'six',"seven"` eight\x0a  indented line   \x0a\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e text \xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd end\x0anbsp here\x0a/usr/lib/file.txt:10 a-b_c	one two(three) [four]{five} 'six',"seven"` eight\x0a  indented line   \x0a\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e text \xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd end\x0anbsp here\x0a/usr/lib/file.txt:10 a-b_c	
+words	double click at 5,0, then drag to 17,0	two(three) [four	two(three) [four	
+words	right click at 5,0 while the word is selected	two	two	
+words	what the right click put into the hidden box	two		
+words	Ctrl+C while the word is selected			\x03
+wrapped	drag from 1,0 to 6,0	bcdef	bcdef	
+wrapped	drag from 2,0 to 5,1	cdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi 	cdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi 	
+wrapped	Shift and drag from 2,0 to 5,1			
+wrapped	Alt and drag from 2,0 to 6,2	cdef\x0ahi \x0axt	cdef\x0ahi \x0axt	
+wrapped	click			
+wrapped	click at 1,0, then Shift and click at 7,0	bcdefg	bcdefg	
+wrapped	double click at 5,0	abcdefghi	abcdefghi	
+wrapped	double click at 8,0	abcdefghi	abcdefghi	
+wrapped	triple click at 5,0	abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi 	abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi 	
+wrapped	triple click at 5,1	abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi 	abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi abcdefghi 	
+mouse reports on	drag from 1,0 to 6,0			\x1b[<0;2;1M\x1b[<0;7;1m
+mouse reports on	drag from 2,0 to 5,1			\x1b[<0;3;1M\x1b[<0;6;2m
+mouse reports on	Shift and drag from 2,0 to 5,1	e two three\x0afour 	e two three\x0afour 	
+mouse reports on	Alt and drag from 2,0 to 6,2			\x1b[<8;3;1M\x1b[<8;7;3m
+mouse reports on	click			\x1b[<0;5;1M\x1b[<0;5;1m
+mouse reports on	click at 1,0, then Shift and click at 7,0			\x1b[<0;2;1M\x1b[<0;2;1m
+mouse reports on	double click at 5,0			\x1b[<0;6;1M\x1b[<0;6;1m\x1b[<0;6;1M\x1b[<0;6;1m
+mouse reports on	double click at 8,0			\x1b[<0;9;1M\x1b[<0;9;1m\x1b[<0;9;1M\x1b[<0;9;1m
+mouse reports on	triple click at 5,0			\x1b[<0;6;1M\x1b[<0;6;1m\x1b[<0;6;1M\x1b[<0;6;1m\x1b[<0;6;1M\x1b[<0;6;1m
+mouse reports on	triple click at 5,1			\x1b[<0;6;2M\x1b[<0;6;2m\x1b[<0;6;2M\x1b[<0;6;2m\x1b[<0;6;2M\x1b[<0;6;2m
+30 lines	drag from 3,5 past the top edge until it has scrolled to the first line	line\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0aline\x0alin		
+one two	copy two, then Shift+Ctrl+v		two	\x1b[200~two\x1b[201~
+one two	copy two, then Ctrl+v		two	\x16
+one two	copy two, then Shift+Insert		two	\x1b[200~two\x1b[201~

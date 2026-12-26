@@ -1,0 +1,94 @@
+namespace page.reader
+
+/// What `lines` wrote, to read: `[line style|style:text|…]`.
+priv fn shown(output: str) -> str {
+    let l = lines(output)
+    let b = l.bytes.view_of()
+    let r = page.dom.Reader.new()
+    let out = ""
+    for _ in 0..l.count {
+        assert core.text.owned(field(mut r, b)) == "reader-line"
+        out.push("[${styles(field(mut r, b))}")
+        for _ in 0..r.u32(b) {
+            assert field(mut r, b).len() == 0
+            out.push("|${styles(field(mut r, b))}:")
+            out.push(r.str(b))
+        }
+        out.push("]")
+    }
+    assert !r.bad && r.at == b.len()
+    out
+}
+
+priv fn field(mut r: page.dom.Reader, b: [u8]) -> Vec<u8> {
+    let n = r.u8(b).to_u64() + r.u8(b).to_u64() * 256
+    r.take(b, n).to_vec()
+}
+
+priv const NAMES: [str; 10] = ["", "", "back ", "", "deco ", "bold ", "", "dim ", "", ""]
+
+priv fn styles(b: Vec<u8>) -> str {
+    let r = page.dom.Reader.new()
+    let out = ""
+    while r.at < b.len() {
+        let code = r.u8(b).to_u64()
+        let n = r.u8(b).to_u64()
+        let value = core.text.owned(r.take(b, n))
+        if out != "" { out.push(" ") }
+        out.push("${NAMES[code]}$value")
+    }
+    out
+}
+
+test "every line of output is a block of its own" {
+    assert shown("one\r\ntwo\n") == "[|:one][|:two][]" && shown("") == "[]"
+    // Herdr Core's rows, each padded in one background, get it to the edge.
+    assert shown("\u{1b}[44mab   \u{1b}[m\nc") == "[back var(--terminal-4)|back var(--terminal-4):ab][|:c]"
+    assert shown("\u{1b}[44m  \u{1b}[1m \n") == "[back var(--terminal-4)|back var(--terminal-4):  ][]"
+    assert shown("a\u{1b}[44mb ") == "[|:a|back var(--terminal-4):b ]" && shown("a  ") == "[|:a  ]"
+}
+
+test "colours and styles are read as today" {
+    assert shown("\u{1b}[1;2;3;4;9;31mx\u{1b}[22;23;24;29;39my") == "[|var(--terminal-1) bold 700 dim 0.65 italic deco underline line-through:x|:y]"
+    assert shown("\u{1b}[7mx\u{1b}[27;8my\u{1b}[28;90;107mz") == "[|var(--terminal-paper) back var(--terminal-text):x|hidden:y|var(--terminal-8) back var(--terminal-15):z]"
+    assert shown("\u{1b}[38;5;196mx\u{1b}[38:2:1:2:3my\u{1b}[48;5;232mz") == "[|#ff0000:x|#010203:y|#010203 back #080808:z]"
+    // Too few or too large numbers give no colour, and what follows still counts.
+    assert shown("\u{1b}[31;38;5mx\u{1b}[38;2;300;0;1my\u{1b}[38;5;999;4mz") == "[|:x|bold 700:y|bold 700 deco underline:z]"
+    assert shown("\u{1b}[31;?;99999999999999999999999mx\u{1b}[mz") == "[|var(--terminal-1):x|:z]"
+}
+
+test "nothing but text and colours gets through" {
+    assert shown("a\u{1b}[2Jb\u{1b}[5;5Hc\u{7}\u{8}\td") == "[|:a|:b|:c\td]" && shown("<script>x</script>") == "[|:<script>x</script>]"
+    assert shown("a\u{1b}[31") == "[|:a]" && shown("a\u{1b}") == "[|:a]"
+    // As today, the text of a title shows.
+    assert shown("\u{1b}]0;t\u{7}é") == "[|:0;té]" && shown("\u{1b}éa\u{1b}😀b") == "[|:a|:\u{FFFD}b]"
+}
+
+test "any output becomes lines that can be read" (seed: u64, bytes: [u8; 256]) {
+    // Mostly what a colour or a line is made of, so that more than the first sign is reached.
+    let raw: Vec<u8> = []
+    let source: Vec<u8> = []
+    let common = "\u{1b}[0123456789;:m \n\r\t\u{1b}[\u{1b}[😀é"
+    for x in bytes {
+        raw.push(x)
+        source.push(if x < 200 { common.byte((x.to_u64() + seed % 200) % common.len()) } else { x })
+    }
+    for text in [source, raw] {
+        let l = lines(text)
+        let count: u64 = 1
+        for x in text { if x == '\n' { count += 1 } }
+        assert l.count <= count && l.count > 0
+        let b = l.bytes.view_of()
+        let r = page.dom.Reader.new()
+        for _ in 0..l.count {
+            field(mut r, b)
+            styles(field(mut r, b))
+            for _ in 0..r.u32(b) {
+                field(mut r, b)
+                styles(field(mut r, b))
+                r.str(b)
+            }
+        }
+        assert !r.bad && r.at == b.len()
+    }
+}

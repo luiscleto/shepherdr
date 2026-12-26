@@ -1,0 +1,65 @@
+/// Home goes on when the system fails to wait.
+namespace terminal.core.check
+
+test "a wait that fails is a lost connection to Herdr Core, and is written down once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let here = std.sys.Env.var("TMPDIR") ?? ""
+        assert here != ""
+        let folder = "$here/wait-${std.sys.Clock.wall().ns % 1_000_000_000}"
+        std.sys.Fs.make_dir_all(folder) ?? ()
+        let wires = std.sync.Shared.new(Wires.new())
+        let board = herdr.core.Board.new(true)
+        let breaks = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+        let told = std.sync.Shared.new_mutex<Vec<str>>([])
+        let (before, after): (Option<u64>, Option<u64>) = (.None, .None)
+        let (twice, all): (Vec<str>, Vec<str>) = ([], [])
+        let tried: u64 = 0
+        let again: Option<u64> = .None
+        scope {
+            let fake = fork { wires.with { w => w.serve("$folder/h", "$folder/p", 1) } }
+            let follower = fork { provide { Breaks(breaks), WritesDown(told), Nobody() } { herdr.core.follow(board, herdr.core.Client.new("$folder/h", herdr.core.REPLY_LIMIT), "/") } }
+            before = live_after(board, 0)
+            breaks.with { b => b.store(1, .Release) }
+            herdr.core.Board.refresh(board)
+            after = live_after(board, (before ?? 0) + 1)
+            // The next one fails again, and nothing went well in between.
+            breaks.with { b => b.store(1, .Release) }
+            herdr.core.Board.refresh(board)
+            twice = if live_after(board, (before ?? 0) + 2) is .Some(_) { told.with_mutex { mut t => t.clone() } } else { [] }
+            // Now one goes well, and then every wait fails for a while.
+            herdr.core.Board.refresh(board)
+            std.tasks.sleep(std.time.millis(300)) ?? ()
+            breaks.with { b => b.store(1_000_000, .Release) }
+            herdr.core.Board.refresh(board)
+            std.tasks.sleep(std.time.millis(1_500)) ?? ()
+            all = told.with_mutex { mut t => t.clone() }
+            tried = 1_000_000 - breaks.with { b => b.load(.Acquire) }
+            breaks.with { b => b.store(0, .Release) }
+            again = live_after(board, (before ?? 0) + 3)
+            wires.with { w => w.stop.store(true, .Release) }
+            follower.cancel()
+            fake.join_ok()
+        }
+        assert before is .Some(_) && after == .Some((before ?? 0) + 1)
+        assert twice == ["Waiting for Herdr failed"]
+        assert all == ["Waiting for Herdr failed", "Waiting for Herdr failed", "Cannot use this Herdr"]
+        // It tries once a second, not as often as it can.
+        assert tried < 20
+        assert again is .Some(_)
+        told.release_mutex()
+        breaks.release()
+        herdr.core.Board.release(move board)
+        wires.release_with { move w => w.release() }
+        std.sys.Fs.remove_tree(folder) ?? ()
+    }
+}
+
+/// How often the connection was lost, once Home is live after at least `gap` times.
+priv fn live_after(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, gap: u64) -> Option<u64> needs { std.tasks.Tasks } {
+    for _ in 0..2500 {
+        let side = herdr.core.Board.side(board)
+        if side.connection is .Live && side.gap >= gap { return .Some(side.gap) }
+        std.tasks.sleep(std.time.millis(2)) ?? break
+    }
+    .None
+}

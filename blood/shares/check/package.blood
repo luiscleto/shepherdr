@@ -1,0 +1,19 @@
+/// `shares.check`: uploads and shared files on standard input and output, to compare with today's
+/// Shepherdr on the same folders, and a program that feeds broken data to their readers. The product
+/// doesn't have it.
+Package {
+    name: "shares.check"
+    entry: "shares.check.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    // Nothing of our own: only `main` may hand out the right to call the system.
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "core", caps: [] }
+        Dep { name: "core.folder", caps: [.Fs], allow_ffi: true }
+        Dep { name: "core.mac", caps: [], allow_ffi: true }
+        Dep { name: "core.owner", caps: [], allow_ffi: true }
+        Dep { name: "core.private", caps: [.Env, .Fs, .Random] }
+        Dep { name: "uploads", caps: [.Clock, .Env, .Fs, .Random, .Scheduler] }
+        Dep { name: "shares", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+    ]
+}

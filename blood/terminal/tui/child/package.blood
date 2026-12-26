@@ -1,0 +1,9 @@
+/// `terminal.tui.child`: starts a program with pipes that can be waited for together with other
+/// things, which `std.sys.spawn_io` can't do. Only this has the right to use `std.os.Libc` and
+/// `std.sys.ProcSys` for it.
+Package {
+    name: "terminal.tui.child"
+    caps: [.Process]
+    test_caps: [.Clock, .Fs, .Net, .Process, .Scheduler]
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

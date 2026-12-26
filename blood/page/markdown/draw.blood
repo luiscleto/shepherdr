@@ -1,0 +1,177 @@
+/// Shows what was read. It only makes the elements named here and fills them with text. A link has
+/// no address of its own for the browser to follow: a press on it is only reported.
+namespace page.markdown
+
+/// What the browser made of the addresses in texts. Only it can say which are web addresses.
+pub struct Addresses {
+    known: std.SecureMap<str, str>
+    /// Those to ask the browser about next, for `page.dom.Out.read_links`.
+    wanted: Vec<str>
+}
+
+pub fn Addresses.new(key: std.crypto.SipKey) -> Addresses { Addresses { known: std.SecureMap.with_key(key), wanted: [] } }
+
+/// Notes the addresses of a text that aren't known yet. Whether there are any.
+pub fn Addresses.want(mut a: Addresses, blocks: Vec<Block>) -> bool {
+    let n = a.wanted.len()
+    a.in_blocks(blocks)
+    a.wanted.len() > n
+}
+
+/// Takes the browser's answers to `asked`, in the same order: the whole address, or nothing.
+pub fn Addresses.learn(mut a: Addresses, asked: Vec<str>, answers: Vec<str>) {
+    if asked.len() != answers.len() { return }
+    for i in 0..asked.len() {
+        let ok = answers[i].starts_with("http://") || answers[i].starts_with("https://")
+        a.known.insert(asked[i].clone(), if ok { answers[i].clone() } else { "" })
+    }
+}
+
+priv fn Addresses.in_blocks(mut a: Addresses, list: Vec<Block>) {
+    for b in list {
+        match b {
+            .Paragraph(parts) => a.in_parts(parts),
+            .Heading { parts, .. } => a.in_parts(parts),
+            .Quote(inner) => a.in_blocks(inner),
+            .List { items, .. } => for i in items { a.in_blocks(i.blocks) },
+            .Table { rows, .. } => for r in rows { for cell in r { a.in_parts(cell) } },
+            .Code(_) | .Rule => {}
+        }
+    }
+}
+
+priv fn Addresses.in_parts(mut a: Addresses, parts: Vec<Part>) {
+    for p in parts {
+        match p {
+            .Strong(inner) | .Emphasis(inner) | .Struck(inner) => a.in_parts(inner),
+            .Link { address, .. } => if a.known.get_view(address).is_none() { a.wanted.push(address.clone()) },
+            .Text(_) | .Code(_) => {}
+        }
+    }
+}
+
+priv struct Drawing {
+    act: u32
+    /// Every block and link, each after the ones it is inside.
+    directed: Vec<page.dom.Node>
+}
+
+/// Makes an element with what was read in it. A press on a link does `act`, `of` its address.
+/// Until the browser has said that an address is one, the link shows as the text it was written as.
+pub fn draw(mut d: page.dom.Tree, blocks: Vec<Block>, known: Addresses, act: u32) -> page.dom.Node {
+    let host = d.make(.Div, "t-md", "")
+    let w = Drawing { act, directed: [] }
+    w.blocks(mut d, host, blocks, known)
+    // Each block and link takes the direction of its own text. This comes last, innermost first: a
+    // browser checks again the text of everything around such an element whenever something is added
+    // inside it, which would make a long text slow to show.
+    while w.directed.try_pop() is .Some(n) { d.attr(n, .Dir, "auto") }
+    host
+}
+
+priv fn Drawing.block(mut w: Drawing, mut d: page.dom.Tree, host: page.dom.Node, tag: page.dom.Tag) -> page.dom.Node {
+    let n = d.make(tag, "", "")
+    w.directed.push(n)
+    d.put(n, host, page.dom.NONE)
+    n
+}
+
+priv fn Drawing.blocks(mut w: Drawing, mut d: page.dom.Tree, host: page.dom.Node, list: Vec<Block>, known: Addresses) {
+    for b in list {
+        match b {
+            .Paragraph(parts) => {
+                let n = w.block(mut d, host, .P)
+                w.parts(mut d, n, parts, known)
+            },
+            .Heading { level, parts } => {
+                // The ticket's title is the page's h2.
+                let n = w.block(mut d, host, match level { 1 => .H3, 2 => .H4, 3 => .H5, _ => .H6 })
+                w.parts(mut d, n, parts, known)
+            },
+            .Code(text) => {
+                let n = w.block(mut d, host, .Pre)
+                d.put(d.make(.Code, "", text), n, page.dom.NONE)
+            },
+            .Rule => d.put(d.make(.Hr, "", ""), host, page.dom.NONE),
+            .Quote(inner) => {
+                let n = w.block(mut d, host, .Blockquote)
+                w.blocks(mut d, n, inner, known)
+            },
+            .List { start, items } => {
+                let n = w.block(mut d, host, if start.is_some() { .Ol } else { .Ul })
+                if start is .Some(first) && first != 1 { d.attr(n, .Start, "$first") }
+                for i in items { w.entry(mut d, n, i, known) }
+            },
+            .Table { aligns, rows } => w.table(mut d, host, aligns, rows, known)
+        }
+    }
+}
+
+priv fn Drawing.entry(mut w: Drawing, mut d: page.dom.Tree, list: page.dom.Node, item: Entry, known: Addresses) {
+    let row = d.make(.Li, if item.done.is_some() { "t-task" } else { "" }, "")
+    let into = row
+    let rest = item.blocks.clone()
+    if item.done is .Some(done) {
+        // Its box takes the place of the dot. It can't be ticked here, so it is only a picture, and
+        // screen readers hear whether the task is done.
+        if rest.len() > 0 && rest[0] is .Paragraph(_) { into = w.block(mut d, row, .P) }
+        let words = d.make(.Span, "visually-hidden", if done { "done " } else { "not done " })
+        // Words with their own direction don't change the direction of the text.
+        d.attr(words, .Dir, "ltr")
+        d.add(into, [d.make(.Span, if done { "t-box t-done" } else { "t-box" }, ""), words])
+        if into != row && rest.try_remove(0) is .Some(first) && first is .Paragraph(parts) { w.parts(mut d, into, parts, known) }
+    }
+    w.blocks(mut d, row, rest, known)
+    d.put(row, list, page.dom.NONE)
+}
+
+priv fn Drawing.table(mut w: Drawing, mut d: page.dom.Tree, host: page.dom.Node, aligns: Vec<Align>, rows: Vec<Vec<Vec<Part>>>, known: Addresses) {
+    let scroll = d.make(.Div, "t-scroll", "")
+    let table = d.make(.Table, "", "")
+    let (head, body) = (d.make(.Thead, "", ""), d.make(.Tbody, "", ""))
+    for i in 0..rows.len() {
+        let row = d.make(.Tr, "", "")
+        for j in 0..rows[i].len() {
+            let cell = w.block(mut d, row, if i == 0 { .Th } else { .Td })
+            match aligns[j] { .Center => d.class(cell, "t-center"), .Right => d.class(cell, "t-right"), .None => {} }
+            w.parts(mut d, cell, rows[i][j], known)
+        }
+        d.put(row, if i == 0 { head } else { body }, page.dom.NONE)
+    }
+    d.add(table, [head, body])
+    d.put(table, scroll, page.dom.NONE)
+    d.put(scroll, host, page.dom.NONE)
+}
+
+priv fn Drawing.parts(mut w: Drawing, mut d: page.dom.Tree, host: page.dom.Node, list: Vec<Part>, known: Addresses) {
+    for p in list {
+        match p {
+            .Text(text) => d.words(host, text),
+            .Code(text) => d.put(d.make(.Code, "", text), host, page.dom.NONE),
+            .Strong(inner) => w.within(mut d, host, .Strong, inner, known),
+            .Emphasis(inner) => w.within(mut d, host, .Em, inner, known),
+            .Struck(inner) => w.within(mut d, host, .S, inner, known),
+            .Link { address, label, written } => {
+                let whole = if known.known.get_view(address) is .Some(a) { a.to_owned() } else { "" }
+                if whole == "" {
+                    d.words(host, written)
+                    continue
+                }
+                // It is pressed, never followed: without an address of its own, a long press or a
+                // middle click can't open it past the question.
+                let n = w.block(mut d, host, .Span)
+                d.class(n, "t-md-link")
+                d.attr(n, .Tabindex, "0")
+                d.attr(n, .Role, "link")
+                d.on(n, w.act, whole, "")
+                w.parts(mut d, n, if label.len() > 0 { label.clone() } else { inline(whole, true) }, known)
+            }
+        }
+    }
+}
+
+priv fn Drawing.within(mut w: Drawing, mut d: page.dom.Tree, host: page.dom.Node, tag: page.dom.Tag, inner: Vec<Part>, known: Addresses) {
+    let n = d.make(tag, "", "")
+    w.parts(mut d, n, inner, known)
+    d.put(n, host, page.dom.NONE)
+}

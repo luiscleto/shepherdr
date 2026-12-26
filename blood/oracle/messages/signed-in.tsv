@@ -1,0 +1,139 @@
+step	between	connection	from	form	channel	kind	payload
+1				step			Shepherdr starts with sign-in on
+1	core	1	shepherdr	line			{"id":1,"jsonrpc":"2.0","method":"hello","params":{"generation":1}}\x0a
+1	core	1	core	line			{"id":1,"jsonrpc":"2.0","result":{"core":{"id":"11510f9d55e19caf8d68853d124462c3","name":"recorder"},"features":["framed","attach","events","status","shell","resize_notifications","automatic_input","restart_environment","put_chunks"],"framed":false,"generation":1,"keeps_running_after_logout":null,"logout_linger_user":null,"methods":["hello","server.status","server.stop","server.restart","terminal.run","templates.list","terminal.list","terminal.get","terminal.kill","terminal.rm","terminal.keep","terminal.label","terminal.read","terminal.attach","terminal.send","terminal.wait","terminal.keys","terminal.interrupt","terminal.put","terminal.put_begin","terminal.put_chunk","terminal.put_finish","terminal.put_abort","machine.exec","file.read","file.write","file.edit","doc.get","doc.set","events.subscribe","machine.add","machine.list","machine.connect","machine.rename","machine.rm","rpc.discover"],"version":"0.1.23"}}\x0a
+1	core	1	shepherdr	line			{"id":2,"jsonrpc":"2.0","method":"events.subscribe","params":{}}\x0a
+1	core	1	core	line			{"id":2,"jsonrpc":"2.0","result":{"channel":null,"seq":1,"terminals":[{"address":"t1","argv":["/home/person/recorded------------------------------------/bin/lines.sh","3"],"cols":40,"created_ms":1798223993740,"cwd":"/home/person/recorded------------------------------------/home","die_with_parent":false,"exit_code":null,"finished_ms":null,"identity":"ghostty 1.3.2-dev","keep":true,"labels":{},"name":null,"notify":false,"parent":null,"pid":426172,"reason":null,"reported":false,"rm":false,"rows":5,"screen":"exact","signal":null,"state":"live","status":null,"status_ms":null,"template":null,"title":"","turn":0}]}}\x0a
+1	core	2	shepherdr	line			{"id":3,"jsonrpc":"2.0","method":"hello","params":{"generation":1}}\x0a
+1	core	2	core	line		same as line 4	"id":3
+1	core	2	shepherdr	line			{"id":4,"jsonrpc":"2.0","method":"terminal.list","params":{}}\x0a
+1	core	2	core	line			{"id":4,"jsonrpc":"2.0","result":{"hidden_finished":0,"machines":[],"terminals":[{"address":"t1","argv":["/home/person/recorded------------------------------------/bin/lines.sh","3"],"cols":40,"created_ms":1798223993740,"cwd":"/home/person/recorded------------------------------------/home","die_with_parent":false,"exit_code":null,"finished_ms":null,"identity":"ghostty 1.3.2-dev","keep":true,"labels":{},"name":null,"notify":false,"parent":null,"pid":426172,"reason":null,"reported":false,"rm":false,"rows":5,"screen":"exact","signal":null,"state":"live","status":null,"status_ms":null,"template":null,"title":"","turn":0}]}}\x0a
+1	core	2	shepherdr	line			{"id":5,"jsonrpc":"2.0","method":"doc.get","params":{"name":"herdr-app"}}\x0a
+1	core	2	core	line			{"id":5,"jsonrpc":"2.0","result":{"value":null,"version":0}}\x0a
+1	core	2	shepherdr	end			
+1	core	2	core	end			
+1	core	1	core	line			{"jsonrpc":"2.0","method":"event","params":{"data":{"argv":["/bin/sh","/home/person/recorded------------------------------------/bin/lines.sh","3"],"cwd":"/home/person/recorded------------------------------------/home","name":"lines.sh","pid":426172},"seq":2,"terminal":"t1","type":"foreground"}}\x0a
+1	core	3	shepherdr	line			{"id":6,"jsonrpc":"2.0","method":"hello","params":{"generation":1}}\x0a
+1	core	3	core	line		same as line 4	"id":6
+1	core	3	shepherdr	line			{"id":7,"jsonrpc":"2.0","method":"terminal.list","params":{}}\x0a
+1	core	3	core	line			{"id":7,"jsonrpc":"2.0","result":{"hidden_finished":0,"machines":[],"terminals":[{"address":"t1","argv":["/home/person/recorded------------------------------------/bin/lines.sh","3"],"cols":40,"created_ms":1798223993740,"cwd":"/home/person/recorded------------------------------------/home","die_with_parent":false,"exit_code":null,"finished_ms":null,"foreground":{"argv":["/bin/sh","/home/person/recorded------------------------------------/bin/lines.sh","3"],"cwd":"/home/person/recorded------------------------------------/home","name":"lines.sh","pid":426172},"identity":"ghostty 1.3.2-dev","keep":true,"labels":{},"name":null,"notify":false,"parent":null,"pid":426172,"reason":null,"reported":false,"rm":false,"rows":5,"screen":"exact","signal":null,"state":"live","status":null,"status_ms":null,"template":null,"title":"","turn":0}]}}\x0a
+1	core	3	shepherdr	line			{"id":8,"jsonrpc":"2.0","method":"doc.get","params":{"name":"herdr-app"}}\x0a
+1	core	3	core	line			{"id":8,"jsonrpc":"2.0","result":{"value":null,"version":0}}\x0a
+1	core	3	shepherdr	end			
+1	core	3	core	end			
+2				step			Pages without a sign-in, or with one it doesn't know
+2	page	1	page	open			/api/home
+2	page	1	shepherdr	refused			401 Unauthorized\x0a{"error":"Sign in again."}\x0a
+2	page	2	page	open			/api/terminal?herdr=core&pane=t1&terminal=11510f9d55e19caf8d68853d124462c3%3At1&mode=observe&cols=40&rows=5
+2	page	2	shepherdr	refused			401 Unauthorized\x0a{"error":"Sign in again."}\x0a
+2	page	3	page	open			/api/home
+2	page	3	shepherdr	refused			401 Unauthorized\x0a{"error":"Sign in again."}\x0a
+2	page	4	page	open			/api/terminal?herdr=core&pane=t1&terminal=11510f9d55e19caf8d68853d124462c3%3At1&mode=control&cols=40&rows=5
+2	page	4	shepherdr	refused			401 Unauthorized\x0a{"error":"Sign in again."}\x0a
+2	page	5	page	request		Reader without a sign-in	GET /api/terminal/read?herdr=core&pane=t1&terminal=11510f9d55e19caf8d68853d124462c3%3At1&mode=observe&cols=40&rows=5&lines=5&source=recent HTTP/1.1\x0d\x0aHost: shepherdr.example\x0d\x0aConnection: close\x0d\x0a\x0d\x0a
+2	page	5	shepherdr	reply		Reader without a sign-in	HTTP/1.1 401 Unauthorized\x0d\x0aCache-Control: no-store\x0d\x0aContent-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\x0d\x0aContent-Type: application/json\x0d\x0aCross-Origin-Opener-Policy: same-origin\x0d\x0aPermissions-Policy: accelerometer=(), browsing-topics=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), midi=(), payment=(), serial=(), usb=()\x0d\x0aReferrer-Policy: no-referrer\x0d\x0aX-Content-Type-Options: nosniff\x0d\x0aX-Frame-Options: DENY\x0d\x0aDate: Fri, 25 Dec 2026 18:39:55 GMT\x0d\x0aContent-Length: 27\x0d\x0aConnection: close\x0d\x0a\x0d\x0a{"error":"Sign in again."}\x0a
+2	page	6	page	request		devices with an unknown sign-in	GET /api/devices HTTP/1.1\x0d\x0aHost: shepherdr.example\x0d\x0aConnection: close\x0d\x0aCookie: __Host-shepherdr_session=XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\x0d\x0a\x0d\x0a
+2	page	6	shepherdr	reply		devices with an unknown sign-in	HTTP/1.1 401 Unauthorized\x0d\x0aCache-Control: no-store\x0d\x0aContent-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\x0d\x0aContent-Type: application/json\x0d\x0aCross-Origin-Opener-Policy: same-origin\x0d\x0aPermissions-Policy: accelerometer=(), browsing-topics=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), midi=(), payment=(), serial=(), usb=()\x0d\x0aReferrer-Policy: no-referrer\x0d\x0aSet-Cookie: __Host-shepherdr_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0; HttpOnly; Secure; SameSite=Strict\x0d\x0aX-Content-Type-Options: nosniff\x0d\x0aX-Frame-Options: DENY\x0d\x0aDate: Fri, 25 Dec 2026 18:39:55 GMT\x0d\x0aContent-Length: 27\x0d\x0aConnection: close\x0d\x0a\x0d\x0a{"error":"Sign in again."}\x0a
+3				step			The Phone opens Home and a terminal, twice, and the Laptop once
+3	page	7	page	open			/api/home
+3	page	8	page	open			/api/terminal?herdr=core&pane=t1&terminal=11510f9d55e19caf8d68853d124462c3%3At1&mode=observe&cols=40&rows=5
+3	page	7	shepherdr	message		text	{"epoch":"<epoch>","tui":{"connection":"not_running","gap":0,"has_home":false,"herdr_version":"","home":{"blocked_count":0,"error_count":0,"working_count":0,"workspaces":[]},"last_known":false,"can_open_terminals":false},"core":{"connection":"live","gap":0,"has_home":true,"herdr_version":"0.1.23","home":{"blocked_count":0,"error_count":0,"working_count":0,"workspaces":[{"actions":[],"id":"other","label":"Other terminals","number":1,"tabs":[{"current":false,"id":"other","label":"Other terminals","number":1,"terminals":[{"actions":["close_terminal"],"pane_id":"t1","terminal_id":"11510f9d55e19caf8d68853d124462c3:t1","title":"Terminal"}]}]}]},"last_known":false,"can_open_terminals":true}}\x0a
+3	page	7	shepherdr	message		text	{"type":"shared","epoch":"<epoch>","files":[]}
+3	core	4	shepherdr	line			{"id":0,"jsonrpc":"2.0","method":"hello","params":{"framed":true,"generation":1}}\x0a
+3	page	9	page	open			/api/home
+3	core	4	core	line			{"id":0,"jsonrpc":"2.0","result":{"core":{"id":"11510f9d55e19caf8d68853d124462c3","name":"recorder"},"features":["framed","attach","events","status","shell","resize_notifications","automatic_input","restart_environment","put_chunks"],"framed":true,"generation":1,"keeps_running_after_logout":null,"logout_linger_user":null,"methods":["hello","server.status","server.stop","server.restart","terminal.run","templates.list","terminal.list","terminal.get","terminal.kill","terminal.rm","terminal.keep","terminal.label","terminal.read","terminal.attach","terminal.send","terminal.wait","terminal.keys","terminal.interrupt","terminal.put","terminal.put_begin","terminal.put_chunk","terminal.put_finish","terminal.put_abort","machine.exec","file.read","file.write","file.edit","doc.get","doc.set","events.subscribe","machine.add","machine.list","machine.connect","machine.rename","machine.rm","rpc.discover"],"version":"0.1.23"}}\x0a
+3	page	10	page	open			/api/terminal?herdr=core&pane=t1&terminal=11510f9d55e19caf8d68853d124462c3%3At1&mode=observe&cols=40&rows=5
+3	core	4	shepherdr	frame	0	data	{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{"terminal":"t1"}}
+3	page	9	shepherdr	message		text	{"epoch":"<epoch>","tui":{"connection":"not_running","gap":0,"has_home":false,"herdr_version":"","home":{"blocked_count":0,"error_count":0,"working_count":0,"workspaces":[]},"last_known":false,"can_open_terminals":false},"core":{"connection":"live","gap":0,"has_home":true,"herdr_version":"0.1.23","home":{"blocked_count":0,"error_count":0,"working_count":0,"workspaces":[{"actions":[],"id":"other","label":"Other terminals","number":1,"tabs":[{"current":false,"id":"other","label":"Other terminals","number":1,"terminals":[{"actions":["close_terminal"],"pane_id":"t1","terminal_id":"11510f9d55e19caf8d68853d124462c3:t1","title":"Terminal"}]}]}]},"last_known":false,"can_open_terminals":true}}\x0a
+3	page	9	shepherdr	message		text	{"type":"shared","epoch":"<epoch>","files":[]}
+3	core	4	core	frame	0	data	{"id":1,"jsonrpc":"2.0","result":{"channel":1,"seq":2,"terminals":[{"address":"t1","argv":["/home/person/recorded------------------------------------/bin/lines.sh","3"],"cols":40,"created_ms":1798223993740,"cwd":"/home/person/recorded------------------------------------/home","die_with_parent":false,"exit_code":null,"finished_ms":null,"foreground":{"argv":["/bin/sh","/home/person/recorded------------------------------------/bin/lines.sh","3"],"cwd":"/home/person/recorded------------------------------------/home","name":"lines.sh","pid":426172},"identity":"ghostty 1.3.2-dev","keep":true,"labels":{},"name":null,"notify":false,"parent":null,"pid":426172,"reason":null,"reported":false,"rm":false,"rows":5,"screen":"exact","signal":null,"state":"live","status":null,"status_ms":null,"template":null,"title":"","turn":0}]}}
+3	core	5	shepherdr	line			{"id":0,"jsonrpc":"2.0","method":"hello","params":{"framed":true,"generation":1}}\x0a
+3	page	11	page	open			/api/home
+3	core	5	core	line		same as line 44	"id":0
+3	core	4	shepherdr	frame	0	data	{"id":2,"jsonrpc":"2.0","method":"terminal.attach","params":{"cols":40,"history":2000,"observe":true,"rows":5,"terminal":"t1"}}
+3	core	5	shepherdr	frame	0	data	{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{"terminal":"t1"}}
+3	page	12	page	open			/api/terminal?herdr=core&pane=t1&terminal=11510f9d55e19caf8d68853d124462c3%3At1&mode=observe&cols=40&rows=5
+3	core	4	core	frame	0	data	{"id":2,"jsonrpc":"2.0","result":{"automatic_input":true,"channel":2,"resize_notifications":false,"terminal":{"address":"t1","argv":["/home/person/recorded------------------------------------/bin/lines.sh","3"],"cols":40,"created_ms":1798223993740,"cwd":"/home/person/recorded------------------------------------/home","die_with_parent":false,"exit_code":null,"finished_ms":null,"foreground":{"argv":["/bin/sh","/home/person/recorded------------------------------------/bin/lines.sh","3"],"cwd":"/home/person/recorded------------------------------------/home","name":"lines.sh","pid":426172},"identity":"ghostty 1.3.2-dev","keep":true,"labels":{},"name":null,"notify":false,"parent":null,"pid":426172,"reason":null,"reported":false,"rm":false,"rows":5,"screen":"exact","signal":null,"state":"live","status":null,"status_ms":null,"template":null,"title":"","turn":0}}}
+3	core	4	core	frame	2	data	\x18\x1b[!p\x1b[?2026l\x1b[?9l\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?2004l\x1b[?1l\x1b[?66l\x1b[?2031l\x1b[?2048l\x1b[=0;1u\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2J\x1b[3g\x1b[9G\x1bH\x1b[17G\x1bH\x1b[25G\x1bH\x1b[33G\x1bH\x1b[Hline 001 \x1b[0m\x1b[38;5;1mcolour\x1b[0m\x0d\x0aline 002 \x1b[0m\x1b[38;5;2mcolour\x1b[0m\x0d\x0aline 003 \x1b[0m\x1b[38;5;3mcolour\x1b[0m\x1b[4;1H\x1b[0m\x1b[?9001l
+3	page	11	shepherdr	message		text	{"epoch":"<epoch>","tui":{"connection":"not_running","gap":0,"has_home":false,"herdr_version":"","home":{"blocked_count":0,"error_count":0,"working_count":0,"workspaces":[]},"last_known":false,"can_open_terminals":false},"core":{"connection":"live","gap":0,"has_home":true,"herdr_version":"0.1.23","home":{"blocked_count":0,"error_count":0,"working_count":0,"workspaces":[{"actions":[],"id":"other","label":"Other terminals","number":1,"tabs":[{"current":false,"id":"other","label":"Other terminals","number":1,"terminals":[{"actions":["close_terminal"],"pane_id":"t1","terminal_id":"11510f9d55e19caf8d68853d124462c3:t1","title":"Terminal"}]}]}]},"last_known":false,"can_open_terminals":true}}\x0a
+3	page	11	shepherdr	message		text	{"type":"shared","epoch":"<epoch>","files":[]}
+3	core	5	core	frame	0	same as line 49	"id":1
+3	core	4	shepherdr	frame	2	credit	9\x01\x00\x00
+3	core	6	shepherdr	line			{"id":0,"jsonrpc":"2.0","method":"hello","params":{"framed":true,"generation":1}}\x0a
+3	core	5	shepherdr	frame	0	data	{"id":2,"jsonrpc":"2.0","method":"terminal.attach","params":{"cols":40,"history":2000,"observe":true,"rows":5,"terminal":"t1"}}
+3	page	8	shepherdr	message		text	{"bytes":"GBtbIXAbWz8yMDI2bBtbPzlsG1s/MTAwMGwbWz8xMDAxbBtbPzEwMDJsG1s/MTAwM2wbWz8xMDA0bBtbPzEwMDVsG1s/MTAwNmwbWz8xMDE1bBtbPzEwMTZsG1s/MjAwNGwbWz8xbBtbPzY2bBtbPzIwMzFsG1s/MjA0OGwbWz0wOzF1G1s/MTA0OWwbWz8xMDQ3bBtbPzQ3bBtbSBtbMkobWzNnG1s5RxtIG1sxN0cbSBtbMjVHG0gbWzMzRxtIG1tIbGluZSAwMDEgG1swbRtbMzg7NTsxbWNvbG91chtbMG0NCmxpbmUgMDAyIBtbMG0bWzM4OzU7Mm1jb2xvdXIbWzBtDQpsaW5lIDAwMyAbWzBtG1szODs1OzNtY29sb3VyG1swbRtbNDsxSBtbMG0bWz85MDAxbA==","encoding":"ansi","full":true,"height":5,"seq":1,"type":"terminal.frame","width":40}\x0a
+3	page	13	page	open			/api/home
+3	core	6	core	line		same as line 44	"id":0
+3	core	6	shepherdr	frame	0	data	{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{"terminal":"t1"}}
+3	page	14	page	open			/api/terminal?herdr=core&pane=t1&terminal=11510f9d55e19caf8d68853d124462c3%3At1&mode=observe&cols=40&rows=5
+3	core	5	core	frame	0	same as line 56	"id":2
+3	page	13	shepherdr	message		text	{"epoch":"<epoch>","tui":{"connection":"not_running","gap":0,"has_home":false,"herdr_version":"","home":{"blocked_count":0,"error_count":0,"working_count":0,"workspaces":[]},"last_known":false,"can_open_terminals":false},"core":{"connection":"live","gap":0,"has_home":true,"herdr_version":"0.1.23","home":{"blocked_count":0,"error_count":0,"working_count":0,"workspaces":[{"actions":[],"id":"other","label":"Other terminals","number":1,"tabs":[{"current":false,"id":"other","label":"Other terminals","number":1,"terminals":[{"actions":["close_terminal"],"pane_id":"t1","terminal_id":"11510f9d55e19caf8d68853d124462c3:t1","title":"Terminal"}]}]}]},"last_known":false,"can_open_terminals":true}}\x0a
+3	page	13	shepherdr	message		text	{"type":"shared","epoch":"<epoch>","files":[]}
+3	core	6	core	frame	0	same as line 49	"id":1
+3	core	5	core	frame	2	data	\x18\x1b[!p\x1b[?2026l\x1b[?9l\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?2004l\x1b[?1l\x1b[?66l\x1b[?2031l\x1b[?2048l\x1b[=0;1u\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2J\x1b[3g\x1b[9G\x1bH\x1b[17G\x1bH\x1b[25G\x1bH\x1b[33G\x1bH\x1b[Hline 001 \x1b[0m\x1b[38;5;1mcolour\x1b[0m\x0d\x0aline 002 \x1b[0m\x1b[38;5;2mcolour\x1b[0m\x0d\x0aline 003 \x1b[0m\x1b[38;5;3mcolour\x1b[0m\x1b[4;1H\x1b[0m\x1b[?9001l
+3	page	10	shepherdr	message		text	{"bytes":"GBtbIXAbWz8yMDI2bBtbPzlsG1s/MTAwMGwbWz8xMDAxbBtbPzEwMDJsG1s/MTAwM2wbWz8xMDA0bBtbPzEwMDVsG1s/MTAwNmwbWz8xMDE1bBtbPzEwMTZsG1s/MjAwNGwbWz8xbBtbPzY2bBtbPzIwMzFsG1s/MjA0OGwbWz0wOzF1G1s/MTA0OWwbWz8xMDQ3bBtbPzQ3bBtbSBtbMkobWzNnG1s5RxtIG1sxN0cbSBtbMjVHG0gbWzMzRxtIG1tIbGluZSAwMDEgG1swbRtbMzg7NTsxbWNvbG91chtbMG0NCmxpbmUgMDAyIBtbMG0bWzM4OzU7Mm1jb2xvdXIbWzBtDQpsaW5lIDAwMyAbWzBtG1szODs1OzNtY29sb3VyG1swbRtbNDsxSBtbMG0bWz85MDAxbA==","encoding":"ansi","full":true,"height":5,"seq":1,"type":"terminal.frame","width":40}\x0a
+3	core	5	shepherdr	frame	2	credit	9\x01\x00\x00
+3	core	6	shepherdr	frame	0	data	{"id":2,"jsonrpc":"2.0","method":"terminal.attach","params":{"cols":40,"history":2000,"observe":true,"rows":5,"terminal":"t1"}}
+3	core	7	shepherdr	line			{"id":0,"jsonrpc":"2.0","method":"hello","params":{"framed":true,"generation":1}}\x0a
+3	core	7	core	line		same as line 44	"id":0
+3	core	6	core	frame	0	same as line 56	"id":2
+3	core	7	shepherdr	frame	0	data	{"id":1,"jsonrpc":"2.0","method":"events.subscribe","params":{"terminal":"t1"}}
+3	core	6	core	frame	2	data	\x18\x1b[!p\x1b[?2026l\x1b[?9l\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?2004l\x1b[?1l\x1b[?66l\x1b[?2031l\x1b[?2048l\x1b[=0;1u\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2J\x1b[3g\x1b[9G\x1bH\x1b[17G\x1bH\x1b[25G\x1bH\x1b[33G\x1bH\x1b[Hline 001 \x1b[0m\x1b[38;5;1mcolour\x1b[0m\x0d\x0aline 002 \x1b[0m\x1b[38;5;2mcolour\x1b[0m\x0d\x0aline 003 \x1b[0m\x1b[38;5;3mcolour\x1b[0m\x1b[4;1H\x1b[0m\x1b[?9001l
+3	page	12	shepherdr	message		text	{"bytes":"GBtbIXAbWz8yMDI2bBtbPzlsG1s/MTAwMGwbWz8xMDAxbBtbPzEwMDJsG1s/MTAwM2wbWz8xMDA0bBtbPzEwMDVsG1s/MTAwNmwbWz8xMDE1bBtbPzEwMTZsG1s/MjAwNGwbWz8xbBtbPzY2bBtbPzIwMzFsG1s/MjA0OGwbWz0wOzF1G1s/MTA0OWwbWz8xMDQ3bBtbPzQ3bBtbSBtbMkobWzNnG1s5RxtIG1sxN0cbSBtbMjVHG0gbWzMzRxtIG1tIbGluZSAwMDEgG1swbRtbMzg7NTsxbWNvbG91chtbMG0NCmxpbmUgMDAyIBtbMG0bWzM4OzU7Mm1jb2xvdXIbWzBtDQpsaW5lIDAwMyAbWzBtG1szODs1OzNtY29sb3VyG1swbRtbNDsxSBtbMG0bWz85MDAxbA==","encoding":"ansi","full":true,"height":5,"seq":1,"type":"terminal.frame","width":40}\x0a
+3	core	6	shepherdr	frame	2	credit	9\x01\x00\x00
+3	core	7	core	frame	0	same as line 49	"id":1
+3	core	7	shepherdr	frame	0	data	{"id":2,"jsonrpc":"2.0","method":"terminal.attach","params":{"cols":40,"history":2000,"observe":true,"rows":5,"terminal":"t1"}}
+3	core	7	core	frame	0	same as line 56	"id":2
+3	core	7	core	frame	2	data	\x18\x1b[!p\x1b[?2026l\x1b[?9l\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?2004l\x1b[?1l\x1b[?66l\x1b[?2031l\x1b[?2048l\x1b[=0;1u\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2J\x1b[3g\x1b[9G\x1bH\x1b[17G\x1bH\x1b[25G\x1bH\x1b[33G\x1bH\x1b[Hline 001 \x1b[0m\x1b[38;5;1mcolour\x1b[0m\x0d\x0aline 002 \x1b[0m\x1b[38;5;2mcolour\x1b[0m\x0d\x0aline 003 \x1b[0m\x1b[38;5;3mcolour\x1b[0m\x1b[4;1H\x1b[0m\x1b[?9001l
+3	page	14	shepherdr	message		text	{"bytes":"GBtbIXAbWz8yMDI2bBtbPzlsG1s/MTAwMGwbWz8xMDAxbBtbPzEwMDJsG1s/MTAwM2wbWz8xMDA0bBtbPzEwMDVsG1s/MTAwNmwbWz8xMDE1bBtbPzEwMTZsG1s/MjAwNGwbWz8xbBtbPzY2bBtbPzIwMzFsG1s/MjA0OGwbWz0wOzF1G1s/MTA0OWwbWz8xMDQ3bBtbPzQ3bBtbSBtbMkobWzNnG1s5RxtIG1sxN0cbSBtbMjVHG0gbWzMzRxtIG1tIbGluZSAwMDEgG1swbRtbMzg7NTsxbWNvbG91chtbMG0NCmxpbmUgMDAyIBtbMG0bWzM4OzU7Mm1jb2xvdXIbWzBtDQpsaW5lIDAwMyAbWzBtG1szODs1OzNtY29sb3VyG1swbRtbNDsxSBtbMG0bWz85MDAxbA==","encoding":"ansi","full":true,"height":5,"seq":1,"type":"terminal.frame","width":40}\x0a
+3	core	7	shepherdr	frame	2	credit	9\x01\x00\x00
+4				step			The Phone's first sign-in signs out
+4	page	15	page	request		sign out	POST /api/auth/sign-out HTTP/1.1\x0d\x0aHost: shepherdr.example\x0d\x0aConnection: close\x0d\x0aCookie: __Host-shepherdr_session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\x0d\x0aOrigin: https://shepherdr.example\x0d\x0aContent-Type: application/json\x0d\x0aContent-Length: 2\x0d\x0a\x0d\x0a{}
+4	core	4	shepherdr	frame	2	close	
+4	core	4	shepherdr	end			
+4	page	7	shepherdr	end			without a close message
+4	page	8	shepherdr	end			without a close message
+4	core	4	core	end			
+4	page	15	shepherdr	reply		sign out	HTTP/1.1 200 OK\x0d\x0aCache-Control: no-store\x0d\x0aContent-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\x0d\x0aContent-Type: application/json\x0d\x0aCross-Origin-Opener-Policy: same-origin\x0d\x0aPermissions-Policy: accelerometer=(), browsing-topics=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), midi=(), payment=(), serial=(), usb=()\x0d\x0aReferrer-Policy: no-referrer\x0d\x0aSet-Cookie: __Host-shepherdr_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0; HttpOnly; Secure; SameSite=Strict\x0d\x0aX-Content-Type-Options: nosniff\x0d\x0aX-Frame-Options: DENY\x0d\x0aDate: Fri, 25 Dec 2026 18:39:58 GMT\x0d\x0aContent-Length: 20\x0d\x0aConnection: close\x0d\x0a\x0d\x0a{"signed_out":true}\x0a
+4	page	9	shepherdr	message		text	{"epoch":"<epoch>","type":"home.heartbeat"}\x0a
+4	page	11	shepherdr	message		text	{"epoch":"<epoch>","type":"home.heartbeat"}\x0a
+4	page	13	shepherdr	message		text	{"epoch":"<epoch>","type":"home.heartbeat"}\x0a
+4	page	10	shepherdr	message		ping	
+4	page	10	page	message		pong	
+4	page	10	shepherdr	message		text	{"type":"terminal.heartbeat"}\x0a
+4	page	12	shepherdr	message		ping	
+4	page	12	page	message		pong	
+4	page	12	shepherdr	message		text	{"type":"terminal.heartbeat"}\x0a
+4	page	14	shepherdr	message		ping	
+4	page	14	page	message		pong	
+4	page	14	shepherdr	message		text	{"type":"terminal.heartbeat"}\x0a
+5				step			The Laptop is revoked from the Phone's second sign-in
+5	page	16	page	request		revoke	POST /api/devices/revoke HTTP/1.1\x0d\x0aHost: shepherdr.example\x0d\x0aConnection: close\x0d\x0aCookie: __Host-shepherdr_session=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\x0d\x0aOrigin: https://shepherdr.example\x0d\x0aContent-Type: application/json\x0d\x0aContent-Length: 37\x0d\x0a\x0d\x0a{"trust_id":"c2FtcGxlLUxhcHRvcC0xMg"}
+5	core	6	shepherdr	frame	2	close	
+5	core	6	shepherdr	end			
+5	core	6	core	end			
+5	page	12	shepherdr	end			without a close message
+5	page	11	shepherdr	end			without a close message
+5	page	16	shepherdr	reply		revoke	HTTP/1.1 200 OK\x0d\x0aCache-Control: no-store\x0d\x0aContent-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\x0d\x0aContent-Type: application/json\x0d\x0aCross-Origin-Opener-Policy: same-origin\x0d\x0aPermissions-Policy: accelerometer=(), browsing-topics=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), midi=(), payment=(), serial=(), usb=()\x0d\x0aReferrer-Policy: no-referrer\x0d\x0aX-Content-Type-Options: nosniff\x0d\x0aX-Frame-Options: DENY\x0d\x0aDate: Fri, 25 Dec 2026 18:39:59 GMT\x0d\x0aContent-Length: 17\x0d\x0aConnection: close\x0d\x0a\x0d\x0a{"revoked":true}\x0a
+6				step			The Phone's last sign-in ends by itself
+6	page	9	shepherdr	message		text	{"epoch":"<epoch>","type":"home.heartbeat"}\x0a
+6	page	10	shepherdr	message		ping	
+6	page	13	shepherdr	message		text	{"epoch":"<epoch>","type":"home.heartbeat"}\x0a
+6	page	10	page	message		pong	
+6	page	10	shepherdr	message		text	{"type":"terminal.heartbeat"}\x0a
+6	page	14	shepherdr	message		ping	
+6	page	14	page	message		pong	
+6	page	14	shepherdr	message		text	{"type":"terminal.heartbeat"}\x0a
+6	core	7	shepherdr	frame	2	close	
+6	core	7	shepherdr	end			
+6	core	7	core	end			
+6	page	13	shepherdr	end			without a close message
+6	page	14	shepherdr	end			without a close message
+6	core	1	core	line			{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":2}}\x0a
+6	core	1	shepherdr	end			
+6	core	1	core	end			
+6	core	5	shepherdr	frame	2	close	
+6	core	5	shepherdr	end			
+6	core	5	core	end			
+6	page	10	shepherdr	end			without a close message
+6	page	9	shepherdr	end			without a close message

@@ -1,0 +1,74 @@
+/// A terminal's shared files on its own page: the button that counts the new ones, and the notice
+/// for those that come while the page is open.
+namespace page.shell
+
+const SHOW_HERE: u32 = 319
+const DISMISS_HERE: u32 = 320
+
+/// What the person sends to ask an agent for a file.
+const ASK_MESSAGE: str = "Please share it with me in Shepherdr: run `shepherdr share <file>` (see `shepherdr share --help`)."
+
+struct SharedHere {
+    at: page.shared.Terminal
+    button: page.home.IconNodes
+    notice: page.dom.Node, text: page.dom.Node, show: page.dom.Node
+    /// The files there were when this page first knew of any list.
+    known: Option<Vec<str>>
+    /// The files in the notice, and those it was closed for.
+    arrivals: Vec<str>, dismissed: Vec<str>
+    /// When the person last closed it.
+    closed: f64
+}
+
+fn exact(h: page.home.Herdr, pane: str, id: str) -> page.shared.Terminal {
+    page.shared.Terminal { herdr: ticket_herdr(h), pane: pane.clone(), id: id.clone() }
+}
+
+fn SharedHere.new(mut d: page.dom.Tree, move at: page.shared.Terminal) -> SharedHere {
+    let button = page.home.shared_button(mut d, "terminal-shared", SHOW_HERE)
+    button.show(mut d, 0, LABEL, "new")
+    let notice = d.make(.Div, "reader-history-banner shared-here-banner", "")
+    d.flag(notice, .Hidden, true)
+    let text = d.make(.Span, "", "")
+    d.attr(text, .Role, "status")
+    let show = d.button("", "Show files", SHOW_HERE)
+    d.add(notice, [text, show, page.reader.icon_button(mut d, "reader-history-close reader-icon-button", "Dismiss", page.reader.CLOSE_ICON, DISMISS_HERE)])
+    SharedHere { at: move at, button, notice, text, show, known: .None, arrivals: [], dismissed: [], closed: -1.0e15 }
+}
+
+priv const LABEL: str = "Shared files from this terminal"
+
+/// Takes the list of all shared files. Gives how many of this terminal's are new to the person.
+fn SharedHere.take(mut s: SharedHere, mut d: page.dom.Tree, files: Vec<page.tickets.File>) -> u64 {
+    if s.known.is_none() { s.known = .Some(files.map(|f| f.id.clone())) }
+    let known = s.known ?? []
+    let mine = page.shared.current_of(files, s.at)
+    let unseen = mine.count(|i| !files[i].seen)
+    s.button.show(mut d, unseen, LABEL, "new")
+    let came = [i for i in page.shared.sorted(files, mine, .Newest) if !known.contains(files[i].id) && !s.dismissed.contains(files[i].id)]
+    s.arrivals = came.map(|i| files[i].id.clone())
+    d.flag(s.notice, .Hidden, came.len() == 0)
+    if came.len() == 0 { return unseen }
+    d.text(s.text, "Shared from here: ")
+    d.add(s.text, [d.make(.Strong, "", files[came[0]].name)])
+    if came.len() > 1 { d.words(s.text, " and ${came.len() - 1} more") }
+    unseen
+}
+
+fn SharedHere.dismiss(mut s: SharedHere, mut d: page.dom.Tree, clock: f64) {
+    s.closed = clock
+    for id in s.arrivals { s.dismissed.push(id.clone()) }
+    s.arrivals.clear()
+    d.flag(s.notice, .Hidden, true)
+}
+
+/// Leaving while files are sending would leave their result unknown.
+fn SharedHere.allow(s: SharedHere, mut d: page.dom.Tree, yes: bool) { for n in [s.button.button, s.show] { d.flag(n, .Disabled, !yes) } }
+
+/// Opens the shared files of the terminal that shows.
+fn Page.show_shared_here(mut p: Page) {
+    let .Some(t) = p.term else { return }
+    let at = t.here.at.clone()
+    let filter = page.shared.Filter { herdr: at.herdr, source: "", terminal: .Some(at.clone()) }
+    p.ask(.Open { hash: shared_address(page.shared.Route { back: .Some(at), file: "", filter: .Some(filter) }), pane: .None }, page.dom.NONE)
+}

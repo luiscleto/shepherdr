@@ -1,0 +1,391 @@
+namespace page.shared
+
+/// The page as a person has it, with what they and the server do.
+struct Visit { d: page.dom.Tree, v: View, s: core.model.home.State, tickets: Vec<page.tickets.Ticket>, sort: Sort, route: Route, asks: bool, now: f64, heard: Vec<str> }
+
+priv fn nobody() -> core.model.home.State { core.model.home.State { epoch: "", tui: page.home.empty_side(), core: page.home.empty_side() } }
+
+fn visit(files: Option<Vec<page.tickets.File>>, route: Route) -> Visit {
+    let d = page.dom.Tree.new()
+    let v = View.new(mut d, page.dom.key_of(1, 2))
+    v.files = files.clone()
+    d.fill(page.dom.ROOT, [v.page, v.layer])
+    let x = Visit { d: move d, v: move v, s: nobody(), tickets: [], sort: .Newest, route: route.clone(), asks: false, now: 1.0e12, heard: [] }
+    x.update()
+    x
+}
+
+fn Visit.update(mut x: Visit) {
+    let label: Option<page.tickets.From> = if x.route.filter is .Some(f) && f.terminal is .Some(t) { live_name(x.s, t) } else { .None }
+    let at = At { route: x.route.clone(), sort: x.sort, label, can_ask: x.asks, mark: .None }
+    x.v.update(mut x.d, x.s, x.tickets, move at, x.now)
+    x.answer()
+}
+
+/// The browser says what time zone it is in, and the shell does what the page asked for.
+priv fn Visit.answer(mut x: Visit) {
+    let asked = x.v.zones.asked()
+    if asked.len() > 0 {
+        x.v.zones.learn([0.0 for _ in asked])
+        x.v.draw(mut x.d, x.tickets, x.now)
+    }
+    for w in std.mem.take(mut x.v.wants) {
+        match w {
+            .Back => x.heard.push("back")
+            .Go(r) => {
+                x.heard.push("go ${address(r, |s| s.clone())}")
+                x.route = r.clone()
+                x.update()
+            }
+            .AskForFile => x.heard.push("ask")
+            .Sort(s) => {
+                x.sort = s
+                x.update()
+            }
+            .Terminal { pane, .. } => x.heard.push("terminal $pane")
+            .Link(to) => x.heard.push("link $to")
+            .SheetClosed => {}
+        }
+    }
+}
+
+priv fn all_text(d: page.dom.Tree, n: page.dom.Node) -> str {
+    let s = d.item(n).text.clone()
+    for k in d.item(n).kids { s.push(all_text(d, k)) }
+    s
+}
+
+fn Visit.everything(x: Visit) -> Vec<page.dom.Node> {
+    let list: Vec<page.dom.Node> = []
+    let left: Vec<page.dom.Node> = [page.dom.ROOT]
+    while left.try_pop() is .Some(n) {
+        list.push(n)
+        let kids = x.d.item(n).kids.clone()
+        for i in 0..kids.len() { left.push(kids[kids.len() - 1 - i]) }
+    }
+    list
+}
+
+/// The texts of all elements with this class that show, with a bar between them.
+priv fn Visit.said(x: Visit, class: str) -> str { std.text.join([all_text(x.d, n) for n in x.everything() if x.d.item(n).class.split(" ").contains(class) && x.d.shown(n)], " | ") }
+
+priv fn Visit.first(x: Visit, class: str) -> page.dom.Node {
+    for n in x.everything() { if x.d.item(n).class.split(" ").contains(class) { return n } }
+    page.dom.NONE
+}
+
+/// The buttons that show inside the first element with this class.
+priv fn Visit.buttons(x: Visit, class: str) -> str {
+    let n = x.first(class)
+    if n == page.dom.NONE { return "none" }
+    std.text.join([all_text(x.d, b) for b in x.d.find(n, [page.dom.Tag.Button]) if x.d.shown(b)], " | ")
+}
+
+fn Visit.press(mut x: Visit, n: page.dom.Node) {
+    if x.v.drops(x.d, n, x.now, false) { return }
+    // A button that is tapped takes the focus.
+    if x.d.item(n).tag == page.dom.Tag.Button { x.d.focus(n) }
+    x.v.press(mut x.d, x.tickets, n, x.now, false)
+    x.answer()
+}
+
+/// Presses the button with this text inside the first element with this class.
+priv fn Visit.tap(mut x: Visit, class: str, text: str) {
+    let n = x.first(class)
+    let found = page.dom.NONE
+    if n != page.dom.NONE { for b in x.d.find(n, [page.dom.Tag.Button]) { if found == page.dom.NONE && all_text(x.d, b) == text { found = b } } }
+    assert found != page.dom.NONE
+    x.press(found)
+}
+
+priv fn Visit.menu(mut x: Visit, id: str) {
+    for b in x.d.find(x.v.page, [page.dom.Tag.Button]) {
+        if x.d.value_of(b, .DataKeep) == "menu-$id" {
+            x.press(b)
+            return
+        }
+    }
+    assert false
+}
+
+priv fn Visit.focus(x: Visit) -> str { if x.d.active == page.dom.NONE { "" } else { x.d.value_of(x.d.active, .DataKeep) } }
+
+/// Whether the last commands to the browser have this text.
+priv fn Visit.told(mut x: Visit, text: str) -> bool {
+    let said = std.text.from_utf8_lossy(x.d.out.bytes.view_of())
+    x.d.out.bytes.clear()
+    said.contains(text)
+}
+
+test "the page lists every file and offers only what can be done" {
+    let x = visit(.Some(four()), everything())
+    assert x.said("shared-name") == "a.png | b.png | notes.md | site.zip"
+    assert x.said("shared-from") == "site · claude-code | site · claude-code | billing-api / review · codex | Outside Herdr"
+    assert x.said("terminal-connection") == "4 files · 650 B" && x.said("terminal-home") == "Home" && x.focus() == "back"
+    x.menu(id_of("a"))
+    assert x.buttons("workspace-menu-popover") == "Open | Download | Open terminal | Delete" && x.focus().starts_with("item-")
+    x.menu(id_of("c"))
+    assert x.buttons("workspace-menu-popover") == "Open | Download | Delete"
+    // A press anywhere else closes it, and Escape returns the focus.
+    x.press(x.first("shared-title"))
+    assert x.buttons("workspace-menu-popover") == "none"
+    x.menu("")
+    assert x.buttons("workspace-menu-popover") == "Delete all shown (4)"
+    assert x.v.escape(mut x.d, x.tickets, x.now) && x.focus() == "menu-" && !x.v.escape(mut x.d, x.tickets, x.now)
+    x.press(x.first("shared-open"))
+    assert x.heard == ["go shared=${id_of("a")}"]
+}
+
+test "a menu takes the focus also when a new quarter of an hour has begun" {
+    let x = visit(.Some(four()), everything())
+    x.now += 900_000.0
+    x.menu(id_of("a"))
+    assert x.buttons("workspace-menu-popover") == "Open | Download | Open terminal | Delete" && x.focus().starts_with("item-")
+}
+
+test "a terminal's own list, its empty state and Ask for a file" {
+    let route = Route { back: .Some(t3()), file: "", filter: of_terminal(t3()) }
+    let x = visit(.Some(four()), route)
+    x.asks = true
+    x.update()
+    assert x.said("shared-name") == "a.png | b.png" && x.said("shared-filter").starts_with("From  site· claude-code")
+    assert x.said("terminal-connection") == "2 of 4 files · 400 B" && x.said("terminal-home") == "Back"
+    // On Home it has another name now, and another agent or none.
+    x.s = home_with("sp1", "notes", [("t3", "x", "codex")])
+    x.update()
+    assert x.said("shared-filter").contains("notes· codex")
+    x.s = home_with("sp1", "notes", [("t3", "x", "")])
+    x.update()
+    assert x.said("shared-filter").contains("notes· claude-code")
+    x.menu("")
+    assert x.buttons("workspace-menu-popover") == "Ask for a file | Delete all shown (2)"
+    x.tap("workspace-menu-popover", "Ask for a file")
+    assert x.heard == ["ask"]
+    let two = four()
+    x.v.files = .Some([two[2].clone(), two[3].clone()])
+    x.update()
+    assert x.said("shared-item") == "" && x.said("shared-empty").starts_with("Nothing shared from notes") && x.buttons("shared-empty") == "Ask for a file"
+    x.tap("shared-filter", "Show all 2")
+    assert x.route == Route { back: .Some(t3()), file: "", filter: .None } && x.said("shared-name") == "notes.md | site.zip"
+}
+
+test "nothing is said until the list is there, and an address with a file waits for it" {
+    let x = visit(.None, Route { back: .None, file: id_of("a"), filter: .None })
+    assert x.said("shared-empty") == "" && x.said("terminal-connection") == "" && x.said("viewer") == "" && x.heard.len() == 0
+    x.v.files = .Some(four())
+    x.update()
+    assert x.said("viewer-name") == "a.png" && x.heard.len() == 0
+    let none = visit(.Some([]), Route { back: .None, file: id_of("f"), filter: .None })
+    assert none.heard == ["go shared"] && none.said("shared-empty").contains("Nothing shared yet") && none.said("shared-page-menu") == ""
+}
+
+test "By agent, a group goes by its terminal, and a file keeps its button's focus" {
+    let x = visit(.Some(four()), everything())
+    x.tap("shared-tools", "Newest first")
+    assert x.focus() == "sort-newest" && x.buttons("shared-sheet") == "Newest first | Oldest first | Largest first | Smallest first | By agentGrouped by the terminal that shared them | Close"
+    x.tap("shared-sheet", "By agentGrouped by the terminal that shared them")
+    assert x.said("shared-group-heading") == " · claude-code · 2site |  · codex · 1billing-api / review |  · 1Outside Herdr" && x.said("shared-head") == ""
+    assert x.said("shared-sheet") == "" && x.focus() == "sort"
+    for b in x.d.find(x.v.page, [page.dom.Tag.Button]) { if x.d.value_of(b, .DataKeep) == "open-${id_of("c")}" { x.d.focus(b) } }
+    x.sort = .Oldest
+    x.update()
+    assert x.focus() == "open-${id_of("c")}"
+    // It is deleted elsewhere.
+    let rest = [f.clone() for f in four() if f.id != id_of("c")]
+    x.v.files = .Some(rest)
+    x.update()
+    assert x.focus() == "back"
+}
+
+test "delete asks first, and removes exactly what is shown" {
+    let x = visit(.Some(four()), Route { back: .None, file: "", filter: of_source(REVIEW) })
+    x.menu("")
+    x.tap("workspace-menu-popover", "Delete all shown (1)")
+    assert x.said("home-action-title") == "Delete all 1 shown?" && x.focus() == "cancel"
+    assert x.said("home-action-copy").contains("This removes the file shared from , for every device.") && x.said("home-action-copy").contains("billing-api / review · codex")
+    assert !x.told("/api/shared/delete")
+    x.tap("shared-sheet", "Delete 1 file")
+    assert x.told("{\"ids\":[\"${id_of("c")}\"]}")
+    let key = x.v.asks
+    x.v.replied(mut x.d, x.tickets, key, 200, "", x.now)
+    assert x.said("shared-sheet") == "" && x.told(id_of("c"))
+    // An answer that comes again changes nothing.
+    x.v.replied(mut x.d, x.tickets, key, 200, "", x.now)
+    assert !x.told(id_of("c"))
+}
+
+priv fn ticket(n: u64, letters: str, state: page.tickets.State, title: str) -> page.tickets.Ticket {
+    let person = page.tickets.Who { from: .None, kind: .Person }
+    let files = [page.tickets.Linked { by: person.clone(), id: id_of(c), kind: .Text, name: "x", round: 0, size: 1, tag: "" } for c in letters.split(" ")]
+    page.tickets.Ticket {
+        answer: .None, asked_at: 1, asked_by: person.clone(), assignee: .None, body: .None, changed_at: 1, changes: 1, delivery: .None, files, full: .None
+        kind: .Task, number: n, options: [], projects: [], put_by: .None, removed: [], reply: .None, review: .None, revision: 1, space: .None, state
+        title: title.clone(), trail: .None, waits_on: [], waking_stopped: false, watchers: [], written_by: person
+    }
+}
+
+priv fn asking(tickets: Vec<page.tickets.Ticket>) -> Visit {
+    let x = visit(.Some(four()), everything())
+    x.tickets = tickets.clone()
+    x.menu("")
+    x.tap("workspace-menu-popover", "Delete all shown (4)")
+    x
+}
+
+priv fn asking_one(tickets: Vec<page.tickets.Ticket>) -> Visit {
+    let x = visit(.Some(four()), everything())
+    x.tickets = tickets.clone()
+    x.menu(id_of("a"))
+    x.tap("workspace-menu-popover", "Delete")
+    x
+}
+
+test "tickets that are over are named, and nothing more is asked" {
+    let x = asking_one([ticket(14, "a", .Finished, "Done")])
+    assert x.said("home-action-copy").ends_with(" Ticket #14 links to it and will show only its name.") && x.buttons("home-action-buttons") == "Delete | Cancel"
+    let many = asking_one([ticket(9, "a", .Dropped, "y"), ticket(3, "a", .Finished, "x"), ticket(14, "a", .Finished, "z")])
+    assert many.said("home-action-copy").ends_with(" Tickets #3, #9 and #14 link to it and will show only its name.")
+    let some = asking([ticket(3, "a", .Finished, "x"), ticket(14, "c", .Finished, "z")])
+    assert some.said("home-action-copy").ends_with(" Tickets #3 and #14 link to some of them and will show only their names.")
+    assert some.buttons("home-action-buttons") == "Delete 4 files | Cancel" && some.said("shared-linked-tickets") == ""
+}
+
+test "files that open tickets link to can be skipped" {
+    let tickets: Vec<page.tickets.Ticket> = [ticket(3, "a", .Open, "Fix the login page"), ticket(7, "a c", .Started, "<img src=x> **b**"), ticket(9, "d", .Dropped, "Old")]
+    let x = asking(tickets)
+    assert x.said("shared-linked").starts_with("2 of them are linked to tickets that aren't finished or dropped:")
+    assert x.said("shared-linked-title") == "Fix the login page | <img src=x> **b**" && x.said("shared-linked-number") == "#3 | #7"
+    assert x.buttons("home-action-buttons") == "Skip 2 linked files | Delete all 4 | Cancel" && x.focus() == "cancel"
+    let skip = asking(tickets)
+    x.tap("shared-sheet", "Cancel")
+    assert x.said("shared-sheet") == "" && !x.told("/api/shared/delete")
+    skip.tap("shared-sheet", "Skip 2 linked files")
+    assert skip.told("{\"ids\":[\"${id_of("b")}\",\"${id_of("d")}\"]}")
+    let every = asking(tickets)
+    every.tap("shared-sheet", "Delete all 4")
+    assert every.told("\"linked\":true}")
+}
+
+test "with every file linked there is nothing to skip" {
+    let one = asking_one([ticket(3, "a", .Open, "Fix"), ticket(5, "a", .Open, "Ship")])
+    assert one.said("shared-linked").starts_with("It's linked to tickets that aren't finished or dropped:") && one.said("shared-linked").ends_with("only its name once it's deleted.")
+    assert one.buttons("home-action-buttons") == "Delete | Cancel"
+    one.tap("shared-sheet", "Delete")
+    assert one.told("\"linked\":true}")
+    let seven = asking([ticket(1, "a b c d", .Open, "E"), ticket(2, "a", .Open, "F"), ticket(3, "a", .Open, "G"), ticket(4, "a", .Open, "H"), ticket(5, "a", .Open, "I"), ticket(6, "a", .Open, "J"), ticket(7, "a", .Open, "K")])
+    assert seven.said("shared-linked").starts_with("All 4 are linked to tickets") && seven.said("shared-linked-more") == "and 2 more"
+    assert seven.buttons("home-action-buttons") == "Delete all 4 | Cancel"
+}
+
+test "a ticket that changes meanwhile changes the choices, and a tap meant for the old ones does nothing" {
+    let open: Vec<page.tickets.Ticket> = [ticket(3, "a", .Open, "Fix")]
+    let x = asking(open)
+    x.now += 1000.0
+    assert x.buttons("home-action-buttons") == "Skip 1 linked file | Delete all 4 | Cancel"
+    x.tickets = [ticket(3, "a", .Finished, "Fix")]
+    x.update()
+    assert x.buttons("home-action-buttons") == "Delete 4 files | Cancel" && x.focus() == "cancel"
+    x.tap("shared-sheet", "Delete 4 files")
+    assert !x.told("/api/shared/delete")
+    x.now += 1000.0
+    x.tap("shared-sheet", "Delete 4 files")
+    assert x.told("/api/shared/delete")
+    // While the server answers, nothing in the sheet changes.
+    x.tickets = open.clone()
+    x.update()
+    assert x.buttons("home-action-buttons") == "Delete 4 files | Cancel"
+    let key = x.v.asks
+    x.v.replied(mut x.d, x.tickets, key, 409, "", x.now)
+    assert x.said("shared-sheet").contains("A ticket changed, so nothing was deleted. Check the tickets above and choose again.")
+    assert x.buttons("home-action-buttons") == "Skip 1 linked file | Delete all 4 | Cancel"
+    x.now += 1000.0
+    x.tap("shared-sheet", "Skip 1 linked file")
+    key = x.v.asks
+    x.v.replied(mut x.d, x.tickets, key, 0, "", x.now)
+    assert x.said("shared-sheet").contains("The files weren't deleted. Try again.")
+    // One of the files goes, and the question with it.
+    x.v.files = .Some([])
+    x.update()
+    assert x.said("shared-sheet") == ""
+}
+
+priv fn of_file(letter: str) -> Route { Route { back: .None, file: id_of(letter), filter: .None } }
+
+test "the preview has a file's actions and closes when it is deleted" {
+    let x = visit(.Some(four()), of_file("a"))
+    assert x.said("viewer-name") == "a.png" && x.buttons("viewer-foot") == "Open terminal | Download | Delete"
+    x.tap("viewer-foot", "Delete")
+    assert x.said("home-action-title") == "Delete a.png?"
+    x.tap("shared-sheet", "Cancel")
+    assert x.focus() == "viewer-delete"
+    x.v.files = .Some([f.clone() for f in four() if f.id != id_of("a")])
+    x.update()
+    assert x.said("viewer") == "" && x.heard == ["go shared"]
+    // Closing returns to the row it was opened from.
+    x.press(x.first("shared-open"))
+    assert x.said("viewer-name") == "b.png"
+    assert x.v.escape(mut x.d, x.tickets, x.now)
+    x.answer()
+    assert x.said("viewer") == "" && x.focus() == "open-${id_of("b")}"
+}
+
+fn Visit.reads(mut x: Visit, status: u32, text: str) {
+    let key = x.v.viewer.asks
+    x.v.replied(mut x.d, x.tickets, key, status, text, x.now)
+    let asked = if x.v.viewer.open is .Some(p) && p.reading is .Some(r) && r.marked is .Some(m) { m.asked.clone() } else { [] }
+    if asked.len() > 0 { x.v.viewer.links(mut x.d, [if a.starts_with("http") { a.clone() } else { "" } for a in asked]) }
+}
+
+test "Markdown opens Rendered, with everything but links as text, and Raw from the same read" {
+    let files = four()
+    files[2].size = 2 << 20
+    let x = visit(.Some(files), of_file("c"))
+    assert x.said("viewer-rendered") == "Loading…" && x.buttons("viewer-md") == "Rendered | Raw"
+    x.reads(206, "---\ntitle: H\n---\n\n# Notes\n<script>x</script> ![p](https://evil.example/b.png) [run](javascript:alert(1)) A [real link](https://example.com/docs)")
+    let shown = x.said("viewer-rendered")
+    assert shown.contains("---\ntitle: H\n---") && shown.contains("Notes") && shown.contains("<script>x</script>") && shown.ends_with("Showing the first 1 MB. Download the file to see the rest.")
+    let links = [n for n in x.everything() if x.d.value_of(n, .Role) == "link"]
+    assert links.len() == 1 && all_text(x.d, links[0]) == "real link"
+    // A tap right after the preview opened was for what was there before.
+    x.press(links[0])
+    x.now += 1000.0
+    x.press(links[0])
+    assert x.heard == ["link https://example.com/docs"]
+    x.tap("viewer-md", "Raw")
+    assert x.said("viewer-rendered") == "" && x.said("viewer-text").starts_with("---\ntitle: H\n---\n\n# Notes\n<script>")
+    let gone = visit(.Some(four()), of_file("c"))
+    gone.reads(404, "no")
+    assert gone.said("viewer-rendered") == "This file couldn't be shown. Download it to open it."
+}
+
+test "Markdown that makes too much opens Raw, and Rendered shows its start" {
+    let x = visit(.Some(four()), of_file("c"))
+    x.reads(206, "a\n\n".repeat(40_000))
+    assert x.said("viewer-rendered") == ""
+    x.tap("viewer-md", "Rendered")
+    let shown = x.said("viewer-rendered")
+    assert shown.contains("Showing the first 72 KB. Download the file to see the rest.")
+}
+
+test "a file that isn't shown can be downloaded, and so can a sound that can't be played" {
+    let files = four()
+    files[3].kind = .Pdf
+    files[1].kind = .Audio
+    let x = visit(.Some(files), of_file("d"))
+    assert x.said("viewer-doc").contains("Download the PDF to open it in your phone's or computer's PDF viewer.") && x.buttons("viewer-doc") == "Download"
+    x.route = of_file("b")
+    x.update()
+    assert x.buttons("viewer-doc") == ""
+    let player = x.d.find(x.v.viewer.layer, [page.dom.Tag.Audio])
+    x.v.viewer.broken(mut x.d, player[0])
+    assert x.said("viewer-doc").contains("This browser couldn't play this file.") && x.buttons("viewer-doc") == "Download" && x.d.find(x.v.viewer.layer, [page.dom.Tag.Audio]).len() == 0
+}
+
+test "a terminal's name is never one of Shepherdr's own words" {
+    for place in ["You", "Shepherdr", "Outside Herdr"] {
+        let x = visit(.Some([file("a", "a", .Text, "TXT", 1, 1, .Some(from(place, "", "", REVIEW, "")))]), Route { back: .None, file: "", filter: of_source(REVIEW) })
+        x.menu("")
+        x.tap("workspace-menu-popover", "Delete all shown (1)")
+        assert x.said("home-action-copy").contains("$place · terminal")
+    }
+}

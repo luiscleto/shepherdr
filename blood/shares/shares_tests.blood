@@ -1,0 +1,119 @@
+namespace shares
+
+fn keep(s: Store, name: str, data: [u8], source: Option<Source>) -> Record needs { core.owner.Owner, core.folder.Folders, Listener, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Unkept, core.private.Refused } {
+    let file = s.begin(name, data.len().to_i64())?
+    let written: Result<(), core.private.Refused> = try file.write(data)
+    if written is .Err(e) {
+        s.abort(move file)
+        fail core.private.refused(e.text)
+    }
+    s.commit(move file, source)?
+}
+
+fn source(pane: str, pid: i64) -> Source { Source { herdr: "tui", pane_id: pane.clone(), terminal_id: "t1", pid, start: 5, place: "Harbour", tab: "", agent: "" } }
+
+/// A picture whose left half is red and right half blue, seen through `alpha`.
+fn halves(w: u32, h: u32, alpha: u8) -> image.Image {
+    let pixels: Vec<u8> = []
+    for _ in 0..h { for x in 0..w { if x < w / 2 { pixels.push_bytes([200u8, 0, 0, alpha]) } else { pixels.push_bytes([0u8, 0, 200, alpha]) } } }
+    image.Image { w, h, pixels }
+}
+
+fn read_words(words: [str]) -> Result<Asked, BadFlags> { try read_flags([bytes_of(w) for w in words]) }
+
+fn wrong_words(text: str) -> Result<Asked, BadFlags> { .Err(.Wrong { text: text.clone() }) }
+
+fn number_in(text: str) -> Option<i64> { try read_int(std.bytes.of_str(text)) }
+
+fn color_at(p: image.Image, x: u32, y: u32) -> str {
+    let i = (y.to_u64() * p.w.to_u64() + x.to_u64()) * 4
+    if p.pixels[i] > 150 { "red" } else if p.pixels[i + 2] > 150 { "blue" } else { "other" }
+}
+
+fn png_header(w: u32, h: u32, depth: u8, kind: u8, interlace: u8) -> Vec<u8> {
+    let ihdr: Vec<u8> = std.bytes.of_str("IHDR")
+    for v in [w, h] { for shift in [24u32, 16, 8, 0] { ihdr.push((v >> shift & 0xFF).to_u8()) } }
+    ihdr.push_bytes([depth, kind, 0u8, 0, interlace])
+    let sum = std.hash.crc32(ihdr)
+    let out: Vec<u8> = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d"
+    out.push_bytes(ihdr)
+    for shift in [24u32, 16, 8, 0] { out.push((sum >> shift & 0xFF).to_u8()) }
+    out.push_bytes(b"\0\0\0\x01IDAT\x78")
+    out
+}
+
+fn bytes_of(text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(text)
+    b
+}
+
+test "a process's parent and start are read whatever its name is" {
+    let rest = " S 41 7 7 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 987654 1 2 3"
+    for name in ["cat", "a b", ") R 1 1 (", "\n", ""] {
+        assert read_facts(std.bytes.of_str("40 ($name)$rest")) == .Some(Facts { parent: 41, start: 987654 })
+    }
+    for bad in ["", "40 (cat)", "40 (cat) S 41", "40 cat$rest", "40 (cat) S x 7 7 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 9 1"] { assert read_facts(std.bytes.of_str(bad)) is .None }
+}
+
+test "long names keep their extension and whole characters" {
+    let long = "é".repeat(120)
+    assert safe_name("$long.png") == "${"é".repeat(98)}.png"
+    assert safe_name("$long.not an extension") == "é".repeat(100)
+    assert safe_name("../../etc/passwd") == "passwd"
+    assert safe_name("") == "file"
+}
+
+test "options are read as Go reads them" {
+    assert read_words(["--ticket", "0x1_0", "-socket=/a=b", "x", "-h"]) == .Ok(Asked { socket: "/a=b", ticket: .Some(16), files_from: 3 })
+    assert read_words(["--", "-h"]) == .Ok(Asked { socket: "", ticket: .None, files_from: 1 })
+    assert read_words(["-", "-h"]) == .Ok(Asked { socket: "", ticket: .None, files_from: 0 })
+    assert read_words(["--help"]) == .Err(.Help)
+    assert read_words(["-nope"]) == wrong_words("flag provided but not defined: -nope")
+    assert read_words(["-socket"]) == wrong_words("flag needs an argument: -socket")
+    assert read_words(["---x"]) == wrong_words("bad flag syntax: ---x")
+    assert read_words(["-ticket=a"]) == wrong_words("invalid value \"a\" for flag -ticket: parse error")
+    assert read_words(["-ticket=9223372036854775808"]) == wrong_words("invalid value \"9223372036854775808\" for flag -ticket: value out of range")
+    assert [number_in(t) for t in ["0", "-0b11", "017", "0o17", "0_7", "-9223372036854775808", "+5"]] == [.Some(0), .Some(-3), .Some(15), .Some(15), .Some(7), .Some(std.i64.MIN), .Some(5)]
+    for bad in ["", "-", "1_0", "0x", "0x_", "0x1__0", "08", "1 ", "0x1_"] { assert number_in(bad) is .None }
+}
+
+test "a small picture is the square that the list shows, the way up that the photo says" {
+    let caps = image.Caps {}
+    let png = image.png_encode(halves(400, 300, 255))?
+    let small = small_picture(png)?
+    assert small[0] == 0xFF
+    let shown = image.decode(small, caps)?
+    assert shown.w == 160 && shown.h == 160 && color_at(shown, 10, 80) == "red" && color_at(shown, 150, 80) == "blue"
+    // One that can be seen through stays a PNG, with its colors.
+    let glass = small_picture(image.png_encode(halves(40, 40, 128))?)?
+    assert glass[0] == 0x89
+    let seen = image.decode(glass, caps)?
+    assert seen.w == 40 && seen.pixels[0] == 200 && seen.pixels[3] == 128
+    let jpeg = image.jpeg_encode_420(halves(200, 200, 255), 90)?
+    // Which color is at the left, the right, the top and the bottom, for each orientation.
+    let ways: [(u8, str)] = [(1, "red blue"), (2, "blue red"), (3, "blue red"), (4, "red blue"), (5, "red|blue"), (6, "red|blue"), (7, "blue|red"), (8, "blue|red"), (9, "red blue")]
+    for (way, wanted) in ways {
+        let turned = jpeg[0..2].to_vec()
+        turned.push_bytes(b"\xff\xe1\x00\x22Exif\0\0MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00")
+        turned.push(way)
+        turned.push_bytes(b"\0\0\0\0\0\0")
+        turned.push_bytes(jpeg[2..jpeg.len()])
+        let p = image.decode(small_picture(turned)?, caps)?
+        let got = if color_at(p, 10, 80) == color_at(p, 150, 80) || color_at(p, 80, 10) != color_at(p, 80, 150) { "${color_at(p, 80, 10)}|${color_at(p, 80, 150)}" } else { "${color_at(p, 10, 80)} ${color_at(p, 150, 80)}" }
+        assert got == wanted
+    }
+}
+
+test "pictures that would take too much are refused by their first bytes" {
+    for (w, h, depth, interlace) in [(16385u32, 1u32, 8u8, 0u8), (6400, 6400, 8, 0), (6000, 6000, 16, 1), (0, 5, 8, 0), (0x7FFF_FFFF, 0x7FFF_FFFF, 8, 0)] {
+        assert (try small_picture(png_header(w, h, depth, 6, interlace))) is .Err(_)
+    }
+    assert (try small_picture(b"")) is .Err(_)
+    assert (try small_picture(b"\xff\xd8")) is .Err(_)
+    assert (try small_picture(b"\xff\xd8\xff\xe1\x00")) is .Err(_)
+    assert (try small_picture(b"GIF89a")) is .Err(_)
+    assert (try small_picture(b"RIFF\xff\xff\xff\xffWEBPVP8 ")) is .Err(_)
+    assert (try small_picture(b"<svg/>")) is .Err(_)
+}
+

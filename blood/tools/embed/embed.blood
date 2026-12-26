@@ -1,0 +1,193 @@
+/// Blood can't include a file at build time, so this writes each file of a folder as byte
+/// constants of at most `PIECE` bytes, with an index to find them by name.
+///
+///     embed SOURCE_DIR OUT_DIR NAMESPACE
+///
+/// It checks and reads everything before it writes. It replaces or removes only files that it
+/// wrote itself, which it knows by their name and first line.
+namespace embed
+
+priv const MARK: str = "// Written by tools/embed. Do not edit.\n"
+priv const PIECE: u64 = 100_000
+priv const HEX: [u8; 16] = b"0123456789abcdef"
+
+/// Why the generator stopped, ready to print.
+@derive(Eq, Show)
+pub struct Problem { text: str }
+
+/// Appends `data` as the inside of a Blood byte literal.
+priv fn push_literal(mut out: std.bytes.Bytes, data: [u8]) {
+    for b in data {
+        if b == '"' || b == '\\' {
+            out.push_byte('\\')
+            out.push_byte(b)
+        } else if b >= ' ' && b <= '~' {
+            out.push_byte(b)
+        } else {
+            out.push_str("\\x")
+            out.push_byte(HEX[(b >> 4).to_u64()])
+            out.push_byte(HEX[(b & 15).to_u64()])
+        }
+    }
+}
+
+priv fn pieces(len: u64) -> u64 { std.num.max(1, (len + PIECE - 1) / PIECE) }
+
+/// One generated source file: the constants of file number `n`.
+priv fn render_file(ns: str, n: u64, data: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(data.len() * 2)
+    out.push_str("${MARK}namespace $ns\n\n")
+    for i in 0..pieces(data.len()) {
+        let part = data[i * PIECE..std.num.min(data.len(), (i + 1) * PIECE)]
+        out.push_str("priv const F${n}_$i: [u8; ${part.len()}] = b\"")
+        push_literal(mut out, part)
+        out.push_str("\"\n")
+    }
+    out
+}
+
+/// The index: `COUNT`, `name`, `parts` and `push_part`.
+priv fn render_index(ns: str, names: Vec<str>, sizes: Vec<u64>) -> str {
+    let s = "${MARK}namespace $ns\n\npub const COUNT: u64 = ${names.len()}\n\n"
+    s.push("pub fn name(file: u64) -> view str {\n    match file {\n")
+    for i in 0..names.len() { s.push("        $i => \"${names[i]}\"\n") }
+    s.push("        _ => \"\"\n    }\n}\n\npub fn parts(file: u64) -> u64 {\n    match file {\n")
+    for i in 0..names.len() { s.push("        $i => ${pieces(sizes[i])}\n") }
+    s.push("        _ => 0\n    }\n}\n\n/// Appends one piece. Blood 0.0.23 refuses to return constant bytes that aren't valid text.\npub fn push_part(mut out: std.bytes.Bytes, file: u64, piece: u64) {\n    match (file, piece) {\n")
+    for i in 0..names.len() {
+        for p in 0..pieces(sizes[i]) { s.push("        ($i, $p) => out.push_bytes(F${i}_$p)\n") }
+    }
+    s.push("        _ => {}\n    }\n}\n")
+    s
+}
+
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Letters, digits, dots, dashes and underscores: safe in a Blood string as they are.
+priv fn plain_file_name(name: str) -> bool {
+    for b in std.bytes.of_str(name) {
+        if !(is_letter(b) || is_digit(b) || b == '.' || b == '-' || b == '_') { return false }
+    }
+    name.len() > 0
+}
+
+/// Words of letters, digits and underscores with dots between them, none starting with a digit.
+priv fn plain_namespace(ns: str) -> bool {
+    let word_starts = true
+    for b in std.bytes.of_str(ns) {
+        if b == '.' {
+            if word_starts { return false }
+            word_starts = true
+        } else {
+            if !(is_letter(b) || b == '_' || (is_digit(b) && !word_starts)) { return false }
+            word_starts = false
+        }
+    }
+    !word_starts
+}
+
+/// `name` for a message: anything that could disturb a terminal becomes `?`.
+priv fn shown(name: [u8]) -> str {
+    let s = ""
+    for b in name { s.push_byte(if b >= ' ' && b <= '~' { b } else { '?' }) }
+    s
+}
+
+priv fn cannot(what: str, path: str, e: std.sys.IoError) -> Problem {
+    Problem { text: "can't $what ${shown(path)}: ${e.kind}" }
+}
+
+/// The names in `dir`, sorted. Refuses everything that isn't a plain file with a plain name.
+priv fn source_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let found = std.sys.Fs.list_lossless(dir) catch { e => fail cannot("list the source folder", dir, e) }
+    for raw in found.invalid { fail Problem { text: "the name of ${shown(dir)}/${shown(raw)} isn't valid text" } }
+    let names: Vec<str> = []
+    for e in found.entries {
+        let path = shown(std.path.join(dir, e.name))
+        if e.kind is .Dir { fail Problem { text: "$path is a folder; only files directly in the source folder are supported" } }
+        if !(e.kind is .File) { fail Problem { text: "$path isn't a plain file" } }
+        if !plain_file_name(e.name) {
+            fail Problem { text: "the name of $path has a character other than letters, digits, '.', '-' and '_'" }
+        }
+        names.push(e.name.clone())
+    }
+    names.sort()
+    names
+}
+
+/// Whether `name` is one this program gives its files: `index.blood`, or `f` and a number.
+priv fn output_name(name: str) -> bool {
+    if name == "index.blood" { return true }
+    if name.len() < 8 || !name.starts_with("f") || !name.ends_with(".blood") { return false }
+    let digits = std.bytes.of_str(name[1..name.len() - 6])
+    for b in digits { if !is_digit(b) { return false } }
+    digits.len() == 1 || digits[0] != '0'
+}
+
+/// The files in `dir` that an earlier run wrote. Refuses a file at a place in `wanted` that
+/// somebody else wrote, and leaves every other file alone.
+priv fn earlier_output(dir: str, wanted: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let ours: Vec<str> = []
+    for e in std.sys.Fs.list(dir) catch { e => fail cannot("list the output folder", dir, e) } {
+        if !output_name(e.name) { continue }
+        let path = std.path.join(dir, e.name)
+        let marked = false
+        if e.kind is .File {
+            let data = std.sys.Fs.read(path) catch { e => fail cannot("read", path, e) }
+            marked = data.view_of().starts_with(std.bytes.of_str(MARK))
+        }
+        if marked {
+            ours.push(e.name.clone())
+        } else if wanted.contains(e.name) {
+            fail Problem { text: "${shown(path)} wasn't written by this program, so it won't be replaced" }
+        }
+    }
+    ours
+}
+
+/// Writes the files of `source` into `out` as constants of namespace `ns`.
+pub fn run(source: str, out: str, ns: str) needs { std.sys.Fs } fails { Problem } {
+    if !plain_namespace(ns) {
+        fail Problem { text: "'${shown(ns)}' isn't a namespace: use words of letters, digits and '_' with dots between them" }
+    }
+    let names = source_names(source)?
+    let sizes: Vec<u64> = []
+    let wanted: Vec<str> = []
+    let texts: Vec<Vec<u8>> = []
+    for i in 0..names.len() {
+        let path = std.path.join(source, names[i])
+        let data = std.sys.Fs.read(path) catch { e => fail cannot("read", path, e) }
+        sizes.push(data.len())
+        wanted.push("f$i.blood")
+        texts.push(render_file(ns, i, data).into_vec())
+    }
+    wanted.push("index.blood")
+    texts.push(std.bytes.of_str(render_index(ns, names, sizes)))
+
+    std.sys.Fs.make_dir_all(out) catch { e => fail cannot("make the output folder", out, e) }
+    let earlier = earlier_output(out, wanted)?
+    for i in 0..wanted.len() {
+        let path = std.path.join(out, wanted[i])
+        std.sys.Fs.write(path, texts[i]) catch { e => fail cannot("write", path, e) }
+    }
+    for name in earlier {
+        if wanted.contains(name) { continue }
+        let path = std.path.join(out, name)
+        std.sys.Fs.remove(path) catch { e => fail cannot("remove the old file", path, e) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 {
+            std.sys.Stdio.eprintln("usage: embed SOURCE_DIR OUT_DIR NAMESPACE")
+            return 2
+        }
+        try { run(args[0], args[1], args[2])?; 0 } catch {
+            Problem { text } => { std.sys.Stdio.eprintln("embed: $text"); 1 }
+        }
+    }
+}

@@ -1,0 +1,145 @@
+/// The Tickets page among the others: its addresses, its messages and what it asks for.
+namespace page.shell
+
+fn is_tickets(hash: str) -> bool { hash == "#tickets" || hash.starts_with("#tickets&") || hash.starts_with("#ticket=") }
+
+fn tickets_route(hash: str) -> page.tickets.Route { page.tickets.read_route(parts(hash.strip_prefix("#") ?? "")) }
+
+fn tickets_address(r: page.tickets.Route) -> str { page.tickets.address(r, |s| form_escaped(s)) }
+
+fn Page.on_tickets(p: Page) -> bool { p.may_enter() && is_tickets(p.hash) }
+
+fn Page.draw_tickets(mut p: Page) {
+    p.put_terminal_away()
+    p.d.class(page.dom.ROOT, "shared-screen")
+    p.d.fill(page.dom.ROOT, [p.tickets.page, p.shared.view.layer, p.tickets.layer])
+    let route = tickets_route(p.hash)
+    if page.tickets.find_file(p.board.files, route.file) is .Some(i) { p.tickets.zones.want(p.board.files[i].shared_at) }
+    let known = page.tickets.with_source(p.board.list, route.filter)
+    if !page.tickets.same_filter(known, route.filter) {
+        route.filter = known
+        p.hash = "#${tickets_address(route)}"
+        p.d.out.correct_address(p.hash)
+    }
+    p.know_places()
+    let which = route.list ?? p.which
+    p.tickets.update(mut p.d, p.board, page.tickets.At { route: move route, which, back: (p.from ?? "") != "", scroll: p.left ?? 0.0, early: p.a.taps.after_sheet(p.a.clock) }, p.a.clock)
+    p.draw_ticket_file()
+}
+
+/// Draws the tickets again, if they show.
+fn Page.redraw_tickets(mut p: Page) {
+    if !p.on_tickets() { return }
+    p.tickets.draw(mut p.d, p.board, p.a.clock)
+    p.draw_ticket_file()
+}
+
+fn Page.hide_tickets(mut p: Page) {
+    p.close_link()
+    p.close_over()
+    p.tickets.hide(mut p.d)
+}
+
+/// Forgets the tickets, for whoever signs in next.
+fn Page.forget_tickets(mut p: Page) {
+    p.hide_tickets()
+    p.forget_shared()
+    p.projects.forget(mut p.d)
+    p.sheets.forget(mut p.d)
+    p.board = page.tickets.Board.new()
+    p.tickets.forget(mut p.d)
+}
+
+/// Whether this was a list of tickets or of shared files.
+fn Page.take_list(mut p: Page, text: str) -> bool {
+    if page.tickets.read_list(text) is .Some(list) {
+        p.settings.tell_switches(mut p.d, .Some((list.waking, list.assigning)))
+        p.board.take(list.clone())
+        p.tickets_changed()
+        return true
+    } else if page.tickets.read_files(text) is .Some(files) {
+        p.board.take_files(files.clone())
+        p.take_files(files)
+    } else {
+        return false
+    }
+    if p.on_tickets() { p.draw_tickets() }
+    if p.on_shared() { p.draw_shared() } else if p.on_home() { p.draw() }
+    true
+}
+
+/// Asks before a link of a ticket opens.
+fn Page.ask_link(mut p: Page, protocol: str, host: str, href: str) {
+    if !p.on_tickets() && !p.on_shared() { return }
+    if p.on_file() { p.shared.links.open(mut p.d, protocol, host, href) } else { p.links.open(mut p.d, protocol, host, href) }
+    p.link_asked = p.a.clock
+}
+
+fn Page.close_link(mut p: Page) { if p.links.href != "" { p.d.out.close_dialog(p.links.dialog) } }
+
+fn Page.want_tickets(mut p: Page, want: page.tickets.Want) {
+    match want {
+        .Back => {
+            // The rest of this press must not press what is there on the page it returns to.
+            p.a.taps.ignore_rest(p.a.clock)
+            let route = tickets_route(p.hash)
+            let list = route.number.is_some()
+            route.number = .None
+            route.file = ""
+            p.go_back(if list { "#${tickets_address(route)}" } else { "" })
+        }
+        .Home => p.ask(.Open { hash: "", pane: .None }, page.dom.NONE)
+        .Go(route) => {
+            let to = route.clone()
+            to.list = tickets_route(p.hash).list
+            p.ask(.Open { hash: tickets_address(to), pane: .None }, page.dom.NONE)
+        }
+        .Instead(route) => {
+            let to = route.clone()
+            to.list = tickets_route(p.hash).list
+            p.replace_page("#${tickets_address(to)}")
+        }
+        .Which(which) => {
+            p.which = which
+            p.d.out.save(LIST_NAME, if which == page.tickets.Which.All { "all" } else { "for_you" })
+            let route = tickets_route(p.hash)
+            if route.list.is_some() {
+                route.list = .Some(which)
+                p.hash = "#${tickets_address(route)}"
+                p.d.out.correct_address(p.hash)
+            }
+            p.draw_tickets()
+        }
+        .Terminal { herdr, pane, id } => p.ask(.Open { hash: terminal_address(herdr, pane, .Some(id.clone())), pane: .None }, page.dom.NONE)
+        .Link(address) => p.d.out.read_link(address)
+        .Closed { rest } => if rest { p.a.taps.ignore_rest(p.a.clock) } else { p.a.taps.sheet_closed(p.a.clock) }
+        .EditProjects => p.projects.open_list(mut p.d, p.board)
+        .NewTicket => {
+            let route = tickets_route(p.hash)
+            let project = if route.filter is .Some(.Project(id)) && id != "none" { id.clone() } else { "" }
+            p.new_ticket("", .None, project)
+        }
+    }
+}
+
+const LIST_NAME: str = "shepherdr.tickets.list"
+
+/// Returns to the page the person came from, or shows `other` if this one was opened directly.
+fn Page.go_back(mut p: Page, other: str) { if p.from.is_some() { p.back_once() } else { p.replace_page(other) } }
+
+priv fn Page.back_once(mut p: Page) {
+    if p.going_back { return }
+    p.going_back = true
+    p.d.out.go_back()
+}
+
+/// Opens a page in place of this one, so that Back still goes where it did. When that is the page
+/// asked for, this one only closes.
+fn Page.replace_page(mut p: Page, hash: str) {
+    if p.from == .Some(hash.clone()) {
+        p.back_once()
+        return
+    }
+    p.d.out.go_instead(hash)
+    p.d.out.note_visit(p.from, .None)
+}

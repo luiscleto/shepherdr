@@ -1,0 +1,233 @@
+/// Started without arguments it takes one order a line and answers each with one line. Words are apart by a tab, and each is in
+/// hexadecimal digits. The first two are always the time and the number of the order, from which
+/// all random bytes follow.
+///
+///     time number open     path origin lifetime     (a lifetime of `-` is none given; answers the link and the address)
+///     time number command  path word…
+///     time number ask      method path body cookie… (while one is open)
+///     time number valid    token
+///     time number expire
+///     time number close
+///     time number key      key message signature
+namespace access.check
+
+priv struct Fake { at: core.text.Time, order: str, draws: u64, ticks: u64 }
+
+priv layer FakeClock(f: std.sync.Shared<std.sync.Mutex<Fake>>): std.sys.Clock {
+    fn now() -> u64 {
+        f.with_mutex { mut x =>
+            x.ticks += 1
+            x.ticks
+        }
+    }
+    fn wall() -> std.time.Timestamp { f.with_mutex { mut x => std.time.Timestamp { ns: x.at.seconds * 1_000_000_000 + x.at.nanos.to_i64() } } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {}
+}
+
+/// The bytes of each request follow from the order and from how many there were before.
+priv layer FakeRandom(f: std.sync.Shared<std.sync.Mutex<Fake>>): std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let start = f.with_mutex { mut x =>
+            x.draws += 1
+            "${x.order}/${x.draws}"
+        }
+        let out: Vec<u8> = []
+        let block: u64 = 0
+        while out.len() < n {
+            for b in std.crypto.sha256("$start/$block") { if out.len() < n { out.push(b) } }
+            block += 1
+        }
+        out
+    }
+}
+
+/// Says on the error output what notifications would hear.
+priv layer Told(f: std.sync.Shared<std.sync.Mutex<Vec<str>>>): access.Notices {
+    fn trusted(label: str) { f.with_mutex { mut x => x.push("trusted $label") } }
+    fn revoked(trust_id: str, label: str) -> Option<str> {
+        f.with_mutex { mut x => x.push("revoked $trust_id $label") }
+        .None
+    }
+    fn reset() -> Option<str> {
+        f.with_mutex { mut x => x.push("reset") }
+        .None
+    }
+}
+
+/// No page is open here.
+priv struct Nobody {}
+
+impl access.Page for Nobody {
+    fn hang_up(p: Nobody) {}
+    fn release(move p: Nobody) {}
+}
+
+priv layer Closed(d: access.Doors<Nobody>): access.Pages { fn hang_up(pages: Vec<u64>) -> access.HungUp { d.hang_up(pages) } }
+
+priv struct Lines { held: std.bytes.Bytes }
+
+priv fn Lines.next(mut l: Lines) -> Option<Vec<Vec<u8>>> needs { std.sys.Stdio } {
+    loop {
+        if std.bytes.find_byte_opt(l.held.view_of(), 10) is .Some(end) {
+            let line = core.text.owned(l.held.view_of()[0..end])
+            l.held.consume(end + 1)
+            return .Some([std.enc.hex_decode_vec(w) ?? [] for w in line.split("\t")])
+        }
+        if (std.sys.Stdio.read_in(mut l.held) ?? 0u64) == 0 { return .None }
+    }
+}
+
+priv fn say(words: Vec<str>) needs { std.sys.Stdio } {
+    let out = ""
+    for i in 0..words.len() {
+        if i > 0 { out.push("\t") }
+        let word: [u8] = words[i]
+        out.push(std.enc.hex_str(word))
+    }
+    out.push("\n")
+    let _ = try std.sys.Stdio.write_out(out)
+}
+
+priv fn word(line: Vec<Vec<u8>>, i: u64) -> str { if i < line.len() { core.text.owned(line[i]) } else { "" } }
+
+priv fn set(f: std.sync.Shared<std.sync.Mutex<Fake>>, line: Vec<Vec<u8>>) {
+    let at = core.text.parse_time(word(line, 0)) ?? core.text.NO_TIME
+    f.with_mutex { mut x =>
+        x.at = at
+        x.order = word(line, 1)
+        x.draws = 0
+    }
+}
+
+pub fn main() -> u8 {
+    let arguments = provide { std.sys.Host } { std.os.args() }
+    if arguments.len() == 4 && arguments[0] == "fuzz" {
+        return provide { std.sys.Host } { fuzz(std.num.parse_u64(arguments[1]) ?? 0, std.num.parse_u64(arguments[2]) ?? 0, arguments[3]) ?? 2 }
+    }
+    let fake = std.sync.Shared.new_mutex<Fake>(Fake { at: core.text.NO_TIME, order: "", draws: 0, ticks: 1 })
+    let told = std.sync.Shared.new_mutex<Vec<str>>([])
+    let doors = access.Doors.new<Nobody>()
+    provide { std.sys.Host, std.os.Libc, core.owner.System } { provide { FakeClock(fake), FakeRandom(fake), Told(told) } { with_doors(doors, fake, told) } }
+    doors.close()
+    fake.release_mutex()
+    told.release_mutex()
+    0
+}
+
+priv fn with_doors(doors: access.Doors<Nobody>, fake: std.sync.Shared<std.sync.Mutex<Fake>>, told: std.sync.Shared<std.sync.Mutex<Vec<str>>>)
+    needs { core.owner.Owner, access.Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    provide { Closed(doors) } { run(fake, told) }
+}
+
+priv fn run(fake: std.sync.Shared<std.sync.Mutex<Fake>>, told: std.sync.Shared<std.sync.Mutex<Vec<str>>>)
+    needs { core.owner.Owner, access.Pages, access.Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let lines = Lines { held: std.bytes.Bytes.new() }
+    while lines.next() is .Some(line) {
+        set(fake, line)
+        match word(line, 2) {
+            "command" => {
+                let answer = command(line)
+                say([answer, heard(told)])
+            }
+            "open" => {
+                let lifetime = word(line, 5)
+                let set = access.Settings { path: word(line, 3), public_origin: word(line, 4), lifetime: if lifetime == "-" { .None } else { .Some(lifetime) } }
+                let (m, link) = access.Manager.open(set) catch {
+                    access.Broken { text } => {
+                        say(["error: $text"])
+                        continue
+                    }
+                }
+                say([link ?? "", m.origin().text()])
+                serve(m, mut lines, fake, told)
+                let stopped = m.stop()
+                m.close(move stopped)
+                say(["closed"])
+            }
+            "key" => {
+                let read: Result<access.key.Public, access.key.Trouble> = try access.key.Public.read(line[3])
+                if read is .Ok(k) {
+                    let checked: Result<(), access.key.Trouble> = try k.check()
+                    let trouble = match checked { .Ok(_) => "", .Err(.Forgeable) => "forgeable", .Err(.Unusable) => "unusable" }
+                    say([trouble, "${k.verify(line[4], line[5])}"])
+                } else {
+                    say(["unusable", "false"])
+                }
+            }
+            _ => say(["what?"])
+        }
+    }
+}
+
+priv fn heard(told: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> str {
+    told.with_mutex { mut x =>
+        let all = ""
+        for each in x { all.push("$each\n") }
+        x.clear()
+        all
+    }
+}
+
+priv fn serve(m: access.Manager, mut lines: Lines, fake: std.sync.Shared<std.sync.Mutex<Fake>>, told: std.sync.Shared<std.sync.Mutex<Vec<str>>>)
+    needs { core.owner.Owner, access.Pages, access.Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    while lines.next() is .Some(line) {
+        set(fake, line)
+        match word(line, 2) {
+            "close" => return
+            "expire" => {
+                let done: Result<(), access.Broken> = try m.expire()
+                say([if done is .Err(e) { e.text.clone() } else { "" }])
+            }
+            "valid" => say([if m.authenticate(word(line, 3)) is .Some(who) { who.trust_id.clone() } else { "" }])
+            "ask" => {
+                let cookies = [line[i].clone() for i in 6..line.len()]
+                let a = ask(m, line[3], line[4], line[5], cookies)
+                let words: Vec<str> = ["${a.status}", a.body.clone(), heard(told)]
+                for c in a.cookies { words.push(c.clone()) }
+                say(words)
+            }
+            // While this one runs, its lock and that of today's program keep others out.
+            "command" => say([command(line)])
+            "open" => {
+                let (other, _) = access.Manager.open(access.Settings { path: word(line, 3), public_origin: "", lifetime: .None }) catch {
+                    access.Broken { text } => {
+                        say(["error: $text"])
+                        continue
+                    }
+                }
+                let stopped = other.stop()
+                other.close(move stopped)
+                say(["started"])
+            }
+            _ => say(["what?"])
+        }
+    }
+}
+
+priv fn command(line: Vec<Vec<u8>>) -> str needs { core.owner.Owner, access.Notices, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let words = [word(line, i) for i in 4..line.len()]
+    let m = access.open_commands(words, word(line, 3)) catch { access.Broken { text } => return "error: $text" }
+    let said = access.run_command(m, words) catch { access.Broken { text } => "error: $text" }
+    access.end_commands(move m)
+    said
+}
+
+/// What a server does with a request whose host, origin and kind of content are right.
+priv fn ask(m: access.Manager, method: Vec<u8>, path: Vec<u8>, body: Vec<u8>, cookies: Vec<Vec<u8>>) -> access.Answer
+    needs { core.owner.Owner, access.Pages, access.Notices, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let sent: Option<Vec<u8>> = if body.len() > access.MOST_BODY { .None } else { .Some(body.clone()) }
+    for (at, act) in access.open_addresses() {
+        if path[..].eq(at) && method[..].eq("POST") { return m.answer_open(act, cookies, sent) }
+    }
+    for (at, act) in access.addresses() {
+        let fits = if act == .Devices { method[..].eq("GET") || method[..].eq("HEAD") } else { method[..].eq("POST") }
+        if !path[..].eq(at) || !fits { continue }
+        let refusal = plain(500, "")
+        let caller = m.enter(cookies) { a => refusal = a.clone() } ?? return refusal
+        return m.answer(act, caller, cookies, sent)
+    }
+    plain(404, "")
+}
+
+priv fn plain(status: u16, body: str) -> access.Answer { access.Answer { status, cookies: [], body: body.clone() } }

@@ -1,0 +1,14 @@
+/// `tickets.check`: runs the histories that today's Shepherdr was recorded with, for the tests and
+/// by hand, and feeds broken data to the readers. The product doesn't have it.
+Package {
+    name: "tickets.check"
+    entry: "tickets.check.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Scheduler, .Stdio]
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "core", caps: [] }
+        Dep { name: "core.folder", caps: [.Fs], allow_ffi: true }
+        Dep { name: "core.owner", caps: [], allow_ffi: true }
+        Dep { name: "tickets", caps: [.Clock, .Env, .Fs, .Random, .Scheduler], allow_ffi: true }
+    ]
+}

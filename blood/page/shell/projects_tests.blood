@@ -1,0 +1,370 @@
+/// The project sheets over the pages: today's cases, and any order of what can happen.
+namespace page.shell
+
+priv const FAILS: str = "Shepherdr couldn't be reached. Try again."
+priv const GAME: str = "00000000000000b1"
+priv const MUSIC: str = "00000000000000b2"
+
+/// Three spaces, the last one closed, and `music` after the project Game.
+priv fn grouped(music: str) -> str {
+    let by = "{\"kind\":\"person\"}"
+    let game = "{\"by\":$by,\"id\":\"$GAME\",\"name\":\"Game\",\"revision\":1,\"spaces\":[\"00000000000000a1\",\"00000000000000a3\"]}"
+    let spaces = "{\"herdr\":\"core\",\"id\":\"w1\",\"key\":\"00000000000000a1\",\"name\":\"lantern\"},{\"herdr\":\"core\",\"id\":\"w2\",\"key\":\"00000000000000a2\",\"name\":\"engine\"},{\"closed\":true,\"herdr\":\"core\",\"key\":\"00000000000000a3\",\"name\":\"harbour\"}"
+    let t = "{\"asked_at\":1,\"asked_by\":$by,\"changed_at\":1,\"changes\":1,\"files\":[],\"kind\":\"task\",\"number\":1,\"projects\":[\"$GAME\"],\"revision\":1,\"state\":\"open\",\"title\":\"T\",\"watchers\":[],\"written_by\":$by}"
+    "{\"epoch\":\"0123456789abcdef0123456789abcdef\",\"gone\":[],\"latest\":[],\"projects\":[$game$music],\"spaces\":[$spaces],\"tickets\":[$t],\"type\":\"tickets\"}"
+}
+
+priv fn music(name: str, spaces: str, revision: u64) -> str {
+    ",{\"by\":{\"kind\":\"person\"},\"id\":\"$MUSIC\",\"name\":\"$name\",\"revision\":$revision,\"spaces\":[$spaces]}"
+}
+
+priv fn with_projects(hash: str) -> Browser {
+    let b = started(hash)
+    b.fetched(404)
+    b.said(1, one_terminal())
+    b.said(1, grouped(music("Music", "", 1)))
+    b.p.d.out.bytes.clear()
+    b
+}
+
+priv fn Browser.lists(mut b: Browser) {
+    b.now += 1000.0
+    b.p.projects.open_list(mut b.p.d, b.p.board)
+    b.p.listen()
+}
+
+/// Taps the button of a sheet that shows this, also inside it. `after`: how long after the last tap.
+priv fn Browser.picks(mut b: Browser, text: str, after: f64) {
+    b.now += after
+    for n in b.p.d.find(page.dom.OVER, [.Button]) {
+        if whole(b.p.d, n).replace("|", "") == text {
+            let hash = b.p.hash.clone()
+            b.heard(0, n, 0, "", "", hash)
+            return
+        }
+    }
+    assert text == "a button that is there"
+}
+
+priv fn Browser.covers(b: Browser) -> str { whole(b.p.d, page.dom.OVER) }
+
+priv fn Browser.sheet(b: Browser) -> str {
+    for n in b.p.d.find(page.dom.OVER, [page.dom.Tag.H2]) { return b.p.d.item(n).text.clone() }
+    ""
+}
+
+priv fn Browser.calls_it(mut b: Browser, name: str) {
+    for n in b.p.d.find(page.dom.OVER, [page.dom.Tag.Input]) {
+        if b.p.d.value_of(n, .Type) != "text" { continue }
+        let hash = b.p.hash.clone()
+        b.heard(10, n, 0, "", name, hash)
+        return
+    }
+}
+
+priv fn Browser.ticks(mut b: Browser, at: u64, on: bool) {
+    let boxes = [n for n in b.p.d.find(page.dom.OVER, [page.dom.Tag.Input]) if b.p.d.value_of(n, .Type) == "checkbox"]
+    let hash = b.p.hash.clone()
+    b.heard(10, boxes[at], 0, "", if on { "on" } else { "" }, hash)
+}
+
+/// Sends the form and gives what the server was asked.
+priv fn Browser.saves(mut b: Browser) -> str {
+    b.now += 1000.0
+    b.p.d.out.bytes.clear()
+    let hash = b.p.hash.clone()
+    for n in b.p.d.find(page.dom.OVER, [page.dom.Tag.Form]) { b.heard(19, n, 0, "", "", hash.clone()) }
+    let all = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())
+    b.p.d.out.bytes.clear()
+    let after = (all.split_once("projects/save") ?? return "").after.clone()
+    let json = (after.split_once("{") ?? return "").after.clone()
+    "{${(json.split_once("}") ?? return "").before}}"
+}
+
+/// The server's answer to the last request for a project, or none with a status of 0.
+priv fn Browser.answers_project(mut b: Browser, status: u64, text: str) {
+    let r = b.head(132)
+    put32(mut r, (page.projects.ASKS + b.p.projects.asks).to_u64())
+    put32(mut r, status)
+    r.push(0)
+    put_str(mut r, text)
+    b.p.event(r)
+    b.p.listen()
+}
+
+priv fn Browser.goes(mut b: Browser, hash: str) { b.heard(12, page.dom.WINDOW, 0, "", "", hash) }
+
+test "Edit projects creates, renames, links and deletes in one form" {
+    let b = with_projects("#tickets")
+    b.lists()
+    assert b.covers().contains("|Game|lantern, harbour (closed)") && b.covers().contains("|Music|No spaces") && b.p.d.has(page.dom.ROOT, .Inert)
+    b.picks("Gamelantern, harbour (closed)", 1000.0)
+    assert b.sheet() == "Edit project" && b.covers().contains("|lantern") && b.covers().contains("|harbour|Closed")
+    b.ticks(2, false)
+    b.ticks(1, true)
+    b.calls_it("Lantern game")
+    assert b.saves() == "{\"id\":\"$GAME\",\"name\":\"Lantern game\",\"revision\":1,\"spaces\":[\"00000000000000a1\",\"00000000000000a2\"]}"
+    assert b.saves() == ""
+    b.answers_project(200, "{}")
+    assert b.sheet() == "Edit projects"
+    b.picks("Gamelantern, harbour (closed)", 1000.0)
+    b.calls_it("Half typed")
+    b.picks("Delete project", 1000.0)
+    assert b.covers().contains("It shows 1 ticket, which stays. It follows its space again, or has no project.")
+    b.picks("Cancel", 1000.0)
+    assert b.sheet() == "Edit project" && b.p.projects.forms.any(|f| f.name == "Half typed")
+    b.picks("Delete project", 1000.0)
+    b.picks("Delete project", 1000.0)
+    assert b.told_to("{\"id\":\"$GAME\",\"revision\":1}")
+    b.answers_project(404, "{\"reason\":\"not_found\",\"text\":\"gone\"}")
+    assert b.sheet() == "Edit projects"
+    b.picks("Close", 1000.0)
+    b.p.projects.open_new(mut b.p.d, b.p.board, "00000000000000a2")
+    assert b.saves() == "" && b.covers().contains("Give it a name.")
+    b.calls_it("New")
+    assert b.saves() == "{\"name\":\"New\",\"spaces\":[\"00000000000000a2\"]}"
+    b.answers_project(200, "{}")
+    assert b.sheet() == "" && !b.p.d.has(page.dom.ROOT, .Inert) && b.p.projects.forms.len() == 0 && b.p.projects.deletions.len() == 0
+}
+
+test "Edit projects names the agent that made one, and offers nothing while they can't be read" {
+    let b = with_projects("#tickets")
+    let person = "{\"by\":{\"kind\":\"person\"},\"id\":\"$MUSIC\""
+    let agent = "{\"by\":{\"from\":{\"agent\":\"claude-code\",\"herdr\":\"core\",\"place\":\"lantern\",\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaa\"},\"kind\":\"terminal\"},\"id\":\"$MUSIC\""
+    b.said(1, grouped(music("Music", "", 1)).replace(person, agent))
+    b.lists()
+    assert b.covers().replace("|", "").contains("Created by lantern · claude-code")
+    b.said(1, grouped("").replace("\"type\":\"tickets\"", "\"projects_unreadable\":true,\"type\":\"tickets\""))
+    b.p.listen()
+    assert b.covers().contains("Shepherdr can't read its projects, so they can't be changed. Its log says why.")
+    for n in b.p.d.find(page.dom.OVER, [.Button]) { assert whole(b.p.d, n) != "New project" || b.p.d.has(n, .Hidden) }
+}
+
+test "a tap beside closes only an untouched form" {
+    let b = with_projects("")
+    b.lists()
+    b.picks("New project", 1000.0)
+    let layer = b.p.projects.sheet.layer
+    b.heard(0, layer, 0, "", "", "")
+    assert b.sheet() == "Edit projects"
+    b.picks("New project", 1000.0)
+    b.ticks(0, true)
+    b.ticks(0, false)
+    b.heard(0, layer, 0, "", "", "")
+    assert b.sheet() == "New project"
+    let on = b.p.d.active
+    b.heard(1, on, 0, "Escape", "", "")
+    assert b.sheet() == ""
+}
+
+test "leaving the page keeps a sheet until its change is made, and what was typed if it fails" {
+    for deleting in [false, true] {
+        let b = with_projects("#tickets")
+        b.lists()
+        b.picks("MusicNo spaces", 1000.0)
+        b.calls_it("Songs")
+        if deleting {
+            b.picks("Delete project", 1000.0)
+            b.picks("Delete project", 1000.0)
+        } else { let _ = b.saves() }
+        b.goes("")
+        b.p.listen()
+        assert b.sheet() == if deleting { "Delete project" } else { "Edit project" }
+        b.answers_project(0, "")
+        assert b.covers().contains(FAILS)
+        if deleting { b.picks("Delete project", 1000.0) } else { let _ = b.saves() }
+        b.answers_project(200, "{}")
+        assert b.sheet() == ""
+        // With nothing on its way the sheet closes with its page.
+        b.lists()
+        b.picks("MusicNo spaces", 1000.0)
+        b.goes("#tickets")
+        b.p.listen()
+        assert b.sheet() == ""
+    }
+}
+
+test "a project sheet that failed after it was closed comes back once, and keeps its text through Delete project and the next page" {
+    let b = with_projects("#tickets")
+    for before in [false, true] {
+        b.lists()
+        b.picks("MusicNo spaces", 1000.0)
+        b.calls_it("Songs")
+        let _ = b.saves()
+        // It goes back to the list, whose place the failed one takes.
+        b.picks("Cancel", 1000.0)
+        assert b.sheet() == "Edit projects"
+        b.answers_project(0, "")
+        assert b.sheet() == "Edit project" && b.covers().contains(FAILS) && b.p.projects.forms.any(|f| f.name == "Songs")
+        b.picks("Delete project", 1000.0)
+        if before { b.goes("") }
+        assert b.sheet() == "Delete project"
+        b.picks("Cancel", 1000.0)
+        b.goes("#tickets")
+        assert b.sheet() == "Edit project"
+        b.picks("Cancel", 1000.0)
+        b.p.listen()
+        assert b.sheet() == ""
+    }
+    // It failed while the question was over it. Seen from there, it is said, and doesn't come again.
+    b.lists()
+    b.picks("MusicNo spaces", 1000.0)
+    b.calls_it("Songs")
+    let _ = b.saves()
+    b.picks("Delete project", 1000.0)
+    b.answers_project(0, "")
+    b.picks("Cancel", 1000.0)
+    assert b.sheet() == "Edit project" && b.covers().contains(FAILS)
+    b.picks("Cancel", 1000.0)
+    b.picks("Close", 1000.0)
+    assert b.sheet() == ""
+}
+
+test "the rest of a double tap doesn't close a sheet that came back" {
+    let b = with_projects("#tickets")
+    b.lists()
+    b.picks("MusicNo spaces", 1000.0)
+    let _ = b.saves()
+    b.goes("")
+    b.picks("Cancel", 1000.0)
+    assert b.sheet() == ""
+    b.now += 40.0
+    b.answers_project(0, "")
+    assert b.sheet() == "Edit project"
+    b.picks("Cancel", 40.0)
+    assert b.sheet() == "Edit project"
+    b.picks("Cancel", 700.0)
+    assert b.sheet() == "" && !b.p.d.has(page.dom.ROOT, .Inert)
+}
+
+test "a project that changed elsewhere says so, and Save replaces only what is shown" {
+    let b = with_projects("#tickets")
+    b.lists()
+    b.picks("MusicNo spaces", 1000.0)
+    b.calls_it("Songs")
+    b.ticks(0, true)
+    assert b.saves().contains("\"revision\":1")
+    b.answers_project(409, "{\"reason\":\"stale\",\"text\":\"this project has changed\"}")
+    assert b.covers().contains("Nothing was saved, because this project has changed since you opened it.") && !b.covers().contains("another window")
+    b.said(1, grouped(music("Sounds", "\"00000000000000a2\"", 2)))
+    assert b.covers().contains("It is now ") && b.covers().contains("Sounds") && b.covers().contains("Your changes are still here.")
+    assert b.saves() == "{\"id\":\"$MUSIC\",\"name\":\"Songs\",\"revision\":2,\"spaces\":[\"00000000000000a1\"]}"
+    b.answers_project(200, "{}")
+    b.picks("Soundsengine", 1000.0)
+    b.said(1, grouped(""))
+    assert b.covers().contains("This project was deleted in another window or on another device.")
+}
+
+test "one Escape closes only the sheet on top, and a failed one behind it shows with what was written and why" {
+    for ticket_on_top in [true, false] {
+        let b = with_projects("")
+        if ticket_on_top {
+            b.p.projects.open_new(mut b.p.d, b.p.board, "00000000000000a1")
+            b.calls_it("Songs")
+            let _ = b.saves()
+        } else {
+            b.p.new_ticket("", .None, "")
+            b.calls_it("Songs")
+            for n in b.p.d.find(page.dom.OVER, [page.dom.Tag.Form]) { b.heard(19, n, 0, "", "", "") }
+        }
+        b.picks("Cancel", 1000.0)
+        if ticket_on_top { b.p.new_ticket("", .None, "") } else { b.p.projects.open_list(mut b.p.d, b.p.board) }
+        b.p.listen()
+        let r = b.head(132)
+        put32(mut r, (if ticket_on_top { page.projects.ASKS + b.p.projects.asks } else { page.sheets.ASKS + b.p.sheets.asks }).to_u64())
+        put32(mut r, 0)
+        r.push(0)
+        put_str(mut r, "")
+        b.p.event(r)
+        assert b.sheet() == if ticket_on_top { "New ticket" } else { "Edit projects" }
+        let back = if ticket_on_top { "New project" } else { "New ticket" }
+        // The rest of a double press, and holding the key, close nothing more.
+        for (after, held, stays) in [(1000.0f64, 0u8, true), (50.0, 0, true), (50.0, 32, true), (1000.0, 32, true), (0.0, 0, false)] {
+            b.now += after
+            let on = b.p.d.active
+            b.heard(1, on, held, "Escape", "", "")
+            assert b.sheet() == if stays { back } else { "" }
+            if stays { assert b.covers().contains(FAILS) }
+        }
+    }
+}
+
+test "just after a sheet closed, a page of tickets doesn't take the focus" {
+    for (after, takes) in [(100.0f64, false), (1000.0f64, true)] {
+        let b = with_projects("")
+        b.lists()
+        let on = b.p.d.active
+        b.now += 1000.0
+        b.heard(1, on, 0, "Escape", "", "")
+        b.now += after
+        b.goes("#tickets")
+        b.p.draw()
+        // The page draws once the browser has said what its time zone is.
+        while b.p.tickets.zones.asked().len() > 0 {
+            let times = b.p.tickets.zones.asked().len()
+            let r = b.head(128)
+            put32(mut r, times)
+            for _ in 0..times { put64(mut r, 60.0) }
+            b.p.event(r)
+        }
+        assert b.p.on_tickets() && (b.p.d.active == b.p.tickets.home) == takes
+    }
+}
+
+/// What may happen to the project sheets.
+priv fn Browser.project_step(mut b: Browser, mut c: Chance) {
+    b.now += if c.below(3) == 0 { 10.0 } else { 700.0 }
+    let hash = b.p.hash.clone()
+    match c.below(14) {
+        0 | 1 => if b.p.may_enter() && !b.p.d.has(page.dom.ROOT, .Inert) {
+            if c.below(3) == 0 { b.p.projects.open_new(mut b.p.d, b.p.board, "00000000000000a2") } else { b.lists() }
+        }
+        2 => b.calls_it(["", "Songs", "x"][c.below(3)])
+        3 | 4 => for n in b.p.d.find(page.dom.OVER, [page.dom.Tag.Form]) { b.heard(19, n, 0, "", "", hash.clone()) }
+        5 | 6 => {
+            // Also the answer to an earlier request.
+            let last = b.p.projects.asks
+            if last > 1 && c.below(3) == 0 { b.p.projects.asks -= 1 }
+            b.answers_project([200u64, 409, 404, 0][c.below(4)], ["{}", "{\"reason\":\"stale\",\"text\":\"x\"}", "{\"reason\":\"not_found\",\"text\":\"x\"}", "{"][c.below(4)])
+            b.p.projects.asks = last
+        }
+        7 => b.goes(["#tickets", "", "#terminal=t1&herdr=core"][c.below(3)])
+        8 => if b.p.live.active { b.said(1, grouped(if c.below(3) == 0 { "" } else { music(["Music", "Sounds"][c.below(2)], ["", "\"00000000000000a2\""][c.below(2)], 1 + c.below(9)) })) }
+        9 => {
+            let on = b.p.d.active
+            b.heard(1, on, c.below(2).to_u8(), "Escape", "", hash)
+        }
+        10 => {
+            let all = b.p.d.find(page.dom.OVER, [.Input, .Div])
+            if all.len() > 0 { b.heard(if c.below(2) == 0 { 10 } else { 0 }, all[c.below(all.len())], 0, "", ["", "on"][c.below(2)], hash.clone()) }
+        }
+        _ => {
+            let all = b.p.d.find(page.dom.OVER, [.Button])
+            if all.len() > 0 { b.heard(0, all[c.below(all.len())], 0, "", "", hash.clone()) }
+        }
+    }
+    b.p.listen()
+}
+
+test "no order of what happens to projects stops the page" {
+    let (forms, questions, saving, back) = (0u64, 0u64, 0u64, 0u64)
+    for seed in 1..=8u64 {
+        let c = Chance { state: seed * 7001 }
+        let b = with_projects("")
+        for _ in 0..1200 {
+            if c.below(12) == 0 { b.step(mut c) } else { b.project_step(mut c) }
+            if c.below(400) == 0 { b.p.signed_out() }
+            if !b.p.may_enter() { b = with_projects(["", "#tickets"][c.below(2)]) }
+            let open = b.p.projects.is_open()
+            assert open == (b.p.d.parent(b.p.projects.sheet.layer) == page.dom.OVER)
+            assert b.p.d.has(page.dom.ROOT, .Inert) == (open || b.p.sheets.is_open() || b.p.settings.shows(b.p.d))
+            assert b.p.projects.forms.len() < 60 && b.p.projects.deletions.len() < 60
+            match b.sheet() { "Edit project" | "New project" => forms += 1, "Delete project" => questions += 1, _ => {} }
+            if b.p.projects.saving { saving += 1 }
+            if b.p.projects.returned { back += 1 }
+            b.p.d.out.bytes.clear()
+        }
+        assert b.p.d.items.len() < 4000
+    }
+    assert forms > 500 && questions > 100 && saving > 100 && back > 50
+}

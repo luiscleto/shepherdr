@@ -1,0 +1,186 @@
+/// What a terminal page asks of the server.
+namespace core.model.commands
+
+/// A wheel turned over a cell of the terminal.
+@derive(Copy, Eq, Show)
+pub struct Scroll { up: bool, lines: u64, column: u64, row: u64, modifiers: u64 }
+
+@derive(Eq, Show)
+pub enum Command {
+    Input { text: str }
+    /// Input that isn't text, in base64.
+    Bytes { encoded: str }
+    /// Pieces of input that belong together.
+    Batch { chunks: Vec<str> }
+    Key { key: core.model.keys.Key }
+    /// `keep` says whether the page is in view, so the server keeps its size, or went out of view.
+    Resize { cols: u64, rows: u64, keep: Option<bool> }
+    Scroll { scroll: Scroll }
+    Release
+}
+
+/// A command and the number that its answer names. Only input and keys have one.
+@derive(Eq, Show)
+pub struct Request { request_id: u64, command: Command }
+
+/// Why a command isn't taken. A key is answered even then, so it keeps its number.
+@derive(Eq, Show)
+pub struct Refusal { text: str, key: bool = false, request_id: u64 = 0 }
+
+/// All the names a command can have, in the order the page writes them.
+@derive(core.json.Data)
+pub struct Sent {
+    @core.json.Data(name: "type") kind: str
+    @core.json.Data(omit) text: Option<str> = .None
+    @core.json.Data(omit) bytes: Option<str> = .None
+    @core.json.Data(omit) chunks: Vec<str> = []
+    @core.json.Data(omit) source: Option<str> = .None
+    @core.json.Data(omit) cols: i64 = 0
+    @core.json.Data(omit) rows: i64 = 0
+    @core.json.Data(omit) keep: Option<bool> = .None
+    @core.json.Data(omit) column: Option<i64> = .None
+    @core.json.Data(omit) direction: str = ""
+    @core.json.Data(omit) lines: i64 = 0
+    @core.json.Data(omit) modifiers: Option<i64> = .None
+    @core.json.Data(omit) row: Option<i64> = .None
+    @core.json.Data(omit) request_id: u64 = 0
+}
+
+@derive(core.json.Data)
+pub struct SentKey { @core.json.Data(name: "type") kind: str, key: Option<core.model.keys.Key>, request_id: u64 }
+
+@derive(core.json.Data)
+pub struct RawKey { key: core.json.Object<core.json.Raw> }
+
+/// Whether the page is in view, so what an agent did counts as seen.
+@derive(core.json.Data, Eq, Show)
+pub struct View { @core.json.Data(name: "type") kind: str, visible: Option<bool> }
+
+pub fn view(visible: bool) -> View { View { kind: "terminal.view", visible: .Some(visible) } }
+
+/// Reads a `View`, or nothing if the message isn't one.
+pub fn read_view(message: [u8]) -> Option<bool> {
+    let v = core.model.sign_in.read_body<View>(message) ?? return .None
+    if v.kind == "terminal.view" { v.visible } else { .None }
+}
+
+pub fn Request.write(r: Request) -> str {
+    let sent = match r.command {
+        .Input { text } => Sent { kind: "terminal.input", text: .Some(text.clone()), request_id: r.request_id }
+        .Bytes { encoded } => Sent { kind: "terminal.input", bytes: .Some(encoded.clone()), request_id: r.request_id }
+        .Batch { chunks } => Sent { kind: "terminal.input-batch", chunks: chunks.clone(), request_id: r.request_id }
+        .Key { key } => return written(SentKey { kind: "terminal.send-key", key: .Some(key.clone()), request_id: r.request_id })
+        .Resize { cols, rows, keep } => Sent { kind: "terminal.resize", cols: cols.to_i64(), rows: rows.to_i64(), keep }
+        .Scroll { scroll } => Sent {
+            kind: "terminal.scroll", source: .Some("wheel"), direction: if scroll.up { "up" } else { "down" }, lines: scroll.lines.to_i64()
+            column: .Some(scroll.column.to_i64()), row: .Some(scroll.row.to_i64()), modifiers: .Some(scroll.modifiers.to_i64())
+        }
+        .Release => Sent { kind: "terminal.release" }
+    }
+    written(sent)
+}
+
+priv fn written<T: core.json.Data>(x: T) -> str { core.text.owned((core.json.write(x, .Compact) ?? std.bytes.Bytes.new()).view_of()) }
+
+/// Reads what a page sent, on the server.
+pub fn read(message: [u8]) -> Request fails { Refusal } {
+    let probe = core.model.terminal.Kind { kind: "" }
+    let end = core.json.fill(mut probe, message, .Whole) ?? 0
+    if end > 0 && probe.kind == "terminal.send-key" { return read_key(message)? }
+
+    let s = core.model.sign_in.read_body<Sent>(message) ?? fail Refusal { text: "invalid JSON" }
+    let numbered = s.request_id >= 1 && s.request_id <= core.model.MOST_SAFE
+    let input = s.text is .Some(_) || s.bytes is .Some(_) || s.chunks.len() > 0
+    let sized = s.cols != 0 || s.rows != 0 || s.keep is .Some(_)
+    let scrolled = s.direction != "" || s.lines != 0 || s.column is .Some(_) || s.modifiers is .Some(_) || s.row is .Some(_) || s.source is .Some(_)
+    match s.kind {
+        "terminal.input" => {
+            if sized || scrolled || !numbered || s.chunks.len() > 0 { fail Refusal { text: "input fields are invalid" } }
+            if s.text is .Some(text) && s.bytes is .None {
+                if text.len() > core.model.terminal.MOST_INPUT { fail Refusal { text: "input is too large" } }
+                return Request { request_id: s.request_id, command: .Input { text: text.clone() } }
+            }
+            let .Some(encoded) = s.bytes else { fail Refusal { text: "input fields are invalid" } }
+            if s.text is .Some(_) { fail Refusal { text: "input fields are invalid" } }
+            let data = core.text.Base64.read(.Standard, encoded) catch { _ => fail Refusal { text: "bytes must be valid base64 within the size limit" } }
+            if data.len() > core.model.terminal.MOST_INPUT { fail Refusal { text: "bytes must be valid base64 within the size limit" } }
+            Request { request_id: s.request_id, command: .Bytes { encoded: encoded.clone() } }
+        }
+        "terminal.input-batch" => {
+            if sized || scrolled || !numbered || s.text is .Some(_) || s.bytes is .Some(_) || s.chunks.len() < 1 || s.chunks.len() > 256 {
+                fail Refusal { text: "input batch fields are invalid" }
+            }
+            let total: u64 = 0
+            for chunk in s.chunks {
+                total += chunk.len()
+                if chunk == "" || total > core.model.terminal.MOST_INPUT { fail Refusal { text: "input batch is empty or too large" } }
+            }
+            Request { request_id: s.request_id, command: .Batch { chunks: s.chunks.clone() } }
+        }
+        "terminal.resize" => {
+            if s.request_id != 0 || input || scrolled || !within(s.cols, 2, 1000) || !within(s.rows, 1, 1000) { fail Refusal { text: "resize fields are invalid" } }
+            Request { request_id: 0, command: .Resize { cols: s.cols.to_u64(), rows: s.rows.to_u64(), keep: s.keep } }
+        }
+        "terminal.scroll" => {
+            // Missing is as wrong as too much.
+            let (column, row, modifiers) = (s.column ?? -1, s.row ?? -1, s.modifiers ?? -1)
+            if s.request_id != 0 || input || sized || (s.direction != "up" && s.direction != "down") || (s.source ?? "") != "wheel" ||
+                !within(s.lines, 1, 1000) || !within(column, 0, 999) || !within(row, 0, 999) || !within(modifiers, 0, 13) {
+                fail Refusal { text: "scroll fields are invalid" }
+            }
+            let scroll = Scroll { up: s.direction == "up", lines: s.lines.to_u64(), column: column.to_u64(), row: row.to_u64(), modifiers: modifiers.to_u64() }
+            Request { request_id: 0, command: .Scroll { scroll } }
+        }
+        "terminal.release" => {
+            if s.request_id != 0 || input || sized || scrolled { fail Refusal { text: "release fields are invalid" } }
+            Request { request_id: 0, command: .Release }
+        }
+        _ => fail Refusal { text: "unsupported type ${core.text.quote(s.kind)}" }
+    }
+}
+
+priv fn within(n: i64, least: i64, most: i64) -> bool { n >= least && n <= most }
+
+priv fn no_key(s: SentKey, text: str) -> Refusal { Refusal { text: text.clone(), key: true, request_id: s.request_id } }
+
+priv fn read_key(message: [u8]) -> Request fails { Refusal } {
+    let s = SentKey { kind: "", key: .None, request_id: 0 }
+    // A fault leaves the number, so the answer can name it.
+    let end = core.json.fill(mut s, message, .Strict) ?? 0
+    let whole = end > 0 && core.json.ends(message, end) && is_utf8(message)
+    let .Some(key) = s.key else { fail no_key(s, "invalid key command") }
+    if !whole || s.request_id < 1 || s.request_id > core.model.MOST_SAFE { fail no_key(s, "invalid key command") }
+    // How its fields are spelled.
+    let raw: RawKey = core.json.Data.blank()
+    core.json.fill(mut raw, message, .Whole) ?? 0
+    // Half of a surrogate pair is read as U+FFFD, which counts only if the message really says it.
+    if key.base == "\u{FFFD}" {
+        let spelled = if raw.key.entries.get_view("base") is .Some(v) { core.text.owned(v.doc) } else { "" }
+        if spelled != "\"\u{FFFD}\"" && !core.text.same_fold(spelled, "\"\\ufffd\"") { fail no_key(s, "invalid Unicode key character") }
+    }
+    let nulls: u64 = 0
+    raw.key.entries.for_each(|_, v| { if v.doc.view_of().eq("null") { nulls += 1 } })
+    if nulls > 0 { fail no_key(s, "invalid key field") }
+    key.name() catch { core.model.keys.NoKey { text } => fail no_key(s, text) }
+    Request { request_id: s.request_id, command: .Key { key: key.clone() } }
+}
+
+/// The input of a command in bytes, in the pieces Herdr Core gets.
+pub fn Command.input(c: Command) -> Vec<Vec<u8>> {
+    match c {
+        .Input { text } => [std.bytes.of_str(text)]
+        .Bytes { encoded } => [core.text.Base64.read(.Standard, encoded) ?? []]
+        .Batch { chunks } => [std.bytes.of_str(chunk) for chunk in chunks]
+        _ => []
+    }
+}
+
+priv fn is_utf8(text: [u8]) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let c = core.text.char_at(text, at)
+        if c.is_broken() { return false }
+        at += c.width
+    }
+    true
+}

@@ -1,0 +1,243 @@
+namespace access.passkey
+
+/// A passkey as `access.json` keeps it, with the names of Go's library.
+@core.json.Data(go: "webauthn.credentialAlias")
+@derive(core.json.Data)
+pub struct Passkey {
+    id: std.bytes.Bytes
+    @core.json.Data(name: "publicKey") key: std.bytes.Bytes
+    @core.json.Data(name: "attestationType", omit) kind: str
+    @core.json.Data(name: "attestationFormat", omit) format: str
+    @core.json.Data(name: "transport", omit) transports: Vec<Transport>
+    flags: Flags
+    @core.json.Data(name: "authenticator") device: Device
+    attestation: Attestation
+    @core.json.Data(omit) extensions: Extensions
+}
+
+/// How a device can be reached, such as `internal`. Text, but messages name Go's own type.
+@derive(Eq, Show)
+pub struct Transport { name: str }
+
+/// Whether it is part of the computer. Text too.
+@derive(Eq, Show)
+pub struct Attachment { name: str }
+
+impl core.json.Data for Transport {
+    fn write(x: Transport, mut w: core.json.Writer) { w.string(x.name) }
+    fn read(mut x: Transport, doc: [u8], mut r: core.json.Reader) -> bool {
+        x.name = r.string(doc, "protocol.AuthenticatorTransport") ?? return true
+        true
+    }
+    fn is_blank(x: Transport) -> bool { x.name.is_empty() }
+    fn blank() -> Transport { Transport { name: "" } }
+    fn go() -> str { "protocol.AuthenticatorTransport" }
+}
+
+impl core.json.Data for Attachment {
+    fn write(x: Attachment, mut w: core.json.Writer) { w.string(x.name) }
+    fn read(mut x: Attachment, doc: [u8], mut r: core.json.Reader) -> bool {
+        x.name = r.string(doc, "protocol.AuthenticatorAttachment") ?? return true
+        true
+    }
+    fn is_blank(x: Attachment) -> bool { x.name.is_empty() }
+    fn blank() -> Attachment { Attachment { name: "" } }
+    fn go() -> str { "protocol.AuthenticatorAttachment" }
+}
+
+@core.json.Data(go: "webauthn.CredentialFlags")
+@derive(core.json.Data, Copy, Eq, Show)
+pub struct Flags {
+    @core.json.Data(name: "userPresent") present: bool
+    @core.json.Data(name: "userVerified") verified: bool
+    @core.json.Data(name: "backupEligible") can_back_up: bool
+    @core.json.Data(name: "backupState") backed_up: bool
+}
+
+@core.json.Data(go: "webauthn.Authenticator")
+@derive(core.json.Data)
+pub struct Device {
+    @core.json.Data(name: "AAGUID", omit) model: std.bytes.Bytes
+    @core.json.Data(name: "signCount", omit) count: u32
+    /// Another copy of the passkey may exist, because its count didn't grow.
+    @core.json.Data(name: "cloneWarning", omit) cloned: bool
+    @core.json.Data(omit) attachment: Attachment
+}
+
+@core.json.Data(go: "webauthn.CredentialAttestation")
+@derive(core.json.Data)
+pub struct Attestation {
+    @core.json.Data(name: "clientDataJSON", omit) client_data: std.bytes.Bytes
+    @core.json.Data(name: "clientDataHash", omit) client_data_hash: std.bytes.Bytes
+    @core.json.Data(name: "authenticatorData", omit) authenticator_data: std.bytes.Bytes
+    @core.json.Data(name: "publicKeyAlgorithm", omit) algorithm: i64
+    @core.json.Data(omit) object: std.bytes.Bytes
+}
+
+@core.json.Data(go: "webauthn.CredentialExtensions")
+@derive(core.json.Data, Eq, Show)
+pub struct Extensions {
+    @core.json.Data(omit) rk: Option<bool>
+    @core.json.Data(name: "credProtect", omit) protection: str
+    @core.json.Data(name: "minPinLength", omit) min_pin_length: Option<u64>
+    @core.json.Data(name: "prfEnabled", omit) prf_enabled: Option<bool>
+    @core.json.Data(name: "largeBlobSupported", omit) large_blob_supported: Option<bool>
+    @core.json.Data(name: "hmacSecret", omit) hmac_secret: Option<bool>
+    @core.json.Data(name: "credBlobSet", omit) blob_set: Option<bool>
+}
+
+/// What a browser sends when it made a passkey. The page's `core.model.sign_in.Made` leaves out
+/// what it never sends. Today's version keeps these, and refuses them in the wrong form.
+@core.json.Data(go: "protocol.AuthenticatorAttestationResponse")
+@derive(core.json.Data, Eq, Show)
+priv struct Made {
+    @core.json.Data(name: "clientDataJSON") client_data: core.json.UrlBytes
+    transports: Vec<str>
+    @core.json.Data(name: "authenticatorData") authenticator_data: core.json.UrlBytes
+    @core.json.Data(name: "publicKey") public_key: core.json.UrlBytes
+    @core.json.Data(name: "publicKeyAlgorithm") algorithm: i64
+    @core.json.Data(name: "attestationObject") attestation: core.json.UrlBytes
+}
+
+/// Whom a passkey is for: this site's name for passkeys, and as addresses write it, with its port.
+@derive(Eq, Show)
+pub struct Site { name: str, authority: str }
+
+priv fn read_message<T: core.json.Data>(body: [u8]) -> core.model.sign_in.Passkey<T> fails { Refusal } {
+    let p: core.model.sign_in.Passkey<T> = core.model.sign_in.read_passkey(body) ?? fail .Unreadable
+    let id = core.text.Base64.read(.RawUrl, p.id) ?? fail .Unreadable
+    if id.len() == 0 || p.kind != "public-key" || id != p.raw_id.bytes { fail .Unreadable }
+    p
+}
+
+/// Checks a new passkey that a browser made for `challenge` and gives what to keep of it.
+pub fn trust(site: Site, challenge: [u8], body: [u8]) -> Passkey fails { Refusal } {
+    let p: core.model.sign_in.Passkey<Made> = read_message(body)?
+    let r: view Made = p.response
+    let client: Client = core.json.read(r.client_data.bytes, .Whole) ?? fail .Unreadable
+    check_client(client, .Make, challenge, site.authority)?
+    let object = access.cbor.whole(r.attestation.bytes) ?? fail .Unreadable
+    let fields = object.fields() ?? fail .Unreadable
+    let signed = match fields.named("authData") ?? fail .Unreadable { .Some(x) => x.bytes() ?? fail .Unreadable, .None => [] }
+    let format = match fields.named("fmt") ?? fail .Unreadable { .Some(x) => x.text() ?? fail .Unreadable, .None => "" }
+    let statement = match fields.named("attStmt") ?? fail .Unreadable { .Some(x) => x.names() ?? fail .Unreadable, .None => [] }
+    let said = read_said(signed)?
+    let .Some(new) = said.made else { fail .Unreadable }
+    check_said(said, site.name)?
+    let algorithm = access.key.algorithm(new.key) ?? fail .Key
+    let is_offered = false
+    for x in access.key.OFFERED { if x == algorithm { is_offered = true } }
+    if !is_offered { fail .Algorithm }
+    let client_hash = std.crypto.sha256(r.client_data.bytes).to_vec()
+    let kind = match format {
+        "none" => { if statement.len() != 0 { fail .Statement }; "none" }
+        "packed" => { check_self_signed(statement, signed, client_hash, new.key)?; "basic_surrogate" }
+        _ => fail .Statement
+    }
+    if p.raw_id.bytes != new.id { fail .Unknown }
+    if has_flag(said, BACKED_UP) && !has_flag(said, CAN_BACK_UP) { fail .Backup }
+    let key = access.key.Public.read(new.key) ?? fail .Key
+    key.check() ?? fail .Key
+    Passkey {
+        id: std.bytes.Bytes.from_vec(new.id.clone())
+        key: std.bytes.Bytes.from_vec(new.key.clone())
+        kind
+        format
+        transports: [Transport { name: if t == "cable" { "hybrid" } else { t.clone() } } for t in r.transports]
+        flags: Flags { present: true, verified: true, can_back_up: has_flag(said, CAN_BACK_UP), backed_up: has_flag(said, BACKED_UP) }
+        device: Device {
+            model: std.bytes.Bytes.from_vec(new.model.clone())
+            count: said.count
+            cloned: false
+            attachment: Attachment { name: if p.attachment == "platform" || p.attachment == "cross-platform" { p.attachment.clone() } else { "" } }
+        }
+        attestation: Attestation {
+            client_data: std.bytes.Bytes.from_vec(r.client_data.bytes.clone())
+            client_data_hash: std.bytes.Bytes.from_vec(client_hash)
+            authenticator_data: std.bytes.Bytes.from_vec(r.authenticator_data.bytes.clone())
+            algorithm: r.algorithm
+            object: std.bytes.Bytes.from_vec(r.attestation.bytes.clone())
+        }
+        extensions: read_extensions(said)
+    }
+}
+
+/// A `packed` statement without a certificate: the new key signs for itself.
+priv fn check_self_signed(statement: Vec<access.cbor.Pair>, signed: [u8], client_hash: [u8], key: [u8]) fails { Refusal } {
+    let algorithm: Option<i64> = .None
+    let signature: Option<Vec<u8>> = .None
+    for p in statement {
+        match p.key.text() ?? "" {
+            "alg" => { if p.value is .Below(_) { algorithm = .Some(p.value.number() ?? fail .Statement) } }
+            "sig" => { if p.value is .Bytes(b) { signature = .Some(b.clone()) } }
+            // A maker's certificate, which isn't looked at here.
+            "x5c" => { if p.value is .List(_) { fail .Statement } }
+            "ecdaaKeyId" => { if p.value is .Bytes(_) { fail .Statement } }
+            _ => {}
+        }
+    }
+    let public = access.key.Public.read(key) ?? fail .Key
+    if (algorithm ?? fail .Statement) != (access.key.algorithm(key) ?? fail .Key) { fail .Statement }
+    if !public.verify(joined(signed, client_hash), signature ?? fail .Statement) { fail .Signature }
+}
+
+priv fn joined(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = a.to_vec()
+    for x in b { out.push(x) }
+    out
+}
+
+/// What the device says it did beyond what was asked. Values of another kind are left out.
+priv fn read_extensions(said: Said) -> Extensions {
+    let x: Extensions = core.json.Data.blank()
+    let level = extension(said, "credProtect")
+    if level is .None { level = extension(said, "credentialProtectionPolicy") }
+    x.protection = match level {
+        .Some(.Whole(1)) => "userVerificationOptional"
+        .Some(.Whole(2)) => "userVerificationOptionalWithCredentialIDList"
+        .Some(.Whole(3)) => "userVerificationRequired"
+        _ => ""
+    }
+    if extension(said, "minPinLength") is .Some(.Whole(n)) { x.min_pin_length = .Some(n) }
+    x.hmac_secret = own_flag(said, "hmac-secret")
+    x.blob_set = own_flag(said, "credBlob")
+    x
+}
+
+/// Checks that a trusted passkey of the person `handle` signed `challenge`. `find` gives the
+/// passkey with an ID, and the device it is on. Gives them as they are now.
+pub fn use(site: Site, challenge: [u8], body: [u8], handle: [u8], find: |[u8]| -> Option<(str, Passkey)>) -> (str, Passkey) fails { Refusal } {
+    let p: core.model.sign_in.Passkey<core.model.sign_in.Signed> = read_message(body)?
+    let r: view core.model.sign_in.Signed = p.response
+    let client: Client = core.json.read(r.client_data.bytes, .Whole) ?? fail .Unreadable
+    // The cheap checks come first, so that a stranger's answer costs little.
+    check_client(client, .Use, challenge, site.authority)?
+    if r.user_handle.bytes.len() == 0 || !std.crypto.ct_eq(r.user_handle.bytes, handle) { fail .Unknown }
+    let (device, now) = find(p.raw_id.bytes) ?? fail .Unknown
+    let said = read_said(r.authenticator_data.bytes)?
+    check_said(said, site.name)?
+    let key = access.key.Public.read(now.key.view_of()) ?? fail .Key
+    let message = joined(r.authenticator_data.bytes, std.crypto.sha256(r.client_data.bytes))
+    if !key.verify(message, r.signature.bytes) { fail .Signature }
+    if now.flags.can_back_up != has_flag(said, CAN_BACK_UP) { fail .Backup }
+    if has_flag(said, BACKED_UP) && !has_flag(said, CAN_BACK_UP) { fail .Backup }
+    key.check() ?? fail .Key
+    if said.count <= now.device.count && (said.count != 0 || now.device.count != 0) {
+        now.device.cloned = true
+    } else {
+        now.device.count = said.count
+    }
+    now.flags = Flags { present: true, verified: now.flags.verified, can_back_up: has_flag(said, CAN_BACK_UP), backed_up: has_flag(said, BACKED_UP) }
+    (device, now)
+}
+
+/// Older versions kept the format of the statement as its type.
+pub fn Passkey.modernise(mut p: Passkey) {
+    if p.format != "" { return }
+    match p.kind {
+        "packed" | "tpm" | "android-key" | "android-safetynet" | "fido-u2f" | "apple" | "compound" | "none" => {}
+        _ => return
+    }
+    p.format = p.kind.clone()
+    p.kind = ""
+}

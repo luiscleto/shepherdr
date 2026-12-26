@@ -1,0 +1,264 @@
+namespace shares.check
+
+fn yes() -> Result<(), core.private.Refused> { .Ok(()) }
+fn typed() -> uploads.Sent { uploads.Sent { outcome: .Forwarded, problem: .None } }
+
+/// Sends files whose bytes are all `x`.
+fn send_now(m: uploads.Manager, space: str, names: [str], outcome: uploads.Outcome) -> (uploads.Sent, Vec<str>) needs { core.owner.Owner, core.folder.Folders, uploads.Log, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let files = [uploads.File { name: n.clone(), size: 3 } for n in names]
+    let paths: Vec<str> = []
+    let body: u64 = 0
+    let sent = m.send(space, "My space", files, mut body, || yes(), |mut n, mut into, most| { n += most; for _ in 0..most { into.push_byte('x') }; .Ok(most) }, |mut _n, b| {
+        for p in b.paths { paths.push(p.clone()) }
+        uploads.Sent { outcome, problem: .None }
+    })
+    (sent, paths)
+}
+
+/// Lets `run` do what was asked of it, and stops.
+fn settle(m: uploads.Manager) needs { core.owner.Owner, core.folder.Folders, uploads.Log, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    scope {
+        let running = fork { m.run() }
+        m.stop()
+        running.join_ok()
+    }
+}
+
+/// Ends a send that waits for bytes, and answers what it says.
+fn end_waiting(place: str, stopping: bool) -> uploads.Sent needs { core.owner.Owner, core.folder.Folders, uploads.Log, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { core.private.Refused } {
+    let m = uploads.Manager.open("$place/up", "$place/config-$stopping/uploads.json")?
+    defer m.close()
+    m.observe(["s1"], false, true)
+    let started = std.sync.WaitFlag.new()
+    scope {
+        let running = fork { m.run() }
+        let end = fork {
+            started.wait_timeout(20_000_000_000)
+            if stopping { m.stop() } else { m.observe([], false, false) }
+        }
+        let body: u64 = 0
+        let sent = m.send("s1", "", [uploads.File { name: "big", size: 100 }], mut body, || yes(), |mut _n, mut _into, _most| {
+            started.notify_all()
+            // Stands for a browser that sends nothing more.
+            std.tasks.sleep(std.time.seconds(20)) catch { _ => {} }
+            .Err(core.private.refused("stopped waiting"))
+        }, |mut _n, _b| typed())
+        end.join_ok()
+        if !stopping {
+            // The space can come back, with a new folder.
+            let (again, paths) = send_now(m, "s1", ["b"], .Forwarded)
+            assert again.outcome == .Forwarded
+            assert names_in(core.folder.folder_of(paths[0])) == [".shepherdr-upload", "b"]
+            assert names_in("$place/up").len() == 1
+        }
+        m.stop()
+        running.join_ok()
+        let (late, _) = send_now(m, "s1", ["c"], .Forwarded)
+        assert late == uploads.not_sent("Shepherdr is stopping")
+        sent
+    }
+}
+
+test "a send gets a private folder, safe names and numbers for names that are taken" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, std.tasks.PoolTasks, Silent } {
+        let place = new_place("names")
+        let m = uploads.Manager.open("$place/up", "$place/config/uploads.json")?
+        defer m.close()
+        let (sent, paths) = send_now(m, "s1", ["../../a b.txt", "a b.txt", "x;'&y.sh", ".shepherdr-upload", "", "..", ".hidden", ".hidden"], .Forwarded)
+        assert sent == uploads.Sent { outcome: .Forwarded, problem: .None }
+        assert [core.folder.name_of(p) for p in paths] == ["a b.txt", "a b (1).txt", "xy.sh", "file", "file (1)", "file (2)", ".hidden", ".hidden (1)"]
+        let folder = core.folder.folder_of(paths[0])
+        assert core.folder.name_of(folder).starts_with("shepherdr-My-space-")
+        assert std.sys.Fs.stat(folder)?.mode & 0o777 == 0o700
+        assert std.sys.Fs.stat(paths[0])?.mode & 0o777 == 0o600
+        assert std.sys.Fs.read_text(paths[7])? == "xxx"
+        // The next send uses the same folder.
+        let (_, more) = send_now(m, "s1", ["a b.txt"], .Unknown)
+        assert more[0] == "$folder/a b (2).txt"
+        let saved = std.sys.Fs.read_text("$place/config/uploads.json")?
+        assert saved == "{\n  \"associations\": [\n    {\n      \"directory\": \"$folder\",\n      \"ownership\": \"${folder[folder.len() - 32..folder.len()]}\",\n      \"workspace_id\": \"s1\"\n    }\n  ],\n  \"version\": 1\n}\n"
+    } }
+}
+
+test "what was certainly not typed leaves no files" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, std.tasks.PoolTasks, Silent } {
+        let place = new_place("back")
+        let m = uploads.Manager.open("$place/up", "$place/config/uploads.json")?
+        defer m.close()
+        for outcome in [uploads.Outcome.NotSent, .Occupied] {
+            let (_, paths) = send_now(m, "s1", ["a", "b"], outcome)
+            assert paths.len() == 2
+            assert names_in(core.folder.folder_of(paths[0])) == [".shepherdr-upload"]
+        }
+        // The bytes end too early, or can't be read.
+        let body: u64 = 0
+        let files = [uploads.File { name: "a", size: 3 }, uploads.File { name: "b", size: 3 }]
+        let short = m.send("s1", "", files, mut body, || yes(), |mut n, mut into, _most| { n += 1; if n == 1 { into.push_str("abc"); .Ok(3) } else { .Ok(0) } }, |mut _n, _b| typed())
+        assert short.outcome == .NotSent && short.problem == .Some(uploads.Problem { text: "write uploaded file: unexpected EOF", unread: false })
+        let gone = m.send("s1", "", files, mut body, || yes(), |mut _n, mut _into, _most| .Err(core.private.refused("gone")), |mut _n, _b| typed())
+        assert gone.problem == .Some(uploads.Problem { text: "write uploaded file: context canceled", unread: false })
+        let no_agent = m.send("s1", "", files, mut body, || .Err(core.private.refused("no agent")), |mut _n, mut _into, _most| .Ok(0), |mut _n, _b| typed())
+        assert no_agent == uploads.not_sent("no agent")
+        let up = names_in("$place/up")
+        assert up.len() == 1
+        assert names_in("$place/up/${up[0]}") == [".shepherdr-upload"]
+    } }
+}
+
+test "a folder that isn't as it has to be is left alone and never used" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, std.tasks.PoolTasks, Silent } {
+        let place = new_place("swapped")
+        let m = uploads.Manager.open("$place/up", "$place/config/uploads.json")?
+        defer m.close()
+        std.sys.Fs.create_dir("$place/other")?
+        std.sys.Fs.write("$place/other/keep", [1])?
+        for how in 0..6 {
+            let (_, first) = send_now(m, "s1", ["a"], .Forwarded)
+            let folder = core.folder.folder_of(first[0])
+            let marker = "$folder/.shepherdr-upload"
+            match how {
+                0 => { std.sys.Fs.rename(folder, "$folder-away")?; std.sys.Fs.symlink("$place/other", folder)? }
+                1 => {
+                    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(folder), .ReadNonBlock, 0)?
+                    defer std.sys.close_quiet(move fd)
+                    std.sys.set_file_mode(fd, 0o755)?
+                }
+                2 => std.sys.Fs.write(marker, std.bytes.of_str("{}"))?
+                3 => { std.sys.Fs.rename(marker, "$marker-away")?; std.sys.Fs.symlink("$place/other/keep", marker)? }
+                4 => { std.sys.Fs.rename(folder, "$folder-away")?; std.sys.Fs.create_dir_mode(folder, 0o700)? }
+                _ => std.sys.Fs.rename(folder, "$folder-away")?
+            }
+            let (sent, second) = send_now(m, "s1", ["a"], .Forwarded)
+            assert sent.outcome == .Forwarded
+            assert core.folder.folder_of(second[0]) != folder
+            assert names_in("$place/other") == ["keep"]
+        }
+    } }
+}
+
+test "nothing is typed if the folder is swapped while the files arrive" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, std.tasks.PoolTasks, Silent } {
+        let place = new_place("late")
+        let m = uploads.Manager.open("$place/up", "$place/config/uploads.json")?
+        defer m.close()
+        std.sys.Fs.create_dir("$place/other")?
+        let (_, first) = send_now(m, "s1", ["a"], .Forwarded)
+        let folder = core.folder.folder_of(first[0])
+        let body: u64 = 0
+        let was_typed = false
+        let sent = m.send("s1", "", [uploads.File { name: "b", size: 1 }], mut body, || yes(), |mut _n, mut into, _most| {
+            std.sys.Fs.rename(folder, "$folder-away") ?? {}
+            std.sys.Fs.symlink("$place/other", folder) ?? {}
+            into.push_byte('x')
+            .Ok(1)
+        }, |mut _n, _b| { was_typed = true; typed() })
+        assert !was_typed && sent.outcome == .NotSent
+        assert names_in("$place/other").len() == 0
+        assert names_in("$folder-away") == [".shepherdr-upload", "a"]
+    } }
+}
+
+test "a name can't lead out of a folder" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System } {
+        let f = core.folder.Folders.open(new_place("lead"))?
+        defer core.folder.Folders.close(move f)
+        for name in ["", ".", "..", "a/b", "/etc", "../x", "a\0b"] {
+            let kind: Option<std.sys.IoKind> = try { core.folder.Folders.stat(f, std.bytes.of_str(name))?; .None } catch { e => .Some(e.kind) }
+            assert kind == .Some(std.sys.IoKind.Invalid)
+        }
+    } }
+}
+
+test "records that Shepherdr wouldn't write are refused" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System } {
+        let one = "{\"directory\":\"/a/b\",\"ownership\":\"\",\"workspace_id\":\"s\"}"
+        let long = "s".repeat(513)
+        assert uploads.read_records(std.bytes.of_str("{\"associations\":[$one],\"version\":1}"))?.len() == 1
+        assert uploads.read_records(std.bytes.of_str("{\"associations\":null,\"version\":1}"))?.len() == 0
+        for bad in [
+            "", "[]", "{}", "{\"version\":2}", "{\"version\":1} {}", "{\"version\":1,\"more\":1}",
+            "{\"associations\":[$one,$one],\"version\":1}",
+            "{\"associations\":[{\"directory\":\"/a/../b\",\"ownership\":\"\",\"workspace_id\":\"s\"}],\"version\":1}",
+            "{\"associations\":[{\"directory\":\"a\",\"ownership\":\"\",\"workspace_id\":\"s\"}],\"version\":1}",
+            "{\"associations\":[{\"directory\":\"/a\",\"ownership\":\"\",\"workspace_id\":\"$long\"}],\"version\":1}",
+        ] {
+            let was_refused = try { uploads.read_records(std.bytes.of_str(bad))?; false } catch { _ => true }
+            assert was_refused
+        }
+    } }
+}
+
+test "a space's folder goes when it closed, and stays when the layout is missing" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, std.tasks.PoolTasks, Silent } {
+        let place = new_place("spaces")
+        let config = "$place/config/uploads.json"
+        let folders: Vec<str> = []
+        // What Herdr says at each start: the spaces, whether the layout is missing, and whether it
+        // is the first reading of a connection. Then which of the folders are left.
+        let starts: Vec<(Vec<(Vec<str>, bool, bool)>, [bool; 3])> = [
+            ([([], true, true), ([], true, false)], [true, true, true]),
+            ([(["other"], true, false), (["other"], true, true)], [true, true, true]),
+            ([(["other"], true, false), ([], true, true)], [true, true, true]),
+            ([(["s2", "other"], true, true), (["s2"], true, false)], [true, true, false]),
+            ([(["s2"], false, true)], [false, true, false]),
+            ([(["s2"], false, true), ([], true, false), (["s2"], false, false)], [false, true, false]),
+            ([(["s2"], false, true), ([], false, false)], [false, false, false]),
+        ]
+        {
+            let m = uploads.Manager.open("$place/up", config)?
+            defer m.close()
+            for s in ["s1", "s2", "other"] {
+                let (_, paths) = send_now(m, s, ["a"], .Forwarded)
+                folders.push(core.folder.folder_of(paths[0]))
+            }
+        }
+        for (readings, left) in starts {
+            let m = uploads.Manager.open("$place/up", config)?
+            defer m.close()
+            for (spaces, no_layout, baseline) in readings { m.observe(spaces, no_layout, baseline) }
+            settle(m)
+            for i in 0..3 { assert std.sys.Fs.exists(folders[i])? == left[i] }
+        }
+        assert std.sys.Fs.read_text(config)? == "{\n  \"associations\": [],\n  \"version\": 1\n}\n"
+    } }
+}
+
+test "a send that waits for bytes ends at once when its space closes or Shepherdr stops" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, std.tasks.PoolTasks, Silent } {
+        let place = new_place("ends")
+        let began = std.sync.wait_clock_ns()
+        assert end_waiting(place, false)? == uploads.not_sent("the workspace closed during the send")
+        assert end_waiting(place, true)? == uploads.not_sent("Shepherdr is stopping")
+        assert std.sync.wait_clock_ns() - began < 10_000_000_000
+    } }
+}
+
+test "clearing a folder follows no link and has no trouble with depth or strange names" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System } {
+        let place = new_place("clear")
+        std.sys.Fs.create_dir("$place/keep")?
+        std.sys.Fs.write("$place/keep/file", [1])?
+        std.sys.Fs.create_dir("$place/full")?
+        let f = core.folder.Folders.open("$place/full")?
+        defer core.folder.Folders.close(move f)
+        std.sys.Fs.symlink("$place/keep", "$place/full/link")?
+        std.sys.Fs.write("$place/full/.removed-0", [1])?
+        for wide in 0..3 {
+            let deep = core.folder.Folders.again(f)?
+            defer core.folder.Folders.close(move deep)
+            for i in 0..300 {
+                // Not text, and longer together than any path may be.
+                let name: Vec<u8> = [255, 254, 'd', '0' + wide.to_u8()]
+                for _ in 0..30 { name.push('n') }
+                core.folder.Folders.make(deep, name)?
+                let next = core.folder.Folders.inner(deep, name)?
+                std.mem.swap(mut deep, mut next)
+                core.folder.Folders.close(move next)
+                std.sys.Fs.symlink("$place/keep", "/proc/self/fd/${deep.fd.borrow().raw_fd()}/l$i")?
+            }
+        }
+        core.private.clear(f)?
+        assert names_in("$place/full").len() == 0
+        assert names_in("$place/keep") == ["file"]
+    } }
+}

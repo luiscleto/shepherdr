@@ -1,0 +1,176 @@
+program asked for	mouse does	sends
+\x1b[?9h	moves to 3,2	
+\x1b[?9h	clicks at 3,2	
+\x1b[?9h	right clicks at 3,2	
+\x1b[?9h	middle clicks at 3,2	
+\x1b[?9h	drags from 1,1 to 5,3	
+\x1b[?9h	turns the wheel down at 2,1	
+\x1b[?9h	turns the wheel up at 2,1	
+\x1b[?1000h	moves to 3,2	
+\x1b[?1000h	clicks at 3,2	
+\x1b[?1000h	right clicks at 3,2	
+\x1b[?1000h	middle clicks at 3,2	
+\x1b[?1000h	drags from 1,1 to 5,3	
+\x1b[?1000h	turns the wheel down at 2,1	
+\x1b[?1000h	turns the wheel up at 2,1	
+\x1b[?1002h	moves to 3,2	
+\x1b[?1002h	clicks at 3,2	
+\x1b[?1002h	right clicks at 3,2	
+\x1b[?1002h	middle clicks at 3,2	
+\x1b[?1002h	drags from 1,1 to 5,3	
+\x1b[?1002h	turns the wheel down at 2,1	
+\x1b[?1002h	turns the wheel up at 2,1	
+\x1b[?1003h	moves to 3,2	
+\x1b[?1003h	clicks at 3,2	
+\x1b[?1003h	right clicks at 3,2	
+\x1b[?1003h	middle clicks at 3,2	
+\x1b[?1003h	drags from 1,1 to 5,3	
+\x1b[?1003h	turns the wheel down at 2,1	
+\x1b[?1003h	turns the wheel up at 2,1	
+\x1b[?1000h\x1b[?1006h	moves to 3,2	
+\x1b[?1000h\x1b[?1006h	clicks at 3,2	\x1b[<0;4;3M\x1b[<0;4;3m
+\x1b[?1000h\x1b[?1006h	right clicks at 3,2	\x1b[<2;4;3M\x1b[<2;4;3m
+\x1b[?1000h\x1b[?1006h	middle clicks at 3,2	\x1b[<1;4;3M\x1b[<1;4;3m
+\x1b[?1000h\x1b[?1006h	drags from 1,1 to 5,3	\x1b[<0;2;2M\x1b[<0;6;4m
+\x1b[?1000h\x1b[?1006h	turns the wheel down at 2,1	
+\x1b[?1000h\x1b[?1006h	turns the wheel up at 2,1	
+\x1b[?1000h\x1b[?1006h	Shift and clicks at 3,2	
+\x1b[?1000h\x1b[?1006h	Shift and turns the wheel down at 2,1	
+\x1b[?1000h\x1b[?1006h	Alt and clicks at 3,2	\x1b[<8;4;3M\x1b[<8;4;3m
+\x1b[?1000h\x1b[?1006h	Alt and turns the wheel down at 2,1	
+\x1b[?1000h\x1b[?1006h	Ctrl and clicks at 3,2	\x1b[<16;4;3M\x1b[<16;4;3m
+\x1b[?1000h\x1b[?1006h	Ctrl and turns the wheel down at 2,1	
+\x1b[?1000h\x1b[?1006h	Meta and clicks at 3,2	\x1b[<0;4;3M\x1b[<0;4;3m
+\x1b[?1000h\x1b[?1006h	Meta and turns the wheel down at 2,1	
+\x1b[?1000h\x1b[?1006h	Alt+Ctrl and clicks at 3,2	\x1b[<24;4;3M\x1b[<24;4;3m
+\x1b[?1000h\x1b[?1006h	Alt+Ctrl and turns the wheel down at 2,1	
+\x1b[?1002h\x1b[?1006h	moves to 3,2	
+\x1b[?1002h\x1b[?1006h	clicks at 3,2	\x1b[<0;4;3M\x1b[<0;4;3m
+\x1b[?1002h\x1b[?1006h	right clicks at 3,2	\x1b[<2;4;3M\x1b[<2;4;3m
+\x1b[?1002h\x1b[?1006h	middle clicks at 3,2	\x1b[<1;4;3M\x1b[<1;4;3m
+\x1b[?1002h\x1b[?1006h	drags from 1,1 to 5,3	\x1b[<0;2;2M\x1b[<32;4;4M\x1b[<32;6;4M\x1b[<0;6;4m
+\x1b[?1002h\x1b[?1006h	turns the wheel down at 2,1	
+\x1b[?1002h\x1b[?1006h	turns the wheel up at 2,1	
+\x1b[?1002h\x1b[?1006h	Shift and clicks at 3,2	
+\x1b[?1002h\x1b[?1006h	Shift and turns the wheel down at 2,1	
+\x1b[?1002h\x1b[?1006h	Alt and clicks at 3,2	\x1b[<8;4;3M\x1b[<8;4;3m
+\x1b[?1002h\x1b[?1006h	Alt and turns the wheel down at 2,1	
+\x1b[?1002h\x1b[?1006h	Ctrl and clicks at 3,2	\x1b[<16;4;3M\x1b[<16;4;3m
+\x1b[?1002h\x1b[?1006h	Ctrl and turns the wheel down at 2,1	
+\x1b[?1002h\x1b[?1006h	Meta and clicks at 3,2	\x1b[<0;4;3M\x1b[<0;4;3m
+\x1b[?1002h\x1b[?1006h	Meta and turns the wheel down at 2,1	
+\x1b[?1002h\x1b[?1006h	Alt+Ctrl and clicks at 3,2	\x1b[<24;4;3M\x1b[<24;4;3m
+\x1b[?1002h\x1b[?1006h	Alt+Ctrl and turns the wheel down at 2,1	
+\x1b[?1003h\x1b[?1006h	moves to 3,2	\x1b[<35;4;3M
+\x1b[?1003h\x1b[?1006h	clicks at 3,2	\x1b[<0;4;3M\x1b[<0;4;3m
+\x1b[?1003h\x1b[?1006h	right clicks at 3,2	\x1b[<2;4;3M\x1b[<2;4;3m
+\x1b[?1003h\x1b[?1006h	middle clicks at 3,2	\x1b[<1;4;3M\x1b[<1;4;3m
+\x1b[?1003h\x1b[?1006h	drags from 1,1 to 5,3	\x1b[<0;2;2M\x1b[<32;4;4M\x1b[<32;6;4M\x1b[<0;6;4m
+\x1b[?1003h\x1b[?1006h	turns the wheel down at 2,1	
+\x1b[?1003h\x1b[?1006h	turns the wheel up at 2,1	
+\x1b[?1003h\x1b[?1006h	Shift and clicks at 3,2	
+\x1b[?1003h\x1b[?1006h	Shift and turns the wheel down at 2,1	
+\x1b[?1003h\x1b[?1006h	Alt and clicks at 3,2	\x1b[<8;4;3M\x1b[<8;4;3m
+\x1b[?1003h\x1b[?1006h	Alt and turns the wheel down at 2,1	
+\x1b[?1003h\x1b[?1006h	Ctrl and clicks at 3,2	\x1b[<16;4;3M\x1b[<16;4;3m
+\x1b[?1003h\x1b[?1006h	Ctrl and turns the wheel down at 2,1	
+\x1b[?1003h\x1b[?1006h	Meta and clicks at 3,2	\x1b[<0;4;3M\x1b[<0;4;3m
+\x1b[?1003h\x1b[?1006h	Meta and turns the wheel down at 2,1	
+\x1b[?1003h\x1b[?1006h	Alt+Ctrl and clicks at 3,2	\x1b[<24;4;3M\x1b[<24;4;3m
+\x1b[?1003h\x1b[?1006h	Alt+Ctrl and turns the wheel down at 2,1	
+\x1b[?1003h\x1b[?1016h	moves to 3,2	\x1b[<35;29;44M
+\x1b[?1003h\x1b[?1016h	clicks at 3,2	\x1b[<0;29;44M\x1b[<0;29;44m
+\x1b[?1003h\x1b[?1016h	right clicks at 3,2	\x1b[<2;29;44M\x1b[<2;29;44m
+\x1b[?1003h\x1b[?1016h	middle clicks at 3,2	\x1b[<1;29;44M\x1b[<1;29;44m
+\x1b[?1003h\x1b[?1016h	drags from 1,1 to 5,3	\x1b[<0;12;26M\x1b[<32;29;62M\x1b[<32;46;62M\x1b[<0;46;62m
+\x1b[?1003h\x1b[?1016h	turns the wheel down at 2,1	
+\x1b[?1003h\x1b[?1016h	turns the wheel up at 2,1	
+\x1b[?1000h\x1b[?1015h	moves to 3,2	
+\x1b[?1000h\x1b[?1015h	clicks at 3,2	
+\x1b[?1000h\x1b[?1015h	right clicks at 3,2	
+\x1b[?1000h\x1b[?1015h	middle clicks at 3,2	
+\x1b[?1000h\x1b[?1015h	drags from 1,1 to 5,3	
+\x1b[?1000h\x1b[?1015h	turns the wheel down at 2,1	
+\x1b[?1000h\x1b[?1015h	turns the wheel up at 2,1	
+\x1b[?1000h\x1b[?1005h	moves to 3,2	
+\x1b[?1000h\x1b[?1005h	clicks at 3,2	
+\x1b[?1000h\x1b[?1005h	right clicks at 3,2	
+\x1b[?1000h\x1b[?1005h	middle clicks at 3,2	
+\x1b[?1000h\x1b[?1005h	drags from 1,1 to 5,3	
+\x1b[?1000h\x1b[?1005h	turns the wheel down at 2,1	
+\x1b[?1000h\x1b[?1005h	turns the wheel up at 2,1	
+\x1b[?9h\x1b[?1006h	moves to 3,2	
+\x1b[?9h\x1b[?1006h	clicks at 3,2	\x1b[<0;4;3M
+\x1b[?9h\x1b[?1006h	right clicks at 3,2	\x1b[<2;4;3M
+\x1b[?9h\x1b[?1006h	middle clicks at 3,2	\x1b[<1;4;3M
+\x1b[?9h\x1b[?1006h	drags from 1,1 to 5,3	\x1b[<0;2;2M
+\x1b[?9h\x1b[?1006h	turns the wheel down at 2,1	
+\x1b[?9h\x1b[?1006h	turns the wheel up at 2,1	
+\x1b[?9h\x1b[?1006h	Shift and clicks at 3,2	
+\x1b[?9h\x1b[?1006h	Shift and turns the wheel down at 2,1	
+\x1b[?9h\x1b[?1006h	Alt and clicks at 3,2	\x1b[<0;4;3M
+\x1b[?9h\x1b[?1006h	Alt and turns the wheel down at 2,1	
+\x1b[?9h\x1b[?1006h	Ctrl and clicks at 3,2	\x1b[<0;4;3M
+\x1b[?9h\x1b[?1006h	Ctrl and turns the wheel down at 2,1	
+\x1b[?9h\x1b[?1006h	Meta and clicks at 3,2	\x1b[<0;4;3M
+\x1b[?9h\x1b[?1006h	Meta and turns the wheel down at 2,1	
+\x1b[?9h\x1b[?1006h	Alt+Ctrl and clicks at 3,2	\x1b[<0;4;3M
+\x1b[?9h\x1b[?1006h	Alt+Ctrl and turns the wheel down at 2,1	
+\x1b[?1049h	moves to 3,2	
+\x1b[?1049h	clicks at 3,2	
+\x1b[?1049h	right clicks at 3,2	
+\x1b[?1049h	middle clicks at 3,2	
+\x1b[?1049h	drags from 1,1 to 5,3	
+\x1b[?1049h	turns the wheel down at 2,1	
+\x1b[?1049h	turns the wheel up at 2,1	
+\x1b[?1049h\x1b[?1000h	moves to 3,2	
+\x1b[?1049h\x1b[?1000h	clicks at 3,2	
+\x1b[?1049h\x1b[?1000h	right clicks at 3,2	
+\x1b[?1049h\x1b[?1000h	middle clicks at 3,2	\x1b[200~\x0d\x0d\x1b[201~
+\x1b[?1049h\x1b[?1000h	drags from 1,1 to 5,3	
+\x1b[?1049h\x1b[?1000h	turns the wheel down at 2,1	\x1b[Ma#"
+\x1b[?1049h\x1b[?1000h	turns the wheel up at 2,1	\x1b[M`#"
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	moves to 3,2	\x1b[<35;4;3M
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	clicks at 3,2	\x1b[<0;4;3M\x1b[<0;4;3m
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	right clicks at 3,2	\x1b[<2;4;3M\x1b[<2;4;3m
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	middle clicks at 3,2	\x1b[<1;4;3M\x1b[<1;4;3m\x1b[200~\x0d\x0d\x1b[201~
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	drags from 1,1 to 5,3	\x1b[<0;2;2M\x1b[<32;4;4M\x1b[<32;6;4M\x1b[<0;6;4m
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	turns the wheel down at 2,1	\x1b[<65;3;2M
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	turns the wheel up at 2,1	\x1b[<64;3;2M
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	Shift and clicks at 3,2	
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	Shift and turns the wheel down at 2,1	
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	Alt and clicks at 3,2	\x1b[<8;4;3M\x1b[<8;4;3m
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	Alt and turns the wheel down at 2,1	\x1b[<73;3;2M
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	Ctrl and clicks at 3,2	\x1b[<16;4;3M\x1b[<16;4;3m
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	Ctrl and turns the wheel down at 2,1	
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	Meta and clicks at 3,2	\x1b[<0;4;3M\x1b[<0;4;3m
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	Meta and turns the wheel down at 2,1	\x1b[<65;3;2M
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	Alt+Ctrl and clicks at 3,2	\x1b[<24;4;3M\x1b[<24;4;3m
+\x1b[?1049h\x1b[?1003h\x1b[?1006h	Alt+Ctrl and turns the wheel down at 2,1	
+\x1b[?1049h\x1b[?9h\x1b[?1006h	moves to 3,2	
+\x1b[?1049h\x1b[?9h\x1b[?1006h	clicks at 3,2	\x1b[<0;4;3M
+\x1b[?1049h\x1b[?9h\x1b[?1006h	right clicks at 3,2	\x1b[<2;4;3M
+\x1b[?1049h\x1b[?9h\x1b[?1006h	middle clicks at 3,2	\x1b[<1;4;3M\x1b[200~\x0d\x0d\x1b[201~
+\x1b[?1049h\x1b[?9h\x1b[?1006h	drags from 1,1 to 5,3	\x1b[<0;2;2M
+\x1b[?1049h\x1b[?9h\x1b[?1006h	turns the wheel down at 2,1	
+\x1b[?1049h\x1b[?9h\x1b[?1006h	turns the wheel up at 2,1	
+\x1b[?1049h\x1b[?9h\x1b[?1006h	Shift and clicks at 3,2	
+\x1b[?1049h\x1b[?9h\x1b[?1006h	Shift and turns the wheel down at 2,1	
+\x1b[?1049h\x1b[?9h\x1b[?1006h	Alt and clicks at 3,2	\x1b[<0;4;3M
+\x1b[?1049h\x1b[?9h\x1b[?1006h	Alt and turns the wheel down at 2,1	
+\x1b[?1049h\x1b[?9h\x1b[?1006h	Ctrl and clicks at 3,2	\x1b[<0;4;3M
+\x1b[?1049h\x1b[?9h\x1b[?1006h	Ctrl and turns the wheel down at 2,1	
+\x1b[?1049h\x1b[?9h\x1b[?1006h	Meta and clicks at 3,2	\x1b[<0;4;3M
+\x1b[?1049h\x1b[?9h\x1b[?1006h	Meta and turns the wheel down at 2,1	
+\x1b[?1049h\x1b[?9h\x1b[?1006h	Alt+Ctrl and clicks at 3,2	\x1b[<0;4;3M
+\x1b[?1049h\x1b[?9h\x1b[?1006h	Alt+Ctrl and turns the wheel down at 2,1	
+\x1b[?1049h\x1b[?1000h	turns the wheel down at 93,1	\x1b[Ma~"
+\x1b[?1049h\x1b[?1000h	turns the wheel down at 94,1	\x1b[Ma\x7f"
+\x1b[?1049h\x1b[?1000h	turns the wheel down at 95,1	
+\x1b[?1049h\x1b[?1000h	turns the wheel down at 96,1	
+\x1b[?1049h\x1b[?1000h	turns the wheel down at 110,1	
+\x1b[?1049h\x1b[?1000h\x1b[?1006h	turns the wheel down at 93,1	\x1b[<65;94;2M
+\x1b[?1049h\x1b[?1000h\x1b[?1006h	turns the wheel down at 94,1	\x1b[<65;95;2M
+\x1b[?1049h\x1b[?1000h\x1b[?1006h	turns the wheel down at 95,1	\x1b[<65;96;2M
+\x1b[?1049h\x1b[?1000h\x1b[?1006h	turns the wheel down at 96,1	\x1b[<65;97;2M
+\x1b[?1049h\x1b[?1000h\x1b[?1006h	turns the wheel down at 110,1	\x1b[<65;111;2M

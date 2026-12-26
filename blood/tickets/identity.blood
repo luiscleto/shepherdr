@@ -1,0 +1,86 @@
+/// Which terminal a watcher, asker, creator or assignee is.
+///
+/// A record is the terminal checked when it was made, whose key has the terminal's process. While
+/// that runs, the same key is the same terminal, whatever runs in it. Herdr Core keeps a terminal's
+/// ID through its own restarts and the machine's, and never gives it to another terminal. So a
+/// terminal of the Herdr app that had an agent is also the same one once its process changed, if
+/// the same kind of agent runs in it. A record without an agent, or from the Herdr TUI, which uses
+/// its IDs again, never follows its terminal to another process.
+namespace tickets
+
+/// The exact terminal: no other one, earlier or later, has this.
+pub fn Terminal.key(t: Terminal) -> str { "${t.herdr}|${t.pane_id}|${t.terminal_id}|${t.pid}|${t.start}" }
+
+priv fn short_digest(text: str) -> str {
+    let digest: [u8; 32] = std.crypto.sha256(text)
+    std.enc.hex_str(digest[0..12])
+}
+
+/// An opaque form of `key`, which Shared files uses.
+pub fn Terminal.source_handle(t: Terminal) -> str { short_digest(t.key()) }
+
+/// Whether a record stays its terminal's after the terminal's process changed. Such a terminal is
+/// gone only once Herdr Core removed it.
+pub fn Terminal.reconnects(t: Terminal) -> bool { t.herdr == "core" && t.agent != "" && t.pane_id != "" && t.terminal_id != "" }
+
+pub fn same_terminal(a: Terminal, b: Terminal) -> bool {
+    if a.pid == b.pid && a.start == b.start && a.key() == b.key() { return true }
+    a.reconnects() && b.reconnects() && a.pane_id == b.pane_id && a.terminal_id == b.terminal_id && a.agent == b.agent
+}
+
+/// The same for records that are the same terminal, except two of one process with different
+/// agents, which are rare enough to be told apart.
+fn terminal_key(t: Terminal) -> str {
+    if !t.reconnects() { return t.key() }
+    "agent|${core.text.quote(t.pane_id)}|${core.text.quote(t.terminal_id)}|${core.text.quote(t.agent)}"
+}
+
+/// Whether two records are the same terminal with the same kind of agent. A wake for one agent is
+/// never typed into another, so neither one's wake waits for the other's.
+pub fn same_agent(a: Terminal, b: Terminal) -> bool { terminal_key(a) == terminal_key(b) }
+
+/// The terminal itself, whatever runs in it: at most one line is typed into it at once, and one a
+/// minute.
+pub fn Terminal.spot(t: Terminal) -> str { "${core.text.quote(t.herdr)}|${core.text.quote(t.pane_id)}|${core.text.quote(t.terminal_id)}" }
+
+/// The opaque form of a record that pages and `--json` compare: the same for records that are the
+/// same terminal.
+pub fn Terminal.handle(t: Terminal) -> str { short_digest(terminal_key(t)) }
+
+pub fn the_person() -> Who { Who { kind: PERSON } }
+
+pub fn shepherdr() -> Who { Who { kind: SHEPHERDR } }
+
+pub fn terminal_who(t: Terminal) -> Who { Who { kind: TERMINAL, terminal: .Some(t.clone()) } }
+
+/// A checked terminal, or without one Outside Herdr
+pub fn who_from(t: Option<Terminal>) -> Who { if t is .Some(x) { terminal_who(x) } else { Who { kind: OUTSIDE } } }
+
+/// Whether it is the same terminal, or the same kind of caller.
+pub fn Who.is(w: Who, other: Who) -> bool {
+    if w.kind != other.kind { return false }
+    if w.kind != TERMINAL { return true }
+    match (w.terminal, other.terminal) {
+        (.Some(a), .Some(b)) => same_terminal(a, b)
+        _ => false
+    }
+}
+
+pub fn Who.is_terminal(w: Who, t: Terminal) -> bool { if w.terminal is .Some(own) { w.kind == TERMINAL && same_terminal(own, t) } else { false } }
+
+/// Who it is, in one line, as `--json` and refusals have it. An agent can choose its space, folder
+/// and tab names, so only a terminal has the first word and the quotes, and no name can close them.
+pub fn Who.name(w: Who) -> str {
+    match w.kind {
+        "terminal" => {
+            let .Some(t) = w.terminal else { return "terminal \"\"" }
+            let name = t.place.clone()
+            if t.tab != "" { name.push(" / ${t.tab}") }
+            if t.agent != "" { name.push(" · ${t.agent}") }
+            "terminal ${core.text.quoted(core.text.plain_line(name))}"
+        }
+        "person" => "the person"
+        "shepherdr" => "Shepherdr"
+        _ => "Outside Herdr"
+    }
+}

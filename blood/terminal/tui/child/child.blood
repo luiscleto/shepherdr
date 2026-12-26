@@ -1,0 +1,190 @@
+/// A running program with a pipe to it and two from it. Reading and writing never wait: `output`
+/// and `errors` go into the owner's `IoSlot`.
+///
+/// Only `main` and tests may hand out the right to call the system, so they connect the two:
+///
+///     provide { std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } { ... } }
+namespace terminal.tui.child
+
+pub linear struct Child {
+    priv pid: i32
+    /// Empty once it is closed.
+    priv input: Vec<std.os.Fd>
+    output: std.os.Fd
+    errors: std.os.Fd
+    priv exit: Option<std.sys.Exit>
+    /// Writing to a program that is gone fails, instead of ending this one.
+    priv quiet: std.sys.SigpipeGuard
+}
+
+pub fn Child.output(c: Child) -> std.os.BorrowedFd from { c } { c.output.borrow() }
+pub fn Child.errors(c: Child) -> std.os.BorrowedFd from { c } { c.errors.borrow() }
+/// Where its input goes, until that is closed.
+pub fn Child.input(c: Child) -> Option<std.os.BorrowedFd> from { c } { if c.input.len() > 0 { .Some(c.input[0].borrow()) } else { .None } }
+
+pub shareable service Children {
+    /// Starts the program at `path`. `env` is all of its environment. Without `writes` its input is
+    /// empty. A failure's `path` is "stdin", "stdout" or "stderr" if there was no such pipe.
+    fn start(path: str, arguments: [str], env: Vec<str>, writes: bool) -> Child fails { std.sys.IoError };
+    /// These answer 0 at the end, and fail with `WouldBlock` when there is nothing now.
+    fn read_output(c: Child, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError };
+    fn read_errors(c: Child, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError };
+    /// Writes as much as there is room for, or fails with `WouldBlock`.
+    fn write(c: Child, bytes: [u8]) -> u64 fails { std.sys.IoError };
+    fn close_input(mut c: Child);
+    /// How it ended, if it has.
+    fn exit(mut c: Child) -> Option<std.sys.Exit>;
+    /// Kills it if it still runs, and gives everything back.
+    fn end(move c: Child);
+}
+
+/// How much is read at once.
+priv const PIECE: u64 = 64 << 10
+
+/// A pipe's two ends. No other program that is started gets them.
+priv fn pipe(name: str) -> std.sys.PipePair needs { std.os.Libc, std.sys.ProcSys } fails { std.sys.IoError } {
+    let p = std.sys.PipePair { read: -1, write: -1 }
+    try {
+        if std.os.linux() {
+            let _ = std.sys.ProcSys.pipe2(mut p, std.os.O_CLOEXEC)?
+        } else {
+            // Nothing is started while this is held.
+            let held = std.sys.WatchedSpawn.hold()
+            defer held.release()
+            let _ = std.sys.ProcSys.pipe(mut p)?
+            std.sys.close_on_exec(p.read)?
+            std.sys.close_on_exec(p.write)?
+        }
+    } catch {
+        std.os.Errno { code } => {
+            close(p)
+            fail std.sys.io_of(code, name)
+        }
+    }
+    p
+}
+
+priv fn close(p: std.sys.PipePair) needs { std.os.Libc } { for raw in [p.read, p.write] { if raw >= 0 { std.os.close_quiet(std.os.from_raw(raw)) } } }
+
+/// Starts it with those three as its own, and answers 0 or what went wrong.
+priv fn spawn(mut pid: std.sys.SpawnPid, path: str, argv: Vec<str>, env: Vec<str>, input: Option<i32>, output: i32, errors: i32) -> i32 needs { std.sys.ProcSys } {
+    let files = std.sys.SpawnActions { words: [0; 12] }
+    let bad = std.sys.ProcSys.actions_init(mut files)
+    if bad != 0 { return bad }
+    bad = if input is .Some(raw) { std.sys.ProcSys.actions_dup(mut files, raw, 0) } else { std.sys.ProcSys.actions_open(mut files, 0, "/dev/null", std.os.O_RDONLY, 0) }
+    if bad == 0 { bad = std.sys.ProcSys.actions_dup(mut files, output, 1) }
+    if bad == 0 { bad = std.sys.ProcSys.actions_dup(mut files, errors, 2) }
+
+    let how = std.sys.SpawnAttrs { words: [0; 48] }
+    if bad == 0 { bad = std.sys.ProcSys.attrs_init(mut how) }
+    if bad != 0 {
+        let _ = std.sys.ProcSys.actions_destroy(mut files)
+        return bad
+    }
+    // The program must not inherit which signals this one ignores or holds back for itself.
+    let held = std.sys.WatchedSpawn.hold()
+    let normal = std.sys.SigSet { words: [0; 16] }
+    normal.words[0] = held.sigdef | 1u64 << (std.sys.SIGPIPE - 1).to_u64()
+    let mask = std.sys.SigSet { words: [0; 16] }
+    let none = std.sys.SigSet { words: [0; 16] }
+    // Nothing is added to the mask, so this only reads it.
+    bad = std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut none, mut mask)
+    mask.words[0] = mask.words[0] & ~held.unblock
+    if bad == 0 { bad = std.sys.ProcSys.attrs_flags(mut how, std.sys.SPAWN_SETSIGDEF | std.sys.SPAWN_SETSIGMASK) }
+    if bad == 0 { bad = std.sys.ProcSys.attrs_sigdefault(mut how, mut normal) }
+    if bad == 0 { bad = std.sys.ProcSys.attrs_sigmask(mut how, mut mask) }
+    if bad == 0 {
+        bad = match try std.sys.ProcSys.spawn_attrs(mut pid, path, .Some(files), .Some(how), argv, env) {
+            .Ok(code) => code
+            .Err(e) => e.code
+        }
+    }
+    held.release()
+    let _ = std.sys.ProcSys.attrs_destroy(mut how)
+    let _ = std.sys.ProcSys.actions_destroy(mut files)
+    bad
+}
+
+priv fn read(from: std.os.Fd, mut into: std.bytes.Bytes) -> u64 needs { std.os.Libc } fails { std.sys.IoError } { into.read_from_fd(from, PIECE) catch { std.os.Errno { code } => fail std.sys.io_of(code, "") } }
+
+/// The real ones.
+pub layer System(): Children needs { std.os.Libc, std.sys.ProcSys, std.sys.Process } {
+    fn start(path: str, arguments: [str], env: Vec<str>, writes: bool) -> Child fails { std.sys.IoError } {
+        let closed = std.sys.PipePair { read: -1, write: -1 }
+        let (i, o, e) = (closed, closed, closed)
+        let pid = std.sys.SpawnPid { value: 0 }
+        let made: Result<std.sys.SigpipeGuard, std.sys.IoError> = try {
+            if writes { i = pipe("stdin")? }
+            o = pipe("stdout")?
+            e = pipe("stderr")?
+            for raw in [i.write, o.read, e.read] { if raw >= 0 { std.os.fcntl_nonblocking(raw, true) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) } } }
+            let argv: Vec<str> = [path.clone()]
+            for a in arguments { argv.push(a.clone()) }
+            let quiet = std.sys.ignore_sigpipe_scoped() catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+            let bad = spawn(mut pid, path, argv, env, if writes { .Some(i.read) } else { .None }, o.write, e.write)
+            if bad != 0 {
+                quiet.restore()
+                fail std.sys.io_of(bad, path)
+            }
+            quiet
+        }
+        match move made {
+            .Ok(quiet) => {
+                let input = Vec.new_linear<std.os.Fd>()
+                if writes { input.push_linear(std.os.from_raw(i.write)) }
+                close(std.sys.PipePair { read: i.read, write: -1 })
+                close(std.sys.PipePair { read: o.write, write: e.write })
+                Child { pid: pid.value, input, output: std.os.from_raw(o.read), errors: std.os.from_raw(e.read), exit: .None, quiet }
+            }
+            .Err(why) => {
+                for p in [i, o, e] { close(p) }
+                fail why
+            }
+        }
+    }
+
+    fn read_output(c: Child, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { read(c.output, mut into)? }
+    fn read_errors(c: Child, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { read(c.errors, mut into)? }
+
+    fn write(c: Child, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if c.input.len() == 0 { fail std.sys.io_of(std.os.EPIPE, "") }
+        loop {
+            match try std.os.Libc.write(c.input[0].borrow().raw_fd(), bytes) {
+                .Ok(n) => return n.to_u64()
+                .Err(e) => if e.code != std.os.EINTR { fail std.sys.io_of(e.code, "") }
+            }
+        }
+    }
+
+    fn close_input(mut c: Child) { while c.input.try_pop() is .Some(fd) { std.os.close_quiet(move fd) } }
+
+    fn exit(mut c: Child) -> Option<std.sys.Exit> {
+        if c.exit is .None { c.exit = reap(c.pid, std.sys.WNOHANG) }
+        c.exit
+    }
+
+    fn end(move c: Child) {
+        let Child { pid, input, output, errors, exit, quiet } = move c
+        input.drain_with { move fd => std.os.close_quiet(move fd) }
+        std.os.close_quiet(move output)
+        std.os.close_quiet(move errors)
+        // Until it is reaped its number can't be somebody else's.
+        if exit is .None {
+            let _ = std.sys.ProcSys.kill(pid, std.sys.SIGKILL)
+            let _ = reap(pid, 0)
+        }
+        quiet.restore()
+    }
+}
+
+/// Learns how it ended. After that its number is free for another program.
+priv fn reap(pid: i32, options: i32) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    loop {
+        match try std.sys.ProcSys.wait(pid, mut status, options) {
+            .Ok(0) => return .None
+            .Ok(_) => return .Some(std.sys.wait_exit(status.value))
+            .Err(e) => if e.code != std.os.EINTR { return .Some(.Unknown) }
+        }
+    }
+}

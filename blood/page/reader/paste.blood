@@ -1,0 +1,28 @@
+/// Text as a paste.
+namespace page.reader
+
+/// Text as a paste, which a program takes as text and not as keys: no escape characters, one kind
+/// of line end, and marked.
+pub fn wrap_paste(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 12)
+    out.push_str("\x1b[200~")
+    let b: [u8] = text
+    for i in 0..b.len() {
+        if b[i] == 0x1b { continue }
+        if b[i] == '\n' {
+            // With an escape character between them, today's page still sees one line end.
+            if i > 0 && follows_return(b, i) { continue }
+            out.push_byte('\r')
+        } else {
+            out.push_byte(b[i])
+        }
+    }
+    out.push_str("\x1b[201~")
+    out.to_str() ?? ""
+}
+
+priv fn follows_return(b: [u8], at: u64) -> bool {
+    let i = at
+    while i > 0 && b[i - 1] == 0x1b { i -= 1 }
+    i > 0 && b[i - 1] == '\r'
+}

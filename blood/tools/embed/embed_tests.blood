@@ -1,0 +1,100 @@
+/// Every test has its own files in memory: `/in` is the source folder and `/out` the output.
+namespace embed
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/in")?
+    std.sys.Fs.make_dir_all("/out")?
+    std.sys.write_text(path, text)?
+}
+
+/// What the generator says when it stops, or nothing when it finishes.
+priv fn said(ns: str) -> str needs { std.sys.Fs } {
+    try { run("/in", "/out", ns)?; "" } catch { Problem { text } => text.clone() }
+}
+
+priv fn listing(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? { names.push(e.name.clone()) }
+    names.sort()
+    std.text.join(names, " ")
+}
+
+test "a file becomes constants and an index" {
+    provide { std.sys.MemFs } {
+        put("/in/Page-1_a.min.js", "say(\"\\ $$x\")\n")?
+        assert said("app.files") == ""
+        assert listing("/out")? == "f0.blood index.blood"
+        assert std.sys.Fs.read_text("/out/f0.blood")? == "${MARK}namespace app.files\n\npriv const F0_0: [u8; 12] = b\"say(\\\"\\\\ $$x\\\")\\x0a\"\n"
+        assert std.sys.Fs.read_text("/out/index.blood")?.contains("0 => \"Page-1_a.min.js\"")
+    }
+}
+
+test "a name with any other character is refused and nothing is written" {
+    // The files in memory take a backslash for a folder separator, so that one is asked directly.
+    assert !plain_file_name("a\\b.txt") && !plain_file_name("")
+    for bad in ["a\"b.txt", "a$$b.txt", "a$${1+1}.txt", "a\nb.txt", "a b.txt", "日本.txt"] {
+        provide { std.sys.MemFs } {
+            put("/in/good.txt", "x")?
+            put("/in/$bad", "x")?
+            let text = said("app")
+            assert text.starts_with("the name of /in/") && text.contains("has a character other than")
+            assert !text.contains("\n")
+            assert listing("/out")? == ""
+        }
+    }
+}
+
+test "only a real namespace is accepted" {
+    provide { std.sys.MemFs } {
+        put("/in/a.txt", "x")?
+        for good in ["a", "_a", "app.pages", "A1.b_2"] { assert said(good) == "" }
+        for bad in ["", ".", "a.", ".a", "a..b", "1a", "a.2b", "a-b", "a b", "a\nfn x() {}", "a$${1}"] {
+            assert said(bad).contains("isn't a namespace")
+        }
+    }
+}
+
+test "a folder inside the source folder is refused by name" {
+    provide { std.sys.MemFs } {
+        put("/in/a.txt", "x")?
+        std.sys.Fs.make_dir_all("/in/fonts")?
+        assert said("app").starts_with("/in/fonts is a folder")
+        assert listing("/out")? == ""
+    }
+}
+
+test "files of an earlier run go away and nobody else's do" {
+    provide { std.sys.MemFs } {
+        for name in ["a", "b", "c", "d"] { put("/in/$name", name)? }
+        assert said("app") == ""
+        put("/out/f7.blood", "namespace app\n// by hand\n")?
+        put("/out/f2x.blood", MARK)?
+        put("/out/f02.blood", MARK)?
+        put("/out/notes.txt", MARK)?
+        std.sys.Fs.remove("/in/c")?
+        std.sys.Fs.remove("/in/d")?
+        assert said("app") == ""
+        assert listing("/out")? == "f0.blood f02.blood f1.blood f2x.blood f7.blood index.blood notes.txt"
+    }
+}
+
+test "somebody else's file is not replaced" {
+    provide { std.sys.MemFs } {
+        put("/in/a", "x")?
+        put("/out/f0.blood", "namespace app\n")?
+        assert said("app") == "/out/f0.blood wasn't written by this program, so it won't be replaced"
+        assert std.sys.Fs.read_text("/out/f0.blood")? == "namespace app\n"
+        assert listing("/out")? == "f0.blood"
+    }
+}
+
+test "an error names the path and the reason" {
+    provide { std.sys.MemFs } {
+        assert said("app") == "can't list the source folder /in: No such file or directory"
+        put("/in/a", "x")?
+        let text = try { run("/in/a", "/out", "app")?; "" } catch { Problem { text } => text.clone() }
+        assert text == "can't list the source folder /in/a: Not a directory"
+        let text = try { run("/in", "/in/a", "app")?; "" } catch { Problem { text } => text.clone() }
+        assert text.starts_with("can't make the output folder /in/a: ")
+    }
+}

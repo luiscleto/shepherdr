@@ -1,0 +1,40 @@
+/// Turns wheel movement into rows for Herdr TUI to scroll.
+namespace page.shell
+
+priv const MOST: f64 = 1000.0
+
+@derive(Copy)
+struct WheelState { program: f64, history: f64, waiting: f64 }
+
+fn WheelState.new() -> WheelState { WheelState { program: 0.0, history: 0.0, waiting: 0.0 } }
+
+priv fn rows_of(delta: f64, unit: u8, row: f64, rows: u64) -> f64 {
+    match unit { 1 => delta, 2 => delta * rows.to_f64(), _ => delta / row }
+}
+
+/// How many rows to ask the other side to scroll, below 0 for up. It takes
+/// one request as one turn of the wheel, so small movements wait until they make one.
+fn wheel_request(delta: f64, unit: u8, row: f64, rows: u64, mut s: WheelState, alt: bool) -> i64 {
+    let moved = rows_of(delta, unit, row, rows)
+    let total = moved + s.history
+    let whole = std.f64.trunc(total)
+    let waiting = s.waiting + whole
+    if !(row > 0.0 && std.f64.is_finite(waiting) && std.f64.is_finite(moved * 5.0 + s.program)) {
+        s = WheelState.new()
+        return 0
+    }
+    let send = moved != 0.0
+    if unit == 0 {
+        let program = moved
+        if std.f64.abs(delta) < 50.0 { program = program * (if alt { 5.0 } else { 1.0 }) * 0.3 }
+        let sum = program + s.program
+        send = std.f64.trunc(sum) != 0.0
+        s.program = sum - std.f64.trunc(sum)
+    }
+    s.history = total - whole
+    s.waiting = if send { 0.0 } else { waiting }
+    if !send { return 0 }
+    let lines = if waiting == 0.0 { if delta < 0.0 { -1.0 } else { 1.0 } } else { waiting }
+    std.num.clamp(lines, -MOST, MOST).to_i64()
+}
+

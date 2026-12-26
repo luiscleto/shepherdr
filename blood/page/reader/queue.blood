@@ -1,0 +1,47 @@
+/// One thing on its way to the terminal, and whether it arrived. Nothing is ever sent again by itself.
+namespace page.reader
+
+/// How this page stands with its terminal.
+@derive(Copy, Eq)
+pub enum Owner { Waiting, Requesting, Controlling, Observing, Occupied }
+
+@derive(Copy, Eq)
+pub enum State { Ready, Forwarding, Requesting, Occupied, Failed, Uncertain }
+
+/// What the page around the terminal has to do.
+pub enum Want {
+    /// Ask again for this screen's size: the person used the terminal here.
+    Fit,
+    /// Send this and say with `Desk.sent` which number it got.
+    Send(core.model.commands.Command),
+    /// Have the terminal make this key into what a keyboard would send, and say `Desk.struck`. If it
+    /// makes something else of it, or isn't there, say `Desk.leave_to_herdr`.
+    Strike(core.model.keys.Key),
+    /// Send what was kept while a key waited. The person typed it, or the terminal answered by itself.
+    Kept { text: str, typed: bool },
+    /// Take control from whoever has it, then say with `Desk.acquired` whether that worked.
+    TakeOver,
+    /// Send this with `files_line` before the files, and say `Desk.files_out`, if this page has the
+    /// handle of who controls. Without it nothing happens.
+    SendFiles { insert: bool, text: str, files: Vec<page.dom.File> },
+    /// Something over the page went, so the rest of a double tap is not for what is there now.
+    IgnoreTaps,
+    /// Type this at the cursor, without Enter, and go on there.
+    Type(str),
+    /// Tell the terminal what `Desk.as_mouse` is now, and go on there.
+    SwitchTouch,
+    /// A sheet over the page closed, so the rest of a double tap is not for what was under it.
+    SheetClosed,
+}
+
+/// What may be done with the message box.
+@derive(Copy)
+struct Allowed { edit: bool, ready: bool, recover: bool, send: bool }
+
+/// `live` says that the terminal's output arrives.
+fn allowed(live: bool, s: State) -> Allowed {
+    Allowed {
+        edit: s == State.Ready || s == State.Uncertain, ready: live
+        recover: s == State.Uncertain || (live && (s == State.Failed || s == State.Occupied)), send: live && s == State.Ready
+    }
+}

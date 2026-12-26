@@ -1,0 +1,19 @@
+query	stream refusal	Reader refusal
+	pane must be a non-empty Herdr target	pane must be a non-empty Herdr target
+pane=a&mode=observe&cols=80&rows=24&lines=1&source=recent		
+pane=w1:p1&mode=takeover&cols=2&rows=1&lines=20000&source=recent-unwrapped		
+pane=a&pane=-&mode=control&cols=80&rows=24&lines=5&source=recent		
+pane=&mode=observe	pane must be a non-empty Herdr target	pane must be a non-empty Herdr target
+pane=a%20b	pane must be a non-empty Herdr target	pane must be a non-empty Herdr target
+pane=_a	pane must be a non-empty Herdr target	pane must be a non-empty Herdr target
+pane=a%00	pane must be a non-empty Herdr target	pane must be a non-empty Herdr target
+pane=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&mode=observe&cols=80&rows=24&lines=1&source=recent		
+pane=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	pane must be a non-empty Herdr target	pane must be a non-empty Herdr target
+pane=\xc3\xa9	pane must be a non-empty Herdr target	pane must be a non-empty Herdr target
+pane=a&mode=observe&cols=080&rows=0x10&lines=1_0&source=recent	rows must be between 1 and 1000	lines must be between 1 and 20000
+pane=a&mode=observe&cols=80&rows=1_0	rows must be between 1 and 1000	lines must be between 1 and 20000
+pane=a&mode=observe&cols=%2B80&rows=%2B24&lines=%2B5&source=recent		
+pane=a&mode=observe&cols=80.0&rows=24&lines=0	cols must be between 2 and 1000	lines must be between 1 and 20000
+pane=a&mode=Observe&cols=80&rows=24&lines=5&source=	mode must be observe, control, or takeover	source must be recent or recent-unwrapped
+pane=a;mode=observe	pane must be a non-empty Herdr target	pane must be a non-empty Herdr target
+pane=a&mode=observe&cols=80&rows=24&lines=5&source=recent&bad=%zz		

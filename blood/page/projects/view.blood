@@ -1,0 +1,408 @@
+/// Edit projects: the list, and the one form that creates, renames, links, unlinks and deletes.
+namespace page.projects
+
+// What a press does.
+priv const LAYER: u32 = 450
+const CLOSE: u32 = 451
+const CREATE: u32 = 452
+const OPEN: u32 = 453
+const CANCEL: u32 = 454
+const NAME: u32 = 455
+const TICK: u32 = 456
+const ASK_DELETE: u32 = 457
+const DELETE: u32 = 458
+
+/// The keys of what is asked of the server are above this one.
+pub const ASKS: u32 = 4_700_000
+
+/// One sheet. A form and a deletion have a number.
+@derive(Copy, Eq)
+enum Shown { Nothing, List, Form(u32), Deletion(u32) }
+
+/// A project as the person is changing it, or a new one.
+struct Form {
+    id: u32
+    /// The project as it was opened, and as the person last heard of it.
+    project: Option<page.tickets.Project>, seen: Option<page.tickets.Project>
+    name: str, ticked: Vec<str>, touched: bool
+    /// The number of the request that is on its way, or 0.
+    asked: u32
+    said: str
+    /// The name and spaces that another window or device gave it.
+    changed: Option<(str, str)>, deleted: bool
+    from_list: bool
+    /// `View.page` when it was opened: an earlier sheet belongs to that page.
+    page: u32
+}
+
+/// The question before a project is deleted.
+struct Deletion {
+    id: u32, form: u32, project: page.tickets.Project, copy: page.tickets.El, asked: u32, said: str, page: u32
+    /// Its form came back with what the person wrote, so this stays over the next page as that does.
+    returned: bool
+}
+
+pub struct View {
+    /// A sheet closed: a tap now may be meant for it. The shell clears this.
+    closed: bool
+    sheet: page.tickets.Sheet, painter: page.tickets.Painter
+    shown: Shown
+    /// Also those that aren't shown, while something can still bring them back.
+    forms: Vec<Form>, deletions: Vec<Deletion>
+    /// Their change failed after the person closed them, so they come back.
+    waiting: Vec<Shown>
+    made: u32, asks: u32
+    /// Counts the pages the person has gone to.
+    page: u32
+    /// The change of the open sheet is on its way.
+    saving: bool
+    /// The open sheet came back because its change failed. `early`: just after another one closed.
+    returned: bool, early: bool
+}
+
+/// `key` is random and this browser page's own.
+pub fn View.new(mut d: page.dom.Tree, key: std.crypto.SipKey) -> View {
+    let sheet = page.tickets.Sheet.new(mut d)
+    d.on(sheet.layer, LAYER, "", "")
+    View {
+        closed: false, sheet: move sheet, painter: page.tickets.Painter.new(key, 0), shown: .Nothing, forms: [], deletions: [], waiting: []
+        made: 0, asks: 0, page: 0, saving: false, returned: false, early: false
+    }
+}
+
+/// The elements to keep although they may not be in the page.
+pub fn View.nodes(v: View) -> Vec<page.dom.Node> {
+    if v.sheet.back == page.dom.NONE { [v.sheet.layer] } else { [v.sheet.layer, v.sheet.back] }
+}
+
+pub fn View.is_open(v: View) -> bool { v.shown != Shown.Nothing }
+
+/// Every project, and New project.
+pub fn View.open_list(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board) {
+    v.sheet.back = d.active
+    v.show_list(mut d, b)
+}
+
+/// New project with one space ticked.
+pub fn View.open_new(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, space: str) {
+    v.sheet.back = d.active
+    v.edit(mut d, b, .None, [space.clone()], false)
+}
+
+/// The lists changed.
+pub fn View.update(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board) { v.draw(mut d, b) }
+
+/// Also forgets what is on its way and what the person wrote.
+pub fn View.forget(mut v: View, mut d: page.dom.Tree) {
+    v.dismiss(mut d)
+    v.waiting.clear()
+    v.forms.clear()
+    v.deletions.clear()
+}
+
+/// The person goes to another page. A sheet whose change is on its way stays, with the focus in it,
+/// because if that fails it has what they wrote. So does one that came back with that.
+pub fn View.leave_page(mut v: View, mut d: page.dom.Tree) {
+    v.page += 1
+    if !v.is_open() { return }
+    if v.saving || v.returned { v.sheet.keep_focus(mut d, page.dom.NONE) } else { v.dismiss(mut d) }
+    v.tidy()
+}
+
+/// Whether a sheet that failed can come back. The list has nothing to lose when one takes its place.
+pub fn View.may_return(v: View, covered: bool) -> bool { v.waiting.len() > 0 && (!covered || v.shown == Shown.List) }
+
+/// The person may be typing in the page by now, so the focus doesn't go back there after this.
+pub fn View.bring_back(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, early: bool) {
+    let next = v.waiting.try_remove(0) ?? return
+    v.sheet.back = page.dom.NONE
+    match next {
+        .Form(id) => v.show_form(mut d, b, id)
+        .Deletion(id) => v.show_deletion(mut d, b, id)
+        _ => return
+    }
+    v.returned = true
+    v.early = early
+    v.tidy()
+}
+
+/// Whether a tap here is the rest of a double tap on the sheet before.
+pub fn View.drops(v: View, d: page.dom.Tree, target: page.dom.Node, early: bool) -> bool { v.early && early && v.is_open() && d.is_in(target, v.sheet.layer) }
+
+/// Gives whether this press was in a sheet.
+pub fn View.press(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, target: page.dom.Node) -> bool {
+    if !v.is_open() || !d.is_in(target, v.sheet.layer) { return false }
+    let n = d.actor(target)
+    let of = d.item(n).of.clone()
+    match d.item(n).act {
+        // A tap beside the sheet doesn't throw away what the person changed.
+        LAYER => if target == v.sheet.layer {
+            let touched = v.shown is .Form(id) && v.forms.any(|f| f.id == id && f.touched)
+            if !touched { v.leave(mut d, b) }
+        }
+        CLOSE => v.dismiss(mut d)
+        CANCEL => v.leave(mut d, b)
+        CREATE => v.edit(mut d, b, .None, [], true)
+        OPEN => for p in b.list.projects { if p.id == of { v.edit(mut d, b, .Some(p.clone()), p.spaces.clone(), true) } }
+        ASK_DELETE => v.ask_delete(mut d, b)
+        DELETE => v.delete(mut d, b)
+        _ => {}
+    }
+    v.tidy()
+    true
+}
+
+/// Gives whether a sheet takes the keys. `dialog`: one of the browser's own is open, which closes by
+/// itself.
+pub fn View.key(mut v: View, mut d: page.dom.Tree, e: page.dom.Heard, early: bool, dialog: bool) -> bool {
+    if !v.is_open() { return false }
+    if e.key == "Escape" && !e.again && !dialog && !(v.early && early) {
+        v.dismiss(mut d)
+        v.tidy()
+    }
+    true
+}
+
+pub fn View.filled(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, input: page.dom.Node, text: str) {
+    let .Form(id) = v.shown else { return }
+    if !d.is_in(input, v.sheet.panel) { return }
+    let (act, of) = (d.item(input).act, d.item(input).of.clone())
+    for f in mut v.forms {
+        if f.id != id { continue }
+        f.touched = true
+        if act == NAME { f.name = text.clone() } else if act == TICK {
+            f.ticked.retain { key => key != of }
+            if text != "" { f.ticked.push(of.clone()) }
+        }
+    }
+    v.draw(mut d, b)
+}
+
+@derive(core.json.Data)
+priv struct Saved { @core.json.Data(omit) id: Option<str>, name: str, @core.json.Data(omit) revision: Option<u64>, spaces: Vec<str> }
+
+@derive(core.json.Data)
+priv struct Deleted { id: str, revision: u64 }
+
+/// The browser sends the form.
+pub fn View.submit(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, form: page.dom.Node) {
+    let .Form(id) = v.shown else { return }
+    if !d.is_in(form, v.sheet.panel) { return }
+    d.out.prevent()
+    let sent: Option<Saved> = .None
+    for f in mut v.forms {
+        if f.id != id { continue }
+        if f.asked != 0 { return }
+        if page.home.trimmed(f.name) == "" {
+            f.said = "Give it a name."
+            break
+        }
+        v.asks += 1
+        f.asked = v.asks
+        f.said = ""
+        let (known, revision): (Option<str>, Option<u64>) = if f.seen is .Some(s) { (.Some(s.id.clone()), .Some(s.revision)) } else { (.None, .None) }
+        sent = .Some(Saved { id: known, name: f.name.clone(), revision, spaces: f.ticked.clone() })
+    }
+    v.draw(mut d, b)
+    if sent is .Some(s) {
+        v.saving = true
+        v.sheet.keep_focus(mut d, page.dom.NONE)
+        d.out.ask_tickets(ASKS + v.asks, "projects/save", page.tickets.written(s.clone()))
+    } else {
+        d.focus(v.find(d, NAME))
+    }
+}
+
+/// The server's answer to one of the sheets, or that there is none.
+pub fn View.replied(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, key: u32, status: u32, late: bool, body: str) {
+    if key <= ASKS { return }
+    let n = key - ASKS
+    let got = page.tickets.read_outcome(status, late, body)
+    let whose = Shown.Nothing
+    for f in mut v.forms {
+        if f.asked != n { continue }
+        whose = .Form(f.id)
+        f.asked = 0
+        // How the project is now is told above the form.
+        if !got.ok { f.said = if got.reason == "stale" { "Nothing was saved, because this project has changed since you opened it." } else { got.text.clone() } }
+    }
+    let (page, its_form) = (v.page, 0u32)
+    for x in mut v.deletions {
+        if x.asked != n { continue }
+        whose = .Deletion(x.id)
+        its_form = x.form
+        x.asked = 0
+        x.said = if got.reason != "stale" { got.text.clone() } else {
+            "This project has changed since you opened it, so it wasn't deleted.${if x.page == page { " Cancel to look at it again." } else { "" }}"
+        }
+    }
+    if whose == Shown.Nothing { return }
+    let shows = v.shown == whose
+    if shows { v.saving = false }
+    if whose is .Deletion(id) && (got.ok || got.reason == "not_found") {
+        v.waiting.retain { w => w != Shown.Form(its_form) }
+        if shows { if v.deletions.any(|x| x.id == id && x.page == page) { v.show_list(mut d, b) } else { v.dismiss(mut d) } }
+    } else if got.ok {
+        if shows { v.leave(mut d, b) }
+    } else if shows {
+        v.draw(mut d, b)
+        let again = if whose is .Form(_) { v.save_button(d) } else { v.find(d, DELETE) }
+        v.sheet.keep_focus(mut d, again)
+    } else {
+        v.waiting.push(whose)
+    }
+    v.tidy()
+}
+
+// The sheets
+
+/// Puts a sheet in the place of the one that was there.
+priv fn View.show(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, what: Shown) {
+    v.saving = false
+    v.returned = false
+    v.early = false
+    if v.is_open() {
+        d.lift(v.sheet.layer)
+        v.painter.paint(mut d, v.sheet.panel, [])
+    }
+    v.shown = what
+    let kids = d.item(page.dom.OVER).kids.clone()
+    d.put(v.sheet.layer, page.dom.OVER, if kids.len() > 0 { kids[0] } else { page.dom.NONE })
+    d.flag(page.dom.ROOT, .Inert, true)
+    v.draw(mut d, b)
+}
+
+/// Closes the sheet. A change on its way still says if it fails.
+priv fn View.dismiss(mut v: View, mut d: page.dom.Tree) {
+    if !v.is_open() { return }
+    v.shown = .Nothing
+    v.saving = false
+    v.returned = false
+    v.closed = true
+    d.flag(page.dom.ROOT, .Inert, false)
+    v.sheet.close(mut d, mut v.painter)
+}
+
+/// Goes back to the sheet before, unless the person has gone to another page since.
+priv fn View.leave(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board) {
+    if v.shown is .Form(id) && v.forms.any(|f| f.id == id && f.from_list && f.page == v.page) {
+        v.show_list(mut d, b)
+        return
+    }
+    if v.shown is .Deletion(id) {
+        for i in 0..v.deletions.len() {
+            let (form, returned) = (v.deletions[i].form, v.deletions[i].returned)
+            if v.deletions[i].id != id || !returned && v.deletions[i].page != v.page { continue }
+            v.open_form(mut d, b, form)
+            if returned { v.returned = true }
+            return
+        }
+    }
+    v.dismiss(mut d)
+}
+
+priv fn View.show_list(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board) {
+    v.show(mut d, b, .List)
+    d.focus(v.find(d, if b.list.projects_unreadable { CLOSE } else { CREATE }))
+}
+
+priv fn View.edit(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, project: Option<page.tickets.Project>, move ticked: Vec<str>, from_list: bool) {
+    v.made += 1
+    let id = v.made
+    v.forms.push(Form {
+        id, project: project.clone(), seen: project.clone(), name: if project is .Some(p) { p.name.clone() } else { "" }, ticked: move ticked, touched: false, asked: 0
+        said: "", changed: .None, deleted: false, from_list, page: v.page
+    })
+    v.open_form(mut d, b, id)
+}
+
+priv fn View.open_form(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, id: u32) {
+    v.show_form(mut d, b, id)
+    d.focus(v.find(d, NAME))
+}
+
+priv fn View.show_form(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, id: u32) {
+    v.show(mut d, b, .Form(id))
+    for f in v.forms { if f.id == id { d.out.value(v.find(d, NAME), f.name) } }
+    // Open again before it came back by itself, it has what that would have had.
+    let waited = v.waiting.len()
+    v.waiting.retain { w => w != Shown.Form(id) }
+    v.returned = v.waiting.len() < waited
+    v.sheet.keep_focus(mut d, page.dom.NONE)
+}
+
+priv fn View.ask_delete(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board) {
+    let .Form(form) = v.shown else { return }
+    let project: Option<page.tickets.Project> = .None
+    for f in v.forms { if f.id == form { project = f.seen.clone() } }
+    let .Some(p) = project else { return }
+    v.made += 1
+    let id = v.made
+    v.deletions.push(Deletion { id, form, project: p.clone(), copy: delete_copy(b, p), asked: 0, said: "", page: v.page, returned: v.returned })
+    v.show_deletion(mut d, b, id)
+    d.focus(v.find(d, CANCEL))
+}
+
+priv fn View.show_deletion(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, id: u32) {
+    v.show(mut d, b, .Deletion(id))
+    v.returned = v.deletions.any(|x| x.id == id && x.returned)
+    v.sheet.keep_focus(mut d, page.dom.NONE)
+}
+
+priv fn View.delete(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board) {
+    let .Deletion(id) = v.shown else { return }
+    let sent: Option<Deleted> = .None
+    for x in mut v.deletions {
+        if x.id != id || x.asked != 0 { continue }
+        v.asks += 1
+        x.asked = v.asks
+        sent = .Some(Deleted { id: x.project.id.clone(), revision: x.project.revision })
+    }
+    let .Some(s) = sent else { return }
+    v.draw(mut d, b)
+    v.saving = true
+    v.sheet.keep_focus(mut d, page.dom.NONE)
+    d.out.ask_tickets(ASKS + v.asks, "projects/delete", page.tickets.written(s.clone()))
+}
+
+priv fn View.draw(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board) {
+    let shown = v.shown
+    let (title, content): (str, Vec<page.tickets.El>) = ("", [])
+    match shown {
+        .Nothing => return
+        .List => {
+            title = "Edit projects"
+            content = list_els(b)
+        }
+        .Form(id) => for f in mut v.forms {
+            if f.id != id { continue }
+            f.learn(b.list, b.word)
+            title = if f.project.is_some() { "Edit project" } else { "New project" }
+            content = [form_el(f, b)]
+        }
+        .Deletion(id) => for x in v.deletions {
+            if x.id != id { continue }
+            title = "Delete project"
+            content = delete_els(x)
+        }
+    }
+    v.sheet.paint(mut d, mut v.painter, title, move content)
+}
+
+priv fn View.find(v: View, d: page.dom.Tree, act: u32) -> page.dom.Node {
+    for n in d.find(v.sheet.panel, [.Button, .Input]) { if d.item(n).act == act { return n } }
+    page.dom.NONE
+}
+
+priv fn View.save_button(v: View, d: page.dom.Tree) -> page.dom.Node {
+    for n in d.find(v.sheet.panel, [.Button]) { if d.value_of(n, .Type) == "submit" { return n } }
+    page.dom.NONE
+}
+
+/// Forgets the forms and questions that nothing can bring back.
+priv fn View.tidy(mut v: View) {
+    let (shown, waiting) = (v.shown, v.waiting.clone())
+    v.deletions.retain { x => x.asked != 0 || shown == Shown.Deletion(x.id) || waiting.contains(Shown.Deletion(x.id)) }
+    let under = [x.form for x in v.deletions]
+    v.forms.retain { f => f.asked != 0 || shown == Shown.Form(f.id) || waiting.contains(Shown.Form(f.id)) || under.contains(f.id) }
+}

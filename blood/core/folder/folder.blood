@@ -1,0 +1,164 @@
+/// Works inside an open folder, as today's Shepherdr does with Go's `os.Root`.
+///
+/// What is in the folder is reached through the open folder, never by its path, and by one name at a
+/// time. So whoever renames the folder, puts another in its place or a link into it leads nobody
+/// astray: nothing here follows a link, except where `open_linked` says so.
+///
+/// Only `main` and tests may hand out `std.os.Libc`. A package that needs a folder asks for `Folders`,
+/// and the program connects the two:
+///
+///     provide { std.os.Libc } { provide { core.folder.System } { ... } }
+namespace core.folder
+
+/// An open folder. Give it back with `Folders.close`.
+pub linear struct Folder {
+    priv dir: std.os.DirFd
+    /// The folder itself, for `std.sys.Fs.stat_fd`, `sync` and `lock`, and for `core.owner`. A lock
+    /// lasts until the folder is closed.
+    fd: std.os.Fd
+}
+
+/// One name in a folder. It need not be text.
+@derive(Eq, Show)
+pub struct Entry { name: Vec<u8>, is_folder: bool }
+
+/// A name is one part of a path: `..`, `a/b` and the like are refused as `.Invalid`. The errors name
+/// what they are about, but not the folder.
+pub shareable service Folders {
+    /// Opens a folder by its path. Its last part may not be a link.
+    fn open(path: str) -> Folder fails { std.sys.IoError };
+    /// The same, but its last part may be a link.
+    fn open_linked(path: str) -> Folder fails { std.sys.IoError };
+    /// Opens a folder in this one.
+    fn inner(f: Folder, name: [u8]) -> Folder fails { std.sys.IoError };
+    /// A second handle to the same folder. It doesn't share the lock.
+    fn again(f: Folder) -> Folder fails { std.sys.IoError };
+    fn close(move f: Folder);
+
+    /// What a name is. A link is a link.
+    fn stat(f: Folder, name: [u8]) -> std.sys.Stat fails { std.sys.IoError };
+    /// Where a link leads. Nothing here goes there.
+    fn read_link(f: Folder, name: str) -> Vec<u8> fails { std.sys.IoError };
+    /// All that is in it, in any order.
+    fn list(f: Folder) -> Vec<Entry> fails { std.sys.IoError };
+    /// Opens a file for reading. A link fails with `std.os.ELOOP`. It may be a folder or a pipe, which
+    /// doesn't block, so look at `stat_fd` before you use it.
+    fn open_file(f: Folder, name: [u8]) -> std.os.Fd fails { std.sys.IoError };
+    /// Makes a file for writing, for nobody else. Whatever has the name already is a failure.
+    fn create_file(f: Folder, name: [u8]) -> std.os.Fd fails { std.sys.IoError };
+    /// Makes a folder, for nobody else.
+    fn make(f: Folder, name: [u8]) fails { std.sys.IoError };
+    /// Removes a file, a link or an empty folder.
+    fn remove(f: Folder, name: [u8]) fails { std.sys.IoError };
+    /// Moves `name` to `new` in `to`, in one step. A file that is there goes.
+    fn rename(f: Folder, name: [u8], to: Folder, new: [u8]) fails { std.sys.IoError };
+}
+
+/// Asks the system.
+pub layer System(): Folders needs { std.os.Libc } {
+    fn open(path: str) -> Folder fails { std.sys.IoError } {
+        whole(std.os.DirFd.open_dir_nofollow(path) catch { e => fail told(e, std.bytes.of_str(path)) })?
+    }
+    fn open_linked(path: str) -> Folder fails { std.sys.IoError } {
+        whole(std.os.DirFd.open_dir(path) catch { e => fail told(e, std.bytes.of_str(path)) })?
+    }
+    fn inner(f: Folder, name: [u8]) -> Folder fails { std.sys.IoError } {
+        check(name)?
+        whole(f.dir.open_dir_at_nofollow_bytes(name) catch { e => fail told(e, name) })?
+    }
+    fn again(f: Folder) -> Folder fails { std.sys.IoError } {
+        whole(f.dir.open_dir_at_nofollow_bytes(b".") catch { e => fail told(e, b".") })?
+    }
+    fn close(move f: Folder) {
+        let Folder { dir, fd } = move f
+        std.os.close_quiet(move fd)
+        dir.close_quiet()
+    }
+
+    fn stat(f: Folder, name: [u8]) -> std.sys.Stat fails { std.sys.IoError } {
+        check(name)?
+        std.sys.stat_meta(f.dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW) catch { e => fail told(e, name) })
+    }
+    fn read_link(f: Folder, name: str) -> Vec<u8> fails { std.sys.IoError } {
+        check(std.bytes.of_str(name))?
+        // Linux allows no longer path.
+        let to: Vec<u8> = Vec.filled(4096, 0)
+        let n = std.os.readlinkat(f.dir, name, mut to) catch { e => fail told(e, std.bytes.of_str(name)) }
+        to.truncate(n)
+        to
+    }
+    fn list(f: Folder) -> Vec<Entry> fails { std.sys.IoError } { names_in(f) catch { e => fail told(e, b".") } }
+    fn open_file(f: Folder, name: [u8]) -> std.os.Fd fails { std.sys.IoError } {
+        check(name)?
+        f.dir.open_at_bytes(name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0) catch { e => fail told(e, name) }
+    }
+    fn create_file(f: Folder, name: [u8]) -> std.os.Fd fails { std.sys.IoError } {
+        check(name)?
+        f.dir.open_at_bytes(name, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow(), 0o600) catch { e => fail told(e, name) }
+    }
+    fn make(f: Folder, name: [u8]) fails { std.sys.IoError } {
+        check(name)?
+        f.dir.mkdir_at_bytes(name, 0o700) catch { e => fail told(e, name) }
+    }
+    fn remove(f: Folder, name: [u8]) fails { std.sys.IoError } {
+        check(name)?
+        let first = unlinked(f, name, 0) ?? return
+        let second = unlinked(f, name, std.os.AT_REMOVEDIR) ?? return
+        // If it is no folder, the first try says what is wrong. Go does the same.
+        fail std.sys.io_of(if second == std.os.ENOTDIR { first } else { second }, core.text.owned(name))
+    }
+    fn rename(f: Folder, name: [u8], to: Folder, new: [u8]) fails { std.sys.IoError } {
+        check(name)?
+        check(new)?
+        f.dir.rename_at_bytes(name, to.dir, new) catch { e => fail told(e, name) }
+    }
+}
+
+priv fn check(name: [u8]) fails { std.sys.IoError } {
+    let is_one = name.len() > 0 && !name.eq(b".") && !name.eq(b"..")
+    for b in name { if b == '/' || b == 0 { is_one = false } }
+    if !is_one { fail std.sys.io(.Invalid, core.text.owned(name)) }
+}
+
+priv fn told(e: std.os.Errno, name: [u8]) -> std.sys.IoError { std.sys.io_of(e.code, core.text.owned(name)) }
+
+/// The folder with its second handle: Blood's locks and `stat_fd` want an ordinary one. A folder that
+/// may be read but not entered fails here, with `.` as the path.
+priv fn whole(move dir: std.os.DirFd) -> Folder needs { std.os.Libc } fails { std.sys.IoError } {
+    let fd = dir.open_at_bytes(b".", std.os.O_RDONLY | std.os.o_directory(), 0) catch {
+        e => {
+            dir.close_quiet()
+            fail told(e, b".")
+        }
+    }
+    Folder { dir, fd }
+}
+
+/// Why a name couldn't be removed, if it couldn't.
+priv fn unlinked(f: Folder, name: [u8], flags: i32) -> Option<i32> needs { std.os.Libc } {
+    try { f.dir.unlink_at_bytes(name, flags)?; .None } catch { std.os.Errno { code } => .Some(code) }
+}
+
+/// Blood's own `list_dir` leaves out names that aren't text.
+priv fn names_in(f: Folder) -> Vec<Entry> needs { std.os.Libc } fails { std.os.Errno } {
+    // A handle of its own, because reading moves its place.
+    let dir = f.dir.open_dir_at_nofollow_bytes(b".")?
+    defer dir.close_quiet()
+    let all: Vec<Entry> = []
+    let cursor = std.os.DirCursor.new()
+    let chunk = std.bytes.Bytes.new()
+    while cursor.next(dir, mut chunk, 32 << 10)? is .Some(d) {
+        let name = chunk.view_range(d.name_off, d.name_off + d.name_len).to_vec()
+        let is_folder = match d.dtype {
+            4 => true
+            // Some file systems don't say what a name is.
+            0 => {
+                let st = f.dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW) catch { _ => continue }
+                std.sys.stat_meta(st).kind is .Dir
+            }
+            _ => false
+        }
+        all.push(Entry { name, is_folder })
+    }
+    all
+}

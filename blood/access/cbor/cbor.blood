@@ -1,0 +1,313 @@
+/// Reads CBOR, the form authenticators write keys and attestations in, with the limits of today's
+/// version: at most 5 lists and maps inside each other, every length given up front, no tags.
+namespace access.cbor
+
+pub const DEEPEST: u64 = 5
+/// Items in one list, and pairs in one map.
+pub const LONGEST: u64 = 131072
+
+/// The bytes are no CBOR, or go against a limit or a rule.
+@derive(Copy, Eq, Show)
+pub struct Refused {}
+
+pub enum Item {
+    Whole(u64)
+    /// -1 minus this
+    Below(u64)
+    Bytes(Vec<u8>)
+    /// Not checked to be UTF-8.
+    Text(Vec<u8>)
+    List(Vec<Item>)
+    Map(Vec<Pair>)
+    Flag(bool)
+    Null
+    /// A simple value without a meaning
+    Simple(u8)
+    /// The bits of an f64
+    Float(u64)
+}
+
+pub struct Pair { key: Item, value: Item }
+
+/// The first item in `data`, and where it ends.
+pub fn first(data: [u8]) -> (Item, u64) fails { Refused } {
+    let at: u64 = 0
+    let item = read(data, mut at, 0)?;
+    (item, at)
+}
+
+/// The item that `data` consists of.
+pub fn whole(data: [u8]) -> Item fails { Refused } {
+    let (item, end) = first(data)?
+    if end != data.len { fail Refused {} }
+    item
+}
+
+priv fn read(data: [u8], mut at: u64, depth: u64) -> Item fails { Refused } {
+    if at >= data.len { fail Refused {} }
+    let kind = data[at] >> 5
+    let short = data[at] & 31
+    at += 1
+    let n = short.to_u64()
+    if short >= 28 { fail Refused {} }
+    if short >= 24 {
+        let size = 1u64 << (short - 24).to_u64()
+        if data.len - at < size { fail Refused {} }
+        n = 0
+        for i in 0..size { n = (n << 8) | data[at + i].to_u64() }
+        at += size
+    }
+    match kind {
+        0 => .Whole(n)
+        1 => .Below(n)
+        2 | 3 => {
+            if n > data.len - at { fail Refused {} }
+            let bytes = data[at..at + n].to_vec()
+            at += n
+            if kind == 2 { .Bytes(bytes) } else { .Text(bytes) }
+        }
+        4 | 5 => {
+            // Every item takes a byte, so a long list that isn't there takes no memory.
+            if depth >= DEEPEST || n > LONGEST { fail Refused {} }
+            if kind == 4 {
+                let items: Vec<Item> = []
+                for _ in 0..n { items.push(read(data, mut at, depth + 1)?) }
+                .List(items)
+            } else {
+                let pairs: Vec<Pair> = []
+                for _ in 0..n {
+                    let key = read(data, mut at, depth + 1)?
+                    let value = read(data, mut at, depth + 1)?
+                    pairs.push(Pair { key, value })
+                }
+                .Map(pairs)
+            }
+        }
+        7 => match short {
+            20 => .Flag(false)
+            21 => .Flag(true)
+            22 | 23 => .Null
+            25 => .Float(from_half(n))
+            26 => .Float(from_single(n))
+            27 => .Float(n)
+            _ => {
+                if short == 24 && n < 32 { fail Refused {} }
+                .Simple(n.to_u8())
+            }
+        }
+        _ => fail Refused {}
+    }
+}
+
+/// The bits of an f64 from those of a 16-bit number. One that isn't a number becomes a quiet one.
+priv fn from_half(n: u64) -> u64 { widen((n >> 15) & 1, (n >> 10) & 31, n & 0x3FF, 10, 31, 15) }
+
+priv fn from_single(n: u64) -> u64 { widen((n >> 31) & 1, (n >> 23) & 255, n & 0x7F_FFFF, 23, 255, 127) }
+
+priv fn widen(sign: u64, power: u64, part: u64, digits: u64, most: u64, middle: u64) -> u64 {
+    let top = sign << 63
+    if power == most {
+        let quiet: u64 = if part == 0 { 0 } else { 1 << 51 }
+        return top | (0x7FF << 52) | quiet | (part << (52 - digits))
+    }
+    if power != 0 { return top | ((power + 1023 - middle) << 52) | (part << (52 - digits)) }
+    if part == 0 { return top }
+    // Too small for this size's usual form, but not for an f64's.
+    let up = digits - (63 - std.u64.leading_zeros(part))
+    top | ((1024 - middle - up) << 52) | (((part << up) & ((1 << digits) - 1)) << (52 - digits))
+}
+
+/// Refuses text that isn't UTF-8, maps with a key twice, and keys that today's version can't
+/// look up: bytes, lists, maps, and numbers below -2^63.
+pub fn Item.check(item: Item) fails { Refused } {
+    match item {
+        Text(t) => { std.bytes.validate_utf8(t) catch { _ => fail Refused {} } }
+        List(items) => { for x in items { x.check()? } }
+        Map(pairs) => {
+            for p in pairs {
+                match p.key {
+                    Bytes(_) | List(_) | Map(_) => fail Refused {}
+                    Below(n) if n >= 1 << 63 => fail Refused {}
+                    _ => {}
+                }
+                p.key.check()?
+                p.value.check()?
+            }
+            if repeats(pairs) { fail Refused {} }
+        }
+        _ => {}
+    }
+}
+
+/// Whether two keys are the same. Zero is the same as minus zero, and what isn't a number differs
+/// from everything.
+priv fn repeats(pairs: Vec<Pair>) -> bool {
+    let keys: Vec<Vec<u8>> = []
+    for p in pairs {
+        match p.key {
+            Float(bits) => {
+                if (bits & 0x7FFF_FFFF_FFFF_FFFF) <= 0x7FF << 52 {
+                    let zero = bits & 0x7FFF_FFFF_FFFF_FFFF == 0
+                    keys.push(Item.Float(if zero { 0 } else { bits }).written())
+                }
+            }
+            _ => keys.push(p.key.written())
+        }
+    }
+    keys.sort_by { a, b => std.bytes.cmp(a, b) }
+    for i in 1..std.num.max(keys.len(), 1) { if keys[i] == keys[i - 1] { return true } }
+    false
+}
+
+/// The item in the one form CTAP2 allows: the shortest numbers, and the keys of maps in order.
+/// Numbers with a fraction take 8 bytes, as in today's version.
+pub fn Item.written(item: Item) -> Vec<u8> {
+    let out: Vec<u8> = []
+    item.write(mut out)
+    out
+}
+
+priv fn Item.write(item: Item, mut out: Vec<u8>) {
+    match item {
+        Whole(n) => head(0, n, mut out)
+        Below(n) => head(1, n, mut out)
+        Bytes(b) => { head(2, b.len(), mut out); append(mut out, b) }
+        Text(t) => { head(3, t.len(), mut out); append(mut out, t) }
+        List(items) => {
+            head(4, items.len(), mut out)
+            for x in items { x.write(mut out) }
+        }
+        Map(pairs) => {
+            head(5, pairs.len(), mut out)
+            let all: Vec<(Vec<u8>, Vec<u8>)> = [(p.key.written(), p.value.written()) for p in pairs]
+            all.sort_by { a, b => std.bytes.cmp(a.0, b.0) }
+            for (key, value) in all {
+                append(mut out, key)
+                append(mut out, value)
+            }
+        }
+        Flag(yes) => out.push(if yes { 0xF5 } else { 0xF4 })
+        Null => out.push(0xF6)
+        Simple(n) => head(7, n.to_u64(), mut out)
+        Float(bits) => {
+            out.push(0xFB)
+            for i in 0..8 { out.push(((bits >> (56 - i * 8)) & 0xFF).to_u8()) }
+        }
+    }
+}
+
+priv fn append(mut out: Vec<u8>, bytes: [u8]) { for b in bytes { out.push(b) } }
+
+priv fn head(kind: u8, n: u64, mut out: Vec<u8>) {
+    let (short, size) = if n < 24 {
+        (n.to_u8(), 0u64)
+    } else if n <= 0xFF {
+        (24u8, 1u64)
+    } else if n <= 0xFFFF {
+        (25u8, 2u64)
+    } else if n <= 0xFFFF_FFFF {
+        (26u8, 4u64)
+    } else {
+        (27u8, 8u64)
+    }
+    out.push((kind << 5) | short)
+    let i = size
+    while i > 0 {
+        i -= 1
+        out.push(((n >> (i * 8)) & 0xFF).to_u8())
+    }
+}
+
+// How today's version puts an item into a field of a kind. Null leaves the field empty.
+
+/// A whole number that fits an i64.
+pub fn Item.number(item: Item) -> i64 fails { Refused } {
+    match item {
+        Whole(n) if n < 1 << 63 => n.to_i64()
+        Below(n) if n < 1 << 63 => -1 - n.to_i64()
+        Simple(n) => n.to_i64()
+        Null => 0
+        _ => fail Refused {}
+    }
+}
+
+/// Bytes, which may also be a list of small numbers.
+pub fn Item.bytes(item: Item) -> Vec<u8> fails { Refused } {
+    match item {
+        Bytes(b) => b.clone()
+        Null => []
+        List(items) => {
+            let out: Vec<u8> = []
+            for x in items {
+                match x {
+                    Whole(n) if n <= 0xFF => out.push(n.to_u8())
+                    Simple(n) => out.push(n)
+                    Null => out.push(0)
+                    _ => fail Refused {}
+                }
+            }
+            out
+        }
+        _ => fail Refused {}
+    }
+}
+
+/// Bytes that must be text.
+pub fn Item.text(item: Item) -> str fails { Refused } {
+    match item {
+        Text(t) => std.text.from_utf8(t) ?? fail Refused {}
+        Null => ""
+        _ => fail Refused {}
+    }
+}
+
+/// A map from names to anything, checked throughout. Null is an empty one.
+pub fn Item.names(item: Item) -> Vec<Pair> fails { Refused } {
+    match item {
+        Map(pairs) => {
+            item.check()?
+            for p in pairs { if !(p.key is .Text(_)) { fail Refused {} } }
+            pairs.clone()
+        }
+        Null => []
+        _ => fail Refused {}
+    }
+}
+
+/// A map read for a few known fields. Its names are texts and whole numbers, each there once.
+/// What the other fields say isn't looked at.
+pub struct Fields { pairs: Vec<Pair> }
+
+pub fn Item.fields(item: Item) -> Fields fails { Refused } {
+    let pairs = match item {
+        Map(pairs) => pairs.clone()
+        Null => []
+        _ => fail Refused {}
+    }
+    for p in pairs {
+        match p.key {
+            Whole(n) | Below(n) => { if n >= 1 << 63 { fail Refused {} } }
+            Text(_) => { p.key.text()? }
+            _ => fail Refused {}
+        }
+    }
+    if repeats(pairs) { fail Refused {} }
+    Fields { pairs }
+}
+
+pub fn Fields.numbered(f: Fields, name: i64) -> Option<Item> {
+    for p in f.pairs { if (p.key.number() ?? continue) == name { return .Some(p.value.clone()) } }
+    .None
+}
+
+/// A field by its name in any case, which must not be there twice.
+pub fn Fields.named(f: Fields, name: str) -> Option<Item> fails { Refused } {
+    let found: Option<Item> = .None
+    for p in f.pairs {
+        let .Text(t) = p.key else { continue }
+        if t.len() != name.len() || !core.text.same_fold(t, name) { continue }
+        if found is .Some(_) { fail Refused {} }
+        found = .Some(p.value.clone())
+    }
+    found
+}

@@ -1,0 +1,1295 @@
+namespace page.shell
+
+priv fn route(hash: str) -> Route { read_route(hash) ?? Route { herdr: .None, pane: "no route", terminal: .None } }
+
+priv fn token(hash: str) -> str { (read_invitation(hash) ?? Invitation { token: "no invitation" }).token.clone() }
+
+test "an address names its Herdr, and one without is of the Herdr TUI" {
+    let r = route("#terminal=w1%3Ap1&terminal_id=term-1")
+    assert r == Route { herdr: .Some(.Tui), pane: "w1:p1", terminal: .Some("term-1") }
+    assert read_route("#terminal=t7&herdr=core") == .Some(Route { herdr: .Some(.Core), pane: "t7", terminal: .None })
+    for other in ["", "app", "CORE", "tui%2Ccore"] {
+        let odd = route("#terminal=t7&herdr=$other")
+        assert odd.herdr.is_none()
+    }
+    assert read_route("#terminal=&herdr=core").is_none() && read_route("#tickets").is_none() && read_route("").is_none()
+    assert terminal_address(.Tui, "w1:p1", .None) == "terminal=w1%3Ap1&herdr=tui" && terminal_address(.Core, "p", .Some("e:1")) == "terminal=p&terminal_id=e%3A1&herdr=core"
+    let odd = "a&b=c + 100% ü"
+    assert route("#${terminal_address(.Core, odd, .None)}").pane == odd
+    assert route("#terminal=%zz+%41%").pane == "%zz A%"
+    assert form_escaped("a b~é") == "a+b%7E%C3%A9"
+}
+
+test "an invitation counts only alone and whole" {
+    let good = "A-_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert good.len() == 43
+    assert token("#trust=$good") == good
+    for bad in ["#trust=x", "#trust=$good&x=1", "#x=1&trust=$good", "#trust=${good}a", "#trust"] {
+        assert token(bad) == ""
+    }
+    assert read_invitation("#terminal=t1").is_none()
+}
+
+test "a terminal's address opens only that terminal" {
+    let none: Option<str> = .None
+    let a: Option<str> = .Some("a")
+    let b: Option<str> = .Some("b")
+    assert outcome(false, a, a, none) == .Waiting && outcome(true, a, a, none) == .Current
+    assert outcome(true, b, a, none) == .Unavailable && outcome(true, none, a, none) == .Unavailable
+    assert outcome(true, a, none, none) == .Current && outcome(true, b, none, a) == .Unavailable
+    assert outcome(true, none, none, a) == .Unavailable && outcome(false, none, none, none) == .Waiting && outcome(false, none, none, a) == .Selected
+}
+
+test "silence moves once to Reconnecting and then Offline" {
+    let l = Live.new(5000.0)
+    assert l.reach(5000.0) == .Current && l.reach(24999.0) == .Current && l.reach(25000.0) == .Reconnecting
+    assert l.reach(49999.0) == .Reconnecting && l.reach(50000.0) == .Offline
+}
+
+/// A connection that began at `started`, and whether anything valid came.
+priv fn open(started: f64, last: f64, heard: bool) -> Live { Live { socket: 1, active: true, started, heard, last, away: false } }
+
+test "one check covers retries and both silences" {
+    let none = Live.new(10000.0)
+    assert none.next_check(11000.0) == RETRY && open(0.0, 10000.0, true).next_check(11000.0) == STALE - 1000.0
+    assert open(0.0, 10000.0, true).next_check(10000.0 + STALE) == OFFLINE - STALE
+    assert none.next_check(10000.0 + OFFLINE) == RETRY && open(0.0, 10000.0, true).next_check(10000.0 + OFFLINE) == RETRY
+    assert none.next_check(9999.5 + STALE) == 1.0
+}
+
+test "a new connection has ten seconds for its first message" {
+    let l = open(OFFLINE, 0.0, false)
+    assert l.next_check(OFFLINE) == FIRST_FRAME
+    assert l.upkeep(OFFLINE + FIRST_FRAME - 1.0, .WhenNeeded, true) == .Waiting
+    assert l.upkeep(OFFLINE + FIRST_FRAME, .WhenNeeded, true) == .Replaced
+    assert Live.new(0.0).upkeep(OFFLINE, .WhenNeeded, true) == .Connected
+    assert l.upkeep(OFFLINE, .Now, true) == .Replaced && l.upkeep(OFFLINE, .WhenNeeded, false) == .Stopped
+}
+
+test "a valid message makes Home current and keeps its connection" {
+    let l = open(OFFLINE, 0.0, false)
+    l.valid(OFFLINE + 500.0)
+    assert l.reach(OFFLINE + 500.0) == .Current && l.upkeep(OFFLINE + 500.0, .WhenNeeded, true) == .Waiting
+    assert l.clear() == 1 && l.clear() == 0
+}
+
+test "the rest of a double tap is dropped, and a held key until it is pressed again" {
+    let t = Taps.new()
+    assert !t.drops_tap(0.0) && !t.drops_key(true) && !t.ignored(0.0)
+    t.ignore_rest(1000.0)
+    assert t.drops_tap(1599.0) && t.drops_key(true) && !t.drops_key(false) && !t.drops_key(true)
+    assert !t.drops_tap(1600.0)
+    t.sheet_closed(5000.0)
+    assert t.after_sheet(5599.0) && !t.after_sheet(5600.0)
+}
+
+/// Reports to the page, as `js/page.js` writes them.
+/// `sign_in` is whether the server wants one.
+struct Browser { p: Page, now: f64, sign_in: bool = false, plain: bool = false, agent: str = "" }
+
+fn put32(mut b: Vec<u8>, n: u64) { for i in 0..4 { b.push((n >> (i * 8)).to_u8()) } }
+fn put64(mut b: Vec<u8>, n: f64) { for i in 0..8 { b.push((n.to_bits() >> (i * 8)).to_u8()) } }
+fn put_str(mut b: Vec<u8>, s: str) {
+    put32(mut b, s.len())
+    for i in 0..s.len() { b.push(s.byte(i)) }
+}
+
+fn Browser.head(b: Browser, kind: u8) -> Vec<u8> {
+    let r: Vec<u8> = [kind]
+    put32(mut r, 0)
+    put64(mut r, b.now)
+    put64(mut r, 1.7e12 + b.now)
+    r.push(1)
+    r
+}
+
+fn Browser.fetched(mut b: Browser, status: u64) {
+    let r = b.head(115)
+    put32(mut r, b.p.probing.to_u64())
+    put32(mut r, status)
+    b.p.event(r)
+}
+
+fn Browser.said(mut b: Browser, kind: u8, text: str) {
+    let r = b.head(114)
+    put32(mut r, b.p.live.socket.to_u64())
+    r.push(kind)
+    put32(mut r, 0)
+    put_str(mut r, text)
+    b.p.event(r)
+}
+
+fn started(hash: str) -> Browser {
+    let b = Browser { p: Page.new(page.dom.key_of(1, 2), []), now: 1000.0 }
+    let r = b.head(123)
+    put_str(mut r, "Linux x86_64")
+    put_str(mut r, hash)
+    put_str(mut r, "")
+    put_str(mut r, "Mozilla/5.0 (Linux; Android 16)")
+    b.p.event(r)
+    b
+}
+
+fn whole(d: page.dom.Tree, n: page.dom.Node) -> str {
+    let s = d.item(n).text.clone()
+    for k in d.item(n).kids { s.push("|${whole(d, k)}") }
+    s
+}
+
+const NOTHING: str = "{\"can_open_terminals\":false,\"connection\":\"not_running\",\"gap\":0,\"has_home\":false,\"herdr_version\":\"\",\"last_known\":false,\"home\":{\"blocked_count\":0,\"error_count\":0,\"working_count\":0,\"workspaces\":[]}}"
+fn one_terminal() -> str {
+    let t = "{\"actions\":[],\"pane_id\":\"t1\",\"terminal_id\":\"e:t1\",\"title\":\"the shell\"}"
+    let w = "{\"actions\":[],\"id\":\"w\",\"label\":\"a space\",\"number\":1,\"tabs\":[{\"current\":true,\"id\":\"a\",\"label\":\"\",\"number\":1,\"terminals\":[$t]}]}"
+    let live = "{\"can_open_terminals\":true,\"connection\":\"live\",\"gap\":0,\"has_home\":true,\"herdr_version\":\"0.1.23\",\"last_known\":false,\"home\":{\"blocked_count\":0,\"error_count\":0,\"working_count\":0,\"workspaces\":[$w]}}"
+    "{\"core\":$live,\"epoch\":\"0123456789abcdef0123456789abcdef\",\"tui\":$NOTHING}"
+}
+
+test "the page asks who may enter, connects, and shows Home" {
+    let b = started("")
+    assert whole(b.p.d, page.dom.ROOT).contains("Opening Shepherdr.") && b.p.live.socket == 0
+    b.fetched(500)
+    assert b.p.access == .Checking && b.p.live.socket == 0
+    b.now = 2300.0
+    let r = b.head(112)
+    put32(mut r, WAIT_HOME.to_u64())
+    b.p.event(r)
+    b.fetched(404)
+    assert b.p.access == .SignInOff && b.p.live.socket != 0
+    b.said(0, "")
+    b.said(1, one_terminal())
+    let text = whole(b.p.d, page.dom.ROOT)
+    assert text.contains("the shell") && text.contains("Herdr Core 0.1.23") && text.contains("Live")
+    // Something else ends the connection, and Home stays.
+    b.said(1, "{}")
+    assert !b.p.live.active && whole(b.p.d, page.dom.ROOT).contains("the shell")
+}
+
+test "without sign-in there is no connection, and signing in goes on" {
+    let b = started("")
+    b.fetched(401)
+    assert b.p.access == .SignedOut && b.p.live.socket == 0 && whole(b.p.d, page.dom.ROOT).contains("Sign in")
+    b.p.signed_in()
+    b.fetched(200)
+    assert b.p.access == .Active && b.p.live.socket != 0
+}
+
+test "a sign-out empties Home, and a late answer changes nothing" {
+    let b = started("")
+    b.fetched(200)
+    b.said(1, one_terminal())
+    let old = b.p.probing
+    b.said(3, "")
+    b.fetched(401)
+    assert b.p.raw == "" && !whole(b.p.d, page.dom.ROOT).contains("the shell")
+    let r = b.head(115)
+    put32(mut r, old.to_u64() + 1)
+    put32(mut r, 200)
+    b.p.event(r)
+    assert b.p.access == .SignedOut
+}
+
+test "a broken invitation says only that, and its token leaves the address" {
+    let b = started("#trust=x")
+    assert whole(b.p.d, page.dom.ROOT) == "||$UNUSABLE" && b.p.hash == "" && b.p.probing == 0
+}
+
+test "a terminal's address opens it once Home says that it is there" {
+    let b = started("#terminal=t1&herdr=core")
+    b.fetched(404)
+    assert whole(b.p.d, page.dom.ROOT).contains("Waiting for this terminal.")
+    b.said(1, one_terminal())
+    assert b.p.term is .Some(t) && t.at.id == "e:t1"
+    let gone = started("#terminal=t9&herdr=core")
+    gone.fetched(404)
+    gone.said(1, one_terminal())
+    assert gone.p.term.is_none() && whole(gone.p.d, page.dom.ROOT).contains("This terminal is no longer here.")
+}
+
+/// The terminal's connection reports that it opened (0), said `text` (1), or closed (3).
+fn Browser.wired(mut b: Browser, kind: u8, text: str) {
+    let r = b.head(114)
+    put32(mut r, if b.p.term is .Some(t) && t.session is .Some(s) { s.socket.to_u64() } else { 0 })
+    r.push(kind)
+    put32(mut r, 0)
+    put_str(mut r, text)
+    b.p.event(r)
+}
+
+fn Browser.types(b: Browser) -> bool { b.p.term is .Some(t) && t.screen.can_type }
+
+/// A terminal's page that controls its terminal.
+fn controlling() -> Browser {
+    let b = started("#terminal=t1&herdr=core")
+    b.fetched(404)
+    b.said(1, one_terminal())
+    b.p.with_term { t, d, a => t.said(mut d, mut a, TELL_SIZE, [80, 0, 24, 0]) }
+    b.wired(0, "")
+    assert !b.types()
+    b.wired(1, FRAMES[0])
+    assert b.types() && b.p.term is .Some(t) && t.owner == page.reader.Owner.Controlling
+    b
+}
+
+test "typing stops when control or the connection is lost" {
+    let cut = controlling()
+    cut.wired(3, "")
+    assert !cut.types()
+    let taken = controlling()
+    taken.wired(1, FRAMES[2])
+    taken.wired(3, "")
+    assert !taken.types() && taken.p.term is .Some(t) && t.owner == page.reader.Owner.Occupied
+    let released = controlling()
+    released.p.with_term { t, d, a => t.press_control(mut d, mut a) }
+    assert !released.types()
+    // What the terminal said just before is not sent either.
+    released.p.d.out.bytes.clear()
+    released.p.with_term { t, d, a => t.said(mut d, mut a, TELL_INPUT, [97]) }
+    assert released.p.d.out.bytes.len() == 0
+}
+
+/// Numbers that are the same each time.
+@derive(Copy)
+struct Chance { state: u64 }
+
+fn Chance.below(mut c: Chance, n: u64) -> u64 {
+    c.state = (c.state * 1103515245 + 12345) % 2147483648
+    (c.state / 65536) % n
+}
+
+const KEYS: [str; 6] = ["Tab", "Enter", "Escape", "ArrowDown", "Home", "a"]
+priv const HASHES: [str; 4] = ["", "#terminal=t1&herdr=core", "#terminal=x", "#nothing"]
+
+/// Any reports, whole ones and nonsense, must not stop the page.
+test "no report stops the page" {
+    let r = Chance { state: 7 }
+    let b = started("")
+    b.fetched(404)
+    b.said(1, one_terminal())
+    for round in 0..4000 {
+        b.now += (r.below(900)).to_f64()
+        let e = b.head((108 + r.below(27)).to_u8())
+        if r.below(3) == 0 {
+            for _ in 0..r.below(60) { e.push(r.below(256).to_u8()) }
+        } else {
+            e.push(r.below(20).to_u8())
+            put32(mut e, 1 + r.below(140))
+            put32(mut e, 1 + r.below(140))
+            e.push(r.below(128).to_u8())
+            e.push(r.below(4).to_u8())
+            put64(mut e, r.below(2000).to_f64())
+            put_str(mut e, KEYS[r.below(6)])
+            put_str(mut e, "KeyA")
+            put_str(mut e, "the")
+            put_str(mut e, HASHES[r.below(4)])
+            put_str(mut e, "")
+        }
+        b.p.event(e)
+        if round % 40 == 0 { b.said(1, one_terminal()) }
+        if round % 300 == 0 { b.fetched([200u64, 404, 500][r.below(3)]) }
+        b.p.d.out.bytes.clear()
+    }
+    assert b.p.d.items.len() < 2000
+}
+
+/// What the browser reports of something that happened in `target`.
+fn Browser.heard(mut b: Browser, sound: u8, target: page.dom.Node, bits: u8, key: str, value: str, hash: str) {
+    let r = b.head(111)
+    for i in 0..4 { r[1 + i] = (b.p.d.active.id >> (i * 8).to_u32()).to_u8() }
+    r.push(sound)
+    put32(mut r, page.dom.DOCUMENT.id.to_u64())
+    put32(mut r, target.id.to_u64())
+    r.push(bits)
+    r.push(0)
+    put64(mut r, 1.0e11)
+    for text in [key.clone(), key.clone(), value.clone(), hash.clone(), b.p.hash.clone()] { put_str(mut r, text) }
+    b.p.event(r)
+}
+
+/// Answers what the page has asked the browser, as a browser does.
+fn Browser.answer(mut b: Browser, mut c: Chance, hash: str) {
+    for _ in 0..4 {
+        if b.p.asked.get_view(0) is .Some(one) {
+            let r = b.head(113)
+            put32(mut r, one.0.to_u64())
+            put64(mut r, 40.0)
+            put64(mut r, 90.0)
+            put_str(mut r, hash)
+            r.push(0)
+            put_str(mut r, "")
+            r.push(c.below(2).to_u8())
+            put64(mut r, 12.0)
+            b.p.event(r)
+        }
+        if b.p.home.asked.len() > 0 {
+            // Now and then it is an answer to something older, and too short.
+            let names = b.p.home.asked.clone()
+            let n = if c.below(8) == 0 { names.len() / 2 } else { names.len() }
+            let r = b.head(119)
+            put32(mut r, n)
+            for i in 0..n { put_str(mut r, names[i]) }
+            b.p.event(r)
+        }
+        if b.p.probing != 0 {
+            b.fetched(if c.below(30) == 0 { 500 } else if !b.sign_in { 404 } else if c.below(12) == 0 { 401 } else { 200 })
+        }
+    }
+}
+
+const IDS: [str; 6] = ["s", "s1", "é€", "terminal:x", "日本語のスペース", "a long name of a space"]
+priv const CONNECTIONS: [str; 6] = ["live", "live", "live", "live", "reconnecting", "not_running"]
+const FILTERS: [str; 5] = ["", "É", " t ", "日本", "nothing"]
+const ADDRESSES: [str; 5] = ["", "", "#terminal=p1&herdr=core", "#terminal=p2", "#terminal=p3&terminal_id=e3&herdr=core"]
+priv const STATES: [str; 6] = ["working", "blocked", "error", "idle", "done", "unknown"]
+
+/// A Herdr with some of a few spaces, tabs and terminals, so that much comes back and much goes.
+fn Chance.side(mut c: Chance) -> str {
+    let spaces = ""
+    let pane: u64 = 0
+    for i in 0..IDS.len() {
+        if c.below(3) == 0 { continue }
+        if spaces != "" { spaces.push(",") }
+        spaces.push(c.space(IDS[i], mut pane, true))
+    }
+    let connection = CONNECTIONS[c.below(6)]
+    let last = if connection == "live" { "false" } else { "true" }
+    let of = "\"home\":{\"actions\":[\"create_space\"],\"blocked_count\":${c.below(3)},\"error_count\":${c.below(2)},\"working_count\":1,\"workspaces\":[$spaces]}"
+    "{\"can_open_terminals\":true,\"connection\":\"$connection\",\"gap\":0,\"has_home\":true,\"herdr_version\":\"0.1.23\",\"last_known\":$last,$of}"
+}
+
+fn Chance.space(mut c: Chance, id: str, mut pane: u64, trees: bool) -> str {
+    let tabs = ""
+    for t in 0..c.below(4) {
+        let terminals = ""
+        for _ in 0..c.below(4) {
+            pane += 1
+            if c.below(4) == 0 { continue }
+            if terminals != "" { terminals.push(",") }
+            let agent = if c.below(2) == 0 { "" } else {
+                "\"agent\":{\"kind\":\"x\",\"name\":\"Ägent\",${if c.below(2) == 0 { "\"pinned\":true," } else { "" }}\"status\":\"${STATES[c.below(6)]}\"},"
+            }
+            let actions = if c.below(4) == 0 { "" } else { "\"split_terminal\",\"rename_terminal\",\"close_terminal\",\"pin_agent\"" }
+            terminals.push("{\"actions\":[$actions],$agent\"pane_id\":\"p$pane\",\"terminal_id\":\"e$pane\",\"title\":\"T $pane\"}")
+        }
+        if tabs != "" { tabs.push(",") }
+        tabs.push("{\"current\":false,\"id\":\"$t\",\"label\":\"tab É$t\",\"number\":1,\"terminals\":[$terminals]}")
+    }
+    let actions = if c.below(3) == 0 { "" } else { "\"close_workspace\",\"rename_tab\",\"rename_space\",\"new_tab\",\"create_worktree\"" }
+    let more = if trees && c.below(3) == 0 { ",\"worktrees\":[${c.space("$id of", mut pane, false)}]" } else { "" }
+    "{\"actions\":[$actions],\"id\":\"$id\",\"label\":\"L $id\",\"number\":1,\"tabs\":[$tabs]$more}"
+}
+
+/// One thing that a person, the browser or the server may do.
+fn Browser.step(mut b: Browser, mut c: Chance) {
+    b.now += c.below(400).to_f64()
+    let hash = b.p.hash.clone()
+    match c.below(40) {
+        0 | 1 => if b.p.live.active {
+            let state = "{\"core\":${c.side()},\"epoch\":\"0123456789abcdef0123456789abcdef\",\"tui\":${c.side()}}"
+            b.said(1, state)
+            assert b.p.raw == state
+        }
+        2 | 3 => {
+            let r = b.head(117)
+            put32(mut r, PHONE.to_u64())
+            // A window that grows while a sheet is open is rare otherwise.
+            r.push(if b.p.home.menu is page.home.Menu.Sheet { .. } { 0 } else { c.below(2).to_u8() })
+            b.p.event(r)
+        }
+        5 => {
+            let input = b.p.home.input
+            b.heard(10, input, 0, "", FILTERS[c.below(5)], hash)
+        }
+        6 | 7 => {
+            let on = b.p.d.active
+            b.heard(1, on, c.below(2).to_u8(), KEYS[c.below(6)], "", hash)
+        }
+        8 => {
+            b.now += c.below(30000).to_f64()
+            let r = b.head(112)
+            put32(mut r, 1 + c.below(3))
+            b.p.event(r)
+        }
+        9 => {
+            hash = ADDRESSES[c.below(5)].clone()
+            b.heard(12, page.dom.WINDOW, 0, "", "", hash)
+        }
+        10 => b.heard((14 + c.below(5)).to_u8(), page.dom.WINDOW, (c.below(2) * 64).to_u8(), "", "", hash)
+        11 => if b.p.live.socket != 0 { b.said(3, "") }
+        12 | 13 | 14 | 15 => {
+            // Its terminal says what fits, its connection opens, and then anything may come.
+            let (cols, begun) = (40 + c.below(3).to_u8(), b.p.term is .Some(t) && t.session is .Some(s) && s.open)
+            if !begun || c.below(6) == 0 { b.p.with_term { t, d, a => t.said(mut d, mut a, TELL_SIZE, [cols, 0, 24, 0]) } }
+            if !begun { b.wired(0, "") } else if c.below(5) == 0 { b.wired(3, "") } else { b.wired(1, FRAMES[if c.below(2) == 0 { 0 } else { c.below(4) }]) }
+        }
+        16 | 17 | 18 => if b.p.home.asking.job.is_some() || c.below(4) == 0 {
+            let r = b.head(124)
+            put32(mut r, page.home.ACTION_KEY.to_u64() + c.below(8) / 7)
+            let one = ANSWERS[c.below(ANSWERS.len())]
+            put32(mut r, one.0)
+            put_str(mut r, one.1)
+            b.p.event(r)
+        }
+        19 | 20 => if b.p.home.asking.fields.get_view(0) is .Some(f) {
+            let input = f.input
+            b.heard(10, input, 0, "", FILTERS[c.below(5)], hash)
+            if c.below(2) == 0 { b.heard(19, input, 0, "", "", hash) }
+        }
+        _ => {
+            // Menus and what is over Home more often than the rest.
+            let all = b.p.d.find(page.dom.ROOT, [.Button])
+            let some = [n for n in all if b.p.d.value_of(n, .AriaHaspopup) != "" || b.p.d.value_of(n, .WorkspaceKey) != "" || b.p.d.is_in(n, b.p.home.picker.layer) || b.p.d.is_in(n, b.p.home.sheet.layer) || b.p.d.is_in(n, b.p.home.asking.layer)]
+            // In a window that has grown, the menus under the sheet can be reached.
+            let grown = b.p.home.menu is page.home.Menu.Sheet { .. } && !b.p.home.phone
+            let under = [n for n in all if grown && b.p.d.value_of(n, .AriaHaspopup) != "" && b.p.d.is_in(n, b.p.home.picker.layer)]
+            let list = if under.len() > 0 && c.below(2) == 0 { under } else if some.len() > 0 && c.below(6) > 0 { some } else { all }
+            if list.len() > 0 && list.get_view(c.below(list.len())) is .Some(n) { b.heard(0, n, 0, "", "", hash) }
+        }
+    }
+    b.answer(mut c, hash)
+}
+
+/// Answers to what the page posts. Some don't fit what it asked.
+priv const ANSWERS: [(u64, str); 7] = [
+    (200, "{\"outcome\":\"succeeded\"}"), (404, "{\"outcome\":\"refused\",\"reason\":\"not_found\",\"detail\":\"é\"}"), (504, "{\"outcome\":\"unknown\"}"), (0, "")
+    (200, "{\"outcome\":\"succeeded\",\"terminal\":{\"workspace_id\":\"s\",\"tab_id\":\"0\",\"pane_id\":\"p2\",\"terminal_id\":\"e2\"}}")
+    (200, "{\"outcome\":\"prepared\",\"action\":\"close_terminal\",\"expected\":{\"target\":{\"workspace_id\":\"s\",\"tab_id\":\"0\",\"pane_id\":\"p2\",\"terminal_id\":\"e2\"},\"workspace_label\":\"\",\"tab_label\":\"\",\"terminal_title\":\"\",\"closes_tab\":true}}")
+    (200, "{\"outcome\":\"prepared\",\"action\":\"close_workspace\",\"workspace_id\":\"s\",\"expected\":{\"workspace_label\":\"\",\"scope_workspace_ids\":[\"s\"],\"agent_total\":0,\"interruption_counts\":{\"working\":0,\"blocked\":0,\"error\":0,\"unknown\":0}}}")
+]
+
+const FRAMES: [str; 4] = [
+    "{\"type\":\"terminal.frame\",\"seq\":1,\"encoding\":\"ansi\",\"width\":80,\"height\":24,\"full\":true,\"bytes\":\"aGVsbG8=\"}"
+    "{\"type\":\"terminal.frame\",\"seq\":2,\"encoding\":\"ansi\",\"width\":9,\"height\":3,\"full\":false,\"bytes\":\"aGVsbG8=\"}", "{\"type\":\"terminal.status\",\"message\":\"taken over\"}", "{}"
+]
+
+test "no order of taps, sizes and changes stops the page" {
+    let sheets: u64 = 0
+    let (asked, ran) = (0u64, 0u64)
+    let (menus, picks, terms, moved, typing) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    for seed in 1..=30u64 {
+        let c = Chance { state: seed * 7919 }
+        let b = Browser { p: Page.new(page.dom.key_of(1, 2), page.home.every_item()), now: 1000.0 }
+        let project = page.home.ProjectName { id: "00000000000000b1", name: "one" }
+        b.p.home.pages = page.home.Pages {
+            tickets: .Some(1), shared: .Some(0), makes_projects: true
+            spaces: [page.home.TicketSpace { herdr: .Core, id: IDS[0].clone(), key: "00000000000000a1", projects: .Some([move project]) }]
+        }
+        let r = b.head(123)
+        for text in ["Linux x86_64", "", "", ""] { put_str(mut r, text) }
+        b.p.event(r)
+        b.answer(mut c, "")
+        for _ in 0..1500 {
+            let was = b.p.home.menu.clone()
+            b.step(mut c)
+            let v = b.p.home
+            let open = v.menu is page.home.Menu.Sheet { .. }
+            // The sheet shows exactly while it is what is open.
+            assert open == !b.p.d.has(v.sheet.layer, .Hidden)
+            assert open == (b.p.d.item(v.sheet.body).kids.len() > 0)
+            if open { sheets += 1 }
+            if v.menu is page.home.Menu.Below(_) {
+                menus += 1
+                if was is page.home.Menu.Sheet { .. } { moved += 1 }
+            }
+            assert v.asking.open == !b.p.d.has(v.asking.layer, .Hidden) && (v.asking.open || v.asking.job.is_none())
+            if v.asking.open { asked += 1 }
+            if v.asking.job.is_some() { ran += 1 }
+            if v.picking.is_some() { picks += 1 }
+            if b.p.term is .Some(t) {
+                terms += 1
+                assert t.screen.can_type == t.can_type() && t.screen.number != 0
+                if t.owner == page.reader.Owner.Controlling { typing += 1 }
+            }
+            b.p.d.out.bytes.clear()
+        }
+        assert b.p.d.items.len() < 4000
+    }
+    // It got everywhere, also from a sheet straight to another menu.
+    assert sheets > 50 && menus > 50 && picks > 200 && terms > 200 && moved > 0 && typing > 50 && asked > 200 && ran > 20
+}
+
+// Signing in and trusting
+
+priv const TOKEN: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ-_01234"
+priv const NEW: str = "{\"publicKey\":{\"rp\":{\"name\":\"Shepherdr\",\"id\":\"a.test\"},\"user\":{\"name\":\"Shepherdr\",\"displayName\":\"Shepherdr\",\"id\":\"AQID\"},\"challenge\":\"BAUG\",\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":-7}],\"timeout\":300000,\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":\"_-8\"}],\"authenticatorSelection\":{\"requireResidentKey\":true,\"residentKey\":\"required\",\"userVerification\":\"required\"},\"attestation\":\"none\"}}"
+const USE: str = "{\"publicKey\":{\"challenge\":\"BAUG\",\"timeout\":300000,\"rpId\":\"a.test\",\"userVerification\":\"required\"}}"
+
+/// The server answers what the page is waiting for.
+fn Browser.replies(mut b: Browser, status: u64, text: str) {
+    let r = b.head(124)
+    put32(mut r, if b.p.work is .Some(w) { w.key.to_u64() } else { 0 })
+    put32(mut r, status)
+    put_str(mut r, text)
+    b.p.event(r)
+}
+
+priv fn put_part(mut r: Vec<u8>, part: Option<[u8]>) {
+    r.push(if part.is_some() { 1 } else { 0 })
+    let bytes: [u8] = part ?? []
+    put32(mut r, bytes.len())
+    for x in bytes { r.push(x) }
+}
+
+/// The browser has a passkey, or without `extensions`, none.
+fn Browser.keyed(mut b: Browser, extensions: str, why: str) {
+    let r = b.head(125)
+    put32(mut r, if b.p.work is .Some(w) { w.key.to_u64() } else { 0 })
+    if extensions == "" {
+        r.push(0)
+        put_str(mut r, why)
+    } else {
+        r.push(1)
+        put_str(mut r, "_-8")
+        put_str(mut r, "public-key")
+        r.push(1)
+        put_str(mut r, "platform")
+        put_part(mut r, .Some([255, 239]))
+        let make = b.p.work is .Some(w) && w.errand is .Trust { .. }
+        put_part(mut r, .Some([123, 125]))
+        put_part(mut r, if make { .Some([1]) } else { .None })
+        put_part(mut r, .Some([2]))
+        put_part(mut r, if make { .None } else { .Some([3]) })
+        put_part(mut r, if make { .None } else { .Some([4]) })
+        put_part(mut r, if make { .Some([5]) } else { .None })
+        r.push(if make { 1 } else { 0 })
+        put64(mut r, if make { -7.0 } else { 0.0 })
+        put32(mut r, if make { 1 } else { 0 })
+        if make { put_str(mut r, "internal") }
+        put_str(mut r, extensions)
+    }
+    b.p.event(r)
+}
+
+fn Browser.taps_primary(mut b: Browser) {
+    b.now += 1000.0
+    let hash = b.p.hash.clone()
+    for n in b.p.d.find(page.dom.ROOT, [.Button]) {
+        if b.p.d.item(n).class == "access-primary" {
+            b.heard(0, n, 0, "", "", hash)
+            return
+        }
+    }
+}
+
+fn Browser.shows(b: Browser, text: str) -> bool { whole(b.p.d, page.dom.ROOT).contains(text) }
+
+/// Whether the page has told the browser this since the last look.
+fn Browser.told_to(mut b: Browser, text: str) -> bool {
+    let all = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())
+    b.p.d.out.bytes.clear()
+    all.contains(text)
+}
+
+fn Browser.names(mut b: Browser, name: str) {
+    let hash = b.p.hash.clone()
+    if b.p.form is .Trust { input, .. } { b.heard(10, input, 0, "", name, hash) }
+}
+
+test "a device gets one of seven names" {
+    for (hints, name) in [
+        ("Android Linux armv8l Mozilla/5.0 (Linux; Android 16)", "Android device"), (" Win32 Mozilla", "Windows device")
+        (" iPhone Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)", "iOS device"), ("iOS x y", "iOS device"), ("a;ios)", "iOS device")
+        ("Chrome OS Linux x86_64 Mozilla/5.0 (X11; CrOS x86_64)", "ChromeOS device"), ("macOS MacIntel Mozilla", "Mac device")
+        ("Linux Linux x86_64 Mozilla/5.0 (X11; Linux x86_64)", "Linux device"), ("  ", "This device"), ("curios _ios ios1", "This device")
+    ] { assert suggested_name(hints) == name }
+}
+
+test "signing in asks the server, the passkey and the server again" {
+    let b = started("")
+    b.fetched(401)
+    assert b.shows("Use your passkey to open Shepherdr.")
+    let _ = b.told_to("")
+    b.taps_primary()
+    assert b.shows("Waiting for your passkey…") && b.told_to("/api/auth/sign-in/begin")
+    // One at a time.
+    b.taps_primary()
+    assert !b.told_to("/api/auth/")
+    b.replies(200, USE)
+    assert b.told_to("\"rpId\":\"a.test\"")
+    // An answer of the server is none of the browser.
+    b.replies(200, USE)
+    assert b.p.work is .Some(w) && w.step == .Passkey
+    b.keyed("{\"a\":[]}", "")
+    let sent = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())
+    assert sent.contains("/api/auth/sign-in/finish") && sent.contains("{\"id\":\"_-8\",\"rawId\":\"_-8\",\"type\":\"public-key\",\"response\":{\"authenticatorData\":\"Ag\",\"clientDataJSON\":\"e30\",\"signature\":\"Aw\",\"userHandle\":\"BA\"},\"authenticatorAttachment\":\"platform\",\"clientExtensionResults\":{\"a\":[]}}")
+    b.replies(200, "{\"signed_in\":true}")
+    assert b.p.access == .Checking && b.p.probing != 0 && b.p.live.last == b.p.a.now && b.shows("Opening Shepherdr.")
+    b.fetched(200)
+    assert b.p.access == .Active && b.p.live.socket != 0
+}
+
+test "whatever goes wrong while signing in, the person can try again" {
+    for wrong in 0..9 {
+        let b = started("")
+        b.fetched(401)
+        b.taps_primary()
+        match wrong {
+            0 => b.replies(0, "")
+            1 => b.replies(503, "{\"error\":\"Sign in is not available. Try again.\"}")
+            2 => b.replies(200, "")
+            3 => b.replies(200, "{\"publicKey\":{\"challenge\":\"!\",\"timeout\":-1}}")
+            _ => {
+                b.replies(200, USE)
+                match wrong {
+                    4 => b.keyed("", "NotAllowedError")
+                    5 => b.keyed("", "")
+                    6 => b.keyed("{", "")
+                    _ => {
+                        b.keyed("{}", "")
+                        b.replies(if wrong == 7 { 0 } else { 401 }, "{\"error\":\"Sign in again.\"}")
+                    }
+                }
+            }
+        }
+        assert b.p.access == .SignedOut && b.p.work.is_none() && b.shows("Sign in again.")
+        b.taps_primary()
+        assert b.shows("Waiting for your passkey…")
+    }
+}
+
+test "an invitation leaves the address at once and trusts this device" {
+    let b = started("#trust=$TOKEN")
+    assert b.p.hash == "" && b.p.probing == 0 && b.shows("Give this device a name") && !b.shows(TOKEN) && !b.told_to(TOKEN)
+    assert b.p.form is .Trust { label, .. } && label == "Android device"
+    b.names(" \u{FEFF}\u{a0} ")
+    b.taps_primary()
+    assert b.shows("Enter a short label for this trusted sign-in.") && b.p.work.is_none() && !b.told_to(TOKEN)
+    assert b.p.form is .Trust { label, .. } && label == "Android device"
+    b.names("  My “phone” ")
+    b.taps_primary()
+    assert b.shows("Waiting for your passkey…") && b.told_to("{\"label\":\"My “phone”\",\"token\":\"$TOKEN\"}")
+    b.replies(200, NEW)
+    assert !b.told_to(TOKEN)
+    // Closing the browser's question keeps the invitation and the name.
+    b.keyed("", "NotAllowedError")
+    assert b.shows("Passkey not created. Try again.") && b.p.form is .Trust { label, .. } && label == "My “phone”"
+    b.taps_primary()
+    b.replies(200, NEW)
+    b.keyed("", "InvalidStateError")
+    assert b.shows("Remove this device’s old Shepherdr passkey, then try again.")
+    b.taps_primary()
+    b.replies(200, NEW)
+    let _ = b.told_to("")
+    b.keyed("{}", "")
+    let sent = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())
+    assert sent.contains("/api/auth/trust/finish") && !sent.contains(TOKEN)
+    assert sent.contains("\"response\":{\"attestationObject\":\"AQ\",\"clientDataJSON\":\"e30\",\"transports\":[\"internal\"],\"authenticatorData\":\"Ag\",\"publicKey\":\"BQ\",\"publicKeyAlgorithm\":-7}")
+    b.replies(200, "{\"trusted\":true}")
+    assert b.p.access == .Checking && b.p.invitation.is_none() && b.p.form is .None && b.p.work.is_none()
+}
+
+test "a refused invitation is gone, and any other refusal keeps it" {
+    for (status, text, gone) in [(400u64, UNUSABLE, true), (400, "This request could not be completed.", false), (403, UNUSABLE, false), (0, "", false)] {
+        for finish in [false, true] {
+            let b = started("#trust=$TOKEN")
+            b.taps_primary()
+            if finish {
+                b.replies(200, NEW)
+                b.keyed("{}", "")
+            }
+            b.replies(status, "{\"error\":\"$text\"}")
+            assert b.shows(UNUSABLE) == gone && b.shows("Passkey not created. Try again.") != gone && (b.p.form is .None) == gone
+        }
+    }
+}
+
+test "the browser gets the server's question with its bytes" {
+    let b = started("#trust=$TOKEN")
+    b.taps_primary()
+    let _ = b.told_to("")
+    b.replies(200, NEW)
+    let out = b.p.d.out.bytes.view_of()
+    // The challenge, the person and the one known passkey come last.
+    let last: [u8] = [3, 0, 0, 0, 4, 5, 6, 3, 0, 0, 0, 1, 2, 3, 2, 0, 0, 0, 255, 239]
+    let at = for i in 0..out.len() { if out.len() - i >= last.len() && out[i..i + last.len()] == last { break i } } else { 0 }
+    assert at > 0 && std.text.from_utf8_lossy(out[0..at]).contains("\"alg\":-7")
+}
+
+test "a newer sign-in is asked for once, and the page stays" {
+    let b = started("")
+    b.sign_in = true
+    b.fetched(200)
+    b.said(1, one_terminal())
+    let _ = b.told_to("")
+    assert b.p.request(7, "/api/devices/revoke", "{\"trust_id\":\"x\"}", true) && !b.p.request(8, "/y", "{}", true)
+    assert b.told_to("/api/devices/revoke")
+    b.replies(428, "{\"error\":\"Use a passkey before revoking this trusted sign-in.\"}")
+    assert b.told_to("/api/auth/reauthenticate/begin")
+    b.replies(200, USE)
+    b.keyed("{}", "")
+    // The server ends the old session's connections before it answers.
+    b.said(3, "")
+    assert b.p.probing == 0 && b.p.access == .Active && b.shows("the shell")
+    b.replies(200, "{\"verified\":true}")
+    assert b.p.probing != 0 && b.told_to("{\"trust_id\":\"x\"}") && b.shows("the shell")
+    b.fetched(200)
+    assert b.p.live.socket != 0 && b.p.changed.is_none()
+    b.replies(200, "{\"revoked\":true}")
+    assert b.p.changed is .Some(x) && x.0 == 7 && x.1 is .Done(text) && text == "{\"revoked\":true}" && b.p.work.is_none()
+    // It asks once, and says what became of the rest.
+    for (end, status) in [(0u64, 428u32), (1, 401), (2, 0), (3, 409)] {
+        assert b.p.request(9, "/api/devices/invitations", "{}", true)
+        if end == 3 { b.replies(409, "{\"error\":\"no\"}") } else {
+            b.replies(428, "{}")
+            b.replies(200, USE)
+            if end == 2 { b.keyed("", "NotAllowedError") } else { b.keyed("{}", "") }
+            if end == 1 { b.replies(401, "{}") }
+            if end == 0 {
+                b.replies(200, "{}")
+                b.replies(428, "{}")
+            }
+        }
+        assert b.p.work.is_none() && b.p.changed is .Some(x) && x.0 == 9
+        assert if status == 0 { b.p.changed is .Some(x) && x.1 is .Failed } else { b.p.changed is .Some(x) && x.1 is .Refused { status: got, .. } && got == status }
+        assert b.shows("the shell")
+    }
+}
+
+/// One thing that may happen while signing in, trusting or changing something in Settings.
+fn Browser.access_step(mut b: Browser, mut c: Chance) {
+    let hash = b.p.hash.clone()
+    match c.below(12) {
+        0 => if !b.p.may_enter() || c.below(3) == 0 {
+            hash = if c.below(3) == 0 { "#trust=x" } else { "#trust=$TOKEN" }
+            // Something else may say what the address is before the browser says that it changed.
+            if c.below(2) == 0 { b.answer(mut c, hash) }
+            if b.p.hash == "" && b.p.access == Access.Trust { hash = "" }
+            b.heard(12, page.dom.WINDOW, 0, "", "", hash)
+        }
+        1 => b.names(FILTERS[c.below(5)])
+        2 | 3 | 4 => b.taps_primary()
+        5 => if c.below(2) == 0 {
+            b.settings_step(mut c)
+        } else if b.p.access == Access.Active { let _ = b.p.request(10 + c.below(9).to_u32(), "/api/devices/revoke", "{}", true) }
+        6 => if c.below(6) == 0 { b.p.signed_out() }
+        _ => {
+            let step: Option<Step> = if b.p.work is .Some(w) { .Some(w.step) } else { .None }
+            if step == .Some(.Passkey) && c.below(9) > 0 {
+                b.keyed(if c.below(4) == 0 { "" } else if c.below(6) == 0 { "{" } else { "{}" }, if c.below(2) == 0 { "InvalidStateError" } else { "NotAllowedError" })
+            } else {
+                let make = b.p.work is .Some(w) && w.errand is .Trust { .. }
+                let text = match c.below(8) { 0 => "{", 1 => "{\"error\":\"$UNUSABLE\"}", 2 => "", _ => if make { NEW } else { USE } }
+                b.replies(if c.below(6) == 0 { 400 } else if c.below(9) == 0 { 0 } else if step == .Some(.Change) && c.below(2) == 0 { 428 } else { 200 }, text)
+            }
+        }
+    }
+    b.p.listen()
+}
+
+test "no order of signing in, trusting and losing the session stops the page" {
+    let (signed, trusted, waited, changed, out, terms, dialogs, invited, chosen) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    for seed in 1..=16u64 {
+        let c = Chance { state: seed * 104729 }
+        let b = Browser { p: Page.new(page.dom.key_of(1, 2), page.home.every_item()), now: 1000.0, sign_in: true }
+        let r = b.head(123)
+        for text in ["Linux x86_64", if seed % 2 == 0 { "#trust=$TOKEN" } else { "" }, "", "", "red"] { put_str(mut r, text) }
+        b.p.event(r)
+        for _ in 0..1500 {
+            let (was, busy) = (b.p.access, b.p.work.is_some())
+            if c.below(5) < (if b.p.may_enter() { 4u64 } else { 1 }) { b.step(mut c) } else { b.access_step(mut c) }
+            assert !b.p.hash.contains("trust") && !b.shows(TOKEN)
+            // Nothing of the page stays behind a sign-in screen.
+            if !b.p.may_enter() { assert b.p.term.is_none() && b.p.live.socket == 0 && !b.shows("Expand all") }
+            if b.p.access == Access.SignedOut { assert b.p.raw == "" }
+            // Settings covers the page exactly while it shows, and then only for someone who is signed in or on their way.
+            let sheets = b.p.d.item(page.dom.SHEETS).kids.len()
+            let covered = b.p.d.has(page.dom.ROOT, .Inert)
+            assert covered == b.p.settings.shows(b.p.d) && (sheets == 0 || covered == b.p.settings.open)
+            if b.p.access == Access.SignedOut { assert sheets == 0 }
+            if covered { dialogs += 1 }
+            if whole(b.p.d, page.dom.SHEETS).contains("Notify me when") { chosen += 1 }
+            if whole(b.p.d, page.dom.SHEETS).contains("https://a.test/#trust=x") { invited += 1 }
+            if b.p.may_enter() || b.p.access == Access.Checking { assert b.p.form is .None }
+            match (was, b.p.access) {
+                (.SignedOut, .Checking) => signed += 1
+                (.Trust, .Checking) => trusted += 1
+                (.Active, .SignedOut) => out += 1
+                _ => {}
+            }
+            if b.p.work.is_some() { waited += 1 }
+            if busy && b.p.work.is_none() && b.p.changed.is_some() { changed += 1 }
+            if b.p.term.is_some() { terms += 1 }
+            b.p.d.out.bytes.clear()
+        }
+        assert b.p.d.items.len() < 4000
+    }
+    assert signed > 10 && trusted > 20 && waited > 1000 && changed > 100 && out > 10 && terms > 200 && dialogs > 500 && invited > 10 && chosen > 50
+}
+
+test "a broken report about a passkey or an answer changes nothing" {
+    let c = Chance { state: 99 }
+    for (kind, size) in [(124u8, 40u64), (125, 90)] {
+        for round in 0..400 {
+            let b = started("#trust=$TOKEN")
+            b.taps_primary()
+            if kind == 125 { b.replies(200, NEW) }
+            let r = b.head(kind)
+            put32(mut r, if b.p.work is .Some(w) { w.key.to_u64() } else { 0 })
+            // Small numbers more often than the rest, as lengths that may fit.
+            for _ in 0..c.below(size) { r.push(if c.below(3) == 0 { c.below(256).to_u8() } else { c.below(3).to_u8() }) }
+            b.p.event(r)
+            assert b.p.access == .Trust && !b.shows(TOKEN)
+        }
+    }
+}
+
+// Reader
+
+/// What the browser matches: 1 is touch.
+fn Browser.matches(mut b: Browser, key: u64, yes: bool) {
+    let r = b.head(117)
+    put32(mut r, key)
+    r.push(if yes { 1 } else { 0 })
+    b.p.event(r)
+}
+
+fn Browser.presses(mut b: Browser, n: page.dom.Node) {
+    b.now += 1000.0
+    b.p.press(n)
+    b.p.listen()
+}
+
+priv fn has_bytes(all: [u8], part: [u8]) -> bool {
+    for i in 0..all.len() { if all.len() - i >= part.len() && all[i..i + part.len()] == part { return true } }
+    false
+}
+
+/// How many messages the page sent to its terminal, then forgets them. Each has this start.
+fn Browser.sent(mut b: Browser) -> u64 {
+    let n = std.text.count(std.text.from_utf8_lossy(b.p.d.out.bytes.view_of()), "\"type\":\"terminal.")
+    b.p.d.out.bytes.clear()
+    n
+}
+
+test "a message stays while another page shows, and Home forgets it" {
+    let b = started("")
+    b.fetched(404)
+    b.matches(TOUCH.to_u64(), true)
+    b.p.hash = "#terminal=t1&herdr=core"
+    b.said(1, one_terminal())
+    b.p.draw()
+    b.p.with_term { t, d, a => t.fill(mut d, mut a, "hello") }
+    b.p.put_terminal_away()
+    assert b.p.term.is_none() && b.p.drafts.len() == 1
+    b.p.draw()
+    assert b.p.drafts.len() == 0 && b.p.term is .Some(t) && t.desk.view is .Some(v) && v.draft(b.p.d) == page.reader.Draft { text: "hello", open: true, files: [], panel: [], panel_open: false }
+    // Its files stay in the browser until Home shows.
+    let file = page.dom.File { id: 7, size: 5, name: "a.txt", preview: "" }
+    b.p.with_term { t, d, _ => t.desk.picked(mut d, page.dom.NONE, [file.clone()]) }
+    b.p.d.out.bytes.clear()
+    b.p.put_terminal_away()
+    b.p.draw()
+    let kept = page.reader.Draft { text: "hello", open: true, files: [file.clone()], panel: [], panel_open: false }
+    assert b.p.drafts.len() == 0 && b.p.term is .Some(t) && t.desk.view is .Some(v) && v.draft(b.p.d) == kept
+    let drop = page.dom.Out.new()
+    drop.drop_file(7)
+    assert !has_bytes(b.p.d.out.bytes.view_of(), drop.bytes.view_of())
+    b.p.put_terminal_away()
+    b.p.hash = ""
+    b.p.draw()
+    assert b.p.drafts.len() == 0 && has_bytes(b.p.d.out.bytes.view_of(), drop.bytes.view_of())
+}
+
+// Settings
+
+const DEVICES: str = "{\"can_revoke\":true,\"current_trust_id\":\"a\",\"devices\":[{\"trust_id\":\"a\",\"label\":\" <b>me</b> \",\"created_at\":\"2026-12-01T10:00:00Z\",\"last_used_at\":\"2026-12-02T10:00:00.5Z\",\"backup_eligible\":true,\"backup_state\":true,\"backup_observed_at\":\"2026-12-03T10:00:00Z\"},{\"trust_id\":\"b\",\"label\":\"  \",\"created_at\":\"2026-12-01T10:00:00Z\",\"last_used_at\":\"2026-12-02T10:00:00Z\",\"backup_eligible\":false,\"backup_state\":false,\"backup_observed_at\":\"2026-12-03T10:00:00Z\"}]}"
+priv const INVITED: str = "{\"expires_at\":\"2026-12-26T10:00:00Z\",\"link\":\"https://a.test/#trust=x\",\"qr\":\"data:image/png;base64,AA==\"}"
+
+/// A tap on what says `text`, after a while.
+fn Browser.taps(mut b: Browser, text: str) {
+    b.now += 1000.0
+    let hash = b.p.hash.clone()
+    for host in [page.dom.OVER, page.dom.SHEETS, page.dom.ROOT] {
+        for n in b.p.d.find(host, [.Button]) {
+            if b.p.d.item(n).text == text || b.p.d.value_of(n, .AriaLabel) == text {
+                b.p.d.active = n
+                b.heard(0, n, 0, "", "", hash)
+                return
+            }
+        }
+    }
+    assert text == "a button that is there"
+}
+
+fn Browser.settings_say(b: Browser, text: str) -> bool { whole(b.p.d, page.dom.SHEETS).contains(text) }
+
+/// The server answers the last question about the devices.
+fn Browser.devices(mut b: Browser, status: u64, text: str) {
+    let r = b.head(124)
+    put32(mut r, LOADS.to_u64() + b.p.settings.last_load().to_u64())
+    put32(mut r, status)
+    put_str(mut r, text)
+    b.p.event(r)
+}
+
+fn Browser.times(mut b: Browser, list: [str]) {
+    let r = b.head(126)
+    put32(mut r, list.len())
+    for x in list { put_str(mut r, x) }
+    b.p.event(r)
+}
+
+fn Browser.says(mut b: Browser, key: u32, yes: bool) {
+    let r = b.head(118)
+    put32(mut r, key.to_u64())
+    r.push(if yes { 1 } else { 0 })
+    b.p.event(r)
+}
+
+/// Settings of a browser that is signed in, with Devices open.
+priv fn with_devices() -> Browser {
+    let b = started("")
+    b.sign_in = true
+    b.fetched(200)
+    b.said(1, one_terminal())
+    b.taps("Settings")
+    b.taps("Devices")
+    b.devices(200, DEVICES)
+    b.times(["then", "", "later", "last"])
+    let _ = b.told_to("")
+    b
+}
+
+test "a device's time from long ago shows, and keeps nothing else from showing" {
+    let b = with_devices()
+    b.taps("Devices")
+    b.taps("Devices")
+    b.devices(200, DEVICES.replace("2026-12-02T10:00:00.5Z", "0001-01-01T00:00:00Z").replace("2026-12-01T10:00:00Z", "1969-12-31T23:59:59Z"))
+    b.times(["long ago", "", "later", "last"])
+    assert b.settings_say("Last used long ago") && !b.settings_say("Could not load")
+}
+
+test "Settings covers the page, folds, and gives the focus back" {
+    let b = started("")
+    b.fetched(404)
+    b.said(1, one_terminal())
+    b.taps("Settings")
+    let button = b.p.settings.back
+    assert b.p.d.value_of(button, .AriaLabel) == "Settings" && b.p.d.has(page.dom.ROOT, .Inert)
+    // Sign-in is off and a mouse is the pointer.
+    assert b.p.d.find(page.dom.SHEETS, [.Button]).len() == 4 && !b.settings_say("CLAUDE.md")
+    b.taps("For your agents")
+    assert b.settings_say("CLAUDE.md") && b.p.d.value_of(b.p.d.active, .SettingsSection) == "agents"
+    // The rest of a double tap folds nothing, and puts off the next one.
+    let toggle = b.p.d.active
+    for _ in 0..3 {
+        b.now += 400.0
+        b.heard(0, toggle, 0, "", "", "")
+        assert b.settings_say("CLAUDE.md")
+    }
+    b.taps("Copy")
+    b.says(page.settings.COPIED, false)
+    assert b.settings_say("Couldn't copy. Select the text and copy it.")
+    b.taps("For your agents")
+    b.taps("For your agents")
+    assert !b.settings_say("Couldn't copy")
+    // A key that is held down closes nothing.
+    let on = b.p.d.active
+    b.heard(1, on, 32, "Escape", "", "")
+    assert b.p.d.has(page.dom.ROOT, .Inert)
+    b.heard(1, on, 0, "Escape", "", "")
+    assert !b.p.d.has(page.dom.ROOT, .Inert) && b.p.d.item(page.dom.SHEETS).kids.len() == 0 && b.p.d.active == button
+    b.taps("Settings")
+    assert !b.settings_say("CLAUDE.md")
+}
+
+/// The browser says that a theme shows.
+fn Browser.themed(mut b: Browser, name: str) {
+    let r = b.head(134)
+    put_str(mut r, name)
+    b.p.event(r)
+}
+
+test "Devices shows who is trusted, and revokes only after asking" {
+    let b = with_devices()
+    assert b.settings_say("<b>me</b>|Last used then|Last reported by this passkey at at an unknown time: backup")
+    assert b.settings_say("Trusted sign-in|Last used later|Last reported by this passkey at last: no backup") && !b.settings_say("last trusted sign-in")
+    let revoke = b.p.d.find(page.dom.SHEETS, [.Button])
+    b.now += 1000.0
+    for n in revoke { if b.p.d.item(n).of == "b" { b.heard(0, n, 0, "", "", "") } }
+    assert b.told_to("Revoke Trusted sign-in? Its passkey copies will no longer open Shepherdr.") && b.p.work.is_none()
+    b.says(page.settings.ASK_REVOKE, true)
+    assert b.told_to("{\"trust_id\":\"b\"}") && b.settings_say("Waiting for your passkey…")
+    b.replies(428, "{}")
+    b.replies(200, USE)
+    b.keyed("{}", "")
+    b.replies(200, "{\"verified\":true}")
+    b.fetched(200)
+    b.replies(200, "{\"revoked\":true}")
+    b.devices(200, DEVICES.replace("\"can_revoke\":true", "\"can_revoke\":false"))
+    b.times([])
+    assert b.settings_say("Trusted sign-in revoked.") && b.settings_say("This is the last trusted sign-in.") && !b.settings_say("|Revoke")
+}
+
+test "an invitation shows until the section closes" {
+    for (status, text) in [(200u64, INVITED), (200, INVITED.replace("data:image/png", "https://b.test/")), (500, "{}")] {
+        let b = with_devices()
+        b.taps("Trust another device")
+        b.replies(status, text)
+        let good = text == INVITED
+        assert b.settings_say("https://a.test/#trust=x") == good && b.settings_say("An invitation could not be created. Try again.") != good
+        b.taps("Devices")
+        b.taps("Devices")
+        assert !b.settings_say("#trust=x") && b.settings_say("Loading trusted sign-ins…")
+    }
+}
+
+test "signing out says so if it failed, and else leaves nothing" {
+    let b = with_devices()
+    b.taps("Sign out")
+    assert b.told_to("/api/auth/sign-out")
+    // It never asks for the passkey.
+    b.replies(428, "{}")
+    assert b.settings_say("Could not sign out. Try again.") && b.p.access == .Active && b.p.work.is_none()
+    b.taps("Sign out")
+    b.replies(200, "{\"signed_out\":true}")
+    assert b.p.access == .SignedOut && b.p.d.item(page.dom.SHEETS).kids.len() == 0 && !b.p.settings.open && !b.p.d.has(page.dom.ROOT, .Inert)
+    // A session that was lost meanwhile ends it too.
+    let c = with_devices()
+    c.taps("Devices")
+    c.taps("Devices")
+    c.devices(401, "{}")
+    assert c.p.access == .SignedOut && !c.p.settings.open
+}
+
+// Notifications
+
+priv const SUBSCRIPTION: str = "{\"endpoint\":\"https://push.test/1\",\"expirationTime\":null,\"keys\":{\"auth\":\"AAAA\",\"p256dh\":\"BBBB\"}}"
+const CONFIG: str = "{\"contact\":\"mailto:a@b.test\",\"public_key\":\"AQID\",\"setup\":true}"
+priv const WISHES: str = "{\"enabled\":true,\"events\":{\"working\":true,\"blocked\":false,\"error\":true,\"idle\":false,\"done\":false,\"unknown\":false,\"workspace_opened\":false,\"workspace_closed\":false,\"trusted_sign_in_added\":false,\"trusted_sign_in_removed\":false,\"file_shared\":false,\"ticket_for_you\":false}}"
+
+/// The browser answers the question with this key.
+fn Browser.pushes(mut b: Browser, key: u32, done: bool, permission: str, has: str) {
+    let r = b.head(131)
+    put32(mut r, key.to_u64())
+    r.push(if done { 1 } else { 0 })
+    r.push(if b.plain { 0 } else { 1 })
+    r.push(0)
+    put64(mut r, 0.0)
+    for x in [permission.clone(), "Linux x86_64", b.agent.clone(), has.clone()] { put_str(mut r, x) }
+    b.p.event(r)
+}
+
+/// The server answers what Settings asked with this key.
+fn Browser.server(mut b: Browser, key: u32, status: u64, text: str) {
+    let r = b.head(124)
+    put32(mut r, (page.settings.ASKS + key).to_u64())
+    put32(mut r, status)
+    put_str(mut r, text)
+    b.p.event(r)
+}
+
+/// Home without sign-in, in a browser that says `permission` and a Shepherdr that says `config`.
+fn noticed(permission: str, config: str) -> Browser {
+    let b = started("")
+    b.fetched(404)
+    b.said(1, one_terminal())
+    b.pushes(0, true, permission, "")
+    b.server(b.p.settings.notices.config_key, 200, config)
+    let _ = b.told_to("")
+    b
+}
+
+test "the invitation shows only to someone who was never asked" {
+    let b = noticed("default", CONFIG)
+    assert b.settings_say("Stay close to the work|Get an alert when a space needs attention or finishes.") && !b.p.d.has(page.dom.ROOT, .Inert)
+    b.taps("Not now")
+    assert b.told_to("shepherdr.notifications.not-now") && !b.settings_say("Stay close")
+    b.taps("Settings")
+    b.taps("Close")
+    assert !b.settings_say("Stay close")
+    assert !noticed("granted", CONFIG).settings_say("Stay") && !noticed("denied", CONFIG).settings_say("Stay") && !noticed("default", "{\"setup\":false}").settings_say("Stay")
+    // It comes back when Settings closes, and goes with the session.
+    let c = noticed("default", CONFIG)
+    c.taps("Settings")
+    assert !c.settings_say("Stay close") && c.p.d.has(page.dom.ROOT, .Inert)
+    c.taps("Close")
+    assert c.settings_say("Stay close") && !c.p.d.has(page.dom.ROOT, .Inert)
+    c.p.signed_out()
+    c.pushes(0, true, "default", "")
+    assert !c.settings_say("Stay close")
+}
+
+test "Settings says why there are no notifications" {
+    for (permission, config, words) in [
+        ("default", "{\"setup\":false}", "Notifications aren't set up. On the machine running Shepherdr, start it with |-vapid-contact| and a contact email or website.")
+        ("default", "{\"setup\":false,\"unavailable\":true}", "Notifications unavailable. Check Shepherdr on the machine where it is running."), ("default", "[]", "Notifications unavailable.")
+        ("denied", CONFIG, "Notifications are blocked in this browser. Allow them in browser settings."), ("default", CONFIG, "Choose which events matter after notifications are on.")
+    ] {
+        let b = noticed(permission, config)
+        b.taps("Settings")
+        b.taps("Notifications")
+        assert b.settings_say(words)
+        b.pushes(b.p.settings.notices.load, true, permission, "")
+        assert b.settings_say(words)
+    }
+    let b = noticed("default", CONFIG)
+    b.taps("Settings")
+    b.taps("Notifications")
+    b.plain = true
+    b.pushes(b.p.settings.notices.load, true, "denied", "")
+    assert b.settings_say("Notifications aren't available in this browser.")
+    b.agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X)"
+    b.pushes(0, true, "denied", "")
+    b.taps("Notifications")
+    b.taps("Notifications")
+    assert b.settings_say("Add Shepherdr to your Home Screen, then open it there.")
+}
+
+test "notifications go on only after a tap, and only once the server has them" {
+    let b = noticed("default", CONFIG)
+    b.taps("Turn on notifications")
+    // Nothing shows until the person has answered the browser.
+    assert b.settings_say("Stay close") && !b.told_to("/api/notifications")
+    b.pushes(b.p.settings.notices.key, true, "granted", "")
+    assert b.settings_say("Turning on notifications…") && b.p.d.has(page.dom.ROOT, .Inert)
+    b.pushes(b.p.settings.notices.key, true, "granted", SUBSCRIPTION)
+    assert b.told_to("https://push.test/1") && !b.settings_say("Notify me when")
+    b.server(b.p.settings.notices.key, 500, "{}")
+    b.pushes(b.p.settings.notices.key, true, "granted", "")
+    assert b.settings_say("Notifications could not be turned on. Try again.") && b.p.settings.notices.subscription.is_none()
+    // One that the server doesn't know any more goes first.
+    b.taps("Turn on notifications")
+    b.pushes(b.p.settings.notices.key, true, "granted", SUBSCRIPTION)
+    assert b.told_to("/api/notifications/settings/read")
+    b.server(b.p.settings.notices.key, 200, "{\"enabled\":false,${WISHES[16..WISHES.len()]}")
+    b.pushes(b.p.settings.notices.key, true, "granted", "")
+    b.pushes(b.p.settings.notices.key, true, "granted", SUBSCRIPTION)
+    assert b.told_to("\"blocked\":true") && b.p.settings.notices.subscription.is_none()
+    b.server(b.p.settings.notices.key, 200, "{}")
+    assert b.settings_say("Notify me when|") && b.settings_say("Space opened") && b.settings_say("Waking agents too often") && b.settings_say("|error")
+    let c = noticed("default", CONFIG)
+    c.taps("Turn on notifications")
+    c.pushes(c.p.settings.notices.key, true, "denied", "")
+    assert c.settings_say("Notifications are blocked in this browser.")
+}
+
+test "choices are saved as ticked, and stay as they were if that fails" {
+    let b = noticed("granted", CONFIG)
+    b.taps("Settings")
+    b.taps("Notifications")
+    b.pushes(b.p.settings.notices.load, true, "granted", SUBSCRIPTION)
+    b.server(b.p.settings.notices.load, 200, WISHES)
+    // What an older Shepherdr doesn't say is as usual.
+    let before = b.p.settings.notices.events
+    let boxes = b.p.d.find(page.dom.SHEETS, [.Input])
+    assert boxes.len() == 21 && before == (1 | 1 << 2 | 1 << 12 | 1 << 20)
+    let _ = b.told_to("")
+    b.heard(10, boxes[1], 0, "", "on", "")
+    b.heard(10, boxes[0], 0, "", "", "")
+    b.taps("Save")
+    assert b.told_to("\"blocked\":true") && b.settings_say("Saving notification settings…") && b.p.d.has(b.p.d.find(page.dom.SHEETS, [.Input])[0], .Disabled)
+    b.server(b.p.settings.notices.key, 0, "")
+    assert b.settings_say("Settings were not saved. Your previous choices are still active.") && b.p.settings.notices.events == before
+    b.heard(10, b.p.d.find(page.dom.SHEETS, [.Input])[1], 0, "", "on", "")
+    b.taps("Save")
+    b.server(b.p.settings.notices.key, 200, "{}")
+    assert b.settings_say("Notification settings saved.") && b.p.settings.notices.events == before | 2
+    b.taps("Turn off notifications")
+    b.server(b.p.settings.notices.key, 500, "{}")
+    assert b.settings_say("Notifications were not turned off. Try again.")
+    b.taps("Turn off notifications")
+    b.server(b.p.settings.notices.key, 200, "{}")
+    b.pushes(b.p.settings.notices.key, false, "granted", SUBSCRIPTION)
+    assert b.settings_say("Notifications are off in Shepherdr, but this browser could not finish unsubscribing.") && b.p.settings.notices.subscription.is_none()
+}
+
+priv fn tickets(waking: bool) -> str {
+    "{\"assigning\":true,\"epoch\":\"0123456789abcdef0123456789abcdef\",\"gone\":[],\"latest\":[],\"projects\":[],\"spaces\":[],\"tickets\":[],\"type\":\"tickets\",\"waking\":$waking}"
+}
+
+test "a switch for tickets shows what Shepherdr has confirmed" {
+    let b = noticed("default", CONFIG)
+    b.taps("Settings")
+    assert !b.settings_say("Tickets")
+    b.said(1, tickets(false))
+    b.taps("Tickets")
+    let boxes = b.p.d.find(page.dom.SHEETS, [.Input])
+    let s = b.p.settings.switches[0].on
+    assert boxes.len() == 2 && s == .Some(false) && b.p.settings.switches[1].on == .Some(true)
+    let _ = b.told_to("")
+    b.heard(10, boxes[0], 0, "", "on", "")
+    assert b.told_to("/api/tickets/waking") && b.p.d.has(boxes[0], .AriaDisabled)
+    // A second change waits for the first.
+    b.heard(10, boxes[0], 0, "", "", "")
+    assert !b.told_to("/api/tickets/waking")
+    b.server(b.p.settings.switches[0].key, 409, "{\"text\":\"no\\nroom <b>\"}")
+    assert b.settings_say("No room <b>.") && b.p.settings.switches[0].on == .Some(false) && !b.p.d.has(boxes[0], .AriaDisabled)
+    b.heard(10, boxes[0], 0, "", "on", "")
+    let r = b.head(112)
+    put32(mut r, page.settings.WAITS.to_u64())
+    b.p.event(r)
+    assert b.settings_say("Shepherdr took too long to answer, so this may not be saved. Try again.")
+    b.heard(10, boxes[0], 0, "", "on", "")
+    b.server(b.p.settings.switches[0].key, 200, "{}")
+    assert b.p.settings.switches[0].on == .Some(true) && b.p.d.has(b.p.settings.switches[0].feedback, .Hidden)
+    // The box is the same one after folding, and what arrives draws nothing anew.
+    b.taps("For your agents")
+    let on = b.p.d.active
+    b.said(1, tickets(false))
+    assert b.p.d.find(page.dom.SHEETS, [.Input])[0] == boxes[0] && b.p.d.connected(on) && b.p.settings.switches[0].on == .Some(false)
+    b.p.signed_out()
+    assert b.p.settings.switches[0].on.is_none()
+}
+
+/// One thing that may happen to notifications or a switch, with answers that may be broken.
+fn Browser.notice_step(mut b: Browser, mut c: Chance) {
+    // Mostly something that is waited for.
+    let waiting: Vec<u32> = []
+    for k in [b.p.settings.notices.config_key, b.p.settings.notices.load, b.p.settings.notices.key, b.p.settings.switches[0].key, b.p.settings.switches[1].key] {
+        if k != 0 || c.below(20) == 0 { waiting.push(k) }
+    }
+    let key = if waiting.len() == 0 { 0u32 } else { waiting[c.below(waiting.len())] }
+    match c.below(4) {
+        0 => b.pushes(if c.below(9) == 0 { 0 } else { key }, c.below(6) > 0, if c.below(4) == 0 { "default" } else if c.below(9) == 0 { "denied" } else { "granted" }, match c.below(5) { 0 => "", 1 => "{", _ => SUBSCRIPTION })
+        1 | 2 => b.server(key, if c.below(5) == 0 { 500 } else { 200 }, if key == b.p.settings.notices.config_key { CONFIG } else if c.below(6) == 0 { "{" } else { WISHES })
+        _ => if b.p.live.socket != 0 { b.said(1, tickets(c.below(2) == 0)) }
+    }
+}
+
+/// One thing that may happen in Settings.
+fn Browser.settings_step(mut b: Browser, mut c: Chance) {
+    let hash = b.p.hash.clone()
+    if !b.p.settings.open {
+        for n in b.p.d.find(page.dom.ROOT, [.Button]) {
+            if b.p.d.value_of(n, .AriaLabel) == "Settings" {
+                b.now += 1000.0
+                b.heard(0, n, 0, "", "", hash)
+                break
+            }
+        }
+    }
+    // Settings does nothing new while an answer is due, and chance alone hardly ever gets as far as the list.
+    if c.below(2) == 0 && b.p.settings.shows(b.p.d) && b.p.access == Access.Active {
+        if b.p.work is .Some(w) { if w.step == .Passkey { b.keyed("", "NotAllowedError") } else { b.replies(500, "") } }
+        if !b.settings_say("A passkey may sync.") { b.taps("Devices") }
+        b.devices(200, DEVICES)
+        b.times(["a", "b", "", "d"])
+    }
+    // Nor as far as the notifications, among all that Settings has.
+    if c.below(3) == 0 && b.p.settings.shows(b.p.d) && !b.settings_say("Notify me when") { b.taps("Notifications") }
+    for _ in 0..1 + c.below(8) {
+        b.now += if c.below(5) == 0 { 10.0 } else { 1000.0 }
+        // Mostly what the page waits for.
+        let next = c.below(13)
+        if c.below(2) == 0 { next = if b.p.errand.is_some() { 3 } else if b.p.settings.devices.coming.is_some() { 1 } else if b.p.settings.devices.loading != 0 { 0 } else { next } }
+        match next {
+            5 | 6 | 7 => b.notice_step(mut c)
+            8 => {
+                let all = b.p.d.find(page.dom.SHEETS, [.Input])
+                if all.len() > 0 { b.heard(10, all[c.below(all.len())], 0, "", if c.below(2) == 0 { "on" } else { "" }, hash) }
+            }
+            0 => b.devices(if c.below(9) == 0 { 401 } else if c.below(6) == 0 { 0 } else { 200 }, if c.below(6) == 0 { "{" } else { DEVICES })
+            1 => b.times(["a", "b", "", "d"][0..c.below(5)])
+            2 => b.says(20 + c.below(3).to_u32(), c.below(3) > 0)
+            3 => if b.p.errand.is_some() { b.replies(if c.below(9) == 0 { 500 } else { 200 }, INVITED) }
+            4 => if c.below(6) == 0 {
+                let on = b.p.d.active
+                b.heard(1, on, 0, "Escape", "", hash)
+            }
+            _ => {
+                let all = b.p.d.find(page.dom.SHEETS, [.Button])
+                if all.len() > 0 && all.get_view(c.below(all.len())) is .Some(n) && (b.p.d.item(n).text != "Close" || c.below(9) == 0) { b.heard(0, n, 0, "", "", hash) }
+            }
+        }
+    }
+}

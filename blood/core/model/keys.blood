@@ -1,0 +1,72 @@
+/// Keys that a page asks for by name. They are never bytes for a terminal.
+namespace core.model.keys
+
+@derive(core.json.Data, Eq, Show)
+pub struct Key {
+    /// A character or a key's name.
+    base: str
+    @core.json.Data(omit) ctrl: bool
+    @core.json.Data(omit) alt: bool
+    @core.json.Data(omit) shift: bool
+    @core.json.Data(omit) super: bool
+}
+
+@derive(Eq, Show)
+pub struct NoKey { text: str }
+
+/// The names, and what Herdr Core calls them. It has no key for the ones with `""`.
+priv const NAMES: [(str, str); 26] = [
+    ("enter", "enter"), ("return", "enter"), ("esc", "esc"), ("escape", "esc"), ("tab", "tab"), ("backspace", "backspace")
+    ("bs", "backspace"), ("left", "left"), ("up", "up"), ("down", "down"), ("right", "right"), ("space", "space")
+    ("minus", "-"), ("comma", ","), ("period", "."), ("slash", "/"), ("backslash", "backslash"), ("quote", "'")
+    ("semicolon", ";"), ("backtick", "`"), ("double_quote", ""), ("double-quote", ""), ("colon", ""), ("percent", "")
+    ("ampersand", ""), ("plus", "")
+]
+
+/// The characters Herdr Core can press.
+priv const CORE_CHARACTERS: str = "abcdefghijklmnopqrstuvwxyz0123456789`\\[],=-.';/"
+
+priv fn Key.held(k: Key, shift: bool, base: str) -> str {
+    let out = ""
+    if k.ctrl { out.push("ctrl+") }
+    if k.alt { out.push("alt+") }
+    if shift { out.push("shift+") }
+    if k.super { out.push("super+") }
+    out.push(base)
+    out
+}
+
+priv fn is_function_key(name: str) -> bool {
+    for n: u64 in 1..13 { if name == "f$n" { return true } }
+    false
+}
+
+/// The key as the Herdr TUI writes it. Fails if there is no such key at all.
+pub fn Key.name(k: Key) -> str fails { NoKey } {
+    let base = core.text.lower(k.base)
+    for i in 0..NAMES.len() { if NAMES[i].0 == base { return k.held(k.shift, base) } }
+    if k.base == " " { return k.held(k.shift, "space") }
+    if k.base == "+" { return k.held(k.shift, "plus") }
+    if core.text.count(k.base) == 1 {
+        let c = core.text.char_at(k.base, 0)
+        if !core.text.is_print(c.cp) || core.text.is_space(c.cp) { fail NoKey { text: "invalid key character" } }
+        // The Herdr TUI holds Shift by itself for A to Z.
+        return k.held(k.shift, k.base)
+    }
+    if !is_function_key(base) { fail NoKey { text: "unsupported key" } }
+    k.held(k.shift, base)
+}
+
+/// The key as Herdr Core writes it.
+pub fn Key.core_name(k: Key) -> str fails { NoKey } {
+    let base = core.text.lower(k.base)
+    for i in 0..NAMES.len() { if NAMES[i].0 == base && NAMES[i].1 != "" { return k.held(k.shift, NAMES[i].1) } }
+    if k.base == " " { return k.held(k.shift, "space") }
+    if k.base.len() == 1 {
+        let b = k.base.byte(0)
+        if b >= 'A' && b <= 'Z' { return k.held(true, base) }
+        if CORE_CHARACTERS.contains(k.base) { return k.held(k.shift, k.base) }
+    }
+    if !is_function_key(base) { fail NoKey { text: "Herdr Core has no such key" } }
+    k.held(k.shift, base)
+}

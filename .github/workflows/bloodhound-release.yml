@@ -1,0 +1,277 @@
+name: Prepare a draft release of Bloodhound
+
+# Started by hand with a tag and its commit. It only ever makes a draft, marked as a pre-release:
+#
+#     gh workflow run bloodhound-release.yml --ref master -f tag=bloodhound-v1.2.3 -f commit_sha=SHA
+#
+# A target that fails is left out of the draft. `gh run rerun RUN --failed` repeats only what failed,
+# such as a job that never got a Mac, and then brings the same draft up to date.
+# scripts/release/README.md has the rest.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag, such as bloodhound-v1.2.3
+        required: true
+        type: string
+      commit_sha:
+        description: Exact approved master commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Check the tag and the commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Not the commit from the input: what is checked must not bring its own check. This is where
+        # the workflow was started, and verify.sh refuses if that is another commit.
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Require the approved tag and master commit
+        env:
+          EXPECTED_SHA: ${{ inputs.commit_sha }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: scripts/release/verify.sh "$RELEASE_TAG" "$EXPECTED_SHA"
+
+  page:
+    name: Page and known vulnerabilities
+    needs: verify
+    uses: ./.github/workflows/bloodhound-page.yml
+    with:
+      commit_sha: ${{ inputs.commit_sha }}
+
+  target:
+    name: ${{ matrix.target }}
+    needs: page
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux_amd64, builder: ubuntu-24.04, runner: ubuntu-24.04}
+          - {target: linux_arm64, builder: ubuntu-24.04-arm, runner: ubuntu-24.04-arm}
+          - {target: darwin_arm64, builder: macos-15, runner: macos-15}
+          - {target: darwin_amd64, builder: macos-15, runner: macos-15-intel}
+    uses: ./.github/workflows/bloodhound-target.yml
+    with:
+      target: ${{ matrix.target }}
+      builder: ${{ matrix.builder }}
+      runner: ${{ matrix.runner }}
+      tag: ${{ inputs.tag }}
+      commit_sha: ${{ inputs.commit_sha }}
+
+  draft:
+    name: Update draft release
+    needs: [verify, target]
+    # Whatever became of the targets, as long as there is something to put in.
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.target.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Two runs for one tag must not both find no draft and both create one.
+    concurrency:
+      group: bloodhound-draft-${{ inputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ inputs.commit_sha }}
+
+      - name: Download successful candidates
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-*
+          path: downloaded
+          merge-multiple: true
+
+      - name: Assemble checksums and release notes
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=${RELEASE_TAG#bloodhound-v}
+          mkdir -p downloaded release-assets
+          checksum_file="release-assets/bloodhound_${version}_checksums.txt"
+          : > "$checksum_file"
+          for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
+            archive="bloodhound_${version}_$target.tar.gz"
+            candidate_checksum="$archive.sha256"
+            if [[ -f "downloaded/$archive" && -f "downloaded/$candidate_checksum" ]]; then
+              (cd downloaded && shasum -a 256 -c "$candidate_checksum")
+              cp "downloaded/$archive" release-assets/
+              cat "downloaded/$candidate_checksum" >> "$checksum_file"
+            fi
+          done
+          if [[ ! -s "$checksum_file" ]]; then
+            echo "no target was built, tested and tried without a fault" >&2
+            exit 1
+          fi
+          LC_ALL=C sort -k2 "$checksum_file" -o "$checksum_file"
+
+          awk -v heading="## [$version]" '
+            index($0, heading) == 1 { release = 1; next }
+            /^## \[/ && release { exit }
+            release { print }
+          ' blood/CHANGELOG.md > release-body.md
+
+          {
+            echo "### Targets"
+            echo
+            echo "| Target | Result |"
+            echo "| --- | --- |"
+            for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
+              archive="release-assets/bloodhound_${version}_$target.tar.gz"
+              if [[ -f "$archive" ]]; then
+                echo "| $target | included |"
+              else
+                echo "| $target | left out: it was not built, tested and tried without a fault |"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Signed build provenance for every archive and the checksum file, so
+      # `gh attestation verify` can show they came from this workflow.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Create or update the draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.commit_sha }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_name="Bloodhound ${RELEASE_TAG#bloodhound-v}"
+          # The by-tag release endpoint returns published releases only, so it
+          # cannot see an earlier run's draft. The release list includes drafts
+          # for a token with write access; match the tag there instead. A draft
+          # once edited without tag_name reports an untagged-<hash> tag_name,
+          # so such a draft also belongs to this tag when its name is this
+          # release's. The commit says nothing: the Go version may be released
+          # from the same one.
+          releases_for_tag() { # releases.json tag name
+            jq -cs --arg tag "$2" --arg name "$3" '[.[][]
+              | select(.tag_name == $tag
+                  or (.draft == true
+                    and ((.tag_name // "") | startswith("untagged-"))
+                    and .name == $name))
+              | {id, draft}]' "$1"
+          }
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          tagged=$(releases_for_tag "$RUNNER_TEMP/releases.json" "$RELEASE_TAG" "$release_name")
+          published_count=$(jq -r '[.[] | select(.draft != true)] | length' <<<"$tagged")
+          draft_count=$(jq -r '[.[] | select(.draft == true)] | length' <<<"$tagged")
+          if [[ "$published_count" != "0" ]]; then
+            echo "refusing to modify a published release" >&2
+            exit 1
+          fi
+          if [[ "$draft_count" != "0" && "$draft_count" != "1" ]]; then
+            echo "found $draft_count drafts for $RELEASE_TAG ($(jq -r '[.[].id] | join(", ")' <<<"$tagged")); delete the extras, then rerun" >&2
+            exit 1
+          fi
+
+          # Release changes address the checked release by its ID, never by tag,
+          # and each one first confirms that the release is still a draft.
+          release_id=
+          require_draft() {
+            if [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.draft')" != "true" ]]; then
+              echo "release $release_id is no longer a draft; refusing to change it" >&2
+              exit 1
+            fi
+          }
+          if [[ "$draft_count" == "1" ]]; then
+            release_id=$(jq -r '.[0].id | select(type == "number" and . > 0 and . == floor)' <<<"$tagged")
+            if [[ ! "$release_id" =~ ^[1-9][0-9]*$ ]]; then
+              echo "draft release lookup returned an invalid release ID" >&2
+              exit 1
+            fi
+            # Without a draft field, the PATCH keeps the release a draft. It
+            # always sends the tag and target: a draft edited without them
+            # loses its tag_name, and publishing it would not use the tag.
+            require_draft
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+              -f tag_name="$RELEASE_TAG" \
+              -f target_commitish="$RELEASE_SHA" \
+              -f name="$release_name" \
+              -F prerelease=true \
+              -F body=@release-body.md >/dev/null
+          else
+            release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$RELEASE_TAG" \
+              -f target_commitish="$RELEASE_SHA" \
+              -f name="$release_name" \
+              -F draft=true \
+              -F prerelease=true \
+              -F body=@release-body.md \
+              --jq .id)
+          fi
+          if [[ ! "$release_id" =~ ^[1-9][0-9]*$ ]]; then
+            echo "draft release operation returned an invalid release ID" >&2
+            exit 1
+          fi
+
+          release_path="repos/$GITHUB_REPOSITORY/releases/$release_id"
+          require_draft
+          release_ref=$(gh api "$release_path" --jq '"\(.tag_name) \(.target_commitish)"')
+          if [[ "$release_ref" != "$RELEASE_TAG $RELEASE_SHA" ]]; then
+            echo "draft release $release_id has tag and target $release_ref, not $RELEASE_TAG $RELEASE_SHA" >&2
+            exit 1
+          fi
+          echo "Draft release ID: $release_id" >> "$GITHUB_STEP_SUMMARY"
+          upload_url=$(gh api "$release_path" --jq '.upload_url')
+          upload_url=${upload_url%%\{*}
+          if [[ "$upload_url" != https://*"/repos/$GITHUB_REPOSITORY/releases/$release_id/assets" ]]; then
+            echo "draft release returned an unexpected upload URL" >&2
+            exit 1
+          fi
+          gh api --paginate "$release_path/assets?per_page=100" > "$RUNNER_TEMP/release-assets.json"
+          for name in \
+            "bloodhound_${RELEASE_TAG#bloodhound-v}_linux_amd64.tar.gz" \
+            "bloodhound_${RELEASE_TAG#bloodhound-v}_linux_arm64.tar.gz" \
+            "bloodhound_${RELEASE_TAG#bloodhound-v}_darwin_amd64.tar.gz" \
+            "bloodhound_${RELEASE_TAG#bloodhound-v}_darwin_arm64.tar.gz" \
+            "bloodhound_${RELEASE_TAG#bloodhound-v}_checksums.txt"; do
+            asset_id=$(jq -rs --arg name "$name" '[.[][] | select(.name == $name) | .id] | join(" ")' "$RUNNER_TEMP/release-assets.json")
+            if [[ -z "$asset_id" ]]; then
+              continue
+            fi
+            if [[ ! "$asset_id" =~ ^[1-9][0-9]*$ ]]; then
+              echo "draft release asset lookup returned an invalid asset ID for $name" >&2
+              exit 1
+            fi
+            require_draft
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" >/dev/null
+          done
+          for asset in release-assets/*; do
+            name=${asset##*/}
+            case "$name" in
+              *.tar.gz) content_type=application/x-gtar ;;
+              *.txt) content_type=text/plain ;;
+              *)
+                echo "unexpected release asset $name" >&2
+                exit 1
+                ;;
+            esac
+            require_draft
+            gh api --method POST "$upload_url?name=$name" -H "Content-Type: $content_type" --input "$asset" >/dev/null
+          done

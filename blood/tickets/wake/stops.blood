@@ -1,0 +1,55 @@
+/// Tells a text that is on its way that it must not be typed any more.
+namespace tickets.wake
+
+priv linear struct Waiting { id: u64, signal: std.sync.InboxSignal }
+
+/// The texts on their way, for every thread as `Shared<Mutex<Stops>>`. The store's lock is held when
+/// `stop` is called, so nothing here uses the store.
+pub linear struct Stops { priv all: Vec<Waiting>, priv is_over: bool }
+
+pub fn Stops.new() -> std.sync.Shared<std.sync.Mutex<Stops>> { std.sync.Shared.new_mutex(Stops { all: Vec.new_linear<Waiting>(), is_over: false }) }
+
+pub fn Stops.release(move s: std.sync.Shared<std.sync.Mutex<Stops>>) {
+    s.release_mutex_with { move gone =>
+        let Stops { all, is_over: _ } = move gone
+        all.drain_with { move w => let_go(move w) }
+    }
+}
+
+priv fn let_go(move w: Waiting) {
+    let Waiting { id: _, signal } = move w
+    signal.release()
+}
+
+/// Stops the text of this try. It is what `tickets.Listener.stopped` has to call.
+pub fn Stops.stop(s: std.sync.Shared<std.sync.Mutex<Stops>>, id: u64) {
+    s.with_mutex { mut x => for i in 0..x.all.len() { if x.all[i].id == id { let _ = x.all[i].signal.signal() } } }
+}
+
+/// Stops everything, and `run`. Herdr Core gets a second to give up what it holds back.
+pub fn Stops.stop_all(s: std.sync.Shared<std.sync.Mutex<Stops>>) {
+    s.with_mutex { mut x =>
+        x.is_over = true
+        for i in 0..x.all.len() { let _ = x.all[i].signal.signal() }
+    }
+}
+
+fn Stops.is_over(s: std.sync.Shared<std.sync.Mutex<Stops>>) -> bool { s.with_mutex { mut x => x.is_over } }
+
+/// Has `signal` told when this try is stopped, at once if everything was.
+/// A try that was stopped before is known only to `tickets.Store.is_stopped`.
+fn Stops.join(s: std.sync.Shared<std.sync.Mutex<Stops>>, id: u64, move signal: std.sync.InboxSignal) {
+    s.with_mutex { mut x =>
+        if x.is_over { let _ = signal.signal() }
+        x.all.push_linear(Waiting { id, signal })
+    }
+}
+
+fn Stops.leave(s: std.sync.Shared<std.sync.Mutex<Stops>>, id: u64) {
+    let gone: Option<Waiting> = s.with_mutex { mut x =>
+        let at: Option<u64> = .None
+        for i in 0..x.all.len() { if x.all[i].id == id { at = .Some(i) } }
+        match at { .Some(i) => x.all.try_remove(i), .None => .None }
+    }
+    match move gone { .Some(w) => let_go(move w), .None => {} }
+}

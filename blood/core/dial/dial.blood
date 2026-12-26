@@ -1,0 +1,27 @@
+namespace core.dial
+
+/// Connects to the Unix socket at `path`, or answers `.None` if nobody takes the connection for
+/// `patience`.
+pub fn connect(path: str, patience: std.time.Duration) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
+    // `with_timeout` can't answer with a socket, so that comes through a channel.
+    let dialed = std.sync.Channel.new<std.os.Fd>(1)
+    let problem: Option<std.sys.IoError> = .None
+    try {
+        with_timeout(patience) {
+            match dialed.try_send(std.sys.Unix.connect(path)?) {
+                .Ok(_) => {}
+                .Err(.Full { item } | .Closed { item }) => std.sys.Net.close_quiet(move item)
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, path: at } => problem = .Some(std.sys.io(kind, at))
+        // The connection may have come at the last moment.
+        std.tasks.Timeout => {}
+    }
+    let got = dialed.try_recv()
+    dialed.close_drain { move late => std.sys.Net.close_quiet(move late) }
+    match move got {
+        .Ok(fd) => .Some(fd)
+        .Err(_) => match problem { .Some(e) => fail std.sys.io(e.kind, e.path), .None => .None }
+    }
+}

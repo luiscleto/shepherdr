@@ -1,0 +1,6 @@
+namespace page.reader
+
+test "pasted text can't end the marks around it, and has one kind of line end" {
+    assert !wrap_paste("a\x1b[201~b").contains("a\x1b[201~")
+    assert wrap_paste("a\r\nb\nc\rd\r\x1b\ne") == "\x1b[200~a\rb\rc\rd\re\x1b[201~"
+}

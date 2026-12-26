@@ -1,0 +1,112 @@
+namespace push
+
+/// Why something can't be done, in the words of the log.
+@derive(Eq, Show)
+pub struct Broken { pub text: str }
+
+priv fn broken(text: str) -> Broken { Broken { text: text.clone() } }
+
+@derive(Eq, Show, core.json.Data)
+@core.json.Data(go: "notifications.SubscriptionKeys")
+pub struct BrowserKeys { pub auth: str, pub p256dh: str }
+
+/// What a page sends about its own browser. It is untrusted: `Subscription.new` checks it.
+@derive(Eq, Show, core.json.Data)
+@core.json.Data(go: "notifications.BrowserSubscription")
+pub struct FromBrowser {
+    pub endpoint: str
+    @core.json.Data(name: "expirationTime") pub expiration_time: Option<f64>
+    pub keys: BrowserKeys
+}
+
+/// One browser that wants notifications.
+@derive(Eq, Show, core.json.Data)
+@core.json.Data(go: "notifications.Subscription")
+pub struct Subscription {
+    priv endpoint: str
+    @core.json.Data(omit) priv expiration_time: Option<f64>
+    priv keys: BrowserKeys
+    priv events: Choices
+    /// The trusted device that it belongs to, or empty without sign-in.
+    @core.json.Data(omit) priv trust_id: str
+}
+
+pub fn Subscription.new(b: FromBrowser, choices: Choices) -> Subscription fails { Broken } {
+    let s = Subscription { endpoint: b.endpoint.clone(), expiration_time: b.expiration_time, keys: b.keys.clone(), events: choices, trust_id: "" }
+    s.check()?
+    s
+}
+
+/// Whether an address could be one of a push service.
+priv fn read_endpoint(text: str) -> Link fails { Broken } {
+    if text.len() == 0 || text.len() > 2048 || core.text.trim(text).len() != text.len() { fail broken("invalid subscription endpoint") }
+    let link = read_link(text) ?? fail broken("subscription endpoint must be an HTTPS URL without credentials or a fragment")
+    if query_size(link) > 1024 { fail broken("subscription endpoint query is too large") }
+    link
+}
+
+priv fn Subscription.check(s: Subscription) fails { Broken } {
+    read_endpoint(s.endpoint)?
+    if s.expiration_time is .Some(t) && t < 0.0 { fail broken("expiration time must be a non-negative finite number") }
+    if browser_key(s.keys.auth).len() != 16 { fail broken("invalid authentication key") }
+    let point = browser_key(s.keys.p256dh)
+    if point.len() != 65 || point[0] != 4 { fail broken("invalid p256dh key") }
+    if !tls.ec_point_valid(.P256, point) { fail broken("p256dh key is not on P-256") }
+}
+
+/// `notifications.json`.
+@derive(core.json.Data)
+@core.json.Data(go: "notifications.persistedState")
+priv struct State {
+    version: i64
+    vapid_contact: str
+    vapid_private_key: str
+    vapid_public_key: str
+    subscriptions: Browsers
+}
+
+/// Go writes a list that was empty before a change as `null`, and one that a change empties as `[]`.
+priv struct Browsers { all: Vec<Subscription>, as_null: bool }
+
+impl core.json.Data for Browsers {
+    fn write(x: Browsers, mut w: core.json.Writer) { if x.as_null { w.raw("null") } else { x.all.write(mut w) } }
+    fn read(mut x: Browsers, doc: [u8], mut r: core.json.Reader) -> bool { core.json.Data.read(mut x.all, doc, mut r) }
+    fn is_blank(x: Browsers) -> bool { x.all.len() == 0 }
+    fn blank() -> Browsers { Browsers { all: [], as_null: true } }
+    fn go() -> str { "[]notifications.Subscription" }
+}
+
+priv const VERSION: i64 = 3
+/// Before this one, subscriptions had no owner.
+priv const OWNED_VERSION: i64 = 2
+priv const MOST_SUBSCRIPTIONS: u64 = 256
+
+priv fn keys_of(s: State) -> Keys { Keys { secret: s.vapid_private_key.clone(), open: s.vapid_public_key.clone() } }
+
+/// The state with other subscriptions.
+priv fn with_browsers(s: State, all: Vec<Subscription>) -> State {
+    State {
+        version: VERSION, vapid_contact: s.vapid_contact.clone(), vapid_private_key: s.vapid_private_key.clone(), vapid_public_key: s.vapid_public_key.clone()
+        subscriptions: Browsers { as_null: s.subscriptions.all.len() == 0 && all.len() == 0, all: all.clone() }
+    }
+}
+
+/// The state with only some of the subscriptions.
+priv fn only(s: State, stays: |Subscription| -> bool) -> State { with_browsers(s, [each.clone() for each in s.subscriptions.all if stays(each)]) }
+
+priv fn check_state(s: State) fails { Broken } {
+    if s.version < 1 || s.version > VERSION { fail broken("unsupported notification state version ${s.version}") }
+    let contact = Contact.read(s.vapid_contact) catch { _ => fail broken("notification state has an invalid VAPID contact") }
+    if contact.text != s.vapid_contact { fail broken("notification state has an invalid VAPID contact") }
+    check_keys(keys_of(s))?
+    let all = s.subscriptions.all
+    if all.len() > MOST_SUBSCRIPTIONS { fail broken("notification state has too many subscriptions") }
+    for i in 0..all.len() {
+        let each = all[i]
+        for before in all[0..i] { if before.endpoint == each.endpoint { fail broken("notification state has duplicate subscriptions") } }
+        each.check() catch { Broken { text } => fail broken("notification state has an invalid subscription: $text") }
+        if s.version >= OWNED_VERSION && each.trust_id != "" && (core.text.Base64.read(.RawUrl, each.trust_id) ?? []).len() != 16 {
+            fail broken("notification state has an invalid subscription owner")
+        }
+    }
+}

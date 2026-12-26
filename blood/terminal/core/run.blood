@@ -1,0 +1,281 @@
+/// Connects a page, a terminal and a clock to a `Session`. All of it happens on one thread, which
+/// waits for whatever comes first and never for one thing alone.
+namespace terminal.core
+
+/// A terminal as Home has it.
+pub struct Target {
+    address: str
+    terminal_id: str
+    /// The answer of `Board.has`.
+    connection: u64
+}
+
+/// The terminal that a page asks for, if Home has it now.
+pub fn find(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, address: str, terminal_id: str) -> Option<Target> {
+    if !core.model.terminal.is_name(address) || !core.model.terminal.is_name(terminal_id) { return .None }
+    let connection = herdr.core.Board.has(board, address, terminal_id)?
+    .Some(Target { address: address.clone(), terminal_id: terminal_id.clone(), connection })
+}
+
+fn Target.is_current(t: Target, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>) -> bool {
+    herdr.core.Board.has(board, t.address, t.terminal_id) == .Some(t.connection)
+}
+
+/// The connection to Herdr Core, with what it waits for at the moment.
+priv linear struct Wire { fd: std.os.Fd, source: Option<std.sync.WaitSource>, reads: bool, writes: bool }
+
+priv fn Wire.watch(mut w: Wire, mut slot: std.sync.IoSlot, reads: bool, writes: bool) needs { std.sys.Poll } fails { std.sys.IoError } {
+    if w.reads == reads && w.writes == writes { return }
+    if w.source is .Some(old) { let _ = slot.remove(old)? }
+    w.source = .None
+    w.reads = reads
+    w.writes = writes
+    if !reads && !writes { return }
+    let interest = std.sys.Interest.of(if reads { .Readable } else { .Writable })
+    if reads && writes { interest = interest.with(.Writable) }
+    w.source = .Some(slot.io(w.fd.borrow(), interest)?)
+}
+
+/// Sends as much as there is room for, if the page still may. Answers how much that was.
+priv fn Wire.send(w: Wire, bytes: std.bytes.Bytes) -> Option<Result<u64, std.sys.IoError>> needs { access.session.SignIn, std.sys.Net } {
+    let sent: Result<u64, std.sys.IoError> = .Ok(0)
+    if access.session.SignIn.guard({ || sent = try std.sys.Net.send_from(w.fd, bytes, 0) }) { .Some(sent) } else { .None }
+}
+
+priv fn Wire.is(w: Wire, source: std.sync.WaitSource) -> bool { if w.source is .Some(own) { own == source } else { false } }
+
+/// How many messages of a page fit in `from_page`.
+pub const PAGE_ROOM: u64 = 16
+
+/// Serves one page at one terminal until either ends, or until the page's session is over.
+///
+/// `from_page` has the page's text messages. `wrote` gets a `()` when the page's connection has
+/// written the last `ToPage`, and is closed when the page is gone. `wake` tells that connection to
+/// look at `to_page`, and `hang_up` to end at once. `who` is the page's sign-in, or empty: only
+/// somebody with the same one can type through this page. The README says more.
+pub fn run(
+    c: herdr.core.Client
+    board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
+    sizes: std.sync.Shared<std.sync.Mutex<Sizes>>
+    controllers: std.sync.Shared<std.sync.Mutex<Controllers>>
+    target: Target
+    who: str
+    control: bool
+    size: Size
+    from_page: std.sync.Channel<Vec<u8>>
+    wrote: std.sync.Channel<()>
+    to_page: std.sync.Channel<ToPage>
+    wake: || -> ()
+    hang_up: || -> ()
+) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let slot = std.sync.IoSlot.new()
+    let (over, joined) = access.session.join(mut slot)
+    let place: u64 = if control { sizes.with_mutex { mut all => all.join(target.address, size) } } else { 0 }
+    // Without a secret that nobody can guess there is no controlling. That doesn't happen.
+    let handle = ""
+    let called = slot.inbox()
+    let desk = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Desk>>>()
+    let made: Result<Session, herdr.core.Failure> = try {
+        handle = new_handle()?
+        Session.new(target.address, control, size, place, handle, std.sync.wait_clock_ns())?
+    }
+    match made {
+        .Ok(s) => {
+            if control && slot.inbox_signal(called) is .Some(signal) {
+                desk.push_linear(Desk.new(move signal))
+                controllers.with_mutex { mut all => all.add(handle, target, who, desk[0].share()) }
+            }
+            serve(c, board, sizes, target, mut slot, over, called, desk, mut s, from_page, wrote, to_page, wake, hang_up)
+            if desk.len() > 0 {
+                controllers.with_mutex { mut all => all.remove(handle) }
+                desk[0].with_mutex { mut d => d.close(s) }
+            }
+            if s.broken_by() is .Some(error) {
+                herdr.core.Log.write(.Info, if s.is_open() { "terminal stream ended" } else { "terminal attach failed" }, [
+                    herdr.core.fact("herdr", "core"), herdr.core.fact("pane", target.address), herdr.core.fact("mode", if control { "control" } else { "observe" }), herdr.core.fact("error", error)
+                ])
+            }
+        }
+        .Err(f) => herdr.core.Log.write(.Error, "terminal attach failed", [herdr.core.fact("herdr", "core"), herdr.core.fact("pane", target.address), herdr.core.fact("error", f.text())])
+    }
+    desk.drain_with { move d => Desk.release(move d) }
+    if control { sizes.with_mutex { mut all => all.leave(place) } }
+    from_page.close()
+    to_page.close()
+    wake()
+    let _ = try std.sync.IoSlot.close(move slot)
+    // The last thing: a sign-out may answer now.
+    if joined is .Some(id) { access.session.SignIn.leave(id) }
+}
+
+/// Whether the session is over. A session that has only run out isn't: nobody waits for it.
+pub fn is_over(mut slot: std.sync.IoSlot, over: std.sync.WaitSource) -> bool needs { std.sys.Poll } { (try herdr.core.wait(mut slot, [over], .Some(0))) is .Ok(.Some(_)) }
+
+pub fn new_handle() -> str needs { std.sys.Random } fails { herdr.core.Failure } {
+    let bytes = std.sys.Random.bytes(32) catch { _ => fail herdr.core.Failure.Wrong { text: "there is no randomness" } }
+    let out = std.bytes.Bytes.new()
+    for b in bytes { out.push_hex(b.to_u64(), 2, .Lower) }
+    core.text.owned(out.view_of())
+}
+
+priv fn serve(
+    c: herdr.core.Client
+    board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
+    sizes: std.sync.Shared<std.sync.Mutex<Sizes>>
+    target: Target
+    mut slot: std.sync.IoSlot
+    over: std.sync.WaitSource
+    called: std.sync.WaitSource
+    desk: Vec<std.sync.Shared<std.sync.Mutex<Desk>>>
+    mut s: Session
+    from_page: std.sync.Channel<Vec<u8>>
+    wrote: std.sync.Channel<()>
+    to_page: std.sync.Channel<ToPage>
+    wake: || -> ()
+    hang_up: || -> ()
+) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    // Home changed: the terminal may be another one now.
+    let changed = slot.inbox()
+    let watcher: Option<u64> = match slot.inbox_signal(changed) {
+        .Some(signal) => .Some(herdr.core.Board.join(board, move signal))
+        .None => .None
+    }
+    let page = from_page.with_receiver { r => slot.chan(r) }
+    let written = wrote.with_receiver { r => slot.chan(r) }
+    let seen = Seen.new(target.address)
+    let wires = Vec.new_linear<Wire>()
+    let dial_at: u64 = 0
+    let ready: Option<std.sync.WaitSource> = .None
+    let input = std.bytes.Bytes.new()
+    // Herdr Core's socket has no room at the moment.
+    let blocked = false
+    // The page is gone. Its session is over.
+    let (left, signed_out) = (false, false)
+    let round: u64 = 0
+    loop {
+        round += 1
+        let facts = Facts { now: std.sync.wait_clock_ns(), current: target.is_current(board), signed_in: access.session.SignIn.guard({ || () }) }
+        if !signed_out && !facts.signed_in && (ready == .Some(over) || is_over(mut slot, over)) {
+            signed_out = true
+            hang_up()
+            to_page.close()
+            s.signed_out()
+            seen.signed_out(mut slot)
+        }
+        s.turn(sizes, facts)
+        if desk.len() > 0 { desk[0].with_mutex { mut d => d.tend(mut s, facts) } }
+        if s.stream.warning is .Some(warning) {
+            c.warn(warning)
+            s.stream.warning = .None
+        }
+        if s.view is .Some(visible) {
+            s.view = .None
+            seen.show(mut slot, visible, facts.now)
+        }
+        seen.turn(c, mut slot, ready, facts)
+        ready = .None
+        if s.next_for_page() is .Some(m) {
+            let _ = to_page.try_send(m)
+            wake()
+        }
+        if s.is_done() {
+            if seen.is_quiet() { break }
+            seen.finish(mut slot)
+        }
+        if wires.len() > 0 && s.has_more() && !blocked {
+            match wires[0].send(s.stream.out) {
+                .None => s.refused(facts)
+                .Some(.Ok(n)) => s.core_took(n)
+                .Some(.Err(e)) => if e.kind is .WouldBlock { blocked = true } else { s.core_left(e.kind.message()) }
+            }
+            // Input that Herdr Core took has an answer for the page.
+            continue
+        }
+        // After a sign-out it goes away as well, but a key may still be waited for.
+        if left && !signed_out && !s.is_done() {
+            s.page_closed()
+            if s.hears_page() && slot.chan_recv(page) is .Ok(message) {
+                s.page_said(message)
+            } else {
+                s.page_left()
+            }
+            continue
+        }
+        if wires.len() == 0 && s.broken_by() is .None && !signed_out && facts.now >= dial_at {
+            let dialed: Result<Option<std.os.Fd>, herdr.core.Failure> = try herdr.core.dial(c.path, std.time.nanos(herdr.core.DIAL_NS))
+            match move dialed {
+                .Ok(.Some(fd)) => wires.push_linear(Wire { fd, source: .None, reads: false, writes: false })
+                .Ok(.None) => dial_at = facts.now + herdr.core.DIAL_NS * 2
+                .Err(f) => s.core_left(f.text())
+            }
+            continue
+        }
+
+        // Those that say that something ends come first. The others take turns at being first, so
+        // that one that is always ready can't keep the rest waiting.
+        let sources: Vec<std.sync.WaitSource> = [over, changed]
+        if !left { sources.push(written.source()) }
+        let rest: Vec<std.sync.WaitSource> = [called]
+        if s.hears_page() && !left { rest.push(page.source()) }
+        if wires.len() > 0 {
+            if (try wires[0].watch(mut slot, s.hears_core(), blocked)) is .Err(e) {
+                if s.broken_by() is .None {
+                    s.core_left(e.kind.message())
+                    continue
+                }
+            }
+            if wires[0].source is .Some(source) { rest.push(source) }
+        }
+        seen.add_sources(mut rest)
+        for i in 0..rest.len() { sources.push(rest[(round + i) % rest.len()]) }
+        let until = std.num.min<u64>(s.wakes_at(), seen.wakes_at())
+        if wires.len() == 0 && s.broken_by() is .None { until = std.num.min<u64>(until, dial_at) }
+        let which: Result<Option<u32>, herdr.core.Failure> = try herdr.core.wait(mut slot, sources, .Some(until))
+        ready = match which {
+            .Ok(.Some(i)) => .Some(sources[i.to_u64()])
+            .Ok(.None) => .None
+            // Shepherdr is ending.
+            .Err(_) => break
+        }
+        let .Some(source) = ready else { continue }
+        if wires.len() > 0 && wires[0].is(source) {
+            blocked = false
+            if wires[0].reads {
+                match try std.sys.Net.recv_upto(wires[0].fd, mut input, 64 << 10) {
+                    .Ok(0) => s.core_left("EOF")
+                    .Ok(_) => {
+                        s.core_said(input.view_of())
+                        input.clear()
+                    }
+                    .Err(e) => if !(e.kind is .WouldBlock) { s.core_left(e.kind.message()) }
+                }
+            }
+        } else if source == written.source() {
+            match slot.chan_recv(written) {
+                .Ok(_) => s.page_wrote()
+                .Err(.Closed) => left = true
+                .Err(.Empty) => {}
+            }
+        } else if source == page.source() {
+            if slot.chan_recv(page) is .Ok(message) {
+                s.page_said(message)
+                // The page's connection may hold a message for which there was no room.
+                wake()
+            }
+        }
+    }
+
+    // Says goodbye if that can be done at once. Herdr Core notices either way.
+    let polite = s.is_whole() && !blocked
+    s.stream.end()
+    wires.drain_with { move w =>
+        if polite { let _ = try std.sys.Net.send_from(w.fd, s.stream.out, 0) }
+        let _ = try w.watch(mut slot, false, false)
+        let Wire { fd, source: _, reads: _, writes: _ } = move w
+        std.sys.Net.close_quiet(move fd)
+    }
+    seen.close(mut slot)
+    let _ = slot.remove_chan(move page)
+    let _ = slot.remove_chan(move written)
+    if watcher is .Some(id) { herdr.core.Board.leave(board, id) }
+}

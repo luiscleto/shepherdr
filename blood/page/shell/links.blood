@@ -1,0 +1,52 @@
+/// Asks before a link opens. Programs choose link addresses, so only web addresses open, and only
+/// in another tab once the person has seen the exact address.
+namespace page.shell
+
+pub struct LinkSheet { dialog: page.dom.Node, site: page.dom.Node, address: page.dom.Node, actions: page.dom.Node, parts: Vec<page.dom.Node>, cancel: page.dom.Node, href: str }
+
+/// `source` is where the address comes from, such as the terminal.
+pub fn LinkSheet.new(mut d: page.dom.Tree, parent: page.dom.Node, source: str) -> LinkSheet {
+    let dialog = d.make(.Dialog, "link-sheet", "")
+    let heading = d.make(.H2, "", "Open link?")
+    d.attr(heading, .Id, "link-sheet-heading")
+    d.attr(dialog, .AriaLabelledby, "link-sheet-heading")
+    // The website comes first, on its own line: the full address can be long enough to push it
+    // out of view, and a name before an @ in it is no part of where the link goes.
+    let place = d.make(.P, "link-sheet-site", "")
+    let label = d.make(.Small, "", "Website")
+    let site = d.make(.Span, "", "")
+    d.add(place, [label, site])
+    let help = d.make(.P, "", "This address comes from $source. Check it before opening.")
+    let address = d.make(.P, "link-sheet-address", "")
+    let actions = d.make(.Div, "link-sheet-actions", "")
+    let cancel = d.button("", "Cancel", LINK_CANCEL)
+    let open = d.button("link-sheet-open", "Open", LINK_OPEN)
+    d.add(actions, [cancel, open])
+    d.add(dialog, [heading, place, help, address, actions])
+    d.on(dialog, LINK_LAYER, "", "")
+    d.put(dialog, parent, page.dom.NONE)
+    d.out.hear(dialog, .Close, false)
+    LinkSheet { dialog, site, address, actions, parts: [heading, place, help], cancel, href: "" }
+}
+
+/// `protocol`, `host` and `href` are the browser's own reading of the address.
+pub fn LinkSheet.open(mut s: LinkSheet, mut d: page.dom.Tree, protocol: str, host: str, href: str) {
+    if protocol != "http:" && protocol != "https:" { return }
+    s.href = href.clone()
+    d.text(s.site, host)
+    // A new box starts at the host. An old one would keep how far another address was scrolled.
+    s.address = d.make(.P, "link-sheet-address", href)
+    let list = s.parts.clone()
+    list.push(s.address)
+    list.push(s.actions)
+    d.fill(s.dialog, list.view_of())
+    d.out.show_dialog(s.dialog)
+    d.focus(s.cancel)
+}
+
+/// The dialog closed, by whatever means.
+pub fn LinkSheet.closed(mut s: LinkSheet, mut d: page.dom.Tree) {
+    s.href = ""
+    d.text(s.site, "")
+    d.text(s.address, "")
+}

@@ -1,0 +1,56 @@
+/// Which process is behind a connection, and whether a terminal's process still runs.
+namespace shares
+
+/// A process's parent, and its start: in clock ticks since the machine started, or on a Mac in
+/// microseconds since 1970, as today's Shepherdr stores it. The id and the start
+/// together name one process for as long as the machine runs.
+@derive(Copy, Eq, Show)
+struct Facts { parent: i64, start: u64 }
+
+/// Reads `/proc/<pid>/stat`. The name in it is the process's own choice, so it can hold anything.
+fn read_facts(stat: [u8]) -> Option<Facts> {
+    let after = stat.len()
+    while after > 0 && stat[after - 1] != ')' { after -= 1 }
+    if after == 0 { return .None }
+    let fields = core.text.owned(stat[after..stat.len()]).split_whitespace()
+    // The first is the state, field 3. The parent is field 4 and the start field 22.
+    if fields.len() < 20 { return .None }
+    let parent = fields[1].parse_i64() ?? return .None
+    let start = fields[19].parse_u64() ?? return .None
+    .Some(Facts { parent, start })
+}
+
+fn facts_of(pid: i64) -> Option<Facts> needs { core.mac.System, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let p = core.mac.process(pid) ?? return .None
+        return .Some(Facts { parent: p.parent, start: p.start })
+    }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("/proc/$pid/stat"), .ReadNonBlock, 0) ?? return .None
+    defer std.sys.close_quiet(move fd)
+    let data = (core.private.read_file(fd, 64 << 10) ?? .None) ?? return .None
+    read_facts(data.view_of())
+}
+
+/// Whether `above` is this process or one of those that started it.
+fn is_under(pid: i64, above: i64) -> bool needs { core.mac.System, std.sys.Fs } {
+    let at = pid
+    for _ in 0..256 {
+        if at <= 1 { return false }
+        if at == above { return true }
+        let facts = facts_of(at) ?? return false
+        if facts.parent == at { return false }
+        at = facts.parent
+    }
+    false
+}
+
+/// Whether the terminal's process is still the one that shared.
+pub fn is_running(s: Source) -> bool needs { core.mac.System, std.sys.Fs } { (facts_of(s.pid) ?? return false).start == s.start }
+
+/// Whether the terminal's process is gone for good. Being unable to look doesn't count.
+pub fn is_closed(s: Source) -> bool needs { core.mac.System, std.sys.Fs, std.sys.Process } {
+    if facts_of(s.pid) is .Some(f) { return f.start != s.start }
+    // Signal 0 only asks whether the process is there. Other numbers than ids name groups.
+    if s.pid <= 0 { return false }
+    try { std.sys.Process.kill(s.pid.to_u64(), 0)?; false } catch { std.os.Errno { code } => code == std.os.ESRCH }
+}

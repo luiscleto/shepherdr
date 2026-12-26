@@ -1,0 +1,198 @@
+/// Shows a description of a part of the page, and later changes only what is different, so a live
+/// update leaves the focus, the selection, playing sound and scrolled tables alone.
+namespace page.tickets
+
+/// An element as it should be, or with no tag, a text among its neighbours.
+@derive(Eq)
+pub struct El {
+    tag: Option<page.dom.Tag>
+    class: str
+    text: str
+    attrs: Vec<(page.dom.Attr, str)>
+    kids: Vec<El>
+    /// What a press on it does, and what it is for.
+    act: u32, of: str
+    /// It is the same element as before if it has the same key, wherever that was.
+    key: str
+    /// A picture or sound of this server, by its ID.
+    file: str, small: bool
+    /// Its text is Markdown.
+    marked: bool
+    /// For a box or a dot to tick.
+    checked: Option<bool>
+}
+
+pub fn el(tag: page.dom.Tag, class: str, text: str) -> El {
+    El { tag: .Some(tag), class: class.clone(), text: text.clone(), attrs: [], kids: [], act: 0, of: "", key: "", file: "", small: false, marked: false, checked: .None }
+}
+
+pub fn words(text: str) -> El {
+    let e = el(.Span, "", text)
+    e.tag = .None
+    e
+}
+
+pub fn El.with(move e: El, a: page.dom.Attr, value: str) -> El {
+    e.attrs.push((a, value.clone()))
+    e
+}
+
+pub fn El.holds(move e: El, move kids: Vec<El>) -> El {
+    e.kids = move kids
+    e
+}
+
+/// Somebody's own words, in their own direction.
+pub fn El.auto(move e: El) -> El { (move e).with(.Dir, "auto") }
+
+pub fn El.keyed(move e: El, key: str) -> El {
+    e.key = key.clone()
+    e
+}
+
+/// `keep` finds the button again when it must be made anew while it has the focus.
+pub fn press(class: str, text: str, act: u32, of: str, keep: str) -> El {
+    let e = el(.Button, class, text).with(.Type, "button")
+    e.act = act
+    e.of = of.clone()
+    if keep != "" { e.attrs.push((.DataKeep, keep.clone())) }
+    e
+}
+
+pub fn picture(class: str, alt: str, id: str, small: bool) -> El {
+    let e = el(.Img, class, "").with(.Alt, alt)
+    e.file = id.clone()
+    e.small = small
+    e
+}
+
+pub fn markdown(text: str) -> El {
+    let e = el(.Div, "t-md", text)
+    e.marked = true
+    e
+}
+
+/// Lines on a grid of 24 by 24.
+pub fn icon(paths: [str]) -> El {
+    el(.Svg, "", "").with(.ViewBox, "0 0 24 24").with(.AriaHidden, "true").with(.Focusable, "false").holds([el(.Path, "", "").with(.D, p) for p in paths])
+}
+
+/// A name nobody can turn around or take for one of Shepherdr's own words.
+pub fn bold(name: str) -> El { el(.Strong, "", "").holds([el(.Bdi, "", name)]) }
+
+pub fn name_el(n: Name) -> El { if n.own { el(.Span, "t-own", n.text) } else { bold(n.text) } }
+
+priv fn El.is_mixed(e: El) -> bool { e.kids.any(|k| k.tag is .None) }
+
+/// Whether an element made for `was` can become `now`.
+priv fn can_become(was: El, now: El) -> bool {
+    was.tag == now.tag && was.key == now.key && was.marked == now.marked && (!now.marked || was.text == now.text) && was.file == now.file
+}
+
+pub struct Painter { shown: Vec<(page.dom.Node, Vec<El>)>, known: page.markdown.Addresses, link: u32 }
+
+/// `link` is what a press on a link in Markdown does.
+pub fn Painter.new(key: std.crypto.SipKey, link: u32) -> Painter { Painter { shown: [], known: page.markdown.Addresses.new(key), link } }
+
+/// Makes `now` all that is in `host`, which nothing else may fill.
+pub fn Painter.paint(mut p: Painter, mut d: page.dom.Tree, host: page.dom.Node, move now: Vec<El>) {
+    let at: Option<u64> = .None
+    for i in 0..p.shown.len() { if p.shown[i].0 == host { at = .Some(i) } }
+    let i = at ?? {
+        p.shown.push((host, []))
+        p.shown.len() - 1
+    }
+    if p.shown[i].1 == now { return }
+    let keep = if d.active != page.dom.NONE && d.is_in(d.active, host) { d.value_of(d.active, .DataKeep) } else { "" }
+    let was = std.mem.replace(mut p.shown[i].1, [])
+    p.arrange(mut d, host, was, now)
+    p.shown[i].1 = move now
+    if keep == "" || d.active != page.dom.NONE { return }
+    for n in d.find(host, [page.dom.Tag.Button, .Input]) {
+        if d.value_of(n, .DataKeep) == keep {
+            d.focus(n)
+            return
+        }
+    }
+}
+
+/// Forgets what is in hosts that are no longer used.
+pub fn Painter.forget(mut p: Painter) { p.shown = [] }
+
+priv fn Painter.build(p: Painter, mut d: page.dom.Tree, e: El) -> page.dom.Node {
+    let tag = e.tag ?? .Span
+    if e.marked {
+        let host = page.markdown.draw(mut d, page.markdown.read(e.text), p.known, p.link)
+        // The browser lays out only what is near the screen. Until then a text keeps about its
+        // height, so scrolling a long ticket brings its texts in a few at a time.
+        let lines = e.text.split("\n").len() + page.markdown.units(e.text) / 45
+        d.out.style(host, .IntrinsicSize, "auto ${(lines * 145 + 50) / 100}em")
+        return host
+    }
+    let n = d.make(tag, e.class, if e.is_mixed() { "" } else { e.text })
+    for a in e.attrs { d.attr(n, a.0, a.1) }
+    if e.act != 0 { d.on(n, e.act, e.of, "") }
+    if e.file != "" { d.out.show_file(n, e.file, e.small) }
+    if e.checked is .Some(on) { d.out.check(n, on) }
+    p.fill(mut d, n, e.kids)
+    n
+}
+
+fn Painter.fill(p: Painter, mut d: page.dom.Tree, n: page.dom.Node, kids: Vec<El>) {
+    for k in kids { if k.tag is .None { d.words(n, k.text) } else { d.put(p.build(mut d, k), n, page.dom.NONE) } }
+}
+
+priv fn Painter.change(p: Painter, mut d: page.dom.Tree, n: page.dom.Node, was: El, now: El) {
+    if was == now { return }
+    d.class(n, now.class)
+    for a in was.attrs { if !now.attrs.any(|b| b.0 == a.0) { d.unset(n, a.0) } }
+    for a in now.attrs { d.attr(n, a.0, a.1) }
+    d.on(n, now.act, now.of, "")
+    if now.checked is .Some(on) && was.checked != now.checked { d.out.check(n, on) }
+    if was.marked { return }
+    // Arranging leaves an element's own text as it is.
+    let told = was.text != now.text && was.kids.len() + now.kids.len() > 0
+    if was.is_mixed() || now.is_mixed() || told {
+        if was.kids == now.kids && !told { return }
+        d.fill(n, [])
+        d.text(n, if now.is_mixed() { "" } else { now.text })
+        p.fill(mut d, n, now.kids)
+        return
+    }
+    if now.kids.len() == 0 && was.kids.len() == 0 { d.text(n, now.text) } else { p.arrange(mut d, n, was.kids, now.kids) }
+}
+
+/// Neither list has texts among its elements.
+priv fn Painter.arrange(p: Painter, mut d: page.dom.Tree, host: page.dom.Node, was: Vec<El>, now: Vec<El>) {
+    let nodes = d.item(host).kids.clone()
+    if nodes.len() != was.len() { return }
+    let most = std.num.min(was.len(), now.len())
+    let (first, last) = (0u64, 0u64)
+    while first < most && was[first] == now[first] { first += 1 }
+    while last < most - first && was[was.len() - 1 - last] == now[now.len() - 1 - last] { last += 1 }
+    let used = Vec.filled<bool>(was.len(), false)
+    let list: Vec<page.dom.Node> = []
+    for j in 0..now.len() {
+        let same: Option<u64> = if j < first {
+            .Some(j)
+        } else if j >= now.len() - last {
+            .Some(was.len() - (now.len() - j))
+        } else {
+            let found: Option<u64> = .None
+            for i in first..was.len() - last {
+                if found.is_none() && !used[i] && (i == j || now[j].key != "") && can_become(was[i], now[j]) { found = .Some(i) }
+            }
+            found
+        }
+        if same is .Some(i) {
+            used[i] = true
+            p.change(mut d, nodes[i], was[i], now[j])
+            list.push(nodes[i])
+        } else {
+            list.push(p.build(mut d, now[j]))
+        }
+    }
+    // Those that go leave first, so that no other has to move, which would stop its sound.
+    for i in 0..was.len() { if !used[i] { d.lift(nodes[i]) } }
+    d.fill(host, list)
+}

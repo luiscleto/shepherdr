@@ -1,0 +1,63 @@
+/// The parent process: runs the server and starts it again after a fault.
+namespace app
+
+priv const MINUTE: u64 = 60_000_000_000
+/// Faults within a minute after which it gives up.
+priv const MOST_FAULTS: u64 = 5
+/// How often it looks for signals. Blood's own wait for a child looks every 20 ms, so waiting for both
+/// at once would save next to nothing.
+priv const LOOK_EVERY: u64 = 50_000_000
+
+/// Runs the server with the same arguments until it ends by itself or is asked to. Answers the
+/// server's exit code.
+fn watch(args: Vec<str>, signals: std.sys.SignalWatcher) -> u8 needs { Machine } fails { Stop } {
+    let command = std.sys.command(own_program())
+    command.args.push(SERVER.clone())
+    for a in args { command.args.push(a.clone()) }
+    let around: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { if name != core.SERVER_MARK { around.push("$name=$value") } }
+    around.push("${core.SERVER_MARK}=1")
+    command.env = .Some(around)
+    let faults: Vec<u64> = []
+    loop {
+        let (exit, asked) = run_once(command, signals) catch { e => fail Stop { text: "start the server: $e" } }
+        // The server ends with 0, 1 or 2 when it means to.
+        if exit is .Code { code } && code <= 2 { return code }
+        // A signal to the whole group may end the server before it can listen for one.
+        if exit is .Signal { number } && (number == 2 || number == 15) { return 0 }
+        if asked { return 1 }
+        let now = std.sys.Clock.now()
+        faults.retain { at => now - at < MINUTE }
+        faults.push(now)
+        if faults.len() >= MOST_FAULTS { fail Stop { text: "the server failed $MOST_FAULTS times within a minute" } }
+        let why = reason(exit)
+        provide { Log(.Info) } { std.Log.error("Shepherdr failed and starts again", [.Str("reason", why)]) }
+    }
+}
+
+priv fn reason(exit: std.sys.Exit) -> str {
+    match exit { .Code { code } => "exit code $code", .Signal { number } => "signal $number", .Unknown => "unknown" }
+}
+
+/// This very program: on Linux also when its file has been replaced meanwhile, on a Mac by its path.
+fn own_program() -> str needs { std.os.Libc, std.sys.Env } {
+    if std.os.target() is .Linux { "/proc/self/exe" } else { std.os.self_path() ?? program_name() }
+}
+
+/// Runs the server once. Also answers whether a signal asked it to stop.
+priv fn run_once(command: std.sys.Command, signals: std.sys.SignalWatcher) -> (std.sys.Exit, bool) needs { std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    })?
+    let asked = false
+    loop {
+        let done = child.wait_within(LOOK_EVERY) catch { e => { child.abort(); fail e } }
+        // Without an answer there is no signal to pass on; the next look asks again.
+        while (std.sys.Signals.try_recv(signals) ?? .None) is .Some(_) {
+            asked = true
+            // This fails when the server has just ended, which the next look shows.
+            if done is .None { let _ = try child.write_all("x") }
+        }
+        if done is .Some(_) { return (child.wait()?, asked) }
+    }
+}

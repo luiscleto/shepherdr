@@ -1,0 +1,21 @@
+/// Joins tickets to the Herdrs: finds terminals in them, sends answers and wakes agents. README.md
+/// is its interface.
+Package {
+    name: "tickets.wake"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    // For the tests, which use a real folder.
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "access.session", caps: [] }
+        Dep { name: "core", caps: [] }
+        Dep { name: "core.folder", caps: [.Fs], allow_ffi: true }
+        Dep { name: "core.mac", caps: [], allow_ffi: true }
+        Dep { name: "core.owner", caps: [], allow_ffi: true }
+        Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "herdr.tui", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "shares", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "terminal.core", caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "tickets", caps: [.Clock, .Env, .Fs, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "core.private", caps: [.Env, .Fs, .Random] }
+    ]
+}

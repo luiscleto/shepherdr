@@ -1,0 +1,368 @@
+/// What the commands print for people and agents. What somebody chose or wrote is in quotes or after
+/// a mark, so that none of it can pass for what Shepherdr says.
+namespace tickets
+
+/// Writes who did something: this terminal for the one that ran the command, and another terminal by
+/// its name in quotes. It holds the names that more than one other terminal in the same output has,
+/// which also get their agent.
+struct Names { shared: Vec<str> }
+
+fn names_of(everyone: Vec<WhoView>) -> Names {
+    let first: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let shared: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for who in everyone {
+        if who.kind != TERMINAL || who.me { continue }
+        let short = who.short()
+        if first.get_cloned(short) is .Some(id) {
+            if id != who.id {
+                shared.insert(short, true)
+                continue
+            }
+        }
+        first.insert(short, who.id.clone())
+    }
+    Names { shared: shared.keys_cloned() }
+}
+
+/// The terminal's name, always in quotes: an agent can choose its space, folder and tab names, and
+/// Shepherdr's own words, such as the person, are never in quotes.
+priv fn WhoView.short(w: WhoView) -> str { core.text.escaped(w.place_and_tab()) }
+
+fn Names.of(n: Names, who: WhoView) -> str {
+    if who.me { return "this terminal" }
+    if who.kind != TERMINAL { return who.name.clone() }
+    let short = who.short()
+    if who.agent == "" || !n.shared.contains(short) { short } else { "$short (${agent_name(who.agent)})" }
+}
+
+/// Who it is in a sentence that already names `other`
+priv fn Names.again(n: Names, who: WhoView, other: WhoView) -> str { if who.id == "" || who.id != other.id { n.of(who) } else { "itself" } }
+
+/// The agents that Shepherdr knows, each by its names. The same as `herdr.core.AGENTS`, which needs
+/// the network.
+const AGENTS: [str; 26] = [
+    "claude claude-code", "codex", "gemini", "antigravity agy", "grok grok-build", "omp oh-my-pi", "opencode", "amp", "cline"
+    "copilot github-copilot", "crush", "cursor cursor-agent", "devin", "droid", "goose", "hermes", "kilo"
+    "kimi kimi-code kimicodecli", "kiro kiro-cli", "letta", "maki", "mastracode", "muse", "pi", "qoder qodercli", "qwen"
+]
+
+/// A terminal can report any agent, so only one that Shepherdr knows has no quotes.
+priv fn agent_name(agent: str) -> str {
+    let wanted = core.text.lower(agent)
+    for names in AGENTS { for each in names.split(" ") { if each == wanted { return agent.clone() } } }
+    core.text.escaped(agent)
+}
+
+/// Everyone that the ticket's text names
+priv fn TicketView.everyone(t: TicketView) -> Vec<WhoView> {
+    let out: Vec<WhoView> = [t.asked_by.clone()]
+    if t.assignee is .Some(a) {
+        out.push(a.who())
+        out.push(a.by.clone())
+    }
+    for w in t.watchers { out.push(w.who()) }
+    for f in t.files {
+        out.push(f.by.clone())
+        if f.shared_by is .Some(w) { out.push(w.clone()) }
+    }
+    for e in t.trail {
+        out.push(e.who.clone())
+        if e.whom is .Some(w) { out.push(w.clone()) }
+        if e.was is .Some(w) { out.push(w.clone()) }
+    }
+    out
+}
+
+priv fn clock(at: core.text.Time) -> str needs { Zone } { core.text.Time { offset: Zone.offset(at), ..at }.shown() }
+
+fn print(asked: Request, r: Response) -> str needs { Zone } {
+    let out = ""
+    if r.ticket is .Some(t) {
+        print_change(mut out, asked, r, t)
+        return out
+    }
+    match asked.op {
+        "list" => print_list(mut out, asked, r.list, r.hidden)
+        "agents" => print_agents(mut out, asked, r.agents)
+        "projects" => print_projects(mut out, r.projects)
+        "new-project" => if r.projects.len() > 0 { out.push("Created the project ${core.text.quoted(r.projects[0].name)} with this terminal's space in it.\n") }
+        _ => {
+            let everyone: Vec<WhoView> = []
+            for t in r.list { for w in t.everyone() { everyone.push(w.clone()) } }
+            let names = names_of(everyone)
+            for i in 0..r.list.len() {
+                if i > 0 { out.push("\n") }
+                print_ticket(mut out, r.list[i], names)
+            }
+        }
+    }
+    out
+}
+
+/// What a command that changed or waited for one ticket prints
+priv fn print_change(mut out: str, asked: Request, r: Response, t: TicketView) needs { Zone } {
+    let names = names_of(t.everyone())
+    let name = "#${t.number}"
+    let state = state_label(t.state)
+    let outside = if r.outside { "Shepherdr can't tell which terminal this is, so the ticket says Outside Herdr.\n" } else { "" }
+    match asked.op {
+        "new" => out.push("Created task $name, assigned to ${if t.assignee is .Some(a) { names.of(a.who()) } else { "nobody" }}.\n$outside")
+        "ask" => {
+            if t.kind == TASK {
+                out.push("Asked the person to review $name. It is $state.\n")
+            } else if asked.number == 0 {
+                out.push("Ticket $name is waiting for the person.\n")
+            } else {
+                out.push("Your question on $name is updated and waiting for the person.\n")
+            }
+            out.push("${outside}Get the answer with: shepherdr ticket wait ${t.number}\n")
+        }
+        "drop" => out.push(if t.kind == TASK { "$name is Dropped.\n" } else { "Withdrew your question. $name is Dropped.\n" })
+        "comment" => out.push("Commented on $name.\n")
+        "watch" => {
+            out.push("This terminal watches $name. ")
+            out.push(if r.waking {
+                "When it changes, Shepherdr can type a one-line notice here once you are idle or done, or right away while it is Open or Started and assigned to you.\n"
+            } else {
+                "It won't be woken when the ticket changes.\n"
+            })
+            out.push("See changes with: shepherdr ticket list --watching, or shepherdr ticket wait ${t.number} --change\n")
+        }
+        "unwatch" => out.push("This terminal doesn't watch $name.\n")
+        "assign" => {
+            let whom = match asked.to {
+                "me" => "this terminal"
+                "you" => "the person"
+                "none" => "nobody"
+                _ => if t.assignee is .Some(a) { names.of(a.who()) } else { "nobody" }
+            }
+            out.push("$name is assigned to $whom.\n")
+        }
+        "waits-on" => {
+            let held = t.held_by()
+            out.push("$name waits on ${if held == "" { "nothing unfinished" } else { held }}.\n")
+        }
+        "link" => {
+            for f in t.files {
+                let is_asked = false
+                for typed in asked.files { if file_id(typed) == f.id { is_asked = true } }
+                if is_asked { out.push("${core.text.quoted(f.name)} is linked to $name.\n") }
+            }
+        }
+        "edit" => out.push("Changed task $name.\n")
+        "start" | "finish" | "pause" => {
+            out.push("$name is $state.\n")
+            let held = t.held_by()
+            if held != "" && asked.op == "start" { out.push("It still waits on $held.\n") }
+        }
+        "wait" => {
+            if asked.change {
+                out.push("$name changed. It is $state.\n")
+                print_trail(mut out, r.changes, names)
+            } else if t.answer is .Some(a) {
+                out.push("The person answered $name.\n")
+                print_answer(mut out, a, "")
+            } else {
+                out.push("$name is $state without an answer.\n")
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn print_projects(mut out: str, projects: Vec<ProjectView>) {
+    if projects.len() == 0 { out.push("No projects.\n") }
+    let names = names_of([p.created_by.clone() for p in projects])
+    for p in projects { out.push("${core.text.quoted(p.name)}  ${if p.here { "includes this space; " } else { "" }}created by ${names.of(p.created_by)}\n") }
+}
+
+priv fn quote_all(names: Vec<str>) -> str { std.text.join([core.text.quoted(n) for n in names], ", ") }
+
+priv fn print_agents(mut out: str, asked: Request, agents: Vec<AgentView>) {
+    if agents.len() == 0 { out.push(if asked.space { "No terminal in this space has an agent now.\n" } else { "No terminal has an agent now.\n" }) }
+    let width: u64 = 0
+    for a in agents { width = std.num.max(width, a.id.len()) }
+    for a in agents {
+        out.push("${core.text.owned(core.text.padded(a.id, width).view_of())}  ${core.text.escaped(a.name)}")
+        if a.own_name != "" { out.push(", named ${core.text.escaped(a.own_name)}") }
+        out.push(" (${agent_name(a.agent)})  ${a.status}")
+        if a.me { out.push("; this terminal") }
+        if a.tui { out.push("; a Herdr TUI terminal, so it is never woken") }
+        out.push("\n")
+    }
+}
+
+/// What an empty list says
+priv fn no_tickets(asked: Request, hidden: i64) -> str {
+    if hidden > 0 { return "No unfinished tickets." }
+    if asked.filter is .Some(f) && !f.is_empty() { return "No such tickets." }
+    let has_project = asked.project != ""
+    if asked.watching && !asked.space && !has_project { return "This terminal watches no tickets." }
+    if asked.watching || (asked.space && has_project) { return "No such tickets." }
+    if has_project { return "No tickets in that project." }
+    if asked.space { return "No tickets in this terminal's space." }
+    "No tickets."
+}
+
+priv fn print_list(mut out: str, asked: Request, list: Vec<TicketView>, hidden: i64) needs { Zone } {
+    if list.len() == 0 { out.push("${no_tickets(asked, hidden)}\n") }
+    let shown: Vec<WhoView> = []
+    for t in list {
+        shown.push(t.asked_by.clone())
+        if t.assignee is .Some(a) { shown.push(a.who()) }
+    }
+    let names = names_of(shown)
+    for t in list {
+        let held = if is_over(t.state) { "" } else { t.held_by() }
+        out.push("#${t.number}  ${state_label(t.state)}${if held == "" { "" } else { ", waiting on $held" }}  ${core.text.quoted(t.title)}\n")
+        out.push("    ${if t.kind == TASK { "task created by " } else { "asked by " }}${names.of(t.asked_by)}")
+        if t.assignee is .Some(a) { out.push("; assigned to ${names.of(a.who())}") }
+        // Its projects, or its space when it is in none
+        if t.projects.len() > 0 {
+            out.push("; ${if t.projects.len() > 1 { "projects" } else { "project" }} ${quote_all(t.projects)}")
+        } else if t.space != "" {
+            out.push("; space ${core.text.quoted(t.space)}")
+        }
+        out.push("; changed ${clock(t.changed_at)}\n")
+    }
+    if hidden == 1 {
+        out.push("1 finished or dropped ticket isn't listed. Add --all to list it.\n")
+    } else if hidden > 1 {
+        out.push("$hidden finished or dropped tickets aren't listed. Add --all to list them.\n")
+    }
+}
+
+priv fn print_ticket(mut out: str, t: TicketView, names: Names) needs { Zone } {
+    let is_task = t.kind == TASK
+    let what = if is_task { "Task" } else if t.kind == REVIEW { "Review" } else { "Decision" }
+    out.push("Ticket #${t.number}: ${state_label(t.state)}\n$what. ${if is_task { "Created" } else { "Asked" }} by ${names.of(t.asked_by)}, ${clock(t.asked_at)}.\n")
+    if t.projects.len() > 0 { out.push("Project: ${quote_all(t.projects)}\n") }
+    if t.space != "" { out.push("Space: ${core.text.quoted(t.space)}\n") }
+    if t.assignee is .Some(a) {
+        out.push("Assigned to ${names.of(a.who())} by ${names.again(a.by, a.who())}, ${clock(a.at)}.\n")
+    } else {
+        out.push("Assigned to nobody.\n")
+    }
+    // After the person moved the ticket, its asker or creator is another terminal than the one that
+    // wrote it.
+    let writer = if t.trail.len() > 0 { t.trail[0].who.clone() } else { t.asked_by.clone() }
+    out.push("\n${if is_task { "Task" } else { "Question" }}, written by ${names.of(writer)}:\n")
+    quote(mut out, "  ", t.title)
+    if t.body != "" { quote(mut out, "  ", "\n${t.body}") }
+    if t.options.len() > 0 {
+        out.push("Options:\n")
+        quote(mut out, "  ", std.text.join(t.options, "\n"))
+    }
+    if t.review is .Some(r) {
+        out.push("\nReview asked for by ${names.of(r.by)}, ${clock(r.at)}.\n")
+        if r.text != "" {
+            let by = r.by.clone()
+            for e in t.trail { if e.what == REVIEW_ASKED { by = e.who.clone() } }
+            out.push("What to look at, written by ${names.of(by)}:\n")
+            quote(mut out, "  ", r.text)
+        }
+    }
+    if t.answer is .Some(a) && (!is_task || t.review is .Some(_)) {
+        out.push("\nAnswer from the person, ${clock(a.at)}:\n")
+        print_answer(mut out, a, "  ")
+    } else if !is_task || t.review is .Some(_) {
+        out.push("\nNo answer from the person.\n")
+    }
+    print_files(mut out, t.files, names)
+    print_links(mut out, "Waiting on", t.waits_on)
+    print_links(mut out, "Unblocks", t.unblocks)
+    if t.watchers.len() > 0 {
+        out.push("\nWatchers:\n")
+        for w in t.watchers {
+            let why = match w.why {
+                "asked" => if is_task { "created the task" } else { "asked the question" }
+                "assigned" => "was assigned"
+                "itself" => "chose to watch"
+                "person" => "added by the person"
+                "moved" => "moved here by the person"
+                _ => ""
+            }
+            out.push("  ${names.of(w.who())}, $why\n")
+        }
+    }
+    out.push("\nTrail:\n")
+    print_trail(mut out, t.trail, names)
+}
+
+priv fn print_files(mut out: str, files: Vec<FileView>, names: Names) {
+    if files.len() == 0 { return }
+    out.push("\nFiles:\n")
+    for f in files {
+        let by = "linked by ${names.of(f.by)}"
+        let more = "ID ${f.id}"
+        if f.shared_by is .Some(sharer) {
+            by = if f.by.id != "" && f.by.id == sharer.id { "linked and shared by ${names.of(f.by)}" } else { "$by, shared by ${names.of(sharer)}" }
+        } else {
+            more = "Deleted from Shared files."
+        }
+        out.push("  ${core.text.quoted(f.name)} (${f.kind}, ${core.text.size(f.size)}), $by. $more\n")
+    }
+}
+
+priv fn print_links(mut out: str, what: str, links: Vec<LinkView>) {
+    if links.len() == 0 { return }
+    out.push("\n$what:\n")
+    for l in links { out.push("  #${l.number}  ${state_label(l.state)}  ${core.text.quoted(l.title)}\n") }
+}
+
+/// What a line of the trail says that somebody did
+priv fn EntryView.did(e: EntryView, names: Names) -> str {
+    let whom = if e.whom is .Some(w) { names.of(w) } else { "" }
+    let why = unsent_words(e.text)
+    let again = if e.whom is .Some(w) { names.again(w, e.who) } else { "" }
+    match e.what {
+        "created" => "created the task"
+        "asked" => "asked the question"
+        "question_changed" => "changed the question: ${e.text}"
+        "asked_again" => if e.text == "" { "asked again" } else { "asked again, with a new ${e.text}" }
+        "answered" => "answered"
+        "review_asked" => "asked the person to review this"
+        "review_withdrawn" => "took the review back"
+        "task_changed" => "changed the task: ${e.text}"
+        "paused" => "paused"
+        "commented" => "commented"
+        "file_linked" => "linked ${core.text.quoted(e.text)}"
+        "assigned" => if e.whom is .Some(_) {
+            "assigned the ticket to $again"
+        } else if e.text != "" {
+            "left the ticket assigned to nobody, because the terminal it was assigned to had closed"
+        } else {
+            "left the ticket assigned to nobody"
+        }
+        "started" => if e.from == PAUSED { "started again" } else { "started" }
+        "finished" => "finished"
+        "dropped" => "dropped the ticket"
+        "watched" => {
+            let is_own = if e.whom is .Some(w) { e.who.id != "" && e.who.id == w.id } else { false }
+            if is_own { "watches" } else { "added $whom as a watcher" }
+        }
+        "unwatched" => "stopped watching"
+        "watcher_removed" => "removed $whom as a watcher"
+        "terminal_moved" => "moved the ticket from ${if e.was is .Some(w) { names.of(w) } else { "" }} to $again"
+        "moved" => if e.text == "" { "took the ticket out of the project it was put in" } else { "moved the ticket to the project ${core.text.quoted(e.text)}" }
+        "sent" => "sent this to $whom"
+        "not_sent" => "didn't send this to ${if whom == "" { "the terminal the person picked" } else { whom }}, because $why"
+        "unconfirmed" => "couldn't confirm that this reached $whom${if e.text == "" { "" } else { ", because $why" }}"
+        "waits_on" => "made this wait on #${e.ticket}"
+        "waits_on_removed" => "took away the wait on #${e.ticket}"
+        "unblocked" => "${e.text} #${e.ticket}, so nothing holds this up now"
+        "watcher_closed" => "ended the watch of $whom, because its terminal closed"
+        "woke" => "woke $whom"
+        "not_woken" => "didn't wake $whom, because $why"
+        "wake_unconfirmed" => "couldn't confirm waking $whom${if e.text == "" { "" } else { ", because $why" }}"
+        _ => ""
+    }
+}
+
+priv fn print_trail(mut out: str, trail: Vec<EntryView>, names: Names) needs { Zone } {
+    for e in trail {
+        out.push("  ${clock(e.at)}  ${names.of(e.who)} ${e.did(names)}${if e.to == "" { "" } else { " [${state_label(e.to)}]" }}\n")
+        if e.answer is .Some(a) { print_answer(mut out, a, "      ") }
+        if e.what == COMMENTED && e.text != "" { quote(mut out, "      ", e.text) }
+    }
+}

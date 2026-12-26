@@ -1,0 +1,63 @@
+/// The recordings of today's Shepherdr, from its first step to its last.
+namespace tickets.check
+
+priv fn recorded(name: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("BLOODHOUND_ORACLE") ?? "oracle"}/tickets/$name.tsv" }
+
+/// A folder on disk that isn't there yet
+priv fn new_folder(name: str) -> str needs { std.sys.Clock, std.sys.Env } {
+    "${std.sys.Env.var("TMPDIR") ?? "."}/tickets-$name-${std.sys.Clock.wall().ns}"
+}
+
+priv fn replays(name: str) needs { std.sys.Clock, std.sys.Env, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let h = read_history(recorded(name))?
+    let folder = new_folder(name)
+    run(mut h, "$folder/tickets")
+    std.sys.Fs.remove_tree(folder)?
+    assert h.checked > 400
+    std.test.assert_eq_str("${h.wrong.len()} of ${h.checked} steps differ", std.text.join(h.wrong, "\n"), "")
+}
+
+test "every rule, step by step, gives the same answers and files" { provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System } { replays("scripted")? } } }
+
+test "a long random history gives the same answers and files" { provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System } { replays("random-1")? } } }
+
+test "every command asks for and prints the same" {
+    provide { std.sys.Host } {
+        let (wrong, count) = run_commands(read_history(recorded("commands"))?)
+        assert count > 300
+        std.test.assert_eq_str("${wrong.len()} of $count commands differ", std.text.join(wrong, "\n"), "")
+    }
+}
+
+test "damaged files and requests stop nothing" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System } {
+        let folder = new_folder("fuzz")
+        let h = read_history(recorded("random-1"))?
+        run(mut h, "$folder/good")
+        let n = fuzz(Seeds.read(recorded("random-1"), recorded("commands"), "$folder/good")?, "$folder/tickets", 1, 1)
+        std.sys.Fs.remove_tree(folder)?
+        assert n.read > 0 && n.done > 0
+    } }
+}
+
+test "the folder that was opened stays the one in use" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Said(), Told() } {
+        let base = new_folder("moved")
+        let store = tickets.open("$base/tickets") catch { tickets.NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
+        let seen: Result<(bool, bool, u64, u64), std.sys.IoError> = try {
+            std.sys.Fs.rename("$base/tickets", "$base/away")?
+            std.sys.Fs.create_dir_mode("$base/tickets", 0o700)?
+            let is_saved = store.with_mutex({ mut s => try s.set_waking(false) }) is .Ok(_)
+            // Another can have the folder that took its place, but not this one.
+            let is_refused = false
+            match try tickets.open("$base/away") {
+                .Ok(other) => tickets.close(move other)
+                .Err(_) => is_refused = true
+            }
+            (is_saved, is_refused, std.sys.Fs.list("$base/tickets")?.len(), std.sys.Fs.list("$base/away")?.len())
+        }
+        tickets.close(move store)
+        assert seen? == (true, true, 0, 1)
+        std.sys.Fs.remove_tree(base)?
+    } }
+}

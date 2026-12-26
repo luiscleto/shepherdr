@@ -1,0 +1,29 @@
+/// Every flag of the main command, with its help, in the order the help shows them.
+namespace app
+
+/// `herdr_socket` and `temporary` are the two usual values that depend on the machine.
+fn flag_rules(herdr_socket: str, temporary: str) -> Vec<Rule> {
+    [
+        Rule { name: "herdr-core-socket", kind: .Value, usual: "", help: "Unix socket for herdr-core (default $$XDG_RUNTIME_DIR/herdr-core/default.sock)" },
+        Rule { name: "herdr-reply-limit", kind: .Text, usual: "64MiB", help: "largest reply Shepherdr reads from Herdr: bytes, KiB, MiB, or GiB, at least 1MiB" },
+        Rule { name: "herdr-socket", kind: .Text, usual: herdr_socket.clone(), help: "Unix socket for the Herdr TUI" },
+        Rule { name: "listen", kind: .Text, usual: "127.0.0.1:8787", help: "localhost address to listen on" },
+        Rule { name: "log-level", kind: .Text, usual: "info", help: "minimum log level: debug, info, warn, or error" },
+        Rule { name: "no-sign-in", kind: .Switch, usual: "", help: "run without passkey protection for this start" },
+        Rule { name: "no-sign-in-origin", kind: .Value, usual: "", help: "with -no-sign-in, one private HTTPS origin accepted besides loopback, for this start" },
+        Rule { name: "public-origin", kind: .Value, usual: "", help: "canonical private HTTPS origin for protected access" },
+        Rule { name: "request-body-time", kind: .Text, usual: "30s", help: "time allowed to send any other request body, such as 30s or 2m" },
+        Rule { name: "reset-notifications", kind: .Switch, usual: "", help: "clear notification subscriptions, keys, and contact, then exit" },
+        Rule { name: "session-lifetime", kind: .Value, usual: "", help: "protected session duration: 1d through 365d, or none" },
+        Rule { name: "share-dir", kind: .Value, usual: "", help: "folder that keeps the files agents share with shepherdr share, until they are deleted, and agents' tickets in its tickets folder (default $$XDG_DATA_HOME/shepherdr/shared, else ~/.local/share/shepherdr/shared)" },
+        Rule { name: "share-limit", kind: .Text, usual: "1GiB", help: "largest file an agent may share: bytes, KiB, MiB, GiB, or none" },
+        Rule { name: "share-socket", kind: .Value, usual: "", help: "owner-only socket shepherdr share streams to (default $$XDG_RUNTIME_DIR/shepherdr/share.sock)" },
+        Rule { name: "share-total", kind: .Text, usual: "10GiB", help: "most bytes shared files may keep in all: bytes, KiB, MiB, GiB, or none" },
+        Rule { name: "skill", kind: .Switch, usual: "", help: "print a note for agents about shepherdr share and shepherdr ticket, then exit" },
+        Rule { name: "upload-limit", kind: .Text, usual: "1GiB", help: "file bytes allowed per send: bytes, KiB, MiB, GiB, or none; staged files live under -upload-parent, which defaults to the system temp directory and may be RAM-backed" },
+        Rule { name: "upload-min-rate", kind: .Text, usual: "8KiB", help: "slowest average a file send may arrive at, per second, after its first 30s: bytes, KiB, MiB, GiB, or none" },
+        Rule { name: "upload-parent", kind: .Text, usual: temporary.clone(), help: "parent directory for workspace file uploads" },
+        Rule { name: "vapid-contact", kind: .Value, usual: "", help: "operator contact for Web Push (mailto: or HTTPS URI)" },
+        Rule { name: "version", kind: .Switch, usual: "", help: "print the Shepherdr version and exit" }
+    ]
+}

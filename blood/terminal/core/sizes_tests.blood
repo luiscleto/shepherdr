@@ -1,0 +1,80 @@
+namespace terminal.core
+
+const APP: Size = Size { cols: 120, rows: 40 }
+const PHONE: Size = Size { cols: 46, rows: 41 }
+const DESKTOP: Size = Size { cols: 160, rows: 48 }
+
+/// Two pages at one terminal, and the Herdr app's window. Herdr Core applies one size after the
+/// other, and every page sees each change.
+priv struct Room { sizes: Sizes, now: Size, phone: u64, desktop: u64 }
+
+/// Gives the terminal a size and plays out what follows. A program may answer every change with
+/// something that the app replies to, which gives the app the size. Answers how often a page took
+/// its size back, and what the terminal has in the end.
+priv fn play_out(mut r: Room, to: Size, program_answers: bool) -> (u64, Size) {
+    let pending: Vec<Size> = [to]
+    let taken: u64 = 0
+    while taken < 100 {
+        let next = pending.try_remove(0) ?? break
+        if next == r.now { continue }
+        r.now = next
+        for id in [r.phone, r.desktop] {
+            if r.sizes.takes_back(id, next) {
+                if r.sizes.wanted(id) is .Some(size) { pending.push(size) }
+                taken += 1
+            }
+        }
+        if program_answers && next != APP { pending.push(APP) }
+    }
+    (taken, r.now)
+}
+
+test "taking a size back is bounded, and two pages never answer each other" {
+    let sizes = Sizes.new()
+    let phone = sizes.join("t1", Size { cols: 46, rows: 35 })
+    let desktop = sizes.join("t1", DESKTOP)
+    let other = sizes.join("t2", APP)
+    sizes.asked(phone, PHONE)
+    sizes.keep(other)
+    let r = Room { sizes, now: PHONE, phone, desktop }
+    // A page that hasn't said that it is in view holds nothing.
+    assert play_out(mut r, APP, false) == (0, APP)
+    r.sizes.keep(phone)
+    assert play_out(mut r, PHONE, false) == (0, PHONE)
+    r.sizes.keep(desktop)
+    assert play_out(mut r, DESKTOP, false) == (0, DESKTOP)
+    assert play_out(mut r, APP, false) == (1, DESKTOP)
+    // Only once for each keep.
+    assert play_out(mut r, APP, false) == (0, APP)
+    r.sizes.keep(phone)
+    assert play_out(mut r, PHONE, false) == (0, PHONE)
+    assert play_out(mut r, APP, false) == (1, PHONE)
+    // A program that answers every change gets no endless exchange.
+    r.sizes.keep(phone)
+    assert play_out(mut r, APP, true) == (1, APP)
+    r.sizes.keep(desktop)
+    assert play_out(mut r, DESKTOP, true) == (1, APP)
+    r.sizes.keep(desktop)
+    assert play_out(mut r, DESKTOP, false) == (0, DESKTOP)
+    r.sizes.keep(phone)
+    assert play_out(mut r, PHONE, false) == (0, PHONE)
+    // With the phone out of view, the desktop holds.
+    r.sizes.stop(phone)
+    assert play_out(mut r, APP, false) == (1, DESKTOP)
+    r.sizes.stop(desktop)
+    assert play_out(mut r, APP, false) == (0, APP)
+    r.sizes.keep(desktop)
+    r.sizes.keep(phone)
+    let _ = play_out(mut r, PHONE, false)
+    assert play_out(mut r, DESKTOP, false) == (0, DESKTOP)
+    assert play_out(mut r, PHONE, false) == (0, PHONE)
+}
+
+test "a page that left holds nothing" {
+    let sizes = Sizes.new()
+    let id = sizes.join("t1", PHONE)
+    sizes.keep(id)
+    sizes.leave(id)
+    assert !sizes.takes_back(id, APP)
+    assert sizes.wanted(id) == .None
+}

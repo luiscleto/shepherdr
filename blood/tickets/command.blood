@@ -1,0 +1,247 @@
+/// `shepherdr ticket`: what it prints and returns, without the socket. `start` reads the command and
+/// answers what to ask Shepherdr, and `Command.finish` prints the answer.
+namespace tickets
+
+/// How far a moment here is from UTC, in seconds, for the times that commands print
+pub shareable service Zone {
+    fn offset(at: core.text.Time) -> i32;
+}
+
+/// What a command prints, and its exit code: 0 when done, 1 when refused or Shepherdr can't be
+/// reached, 2 for a command that can't be read.
+pub struct Done { code: u8, out: str = "", err: str = "" }
+
+/// A command that was read
+pub enum Started { Done(Done), Ask(Command) }
+
+pub struct Command {
+    /// The share socket that `-socket` names, or empty for the usual one
+    socket: str
+    /// The request, as one JSON value
+    request: std.bytes.Bytes
+    priv asked: Request
+    priv as_json: bool
+}
+
+/// Reads the command, from the words after `shepherdr ticket`. `broken` are the places of those that
+/// weren't valid UTF-8 and were repaired. A title or a name may not be, any other text may.
+pub fn start(args: [str], broken: Vec<u64>) -> Started {
+    if args.len() == 0 { return .Done(Done { code: 2, err: TICKET_HELP }) }
+    let op = args[0].clone()
+    if op == "help" || op == "--help" || op == "-help" || op == "-h" { return .Done(Done { code: 0, out: TICKET_HELP }) }
+    let help = command_help(op)
+    if help == "" { return .Done(Done { code: 2, err: "shepherdr ticket has no command ${core.text.quote(op)}.\n\n$TICKET_HELP" }) }
+    let flags = flags_of(op)
+    let words: Vec<str> = flags.read(args[1..args.len()], [at - 1 for at in broken if at > 0]) catch {
+        BadFlags.Help => return .Done(Done { code: 0, out: "$help$OPTIONS_HELP" })
+        BadFlags.Bad(why) => return .Done(unreadable(why, flags.is_on("json"), help))
+    }
+    let as_json = flags.is_on("json")
+    let r = read_request(op, flags, words) catch { Refusal { text, .. } => return .Done(unreadable(text, as_json, help)) }
+    // The same checks run again in Shepherdr. Here they also keep a request within the size that
+    // the socket reads.
+    r.check_texts(flags) catch { Refusal { text, .. } => return .Done(Done { code: 2, ..failure(text, as_json) }) }
+    let request = core.json.write(r, .Compact) catch { core.json.Unwritable { text } => return .Done(failure(text, as_json)) }
+    .Ask(Command { socket: flags.last("socket") ?? "", request, asked: r, as_json })
+}
+
+priv fn flags_of(op: str) -> Flags {
+    match op {
+        "ask" => Flags.new(["json", "review"], ["socket", "title", "body", "project", "option"])
+        "edit" => Flags.new(["json"], ["socket", "title", "body"])
+        "new" => Flags.new(["json"], ["socket", "title", "body", "project", "for", "waits-on"])
+        "waits-on" => Flags.new(["json", "remove"], ["socket"])
+        "wait" => Flags.new(["json", "change"], ["socket"])
+        "agents" => Flags.new(["json", "space"], ["socket"])
+        "list" => Flags.new(["json", "space", "watching", "ready", "all"], ["socket", "project", "state", "assignee", "kind"])
+        _ => Flags.new(["json"], ["socket"])
+    }
+}
+
+/// A failure as the command prints it
+priv fn failure(why: str, as_json: bool) -> Done {
+    if as_json { return Done { code: 1, out: json_line(ErrorOut { error: why.clone() }) } }
+    let text = if why.ends_with(".") { why[0..why.len() - 1].clone() } else { why.clone() }
+    if text == "" { return Done { code: 1, err: ".\n" } }
+    let first = text.byte(0)
+    if first >= 'a' && first <= 'z' { text = "${core.text.upper(text[0..1])}${text[1..text.len()]}" }
+    Done { code: 1, err: "$text.\n" }
+}
+
+priv fn unreadable(why: str, as_json: bool, help: str) -> Done {
+    let out = failure(why, as_json)
+    out.code = 2
+    if !as_json { out.err.push("\n$help") }
+    out
+}
+
+const WHO_IT_IS_FOR: str = "say who it is for: me, you, none, or a terminal's ID from shepherdr ticket agents; a name isn't accepted"
+
+/// Who a ticket is for: me, you, none or a terminal's ID, which is one word
+priv fn assignee_word(word: str) -> str fails { Refusal } {
+    if word == "" || has_space(word) { fail refused(.Invalid, WHO_IT_IS_FOR) }
+    word.clone()
+}
+
+priv fn read_request(op: str, flags: Flags, words: Vec<str>) -> Request fails { Refusal } {
+    let title = flags.last("title")
+    let body = flags.last("body")
+    let filter = Filter { states: flags.all("state"), assignee: flags.last("assignee") ?? "", kind: flags.last("kind") ?? "", ready: flags.is_on("ready"), all: flags.is_on("all") }
+    let r = Request {
+        op: op.clone(), watching: flags.is_on("watching"), space: flags.is_on("space"), change: flags.is_on("change"), remove: flags.is_on("remove")
+        question: .Some(Question { title: title.clone(), body: body.clone(), project: if op == "list" { .None } else { flags.last("project") }, options: flags.all("option"), review: flags.is_on("review") })
+    }
+    r.read_words(words)?
+    if flags.last("for") is .Some(to) {
+        r.to = assignee_word(to)?
+        if r.to == "none" { fail refused(.Invalid, "leave out --for to create a task for nobody") }
+    }
+    if op == "new" { r.numbers = [ticket_number(n)? for n in flags.all("waits-on")] }
+    filter.check()?
+    if !filter.is_empty() || filter.all { r.filter = .Some(filter) }
+    if op == "new" && title is .None { fail refused(.Invalid, "give the task's title with --title") }
+    if op == "edit" && title is .None && body is .None { fail refused(.Invalid, "give a new --title or --body") }
+    r
+}
+
+/// Reads the words that aren't options.
+priv fn Request.read_words(mut r: Request, words: Vec<str>) fails { Refusal } {
+    match r.op {
+        "list" | "projects" | "new" | "agents" => {
+            if words.len() > 0 { fail refused(.Invalid, "${r.op} takes no ${core.text.quote(words[0])}") }
+            return
+        }
+        "new-project" => {
+            if words.len() == 0 { fail refused(.Invalid, "give the project's name") }
+            r.project = std.text.join(words, " ")
+            return
+        }
+        "ask" => if words.len() == 0 { return }
+        _ => {}
+    }
+    if words.len() == 0 { fail refused(.Invalid, "give a ticket number") }
+    if r.op == "show" {
+        r.numbers = distinct([ticket_number(w)? for w in words])?
+        return
+    }
+    r.number = ticket_number(words[0])?
+    let rest = [words[i].clone() for i in 1..words.len()]
+    match r.op {
+        "comment" => {
+            r.text = std.text.join(rest, " ")
+            if core.text.trim(r.text).len == 0 { fail refused(.Invalid, "give the comment's text") }
+        }
+        "assign" => {
+            if rest.len() != 1 { fail refused(.Invalid, WHO_IT_IS_FOR) }
+            r.to = assignee_word(rest[0])?
+        }
+        "waits-on" => {
+            if rest.len() == 0 { fail refused(.Invalid, "give the tickets it waits on") }
+            r.numbers = [ticket_number(w)? for w in rest]
+        }
+        "link" => {
+            if rest.len() == 0 { fail refused(.Invalid, "give the ID of a shared file, as shepherdr share printed it") }
+            r.files = rest
+        }
+        _ => if rest.len() > 0 { fail refused(.Invalid, "${r.op} takes one ticket number, not also ${core.text.quote(rest[0])}") }
+    }
+}
+
+priv fn check_whole(what: str, is_broken: bool) fails { Refusal } { if is_broken { fail refused(.Invalid, "$what isn't valid UTF-8 text") } }
+
+priv fn Request.check_texts(mut r: Request, flags: Flags) fails { Refusal } {
+    check_whole("the title", flags.is_last_broken("title"))?
+    check_whole(if r.op == "list" { "the project's name" } else { "the project" }, flags.is_last_broken("project"))?
+    check_whole("the project's name", r.op == "new-project" && flags.has_broken_word)?
+    let q = (r.question ?? Question {}).check()?
+    check_whole("an option", flags.is_any_broken("option"))?
+    let is_empty = q.title is .None && q.body is .None && q.project is .None && q.options.len() == 0 && !q.review
+    r.question = if is_empty { .None } else { .Some(q) }
+    r.text = clean_text("the comment", r.text)?
+    if r.op == "new-project" {
+        r.project = check_line("the project's name", r.project, MOST_PROJECT_NAME)?
+    } else if r.op == "list" && flags.last("project") is .Some(name) {
+        r.project = check_line("the project's name", name, MOST_PROJECT_NAME)?
+    }
+}
+
+@core.json.Data(go: "")
+@derive(core.json.Data)
+priv struct ErrorOut { error: str }
+
+@core.json.Data(go: "")
+@derive(core.json.Data)
+priv struct ProjectsOut { projects: Vec<ProjectView> }
+
+@core.json.Data(go: "")
+@derive(core.json.Data)
+priv struct TicketOut { ticket: TicketView, @core.json.Data(omit) changes: Vec<EntryView> }
+
+@core.json.Data(go: "")
+@derive(core.json.Data)
+priv struct AgentsOut { agents: Vec<AgentView> }
+
+@core.json.Data(go: "")
+@derive(core.json.Data)
+priv struct ListOut { tickets: Vec<TicketView>, hidden: i64 }
+
+@core.json.Data(go: "")
+@derive(core.json.Data)
+priv struct ShownOut { tickets: Vec<TicketView> }
+
+/// The marks that any answer on the share socket has
+@core.json.Data(go: "shares.Reply")
+@derive(core.json.Data)
+priv struct Mark {
+    tickets: bool = false
+    unlinked: str = ""
+    ready: bool = false
+    id: str = ""
+    name: str = ""
+    size: i64 = 0
+    address: str = ""
+    error: str = ""
+}
+
+/// One line of JSON, without the escapes that a web page needs. Nothing, if it can't be written.
+priv fn json_line<T: core.json.Data>(x: T) -> str {
+    let line = core.json.write(x, .PlainLine) catch { core.json.Unwritable { .. } => return "" }
+    core.text.owned(line.view_of())
+}
+
+const NO_ANSWER: str = "Shepherdr stopped answering. Once it runs again, shepherdr ticket list and show say what was kept."
+
+/// What the command prints when Shepherdr can't be asked. Without a reason it stopped answering.
+pub fn Command.fail_with(c: Command, why: str) -> Done { failure(if why == "" { NO_ANSWER } else { why }, c.as_json) }
+
+/// What the command prints for the line that Shepherdr answered
+pub fn Command.finish(c: Command, line: [u8]) -> Done needs { Zone } {
+    let mark: Mark = core.json.read<Mark>(line, .Whole) catch { _ => return failure(NO_ANSWER, c.as_json) }
+    if !mark.tickets { return failure("The Shepherdr that is running is older and has no tickets. Ask the person to restart Shepherdr.", c.as_json) }
+    let r: Response = core.json.read<Response>(line, .Whole) catch { _ => return failure("Shepherdr's answer couldn't be read", c.as_json) }
+    if r.error != "" {
+        let why = r.error.clone()
+        if r.names is .Some(who) && !c.as_json { why = std.text.replace(why, who.name, names_of([]).of(who)) }
+        return failure(why, c.as_json)
+    }
+    let op = c.asked.op.clone()
+    let done = Done { code: 0 }
+    if op == "wait" && !c.asked.change {
+        let is_answered = if r.ticket is .Some(t) { t.answer is .Some(_) } else { false }
+        if !is_answered { done.code = 1 }
+    }
+    done.out = if !c.as_json {
+        print(c.asked, r)
+    } else if op == "projects" || op == "new-project" {
+        json_line(ProjectsOut { projects: r.projects.clone() })
+    } else if r.ticket is .Some(t) {
+        json_line(TicketOut { ticket: t.clone(), changes: r.changes.clone() })
+    } else if op == "agents" {
+        json_line(AgentsOut { agents: r.agents.clone() })
+    } else if op == "list" {
+        json_line(ListOut { tickets: r.list.clone(), hidden: r.hidden })
+    } else {
+        json_line(ShownOut { tickets: r.list.clone() })
+    }
+    done
+}

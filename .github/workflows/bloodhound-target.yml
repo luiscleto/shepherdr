@@ -1,0 +1,186 @@
+name: Bloodhound for one target
+
+# Builds, tests and tries Bloodhound for one kind of machine. bloodhound.yml and bloodhound-release.yml
+# start it once for each target, after they have put the finished page in the artifact `page`. What
+# passed everything ends up in the artifact `candidate-TARGET`.
+#
+# Sometimes GitHub has no Mac free, and a job ends without a single step. `gh run rerun RUN --failed`
+# repeats just those jobs and what waits for them.
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: linux_amd64, linux_arm64, darwin_arm64 or darwin_amd64
+        required: true
+        type: string
+      builder:
+        description: The machine that builds and tests. There is no Blood for Intel Macs, so an Apple silicon one does that for them
+        required: true
+        type: string
+      runner:
+        description: A machine of the target's own kind
+        required: true
+        type: string
+      tag:
+        description: Such as bloodhound-v1.2.3
+        required: true
+        type: string
+      commit_sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TARGET: ${{ inputs.target }}
+  TAG: ${{ inputs.tag }}
+  SHA: ${{ inputs.commit_sha }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The checkers don't work with musl, so the tests run in a normal build with them, and the packed
+  # program is tried without them.
+  test:
+    name: Test with ${{ matrix.checker }}, ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        checker: [asan, tsan]
+        part: [1/2, 2/2]
+    runs-on: ${{ inputs.builder }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit_sha }}
+      - name: Get Blood and what it needs
+        run: scripts/release/runner.sh "$RUNNER_TEMP/blood"
+      - name: Test
+        env:
+          CHECKER: ${{ matrix.checker }}
+          PART: ${{ matrix.part }}
+        run: scripts/release/test.sh "$RUNNER_TEMP/blood/blood" "--$CHECKER" "$PART"
+
+  build:
+    name: Build
+    runs-on: ${{ inputs.builder }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit_sha }}
+      - name: Get Blood and what it needs
+        run: scripts/release/runner.sh "$RUNNER_TEMP/blood"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: page
+          path: ${{ runner.temp }}/page
+      - name: Build and pack
+        run: BLOOD="$RUNNER_TEMP/blood/blood" PAGE="$RUNNER_TEMP/page" scripts/release/package.sh "$TARGET" "$TAG" "$SHA" "$RUNNER_TEMP/built"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ inputs.target }}
+          if-no-files-found: error
+          overwrite: true
+          path: ${{ runner.temp }}/built/out
+
+  try:
+    name: Try the packed program
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit_sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-${{ inputs.target }}
+          path: ${{ runner.temp }}/built
+      - name: Unpack and check
+        run: scripts/release/unpack.sh "$TARGET" "$TAG" "$SHA" "$RUNNER_TEMP/built" "$RUNNER_TEMP/u"
+      - name: Get Herdr 0.9.5 and Herdr Core 0.1.23
+        run: scripts/release/herdrs.sh "$TARGET" "$RUNNER_TEMP/t"
+      - name: Start it beside both Herdrs
+        run: scripts/release/smoke.sh "$RUNNER_TEMP/u/bloodhound_${TAG#bloodhound-v}_$TARGET/shepherdr" "$RUNNER_TEMP/t" "$RUNNER_TEMP/s"
+      - name: Compare it with the released Go version
+        run: scripts/release/beside_go.sh "$TARGET" "$RUNNER_TEMP/u/bloodhound_${TAG#bloodhound-v}_$TARGET/shepherdr" "$RUNNER_TEMP/t" "$RUNNER_TEMP/c"
+      - name: Collect what they left
+        if: ${{ failure() }}
+        run: scripts/release/logs.sh "$RUNNER_TEMP" "$RUNNER_TEMP/logs"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: logs-try-${{ inputs.target }}
+          if-no-files-found: ignore
+          overwrite: true
+          path: ${{ runner.temp }}/logs
+
+  # Safari on a Mac, Chrome on Linux. Not on ARM, where GitHub's machines have no browser. A browser
+  # that won't be driven is no reason to leave a program out, so nothing waits for this.
+  browser:
+    name: Open it in a browser
+    if: ${{ inputs.target != 'linux_arm64' }}
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.commit_sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-${{ inputs.target }}
+          path: ${{ runner.temp }}/built
+      - name: Unpack and check
+        run: scripts/release/unpack.sh "$TARGET" "$TAG" "$SHA" "$RUNNER_TEMP/built" "$RUNNER_TEMP/u"
+      - name: Get Herdr 0.9.5 and Herdr Core 0.1.23
+        run: scripts/release/herdrs.sh "$TARGET" "$RUNNER_TEMP/t"
+      - name: Home, two terminals, Settings and Tickets
+        run: |
+          set -euo pipefail
+          driver=/usr/bin/safaridriver
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sudo safaridriver --enable
+          else
+            driver=$(command -v chromedriver)
+            CHROMIUM=$(command -v google-chrome)
+            export CHROMIUM
+          fi
+          python3 blood/app/check/safari.py "$driver" "$RUNNER_TEMP/u/bloodhound_${TAG#bloodhound-v}_$TARGET/shepherdr" "$RUNNER_TEMP/t/herdr-core-0.1.23/herdr-core" "$RUNNER_TEMP/w" 18900 "$RUNNER_TEMP/t/herdr"
+      - name: Collect pictures and logs
+        if: ${{ !cancelled() }}
+        run: scripts/release/logs.sh "$RUNNER_TEMP" "$RUNNER_TEMP/logs"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: browser-${{ inputs.target }}
+          if-no-files-found: ignore
+          overwrite: true
+          path: ${{ runner.temp }}/logs
+
+  # Only what was built, tested and tried.
+  accept:
+    name: Accept
+    needs: [test, try]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-${{ inputs.target }}
+          path: built
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ inputs.target }}
+          if-no-files-found: error
+          overwrite: true
+          path: built

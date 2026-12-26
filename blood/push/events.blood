@@ -1,0 +1,301 @@
+/// What a notification is about, and what makes one.
+namespace push
+
+/// Something that happened, before anybody is told.
+priv struct Event {
+    /// The choices that it matches, the first of them first. A browser hears only of its first.
+    about: Vec<Choice>
+    /// Where a tap leads.
+    destination: str
+    /// `tui`, `core` or nothing.
+    herdr: str = ""
+    space: str = ""
+    /// What the person called the terminal or its tab.
+    name: str = ""
+    /// It is a terminal of the Herdr app without a space.
+    in_no_space: bool = false
+    pane: str = ""
+    terminal: str = ""
+    /// The device that became trusted, or isn't any more.
+    device: str = ""
+    ticket: i64 = 0
+}
+
+@derive(core.json.Data)
+priv struct Payload {
+    destination: str
+    @core.json.Data(omit) herdr: str
+    kind: str
+    @core.json.Data(omit) name: str
+    @core.json.Data(omit) trust_label: str
+    @core.json.Data(omit) workspace_name: str
+    @core.json.Data(omit) other_terminals: bool
+    @core.json.Data(omit) pane_id: str
+    @core.json.Data(omit) status: str
+    @core.json.Data(omit) terminal_id: str
+    @core.json.Data(omit) ticket: i64
+    @core.json.Data(omit) ticket_kind: str
+}
+
+priv fn Event.word(e: Event) -> str { word_of(e.about[0]) }
+
+priv fn Event.is_status(e: Event) -> bool { e.about[0] is .Working | .Blocked | .Error | .Idle | .Done | .Unknown }
+
+priv fn Event.kind(e: Event) -> str { if e.is_status() { "status" } else if e.ticket != 0 { "ticket" } else { e.word() } }
+
+/// The name that the messages have for a choice about tickets.
+priv fn ticket_word(c: Choice) -> str { word_of(c).strip_prefix("ticket_") ?? "" }
+
+/// The same event for a browser with these choices, about the first one that it matches.
+priv fn narrowed(e: Event, choices: Choices) -> Option<Event> {
+    for each in e.about {
+        if choices.has(each) {
+            let mine = e.clone()
+            mine.about = [each]
+            return .Some(mine)
+        }
+    }
+    .None
+}
+
+/// The message that the page's service worker reads.
+priv fn payload_of(e: Event) -> std.bytes.Bytes fails { Broken } {
+    let status = e.is_status()
+    let p = Payload {
+        destination: e.destination.clone(), herdr: e.herdr.clone(), kind: e.kind(), name: e.name.clone(), trust_label: e.device.clone()
+        workspace_name: e.space.clone(), other_terminals: e.in_no_space
+        pane_id: if status { e.pane.clone() } else { "" }, status: if status { e.word() } else { "" }, terminal_id: if status { e.terminal.clone() } else { "" }
+        ticket: e.ticket, ticket_kind: if e.ticket != 0 { ticket_word(e.about[0]) } else { "" }
+    }
+    core.json.write(p, .Compact) catch { _ => fail broken("write the message") }
+}
+
+/// Writes a line about it into the log.
+priv fn log(level: std.log.Level, text: str, e: Event) needs { std.Log } {
+    let facts: Vec<(str, str)> = [("event_kind", e.kind())]
+    if e.herdr != "" { facts.push(("herdr", e.herdr.clone())) }
+    if e.about[0] is .TrustedSignInAdded | .TrustedSignInRemoved {
+        facts.push(("trusted_sign_in_label", if e.device == "" { "Trusted sign-in" } else { e.device.clone() }))
+    } else {
+        if e.ticket != 0 {
+            let kinds = [ticket_word(each) for each in e.about]
+            facts.push(("ticket", "${e.ticket}"))
+            facts.push(("ticket_changes", "[${std.text.join(kinds, " ")}]"))
+        }
+        facts.push(("workspace_name", e.space.clone()))
+        if e.is_status() {
+            facts.push(("herdr_status", e.word()))
+            if e.in_no_space { facts.push(("other_terminals", "true")) }
+        }
+    }
+    write(level, text, facts)
+}
+
+priv fn write(level: std.log.Level, text: str, facts: [(str, str)]) needs { std.Log } {
+    let fields: Vec<std.log.Field> = [std.log.Field.Str(f.0, f.1) for f in facts]
+    match level {
+        .Trace | .Debug => std.Log.debug(text, fields)
+        .Info => std.Log.info(text, fields)
+        .Warn => std.Log.warn(text, fields)
+        .Error => std.Log.error(text, fields)
+    }
+}
+
+// What a Herdr shows
+
+/// One read of a Herdr, with only what notifications need.
+priv struct Look {
+    spaces: Vec<Space>
+    panes: Vec<Shown>
+    /// A space that is missing may still be open.
+    no_layout: bool
+}
+
+priv struct Space { id: str, name: str }
+
+priv struct Shown {
+    pane: str
+    terminal: str
+    space: str
+    /// Only what the person called it. Titles, agents and paths never count.
+    name: str
+    status: Option<core.model.home.Status>
+}
+
+priv fn look_at_core(s: herdr.core.Snapshot) -> Look {
+    let panes: Vec<Shown> = []
+    for p in s.panes {
+        let shown = Shown { pane: p.address.clone(), terminal: p.terminal_id.clone(), space: p.space.clone(), name: "", status: .None }
+        for t in s.tabs { if t.id == p.tab { shown.name = t.name.clone() } }
+        for a in s.agents { if a.address == p.address && a.terminal_id == p.terminal_id { shown.status = .Some(a.status) } }
+        panes.push(shown)
+    }
+    Look { spaces: [Space { id: each.id.clone(), name: each.label.clone() } for each in s.spaces], panes, no_layout: s.no_layout }
+}
+
+priv fn look_at_tui(s: herdr.tui.Snapshot) -> Look {
+    let panes: Vec<Shown> = []
+    for p in s.panes {
+        let shown = Shown { pane: p.pane_id.clone(), terminal: p.terminal_id.clone(), space: p.workspace_id.clone(), name: "", status: .None }
+        let own = p.label ?? ""
+        for t in s.tabs { if t.tab_id == p.tab_id { shown.name = if core.text.trim(own).len() > 0 { own.clone() } else { tab_name(t.label) } } }
+        for a in s.agents { if a.pane_id == p.pane_id && a.terminal_id == p.terminal_id { shown.status = herdr.tui.read_status(a.agent_status.text) } }
+        panes.push(shown)
+    }
+    Look { spaces: [Space { id: each.workspace_id.clone(), name: each.label.clone() } for each in s.workspaces], panes, no_layout: false }
+}
+
+/// The Herdr TUI calls a tab without a name by its number, and doesn't say so.
+priv fn tab_name(label: str) -> str {
+    let name = core.text.trim(label)
+    for b in name { if !std.text.is_ascii_digit(b) { return core.text.owned(name) } }
+    ""
+}
+
+/// A name that is too long for a notification is left out.
+priv fn space_name(name: str) -> str {
+    let text = core.text.notice_text(name)
+    if core.text.count(text) > 160 { "" } else { text }
+}
+
+/// Names the event's terminal as its Herdr shows it.
+priv fn name_terminal(mut e: Event, look: Look) {
+    for p in look.panes { if p.pane == e.pane && p.terminal == e.terminal { e.take_names(look, p) } }
+}
+
+priv fn Event.take_names(mut e: Event, look: Look, p: Shown) {
+    for s in look.spaces { if s.id == p.space { e.space = space_name(s.name) } }
+    e.name = core.text.notice_name(p.name)
+    e.in_no_space = e.herdr == CORE && p.space == herdr.core.OTHER
+}
+
+priv const CORE: str = "core"
+priv const TUI: str = "tui"
+
+/// What was last seen of a Herdr.
+priv struct Watched {
+    herdr: str
+    look: Option<Look>
+    /// The spaces that are open, also those that a look without a layout left out.
+    open: Vec<Space>
+}
+
+/// Takes a new look and says what happened since the one before. After `first`, nothing did: Herdr
+/// may have been away for long.
+priv fn hear(mut w: Watched, move now: Look, first: bool) -> Vec<Event> {
+    let before = w.look.clone()
+    let open = [each.clone() for each in w.open]
+    w.open = [each.clone() for each in now.spaces]
+    w.look = .Some(now.clone())
+    let .Some(before) = before else { return [] }
+    if first { return [] }
+    let events: Vec<Event> = []
+    for p in now.panes {
+        let .Some(status) = p.status else { continue }
+        for old in before.panes {
+            if old.pane != p.pane || old.terminal != p.terminal || old.status is .None || old.status == .Some(status) { continue }
+            let e = Event {
+                about: [choice_of(status)], herdr: w.herdr.clone(), pane: p.pane.clone(), terminal: p.terminal.clone()
+                destination: "/#terminal=${core.text.query_value(p.pane)}&terminal_id=${core.text.query_value(p.terminal)}&herdr=${w.herdr}"
+            }
+            e.take_names(now, p)
+            events.push(e)
+        }
+    }
+    let opened = without(now.spaces, open)
+    let closed = without(open, now.spaces)
+    if now.no_layout {
+        w.open = open
+        for each in opened { w.open.push(each.clone()) }
+        closed = []
+    }
+    for (choice, spaces) in [(Choice.WorkspaceOpened, opened), (Choice.WorkspaceClosed, closed)] {
+        if spaces.len() == 0 { continue }
+        events.push(Event { about: [choice], destination: "/", herdr: w.herdr.clone(), space: if spaces.len() == 1 { space_name(spaces[0].name) } else { "" } })
+    }
+    events
+}
+
+priv fn choice_of(s: core.model.home.Status) -> Choice {
+    match s { .Working => .Working, .Blocked => .Blocked, .Error => .Error, .Idle => .Idle, .Done => .Done, .Unknown => .Unknown }
+}
+
+priv fn without(all: Vec<Space>, others: Vec<Space>) -> Vec<Space> {
+    let left: Vec<Space> = []
+    for each in all {
+        let there = false
+        for o in others { if o.id == each.id { there = true } }
+        if !there { left.push(each.clone()) }
+    }
+    left
+}
+
+// Files and tickets
+
+/// A checked terminal, as `shares.Source` and `tickets.Terminal` have it.
+pub struct Terminal {
+    /// `tui` or `core`
+    pub herdr: str
+    pub pane_id: str
+    pub terminal_id: str
+    /// The space that it was in then.
+    pub place: str
+}
+
+/// Files that one command shared. `handle` is `Source.handle`, which the page filters by. The files'
+/// names are never told, because agents write them.
+priv fn shared_event(from: Option<Terminal>, handle: str) -> Event {
+    let .Some(t) = from else { return Event { about: [.FileShared], destination: "/#shared" } }
+    Event {
+        about: [.FileShared], herdr: t.herdr.clone(), pane: t.pane_id.clone(), terminal: t.terminal_id.clone()
+        destination: "/#shared&herdr=${core.text.query_value(t.herdr)}&source=${core.text.query_value(handle)}"
+    }
+}
+
+/// One line of a ticket's trail, in the words of the ticket's file: `tickets.Entry` with only what
+/// notifications need.
+pub struct Step {
+    pub what: str
+    /// The state that the line changed it to, or nothing.
+    pub to: str
+    /// The kind of `whom`, or nothing.
+    pub whom: str
+    /// The kind of `who`.
+    pub who: str
+    pub terminal: Option<Terminal>
+}
+
+/// Which choices the lines match, in the order that decides what a notification is for.
+priv fn ticket_choices(added: [Step]) -> Vec<Choice> {
+    let all: Vec<Choice> = []
+    if any(added, |s| s.to == "for_you") { all.push(.TicketForYou) }
+    if any(added, |s| s.what == "assigned" && s.whom == PERSON) { all.push(.TicketAssigned) }
+    if any(added, |s| s.what == "commented") { all.push(.TicketCommented) }
+    if any(added, |s| s.what == "asked" || s.what == "created") { all.push(.TicketCreated) }
+    // A new task begins open, and `created` is for that.
+    if any(added, |s| s.to == "open" && s.what != "created") { all.push(.TicketOpen) }
+    for (state, choice) in [("started", Choice.TicketStarted), ("paused", .TicketPaused), ("finished", .TicketFinished), ("dropped", .TicketDropped)] {
+        if any(added, |s| s.to == state) { all.push(choice) }
+    }
+    all
+}
+
+priv fn any(steps: [Step], fits: |Step| -> bool) -> bool {
+    for s in steps { if fits(s) { return true } }
+    false
+}
+
+priv const PERSON: str = "person"
+
+/// A change that an agent made. Nothing if the person or Shepherdr did it. Only the ticket's number
+/// and the terminal are told, never what is written in it.
+priv fn ticket_event(number: i64, added: [Step]) -> Option<(Event, Option<Terminal>)> {
+    for s in added {
+        if s.who == "shepherdr" { continue }
+        if s.who == PERSON { return .None }
+        let about = ticket_choices(added)
+        if about.len() == 0 { return .None }
+        return .Some((Event { about, ticket: number, destination: "/#ticket=$number" }, s.terminal.clone()))
+    }
+    .None
+}

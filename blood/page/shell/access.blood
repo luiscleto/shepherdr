@@ -1,0 +1,472 @@
+/// Whether this browser may use Shepherdr: asking the server, signing in, and trusting it with an
+/// invitation.
+///
+/// Settings, which has Devices, builds on this:
+/// - `Page.change` asks the server for something that may need the passkey again, and puts what
+///   came of it in `Page.changed`.
+/// - `Page.signed_out` goes on after a sign-out, or when the server says 401.
+namespace page.shell
+
+@derive(Copy, Eq)
+pub enum Access { Checking, Active, SignInOff, SignedOut, Trust }
+
+/// What `GET /api/devices` says about it.
+pub fn read_access(status: u32) -> Option<Access> {
+    match status { 200 => .Some(.Active), 401 => .Some(.SignedOut), 404 => .Some(.SignInOff), _ => .None }
+}
+
+fn Page.may_enter(p: Page) -> bool { p.access == Access.Active || p.access == Access.SignInOff }
+
+priv const UNUSABLE: str = "This invitation can't be used. Create a new invitation on the machine running Shepherdr or from a trusted device."
+priv const WAITING: str = "Waiting for your passkey…"
+
+/// What a sign-in screen that shows can start.
+enum Form { None, SignIn, Trust { token: str, input: page.dom.Node, label: str } }
+
+/// What the person wants from the server. Each asks for the passkey, `Change` only if the server
+/// says that it was too long ago.
+enum Errand {
+    SignIn,
+    /// The invitation's token is a secret. It goes to the server and nowhere else.
+    Trust { token: str, label: str },
+    Change { key: u32, path: str, body: str, again: bool },
+}
+
+/// How far it is: what the page waits for.
+@derive(Copy, Eq)
+enum Step { Begin, Passkey, Finish, Change }
+
+/// There is one at a time. Whatever comes back names it by `key`.
+struct Work { errand: Errand, step: Step, key: u32 }
+
+/// What came of a `change`. `text` is JSON, and what the server says is wrong.
+pub enum Answer { Done(str), Refused { status: u32, text: str }, Failed }
+
+/// Why an errand ended: the server refused it, the browser gave no passkey and calls it this, or
+/// nothing usable came back.
+priv enum Trouble { Refused { status: u32, text: str }, NoPasskey(str), Lost }
+
+// What shows
+
+/// Draws what shows instead of the page. That is always made anew: a message goes, and the name of
+/// the device is the first suggestion again.
+fn Page.draw_access(mut p: Page) {
+    match p.access {
+        .SignedOut => p.draw_sign_in("")
+        .Trust => {
+            let token = if p.invitation is .Some(i) { i.token.clone() } else { "" }
+            p.draw_trust(token, "", "")
+        }
+        _ => {
+            p.form = .None
+            if p.panel_is("access-screen", "Connecting") { return }
+            p.fill_access("Connecting", "Opening Shepherdr.", [], "")
+        }
+    }
+}
+
+priv fn Page.fill_access(mut p: Page, head: str, text: str, parts: [page.dom.Node], message: str) {
+    let panel = p.d.make(.Section, "access-panel", "")
+    let brow = p.d.make(.P, "eyebrow", "Shepherdr")
+    let heading = p.d.make(.H1, "", head)
+    let line = p.d.make(.P, "", text)
+    p.d.add(panel, [brow, heading, line])
+    p.d.add(panel, parts)
+    if message != "" { p.d.put(p.d.make(.P, "access-feedback", message), panel, page.dom.NONE) }
+    p.d.fill(page.dom.ROOT, [panel])
+    p.panel = panel
+}
+
+priv fn Page.draw_sign_in(mut p: Page, message: str) {
+    p.ready_form(.SignIn)
+    let button = p.d.button("access-primary", "Sign in with a passkey", SIGN_IN)
+    p.fill_access("Sign in", "Use your passkey to open Shepherdr.", [button], message)
+}
+
+/// Without a `token` the invitation can't be used. Without a `label` the page suggests one.
+priv fn Page.draw_trust(mut p: Page, token: str, message: str, label: str) {
+    if token == "" {
+        p.ready_form(.None)
+        let panel = p.d.make(.Section, "access-panel", "")
+        p.d.put(p.d.make(.P, "access-feedback", UNUSABLE), panel, page.dom.NONE)
+        p.d.fill(page.dom.ROOT, [panel])
+        p.panel = panel
+        return
+    }
+    let name = if label == "" { p.device.clone() } else { label.clone() }
+    let field = p.d.make(.Label, "access-field", "")
+    let input = p.d.make(.Input, "", "")
+    p.d.attr(input, .Name, "device-label")
+    p.d.attr(input, .Maxlength, "160")
+    p.d.flag(input, .Required, true)
+    p.d.attr(input, .Autocomplete, "off")
+    p.d.out.value(input, name)
+    p.d.put(p.d.make(.Span, "", "Give this device a name"), field, page.dom.NONE)
+    p.d.put(input, field, page.dom.NONE)
+    p.ready_form(.Trust { token: token.clone(), input, label: name })
+    let button = p.d.button("access-primary", "Trust this device", TRUST)
+    p.fill_access("Trust this device", "Create a passkey to trust this browser.", [field, button], message)
+}
+
+priv fn Page.ready_form(mut p: Page, move form: Form) {
+    p.d.class(page.dom.ROOT, "access-screen")
+    p.panel_head = ""
+    p.form = move form
+}
+
+/// The first name for this device. `hints` is what the browser says of it.
+fn suggested_name(hints: str) -> str {
+    let s = std.text.ascii_lower_str(hints)
+    if s.contains("android") { return "Android device" }
+    if s.contains("windows") || s.contains("win32") || s.contains("win64") { return "Windows device" }
+    if s.contains("ipad") || s.contains("iphone") || s.contains("ipod") || has_word(s, "ios") { return "iOS device" }
+    if s.contains("cros") { return "ChromeOS device" }
+    if s.contains("mac") { return "Mac device" }
+    if s.contains("linux") { "Linux device" } else { "This device" }
+}
+
+/// Whether `word` stands alone in `s`, with no letter, digit or `_` next to it.
+priv fn has_word(s: str, word: str) -> bool {
+    let run = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '_' {
+            run.push_byte(c & 127)
+        } else {
+            if run == word { return true }
+            run = ""
+        }
+    }
+    run == word
+}
+
+// Is this browser signed in?
+
+/// Asks the server, unless it was already asked.
+fn Page.probe(mut p: Page) {
+    if p.probing != 0 || (p.access != Access.Checking && p.access != Access.Active) { return }
+    p.probes += 1
+    p.probing = p.probes
+    p.d.out.fetch(p.probing, "/api/devices")
+}
+
+fn Page.probed(mut p: Page, key: u32, status: u32) {
+    if key != p.probing { return }
+    p.probing = 0
+    let .Some(found) = read_access(status) else {
+        p.plan_check()
+        return
+    }
+    if found == Access.SignedOut {
+        p.signed_out()
+        return
+    }
+    let entered = p.access != found
+    p.access = found
+    p.ready = found == Access.Active
+    p.invitation = .None
+    p.settings.protect(mut p.d, p.ready)
+    if entered { p.settings.begin(mut p.d) }
+    p.draw()
+    p.upkeep(.WhenNeeded)
+}
+
+/// This browser has just signed in.
+fn Page.signed_in(mut p: Page) {
+    p.access = .Checking
+    p.invitation = .None
+    p.disconnect()
+    p.live.last = p.a.now
+    p.draw()
+    p.probe()
+}
+
+/// The server has given this browser a new session. The page stays as it is and connects again.
+priv fn Page.session_changed(mut p: Page) {
+    p.disconnect()
+    p.live.last = p.a.now
+    p.probe()
+}
+
+priv fn Page.disconnect(mut p: Page) {
+    p.probing = 0
+    p.ready = false
+    p.hang_up_home()
+    p.d.out.stop_wait(WAIT_HOME)
+}
+
+/// The session is over, so nothing it showed stays.
+pub fn Page.signed_out(mut p: Page) {
+    p.disconnect()
+    p.close_terminal()
+    p.forget_drafts()
+    p.sides = no_state()
+    p.home.sign_out()
+    p.forget_tickets()
+    p.show_side(.None)
+    p.raw = ""
+    p.chosen = .None
+    p.settings.tell_switches(mut p.d, .None)
+    p.settings.protect(mut p.d, false)
+    p.settings.hide(mut p.d)
+    p.access = .SignedOut
+    p.d.out.go("")
+    p.ask(.Look, page.dom.NONE)
+    p.draw()
+}
+
+/// Takes an invitation out of the address. Gives whether there was one.
+fn Page.enter_invitation(mut p: Page) -> bool {
+    let .Some(i) = read_invitation(p.hash) else { return false }
+    p.projects.forget(mut p.d)
+    p.disconnect()
+    p.invitation = .Some(i)
+    p.access = .Trust
+    p.d.out.clean_address()
+    p.hash = ""
+    p.draw()
+    true
+}
+
+// Passkeys
+
+/// The page is asking for the passkey again. The server ends the old session's connections then,
+/// which doesn't mean that this browser is signed out.
+fn Page.changes_session(p: Page) -> bool { p.work is .Some(w) && w.errand is .Change { .. } && w.step != Step.Change }
+
+fn Page.press_sign_in(mut p: Page) {
+    if p.work.is_some() { return }
+    p.draw_sign_in(WAITING)
+    p.begin(.SignIn)
+}
+
+fn Page.press_trust(mut p: Page) {
+    if p.work.is_some() { return }
+    let .Trust { token, input: _, label } = p.form.clone() else { return }
+    let name = page.home.trimmed(label)
+    if name == "" {
+        p.draw_trust(token, "Enter a short label for this trusted sign-in.", "")
+        return
+    }
+    p.draw_trust(token, WAITING, name)
+    p.begin(.Trust { token, label: name })
+}
+
+/// Something was typed. Gives whether it was the device's name.
+fn Page.typed_name(mut p: Page, target: page.dom.Node, value: str) {
+    if p.form is .Trust { token, input, label: _ } && input == target { p.form = .Trust { token: token.clone(), input, label: value.clone() } }
+}
+
+/// For Settings: sends `body` to `path`. If the server wants a newer sign-in and it `may_ask`,
+/// the page asks for the passkey and sends it once more. What came of it is then in `changed`,
+/// under `key`. Gives false, and does nothing, while something else is under way.
+fn Page.request(mut p: Page, key: u32, path: str, body: str, may_ask: bool) -> bool {
+    if p.work.is_some() { return false }
+    p.changed = .None
+    p.send(.Change { key, path: path.clone(), body: body.clone(), again: !may_ask })
+    true
+}
+
+/// Above every key that is always the same, as Reader's is.
+priv const FIRST_WORK: u32 = 1000
+
+priv fn Page.next_work(mut p: Page, move errand: Errand, step: Step) -> u32 {
+    p.works = if p.works < FIRST_WORK || p.works > 1_000_000 { FIRST_WORK } else { p.works + 1 }
+    p.work = .Some(Work { errand: move errand, step, key: p.works })
+    p.works
+}
+
+/// Sends what a `Change` is about.
+priv fn Page.send(mut p: Page, move errand: Errand) {
+    let .Change { key: _, path, body, again: _ } = errand.clone() else { return }
+    let key = p.next_work(move errand, .Change)
+    p.d.out.post(key, path, body)
+}
+
+priv fn Errand.path(e: Errand) -> str {
+    match e { .SignIn => "/api/auth/sign-in/", .Trust { .. } => "/api/auth/trust/", .Change { .. } => "/api/auth/reauthenticate/" }
+}
+
+/// Asks the server what to ask the passkey.
+priv fn Page.begin(mut p: Page, move errand: Errand) {
+    let path = errand.path()
+    path.push("begin")
+    let body = if errand is .Trust { token, label } { written(core.model.sign_in.Trust { label: label.clone(), token: token.clone() }) } else { "{}" }
+    let key = p.next_work(move errand, .Begin)
+    p.d.out.post(key, path, body)
+}
+
+priv fn written<T: core.json.Data>(x: T) -> str {
+    let out = core.json.write(x, .Compact) ?? std.bytes.Bytes.new()
+    core.text.owned(out.view_of())
+}
+
+/// Takes what waits for this answer, if anything does.
+priv fn Page.take_work(mut p: Page, key: u32, passkey: bool) -> Option<Work> {
+    let fits = p.work is .Some(w) && w.key == key && (w.step == Step.Passkey) == passkey
+    if fits { std.mem.replace(mut p.work, .None) } else { .None }
+}
+
+/// The server has answered. Status 0 is no answer.
+fn Page.replied(mut p: Page, key: u32, status: u32, text: str) {
+    if p.settings_reply(key, status, text) { return }
+    let .Some(w) = p.take_work(key, false) else { return }
+    let trouble: Trouble = if status == 0 { .Lost } else { .Refused { status, text: refusal(text) } }
+    let good = status >= 200 && status < 300
+    match w.step {
+        .Begin => {
+            if !good {
+                p.give_up(w.errand, trouble)
+                return
+            }
+            p.ask_passkey(w.errand, text)
+        }
+        .Finish => if good { p.go_on_with(w.errand) } else { p.give_up(w.errand, trouble) }
+        .Change => {
+            let .Change { key, path, body, again } = w.errand.clone() else { return }
+            if status == 428 && !again {
+                p.begin(.Change { key, path, body, again: true })
+            } else if good {
+                p.changed = .Some((key, .Done(text.clone())))
+            } else {
+                p.give_up(w.errand, trouble)
+            }
+        }
+        .Passkey => {}
+    }
+}
+
+/// What the server says is wrong, or nothing.
+priv fn refusal(text: str) -> str {
+    let r: core.model.sign_in.Refusal = core.json.read(text, .Whole) ?? return ""
+    r.error
+}
+
+/// Hands the server's question to the browser.
+priv fn Page.ask_passkey(mut p: Page, errand: Errand, text: str) {
+    let make = errand is .Trust { .. }
+    let asked = if make { new_passkey(text) } else { known_passkey(text) }
+    let .Some(q) = asked else {
+        p.give_up(errand, .Lost)
+        return
+    }
+    let key = p.next_work(errand.clone(), .Passkey)
+    p.d.out.passkey(key, make, q.0, q.1)
+}
+
+/// The question as JSON and its bytes, in the order that `Out.passkey` wants.
+priv fn new_passkey(text: str) -> Option<(str, Vec<Vec<u8>>)> {
+    let begin: core.model.sign_in.Begin<core.model.sign_in.NewPasskey> = core.json.read(text, .Exact) ?? return .None
+    let o = begin.options
+    let parts: Vec<Vec<u8>> = [o.challenge.bytes.clone(), o.user.id.bytes.clone()]
+    for known in o.known { parts.push(known.id.bytes.clone()) }
+    .Some((written(o), parts))
+}
+
+priv fn known_passkey(text: str) -> Option<(str, Vec<Vec<u8>>)> {
+    let begin: core.model.sign_in.Begin<core.model.sign_in.UsePasskey> = core.json.read(text, .Exact) ?? return .None
+    let parts: Vec<Vec<u8>> = [begin.options.challenge.bytes.clone()]
+    .Some((written(begin.options), parts))
+}
+
+/// The browser has made or used a passkey, or not.
+fn Page.passkey_came(mut p: Page, key: u32, made: Option<page.dom.Passkey>, why: str) {
+    let .Some(w) = p.take_work(key, true) else { return }
+    let .Some(k) = made else {
+        p.give_up(w.errand, .NoPasskey(why.clone()))
+        return
+    }
+    let body = if w.errand is .Trust { .. } { made_body(k) } else { signed_body(k) }
+    let .Some(body) = body else {
+        p.give_up(w.errand, .Lost)
+        return
+    }
+    let path = w.errand.path()
+    path.push("finish")
+    let key = p.next_work(w.errand.clone(), .Finish)
+    p.d.out.post(key, path, body)
+}
+
+/// What the browser gave, for the server.
+@derive(core.json.Data)
+priv struct Given<T> {
+    id: str
+    @core.json.Data(name: "rawId") raw_id: core.json.UrlBytes
+    @core.json.Data(name: "type") kind: str
+    response: T
+    @core.json.Data(name: "authenticatorAttachment", omit) attachment: Option<str>
+    @core.json.Data(name: "clientExtensionResults") extensions: core.json.Raw
+}
+
+@derive(core.json.Data)
+priv struct GivenNew {
+    @core.json.Data(name: "attestationObject") attestation: core.json.UrlBytes
+    @core.json.Data(name: "clientDataJSON") client_data: core.json.UrlBytes
+    transports: Vec<str>
+    @core.json.Data(name: "authenticatorData", omit) authenticator_data: Option<core.json.UrlBytes>
+    @core.json.Data(name: "publicKey", omit) public_key: Option<core.json.UrlBytes>
+    @core.json.Data(name: "publicKeyAlgorithm", omit) algorithm: Option<i64>
+}
+
+@derive(core.json.Data)
+priv struct GivenKnown {
+    @core.json.Data(name: "authenticatorData") authenticator_data: core.json.UrlBytes
+    @core.json.Data(name: "clientDataJSON") client_data: core.json.UrlBytes
+    signature: core.json.UrlBytes
+    @core.json.Data(name: "userHandle", omit) user_handle: Option<core.json.UrlBytes>
+}
+
+priv fn url(b: Option<Vec<u8>>) -> Option<core.json.UrlBytes> { if b is .Some(x) { .Some(core.json.UrlBytes { bytes: x.clone() }) } else { .None } }
+
+priv fn made_body(k: page.dom.Passkey) -> Option<str> {
+    let .Some(attestation) = url(k.attestation) else { return .None }
+    let .Some(client_data) = url(k.client_data) else { return .None }
+    given(k, GivenNew {
+        attestation, client_data, transports: k.transports.clone(), authenticator_data: url(k.authenticator_data), public_key: url(k.public_key)
+        algorithm: k.algorithm
+    })
+}
+
+priv fn signed_body(k: page.dom.Passkey) -> Option<str> {
+    let .Some(authenticator_data) = url(k.authenticator_data) else { return .None }
+    let .Some(client_data) = url(k.client_data) else { return .None }
+    let .Some(signature) = url(k.signature) else { return .None }
+    given(k, GivenKnown { authenticator_data, client_data, signature, user_handle: url(k.user_handle) })
+}
+
+/// `.None` if what the browser says of extensions isn't JSON.
+priv fn given<T: core.json.Data>(k: page.dom.Passkey, move response: T) -> Option<str> {
+    let extensions: core.json.Raw = core.json.read(k.extensions, .Whole) ?? return .None
+    let out = core.json.write(Given {
+        id: k.id.clone(), raw_id: core.json.UrlBytes { bytes: k.raw_id.clone() }, kind: k.kind.clone(), response: move response
+        attachment: k.attachment.clone(), extensions
+    }, .Compact) ?? return .None
+    .Some(core.text.owned(out.view_of()))
+}
+
+/// The server has accepted the passkey.
+priv fn Page.go_on_with(mut p: Page, errand: Errand) {
+    if errand is .Change { .. } {
+        p.session_changed()
+        p.send(errand.clone())
+    } else {
+        p.signed_in()
+    }
+}
+
+/// Says that it didn't work. A sign-in screen that has come since gives way to this.
+priv fn Page.give_up(mut p: Page, errand: Errand, trouble: Trouble) {
+    match errand {
+        .SignIn => p.draw_sign_in("Sign in again.")
+        .Trust { token, label } => {
+            if trouble is .Refused { status, text } && status == 400 && text == UNUSABLE {
+                p.draw_trust("", "", "")
+            } else if trouble is .NoPasskey(why) && why == "InvalidStateError" {
+                p.draw_trust(token, "Remove this device’s old Shepherdr passkey, then try again.", label)
+            } else {
+                p.draw_trust(token, "Passkey not created. Try again.", label)
+            }
+        }
+        .Change { key, .. } => p.changed = .Some((key, if trouble is .Refused { status, text } { .Refused { status, text: text.clone() } } else { .Failed }))
+    }
+}

@@ -1,0 +1,37 @@
+/// What a person does with a Herdr from Home: new, named, split, pinned and closed.
+namespace app
+
+/// `prepare` only asks what to confirm. A terminal's actions have addresses of their own.
+@derive(Copy)
+priv struct Doing { prepare: bool, for_terminal: bool }
+
+fn add_actions(mut l: serve.RouteList<Public, Private>) {
+    for (path, for_terminal) in [("/api/workspace-actions", false), ("/api/terminal-actions", true)] {
+        l.signed_in(.Post { sends: serve.JSON }, "$path/prepare", .Act { what: Doing { prepare: true, for_terminal } })
+        l.signed_in(.Post { sends: serve.JSON }, path, .Act { what: Doing { prepare: false, for_terminal } })
+    }
+}
+
+fn open_actions(s: Settings, core: Core, person_folder: str) -> herdr.actions.Actions {
+    let most = s.herdr_reply_most.to_u64()
+    let cores = Vec.new_linear<herdr.actions.Core>()
+    if core.followed { cores.push_linear(herdr.actions.Core.new(herdr.core.Client.new(s.core_socket, most), core.app.clone(), person_folder)) }
+    herdr.actions.Actions { tui: herdr.actions.Tui.new(herdr.tui.Client.new(s.herdr_socket, most), person_folder), core: move cores }
+}
+
+/// It never looks at the browser before its answer, so a change that has started goes on without it.
+fn App.act(a: App, mut x: serve.Exchange, what: Doing, move who: access.Caller) needs { Handler } {
+    let .Some(body) = json_of(mut x, core.model.actions.MOST_REQUEST) else { say(mut x, core.model.actions.Answer.Refused { reason: .InvalidRequest, detail: "" }); return }
+    let visit = Visit { who, seat: .None }
+    defer a.leave(move visit)
+    let answer = provide { HerdrLog(), Session(a, visit), std.sys.Unix.Live } {
+        if what.prepare { a.actions.prepare(body, what.for_terminal) } else { a.actions.run(a.tui.board, a.core.board, body, what.for_terminal) }
+    }
+    let .Some(answer) = answer else { x.refuse(401, "Sign in again."); return }
+    say(mut x, answer)
+}
+
+priv fn say(mut x: serve.Exchange, answer: core.model.actions.Answer) needs { serve.Wire } {
+    x.set("Content-Type", "application/json")
+    x.reply(answer.status().to_u16(), answer.write())
+}

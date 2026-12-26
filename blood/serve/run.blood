@@ -1,0 +1,278 @@
+/// Accepts connections and answers their requests, one thread for each connection.
+///
+/// Blood can't move a socket into a new task, and every task must be joined. So sockets go
+/// through a channel to workers, and a worker that is done says so and is joined.
+namespace serve
+
+/// How long the first line and headers may take, and how long a connection may stay unused.
+priv const HEAD_TIME: u64 = 5 * SECOND
+priv const IDLE_TIME: u64 = 60 * SECOND
+
+/// How long a body may take when the program doesn't say.
+priv const BODY_TIME: u64 = 5 * SECOND
+
+/// How long a request may take to arrive when there is hardly any room left.
+priv const HURRY: u64 = 250 * MS
+
+/// How long a connection waits for a place while none gets free. Then it hears that there is none.
+priv const FULL_TIME: u64 = 250 * MS
+
+priv linear struct Worker { number: u64, task: std.tasks.Task<(), std.tasks.NoError> }
+
+/// Answers connections on `listener`, which is non-blocking, until `Room.stop`.
+pub fn run(listener: std.os.Fd, room: std.sync.Shared<Room>) needs { Site, Wire, std.tasks.Tasks } fails { std.sys.IoError } {
+    let gate = std.sys.Poll.open()?
+    let waker = gate.waker(std.sys.WAKE_TOKEN) catch { e => { let _ = try std.sys.Poll.close(mut gate); fail e } }
+    // Each arrival is told once. So somebody who can't be let in yet doesn't keep this from waiting.
+    std.sys.Poll.register_fd(mut gate, listener.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable).with(.Edge)) catch {
+        // The first fault is the one to tell.
+        e => { waker.release(); let _ = try std.sys.Poll.close(mut gate); fail e }
+    }
+    let place = room.with { r => join_room(r, waker) }
+    waker.release()
+    let sockets = std.sync.Channel.new<std.os.Fd>(0)
+    let ended = std.sync.Mutex.new<Vec<u64>>([])
+    scope {
+        let workers = Vec.new_linear<Worker>()
+        let number: u64 = 0
+        let ready: Vec<std.sys.PollEvent> = []
+        let pause: u64 = 0
+        let full_since: Option<u64> = .None
+        while !room.with({ r => is_stopping(r) }) {
+            let gone = ended.with { mut e => std.mem.replace(mut e, []) }
+            for n in gone { join(mut workers, n) }
+
+            // Without room for it, a connection waits in the system's queue. In a short crowd a place
+            // gets free within moments. When none does, those who wait are refused.
+            let space = room.with { r => let_in(r) }
+            if space is .Full {
+                let now = std.sys.Clock.now()
+                let since = full_since ?? now
+                full_since = .Some(since)
+                if now - since < FULL_TIME { let _ = try std.sys.Poll.wait(mut gate, mut ready, .Some(since + FULL_TIME - now)); continue }
+                match try std.sys.Net.accept_nonblocking(listener) {
+                    .Ok(fd) => say_full(move fd)
+                    .Err(e) => {
+                        let no_one = e.kind is .WouldBlock
+                        if no_one { room.with { r => nobody_came(r, space) } }
+                        let _ = try std.sys.Poll.wait(mut gate, mut ready, if no_one { .None } else { .Some(FULL_TIME) })
+                    }
+                }
+                continue
+            }
+            full_since = .None
+            match try std.sys.Net.accept_nonblocking(listener) {
+                .Ok(fd) => {
+                    pause = 0
+                    match sockets.send(move fd) {
+                        .Ok(_) => {}
+                        .Err(.Full { item }) | .Err(.Closed { item }) => std.sys.Net.close_quiet(move item)
+                    }
+                    if space is .NewWorker {
+                        number += 1
+                        let mine = number
+                        let task = fork { work(sockets, room, ended, mine) }
+                        workers.push_linear(Worker { number, task: move task })
+                    }
+                }
+                .Err(e) => {
+                    room.with { r => nobody_came(r, space) }
+                    if e.kind is .WouldBlock {
+                        // If waiting fails, the next try to accept says why.
+                        let _ = try std.sys.Poll.wait(mut gate, mut ready, .None)
+                        continue
+                    }
+                    // As Go does: wait a little longer after each failure, up to a second.
+                    pause = if pause == 0 { 5 * MS } else { std.num.min(pause * 2, SECOND) }
+                    Site.trouble(e, pause)
+                    nap(pause)
+                }
+            }
+        }
+        sockets.close()
+        workers.drain_with { move w => { let Worker { number: _, task } = move w; task.join_ok() } }
+    }
+    sockets.close_drain { move fd => std.sys.Net.close_quiet(move fd) }
+    let _ = std.sync.Mutex.into_inner(move ended)
+    room.with { r => leave_room(r, place) }
+    // Nothing waits on it any more.
+    let _ = try std.sys.Poll.close(mut gate)
+}
+
+/// Tells a connection that there is no room for it, without waiting for anything. What it asked is
+/// read first, because closing with unread bytes could take the answer away from the client.
+priv fn say_full(move fd: std.os.Fd) needs { std.sys.Net } {
+    let (asked, answer) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    answer.push_str("HTTP/1.1 ${status_line(503)}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${status_line(503)}\n")
+    // Each of these fails only when the client is gone, or when nothing came yet.
+    let _ = try std.sys.Net.recv_upto(fd, mut asked, 65_536)
+    let _ = try std.sys.Net.send_from(fd, answer, 0)
+    let _ = try std.sys.Net.shutdown_write(fd)
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn nap(ns: u64) needs { std.tasks.Tasks } {
+    // It fails only when this task is cancelled, and nobody does that.
+    let _ = try std.tasks.sleep(std.time.Duration { ns: ns.to_i64() })
+}
+
+priv fn join(mut workers: Vec<Worker>, number: u64) needs { std.tasks.Tasks } {
+    for i in 0..workers.len() {
+        if workers[i].number != number { continue }
+        if workers.try_remove(i) is .Some(w) {
+            let Worker { number: _, task } = move w
+            task.join_ok()
+        }
+        return
+    }
+}
+
+/// Answers one connection after another. A few workers stay to wait for the next one.
+priv fn work(sockets: std.sync.Channel<std.os.Fd>, room: std.sync.Shared<Room>, ended: std.sync.Mutex<Vec<u64>>, number: u64) needs { Site, Wire } {
+    while (try sockets.recv()) is .Ok(fd) {
+        if Link.open(move fd) is .Some(link) {
+            let x = Exchange {
+                head: Head.new(), params: [], link, body: Body.new(Head.new(), 0, 0), reply: Reply.new(),
+                socket: Talk.none(), mail: .None, room: room.share(), place: .None,
+            }
+            converse(mut x)
+            x.close()
+        }
+        if !room.with({ r => has_left(r) }) { break }
+    }
+    ended.with { mut e => e.push(number) }
+}
+
+priv fn Exchange.close(move x: Exchange) needs { Wire } {
+    x.stand_down()
+    let Exchange { head: _, params: _, link, body: _, reply: _, socket: _, mail, room, place: _ } = move x
+    link.close()
+    match move mail { .Some(m) => m.close(), .None => {} }
+    release_room(move room)
+}
+
+/// Reads and answers requests until the connection ends.
+priv fn converse(mut x: Exchange) needs { Site, Wire } {
+    let after_post = false
+    let until = std.sys.Clock.now() + HEAD_TIME
+    loop {
+        if !x.read_head(until, after_post) { return }
+        after_post = equal(x.head.method, b"POST")
+        x.room.with { r => begin_answer(r) }
+        let stays = if x.room.with({ r => is_stopping(r) }) { false } else { x.answer() }
+        // A WebSocket has not been counted since it was opened.
+        if x.socket.on { return }
+        x.room.with { r => end_answer(r) }
+        if !stays || !x.wait_for_next() { return }
+        until = std.sys.Clock.now() + HEAD_TIME
+    }
+}
+
+/// Reads a request up to its body. `false` when there is none; a refusal has been sent then.
+priv fn Exchange.read_head(mut x: Exchange, until: u64, after_post: bool) -> bool needs { Wire } {
+    // Old clients send an extra line after a form.
+    let extra: u64 = 0
+    while after_post && extra < 4 && extra < x.link.rx.len() && (x.link.rx.byte(extra) == 13 || x.link.rx.byte(extra) == 10) { extra += 1 }
+    x.link.rx.consume(extra)
+
+    x.head = Head.new()
+    let left = MOST_HEAD
+    let ended: Ended = .Not
+    let hurry = std.sys.Clock.now() + HURRY
+    loop {
+        match x.head.step(x.link.rx, ended) {
+            .Done => { break }
+            .Gone => { return false }
+            .Refused { status, detail } => { x.refuse_request(status, detail); return false }
+            .More => {}
+        }
+        if left == 0 { ended = .Full; continue }
+        match x.link.take(std.num.min(left, 16_384)) {
+            .Bytes { count } => { left -= count }
+            .Closed => { ended = .Closed }
+            .Lost => { ended = .Lost }
+            .Nothing => {
+                let end = if x.room.with({ r => is_tight(r) }) { std.num.min(until, hurry) } else { until }
+                if passed(.Some(end)) || !x.stand_by(end) { ended = .Lost }
+            }
+        }
+    }
+    x.link.rx.consume(x.head.size())
+    x.params = []
+    x.body = Body.new(x.head, std.sys.Clock.now(), x.link.rx.len())
+    x.reply = Reply.new()
+    x.drop_mail()
+    true
+}
+
+/// Answers a request that couldn't be read, with Go's words.
+priv fn Exchange.refuse_request(mut x: Exchange, status: u16, detail: str) needs { Wire } {
+    let plain = "\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"
+    let line = "$status ${status_text(status)}"
+    let text = if detail == "" { line.clone() } else if status == 501 { detail.clone() } else { "$line: $detail" }
+    let first = if status == 501 { line } else { text.clone() }
+    x.link.tx.push_str("HTTP/1.1 $first$plain$text")
+    if drain_out(mut x) && status == 431 { linger(mut x) }
+}
+
+/// Answers the request that was read. `false` when the connection ends with it.
+priv fn Exchange.answer(mut x: Exchange) -> bool needs { Site, Wire } {
+    if (x.head.get(b"expect") ?? b"").len() > 0 && !has_word(x.head.get(b"expect") ?? b"", b"100-continue") {
+        x.set("Connection", "close")
+        x.start(417)
+        // The connection ends either way.
+        let _ = finish_answer(mut x)
+        return false
+    }
+    if x.head.star && equal(x.head.method, b"OPTIONS") {
+        x.set("Content-Length", "0")
+        let scrap = std.bytes.Bytes.new()
+        // Go reads a little of the body here too, and answers the same whatever comes of it.
+        let _ = try x.read_all(mut scrap, 4096)
+        return finish_answer(mut x)
+    }
+    Site.answer(mut x)
+    if x.socket.on {
+        finish_socket(mut x)
+        return false
+    }
+    finish_answer(mut x)
+}
+
+/// Waits as `Link.wait` does, and hears too when room gets short or the server stops. The first
+/// time it returns at once, because that may have happened before it could hear. `false` when there
+/// is no file to wait with.
+priv fn Exchange.stand_by(mut x: Exchange, until: u64) -> bool needs { Wire } {
+    if x.place is .Some(_) { x.link.wait(.Some(until)); return true }
+    match try x.link.poll.waker(std.sys.WAKE_TOKEN) {
+        .Ok(waker) => {
+            x.place = .Some(x.room.with { r => join_room(r, waker) })
+            waker.release()
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+fn Exchange.stand_down(mut x: Exchange) {
+    if x.place is .Some(id) { x.room.with { r => leave_room(r, id) } }
+    x.place = .None
+}
+
+/// Waits for the start of another request. When there is hardly any room left, or the server
+/// stops, a connection that waits is closed.
+priv fn Exchange.wait_for_next(mut x: Exchange) -> bool needs { Wire } {
+    x.head = Head.new()
+    x.link.give_back()
+    let until = std.sys.Clock.now() + IDLE_TIME
+    while x.link.rx.len() < 4 {
+        match x.link.take(16_384) {
+            .Bytes { .. } => {}
+            .Closed | .Lost => { return false }
+            .Nothing => {
+                if passed(.Some(until)) || x.room.with({ r => is_stopping(r) || is_tight(r) }) || !x.stand_by(until) { return false }
+            }
+        }
+    }
+    true
+}

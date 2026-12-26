@@ -1,0 +1,55 @@
+/// Who is at the other end of a socket on a Mac, and what started a process there. On other
+/// systems both answer nothing: Linux shows this in `/proc` and by `std.sys.Unix.peer`.
+///
+/// The numbers are those of Go's `golang.org/x/sys/unix` for darwin, the same for both kinds of Mac.
+namespace core.mac
+
+/// A process's parent, and its start in microseconds since 1970.
+@derive(Copy, Eq, Show)
+pub struct Process { pub parent: i64, pub start: u64 }
+
+priv const SOL_LOCAL: i32 = 0
+priv const LOCAL_PEERPID: i32 = 2
+
+/// CTL_KERN, KERN_PROC, KERN_PROC_PID and the process.
+@derive(Copy)
+@repr(C)
+priv struct Question { kern: i32, proc: i32, by_pid: i32, pid: i32 }
+
+/// `struct kinfo_proc`. It begins with the start: eight bytes of seconds and four of microseconds.
+@derive(Copy)
+@repr(C)
+priv struct Record { words: [u32; 162] }
+
+priv const RECORD_BYTES: u64 = 648
+/// Where the parent's id is, in words of four bytes: 560 / 4.
+priv const PARENT: u64 = 140
+
+/// The program's `main` hands it out, and its package has `allow_ffi: true` for this one.
+pub shareable extern service System {
+    @target(os: "macos") priv fn getsockopt(fd: i32, level: i32, name: i32, mut value: i32, mut len: u32) -> i32 fails { std.os.Errno } = "getsockopt";
+    @target(os: "macos") priv fn sysctl(mut question: Question, words: u32, mut answer: Record, mut len: u64, new: u64, new_len: u64) -> i32 fails { std.os.Errno } = "sysctl";
+}
+
+/// The process that connected to a Unix socket.
+pub fn peer(fd: std.os.Fd) -> Option<i64> needs { System } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let (pid, len) = (0i32, 4u32)
+    let asked: Result<i32, std.os.Errno> = try System.getsockopt(fd.borrow().raw_fd(), SOL_LOCAL, LOCAL_PEERPID, mut pid, mut len)
+    if asked is .Ok(_) && len == 4 && pid > 0 { .Some(pid.to_i64()) } else { .None }
+}
+
+/// What the system knows of a process, or nothing if it is gone.
+pub fn process(pid: i64) -> Option<Process> needs { System } {
+    if !(std.os.target() is .MacOs) || pid <= 0 || pid > 0x7fff_ffff { return .None }
+    let question = Question { kern: 1, proc: 14, by_pid: 1, pid: pid.to_i32() }
+    let (record, len) = (Record { words: [0; 162] }, RECORD_BYTES)
+    let asked: Result<i32, std.os.Errno> = try System.sysctl(mut question, 4, mut record, mut len, 0, 0)
+    // For a process that is gone it succeeds and gives nothing.
+    if asked is .Ok(_) && len == RECORD_BYTES { .Some(read(record)) } else { .None }
+}
+
+priv fn read(r: Record) -> Process {
+    let seconds = r.words[0].to_u64() | (r.words[1].to_u64() << 32)
+    Process { parent: r.words[PARENT].to_i64(), start: seconds * 1_000_000 + r.words[2].to_u64() }
+}

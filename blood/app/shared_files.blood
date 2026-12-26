@@ -1,0 +1,209 @@
+/// Shared files in the program: their addresses, the list on Home's connection, and which list a
+/// page shows. What is kept, and why, is in `shares`.
+namespace app
+
+/// Where shared files are. An id follows, and for the small picture `THUMB`.
+const SHARED: str = "/api/shared/"
+const THUMB: str = "/thumb"
+const DELETE_SHARED: str = "/api/shared/delete"
+
+/// Keeps a file from running as Shepherdr, whatever it says it is: no script, no plugin, no form, and
+/// only images and media from here.
+priv const FILE_POLICY: str = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+/// An id is random and never used again, and its file never changes.
+priv const FILE_CACHE: str = "private, max-age=31536000, immutable"
+
+priv const MOST_DELETE_BODY: u64 = 256 << 10
+priv const MOST_DELETED: u64 = 4096
+
+fn App.has_files(a: App) -> bool { a.agents.files.len() > 0 }
+
+/// What follows `SHARED` in the address of a file or its small picture.
+priv fn shared_name(x: serve.Exchange) -> Option<[u8]> from { x } {
+    let path = x.path()
+    if !serve.starts(path, SHARED) || serve.equal(path, DELETE_SHARED) { return .None }
+    let rest = path[SHARED.len()..path.len()]
+    if rest.len() >= THUMB.len() && serve.equal(rest[rest.len() - THUMB.len()..rest.len()], THUMB) { rest = rest[0..rest.len() - THUMB.len()] }
+    if serve.find(rest, 0, '/') is .Some(_) { .None } else { .Some(rest) }
+}
+
+/// Every answer at the address of a file or its small picture has these, refusals too, and nothing
+/// that is set later replaces them.
+fn confine(mut x: serve.Exchange) {
+    if shared_name(x) is .None { return }
+    x.insist("Content-Security-Policy", FILE_POLICY)
+    x.insist("Cross-Origin-Resource-Policy", "same-origin")
+    x.insist("Cache-Control", "private, no-store")
+    x.insist("X-Content-Type-Options", "nosniff")
+}
+
+/// The id in the address, if it can be one. `x.param` doesn't have it yet while somebody signs in.
+fn shared_id(x: serve.Exchange) -> Option<str> {
+    let id = core.text.owned(shared_name(x) ?? b"")
+    if shares.is_id(id) { .Some(id) } else { .None }
+}
+
+fn App.show_file(a: App, mut x: serve.Exchange, small: bool, move who: access.Caller) needs { Handler } {
+    let .Some(visit) = a.sit(mut x, move who) else { sign_in_again(mut x); return }
+    defer a.leave(move visit)
+    let id: Option<str> = if a.has_files() { shared_id(x) } else { .None }
+    let .Some(id) = id else { x.error(404, "404 page not found"); return }
+    if small {
+        let .Some(p) = a.agents.files[0].picture(id) else { x.error(404, "404 page not found"); return }
+        let shares.Picture { file, content, record } = move p
+        a.send_file(visit, mut x, move file, record, content, "inline", "\"$id-thumbnail\"")
+    } else {
+        let .Some((file, record)) = a.agents.files[0].open_file(id) else { x.error(404, "404 page not found"); return }
+        let t = core.text.file_type(record.name)
+        let download = t.kind is .Other || serve.equal(x.query("download") ?? [], b"1")
+        a.send_file(visit, mut x, move file, record, t.content, disposition(if download { "attachment" } else { "inline" }, record.name), "\"$id\"")
+    }
+}
+
+priv fn App.send_file(a: App, v: Visit, mut x: serve.Exchange, move file: std.os.Fd, record: shares.Record, kind: str, shown: str, tag: str) needs { Handler } {
+    defer std.sys.close_quiet(move file)
+    let size = (std.sys.Fs.stat_fd(file) catch { _ => { x.error(500, "Internal Server Error"); return } }).len
+    x.set("Content-Type", kind)
+    x.set("Content-Disposition", shown)
+    let get = serve.equal(x.method(), b"GET")
+    // The browser may keep only answers with bytes of the file in them.
+    if get { x.insist_for_bytes("Cache-Control", FILE_CACHE) }
+    let answer = FileAnswer { size, kind: kind.clone(), tag: if get { tag.clone() } else { "" }, changed: record.shared_at }
+    answer.send(a, v, mut x, file)
+}
+
+// Deleting
+
+@derive(core.json.Data)
+priv struct AskDelete { ids: Vec<str>, @core.json.Data(omit) linked: bool = false }
+
+@derive(core.json.Data)
+priv struct AnswerDelete { deleted: Vec<str>, gone: Vec<str> }
+
+/// The request for deleting files, or `.None` if it isn't one.
+fn read_delete(body: [u8]) -> Option<AskDelete> {
+    let ask = AskDelete { ids: [] }
+    let end = core.json.fill(mut ask, body, .Strict) ?? return .None
+    if !core.json.ends(body, end) || ask.ids.len() == 0 || ask.ids.len() > MOST_DELETED { return .None }
+    for id in ask.ids { if !shares.is_id(id) { return .None } }
+    .Some(ask)
+}
+
+/// Deletes exactly the files that are named, for everybody.
+fn App.delete_shared(a: App, mut x: serve.Exchange, move who: access.Caller) needs { Handler } {
+    // Then only the page's address is left to take it, and that takes no POST.
+    if !a.has_files() { x.set("Allow", "GET, HEAD"); x.error(405, "Method Not Allowed"); return }
+    let ask: Option<AskDelete> = if json_only(mut x, MOST_DELETE_BODY) is .Some(body) { read_delete(body) } else { .None }
+    let .Some(ask) = ask else { refuse_action(mut x, 400, "invalid_request"); return }
+    let visit = Visit { who, seat: .None }
+    defer a.leave(move visit)
+    let done: Option<shares.Deleted> = .None
+    let counted = a.guard(visit, { =>
+        if a.has_tickets() {
+            // The page may have asked with older tickets. They can't change until the files are gone.
+            a.agents.tickets[0].with_mutex { mut s =>
+                if ask.linked || s.open_links(ask.ids).len() == 0 { done = .Some(a.agents.files[0].delete(ask.ids)) }
+            }
+        } else {
+            done = .Some(a.agents.files[0].delete(ask.ids))
+        }
+    })
+    if !counted { sign_in_again(mut x); return }
+    let .Some(d) = done else { x.set("Cache-Control", "no-store"); refuse_action(mut x, 409, "linked"); return }
+    x.reply_json(if d.problem is .Some(_) { 500 } else { 200 }, core.json.write(AnswerDelete { deleted: d.deleted.clone(), gone: d.gone.clone() }, .Line) ?? std.bytes.Bytes.new())
+}
+
+/// The request's body, if it says that it is JSON and nothing else.
+fn json_only(mut x: serve.Exchange, most: u64) -> Option<Vec<u8>> needs { Handler } {
+    if x.header_count("Content-Type") != 1 || !serve.equal(x.header("Content-Type") ?? b"", serve.JSON) { return .None }
+    whole_body(mut x, most)
+}
+
+fn refuse_action(mut x: serve.Exchange, status: u16, reason: str) needs { serve.Wire } {
+    x.set("Content-Type", "application/json")
+    x.reply(status, "{\"outcome\":\"refused\",\"reason\":\"$reason\"}\n")
+}
+
+// Home's connection
+
+@derive(core.json.Data)
+priv struct ListedFile {
+    id: str
+    name: str
+    size: i64
+    /// In milliseconds
+    shared_at: i64
+    seen: bool
+    kind: str
+    tag: str
+    @core.json.Data(omit) from: Option<tickets.PageFrom>
+}
+
+@derive(core.json.Data)
+priv struct FileList { @core.json.Data(name: "type") type_: str, epoch: str, files: Vec<ListedFile> }
+
+/// The whole list, newest last. A file's terminal is named as it was then, with where it is now
+/// while it is still the same one.
+fn App.file_list(a: App) -> std.bytes.Bytes needs { Handler } {
+    let home = tickets.Herdrs.home()
+    let files: Vec<ListedFile> = []
+    for r in a.agents.files[0].list() {
+        files.push(ListedFile {
+            id: r.id.clone(), name: r.name.clone(), size: r.size, shared_at: r.shared_at.seconds * 1000 + (r.shared_at.nanos / 1_000_000).to_i64()
+            seen: r.seen, kind: kind_word(core.text.file_type(r.name).kind), tag: core.text.file_tag(r.name)
+            from: if r.source is .Some(s) { .Some(from_of(s, home)) } else { .None }
+        })
+    }
+    core.json.write(FileList { type_: "shared", epoch: a.epoch.clone(), files }, .Compact) ?? std.bytes.Bytes.new()
+}
+
+priv fn kind_word(k: core.text.Kind) -> str {
+    match k { .Image => "image", .Video => "video", .Audio => "audio", .Text => "text", .Pdf => "pdf", .Other => "other" }
+}
+
+priv fn from_of(s: shares.Source, home: tickets.Home) -> tickets.PageFrom needs { core.mac.System, std.sys.Fs } {
+    let out = tickets.PageFrom { herdr: s.herdr.clone(), handle: s.handle(), place: s.place.clone(), tab: s.tab.clone(), agent: s.agent.clone() }
+    let side = match shares.Herdr.read(s.herdr) { .Some(.Core) => home.core.clone(), .Some(.Tui) => home.tui.clone(), .None => return out }
+    if !side.is_live { return out }
+    for p in side.panes {
+        if p.pane_id == s.pane_id && p.terminal_id == s.terminal_id {
+            if shares.is_running(s) { out.current = .Some(tickets.PageTarget { workspace_id: p.space.clone(), pane_id: p.pane_id.clone(), terminal_id: p.terminal_id.clone() }) }
+            return out
+        }
+    }
+    out
+}
+
+@derive(core.json.Data)
+priv struct Showing { @core.json.Data(name: "type") type_: str, all: bool, source: str, herdr: str, pane_id: str, terminal_id: str }
+
+@derive(Eq, Show)
+enum Shown { Now { view: shares.View }, Nothing }
+
+/// Which list a page says it shows. Anything else that a page sends means nothing.
+fn read_shown(text: [u8]) -> Option<Shown> {
+    let m: Showing = core.json.read(text, .Strict) ?? return .None
+    if m.type_ == "shared.leave" { return .Some(.Nothing) }
+    if m.type_ != "shared.view" { return .None }
+    if m.all { return .Some(.Now { view: .All }) }
+    if m.source.len() > 64 || m.pane_id.len() > 512 || m.terminal_id.len() > 512 || shares.Herdr.read(m.herdr) is .None { return .None }
+    if m.source == "" && (m.pane_id == "" || m.terminal_id == "") { return .None }
+    .Some(.Now { view: .Of { handle: m.source.clone(), herdr: m.herdr.clone(), pane_id: m.pane_id.clone(), terminal_id: m.terminal_id.clone() } })
+}
+
+/// `viewer` is this connection's own number.
+fn App.hear_page(a: App, v: Visit, viewer: u64, text: [u8]) needs { Handler } {
+    if !a.has_files() { return }
+    let .Some(shown) = read_shown(text) else { return }
+    let _ = a.guard(v, { => match shown { .Now { view } => a.agents.files[0].show(viewer, view), .Nothing => a.agents.files[0].hide(viewer) } })
+}
+
+fn App.stop_showing(a: App, viewer: u64) { if a.has_files() { a.agents.files[0].hide(viewer) } }
+
+/// Makes small pictures until `stop_agents`.
+fn App.make_pictures(a: App) needs { Handler, std.sys.Process } {
+    if !a.has_files() { return }
+    a.agents.part_begins()
+    a.agents.files[0].make_pictures()
+    a.agents.part_ends()
+}

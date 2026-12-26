@@ -1,0 +1,189 @@
+/// Keys that people send by name: which there are, what they are called, and the saved ones.
+namespace page.reader
+
+const COMMON: [(str, str); 8] = [
+    ("esc", "Esc"), ("tab", "Tab"), ("enter", "Enter"), ("backspace", "Backspace"), ("up", "↑"), ("down", "↓"), ("left", "←"), ("right", "→")
+]
+
+/// Other names that a stored key may have.
+priv const ALIASES: [(str, str); 18] = [
+    ("escape", "esc"), ("return", "enter"), ("bs", "backspace"), ("space", " "), ("plus", "+"), ("minus", "-"), ("comma", ","), ("period", ".")
+    ("slash", "/"), ("backslash", "\\"), ("quote", "'"), ("double_quote", "\""), ("double-quote", "\""), ("semicolon", ";"), ("colon", ":")
+    ("percent", "%"), ("ampersand", "&"), ("backtick", "`")
+]
+
+/// The characters Herdr Core presses besides letters and digits. It has no key for shifted ones.
+priv const CORE_SIGNS: str = "`\\[],=-.';/ "
+
+fn plain_key(base: str) -> core.model.keys.Key { core.model.keys.Key { base: base.clone(), ctrl: false, alt: false, shift: false, super: false } }
+
+fn is_common(base: str) -> bool {
+    for x in COMMON { if x.0 == base { return true } }
+    false
+}
+
+fn is_function(base: str) -> bool {
+    for n: u64 in 1..13 { if base == "f$n" { return true } }
+    false
+}
+
+/// One visible character, or a space.
+fn is_character(base: str) -> bool { core.text.count(base) == 1 && core.text.is_print(core.text.char_at(base, 0).cp) }
+
+/// Reads a key as it was stored. Whatever isn't one gives nothing.
+fn read_key(text: [u8]) -> Option<core.model.keys.Key> {
+    let all: core.json.Object<core.json.Raw> = core.json.read(text, .Whole) ?? return .None
+    let k = plain_key("")
+    let (named, good) = (false, true)
+    all.entries.for_each(|name, value| {
+        let said = core.text.owned(value.doc)
+        let on = said == "true"
+        if name == "base" {
+            if value.doc.len() > 0 && value.doc[0] == '"' {
+                k.base = core.json.read<str>(value.doc, .Whole) ?? ""
+                named = true
+            }
+            return
+        }
+        if !on && said != "false" { good = false }
+        match name {
+            "ctrl" => k.ctrl = on
+            "alt" => k.alt = on
+            "shift" => k.shift = on
+            "super" => k.super = on
+            _ => good = false
+        }
+    })
+    if !named || !good { return .None }
+    if !is_character(k.base) {
+        let base = core.text.lower(k.base)
+        for x in ALIASES { if x.0 == base { base = x.1.clone() } }
+        if !is_character(base) && !is_common(base) && !is_function(base) { return .None }
+        k.base = base
+    }
+    .Some(k)
+}
+
+fn core_can_send(k: core.model.keys.Key) -> bool {
+    if is_common(k.base) || is_function(k.base) { return true }
+    if k.base.len() != 1 { return false }
+    let b = k.base.byte(0)
+    is_letter(k.base) || (b >= '0' && b <= '9') || CORE_SIGNS.contains(k.base)
+}
+
+priv fn is_letter(base: str) -> bool { base.len() == 1 && (base.byte(0) | 32) >= 'a' && (base.byte(0) | 32) <= 'z' }
+
+fn label(k: core.model.keys.Key) -> str {
+    let base = if k.base == " " { "Space" } else if is_function(k.base) { core.text.upper(k.base) } else { k.base.clone() }
+    for x in COMMON { if x.0 == k.base { base = x.1.clone() } }
+    "${if k.ctrl { "Ctrl + " } else { "" }}${if k.alt { "Alt + " } else { "" }}${if k.shift { "Shift + " } else { "" }}${if k.super { "Super + " } else { "" }}$base"
+}
+
+/// Writes a letter in a combination as keyboards do, Ctrl + O. By itself it stays as it is,
+/// because a capital one means Shift.
+fn row_label(k: core.model.keys.Key) -> str {
+    if !is_letter(k.base) || (!k.ctrl && !k.alt && !k.super) { return label(k) }
+    let x = k.clone()
+    x.base = core.text.upper(k.base)
+    x.shift = k.shift || k.base == x.base
+    label(x)
+}
+
+/// A label with its arrow in words, for screen readers.
+fn spoken(label: str) -> str { label.replace("↑", "Up arrow").replace("↓", "Down arrow").replace("←", "Left arrow").replace("→", "Right arrow") }
+
+fn default_keys() -> Vec<core.model.keys.Key> {
+    let c = plain_key("c")
+    c.ctrl = true
+    [plain_key("esc"), plain_key("up"), plain_key("down"), plain_key("backspace"), move c]
+}
+
+/// The parts of a stored list, or nothing if it is no list.
+fn read_list(text: [u8]) -> Option<Vec<core.json.Raw>> {
+    if core.text.trim(text).len() == 0 || core.text.trim(text)[0] != '[' { return .None }
+    let list: Vec<core.json.Raw> = core.json.read(text, .Whole) ?? return .None
+    .Some(move list)
+}
+
+/// A key as the terminal is told to strike it: a digit for what is held (Shift 1, Alt 2, Ctrl 4), a
+/// space, and what a browser calls the key. Nothing if only Herdr can press it.
+pub fn stroke(key: core.model.keys.Key) -> str {
+    let k = without_capital(key)
+    if k.super { return "" }
+    let name = match k.base {
+        "enter" => "Enter", "esc" => "Escape", "tab" => "Tab", "backspace" => "Backspace"
+        "up" => "ArrowUp", "down" => "ArrowDown", "left" => "ArrowLeft", "right" => "ArrowRight"
+        _ => if is_function(k.base) { core.text.upper(k.base) } else if is_character(k.base) && core.text.lower(k.base) == k.base { k.base.clone() } else { "" }
+    }
+    if name == "" { return "" }
+    // With Shift a keyboard makes the capital.
+    if held(k) == 1 && is_letter(k.base) { name = core.text.upper(name) }
+    "${held(k)} $name"
+}
+
+/// A key without Ctrl, Alt or Shift that has a name or a character.
+pub fn is_plain(key: core.model.keys.Key) -> bool {
+    let k = without_capital(key)
+    held(k) == 0 && !k.super && !is_function(k.base)
+}
+
+/// A capital letter is that letter with Shift, as Herdr takes it.
+priv fn without_capital(key: core.model.keys.Key) -> core.model.keys.Key {
+    let k = key.clone()
+    if is_letter(k.base) && k.base != core.text.lower(k.base) {
+        k.base = core.text.lower(k.base)
+        k.shift = true
+    }
+    k
+}
+
+priv fn held(k: core.model.keys.Key) -> u32 { (if k.shift { 1u32 } else { 0 }) + (if k.alt { 2u32 } else { 0 }) + (if k.ctrl { 4u32 } else { 0 }) }
+
+/// Whether this is the key with what is held and nothing else, in any of the ways that a program can
+/// ask for. What could be another key isn't: without a program that asked for more, Ctrl+Enter comes
+/// out as a plain Enter.
+pub fn is_stroke(key: core.model.keys.Key, text: str) -> bool {
+    let k = without_capital(key)
+    if k.super { return false }
+    let held = held(k)
+    // Programs count what is held from 1.
+    let m = held + 1
+    let letter = match k.base { "up" => "A", "down" => "B", "right" => "C", "left" => "D", "f1" => "P", "f2" => "Q", "f4" => "S", _ => "" }
+    if letter != "" { return (held == 0 && (text == "\x1b[$letter" || text == "\x1bO$letter")) || text == "\x1b[1;$m$letter" || text == "\x1b[1;$m:1$letter" }
+    // F3 with something held may come out like a report of where the cursor is, and isn't that key then.
+    let number = match k.base { "f3" => "13", "f5" => "15", "f6" => "17", "f7" => "18", "f8" => "19", "f9" => "20", "f10" => "21", "f11" => "23", "f12" => "24", _ => "" }
+    if number != "" { return (held == 0 && (text == "\x1b[$number~" || (k.base == "f3" && text == "\x1bOR"))) || text == "\x1b[$number;$m~" || text == "\x1b[$number;$m:1~" }
+    let (plain, code) = match k.base {
+        "enter" => ("\r", 13u32), "esc" => ("\x1b", 27u32), "tab" => ("\t", 9u32), "backspace" => ("\x7f", 127u32)
+        _ => (k.base.clone(), core.text.char_at(k.base, 0).cp)
+    }
+    let capital = if k.shift && is_letter(k.base) { code - 32 } else { code }
+    if old_form(k, held, plain) is .Some(old) && text == old { return true }
+    // Kitty's way: the capital, that it is pressed, and the text of it may follow the number.
+    let numbers: Vec<str> = ["$code"]
+    if capital != code { numbers.push("$code:$capital") }
+    for n in numbers {
+        for more in [";$m", ";$m:1"] { if text == "\x1b[$n${more}u" || (held < 2 && text == "\x1b[$n$more;${capital}u") { return true } }
+        if held == 0 && (text == "\x1b[${n}u" || text == "\x1b[$n;;${code}u") { return true }
+    }
+    // xterm's way, modifyOtherKeys.
+    held != 0 && (text == "\x1b[27;$m;$code~" || text == "\x1b[27;$m;$capital~")
+}
+
+/// What terminals always sent for a key, if that can't be taken for another one. Ctrl+I is a Tab
+/// there and Ctrl+M is Enter, and Alt+[ begins what other keys send.
+priv fn old_form(k: core.model.keys.Key, held: u32, plain: str) -> Option<str> {
+    let single = k.base.len() == 1
+    let b = if single { k.base.byte(0) } else { 0u8 }
+    let control = if k.base == "backspace" { "\x08" } else if !single || k.base == "i" || k.base == "m" { "" } else if is_letter(k.base) {
+        std.text.from_scalar((b - 96).to_u32())
+    } else { match k.base { " " => "\u{0}", "\\" => "\x1c", "]" => "\x1d", "/" => "\x1f", _ => "" } }
+    match held {
+        0 => .Some(plain.clone())
+        1 => if k.base == "tab" { .Some("\x1b[Z") } else if is_letter(k.base) { .Some(core.text.upper(plain)) } else { .None }
+        2 => if k.base == "esc" || k.base == "[" || k.base == "]" || (!single && !is_common(k.base)) { .None } else { .Some("\x1b$plain") }
+        4 => if control == "" { .None } else { .Some(control) }
+        6 => if control == "" { .None } else { .Some("\x1b$control") }
+        _ => .None
+    }
+}

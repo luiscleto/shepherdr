@@ -1,0 +1,494 @@
+/// Takes files from `shepherdr share`, and hands questions of `shepherdr ticket` to the tickets.
+namespace shares
+
+/// What the tickets say to a request. A line is JSON, without its end.
+pub enum Answer {
+    Now { line: std.bytes.Bytes }
+    /// The command waits. `Tickets.look` tells when it has its answer.
+    Later
+    /// There is nobody to answer any more.
+    Nothing
+}
+
+/// The tickets' side of the socket.
+pub shareable service Tickets {
+    /// Whether there are any. Without them, `shepherdr ticket` is told so.
+    fn are_on() -> bool;
+    /// Answers a request, or keeps it under `number` and says `.Later`. It may read Herdr first. Its
+    /// scope is cancelled when the command goes away.
+    fn answer(number: u64, source: Option<Source>, space: Option<Space>, request: [u8]) -> Answer;
+    /// The answer to a request that was kept, once there is one. Then it is forgotten. Asked at once
+    /// after `.Later` and again after each `Store.tickets_changed`, for one after the other on the
+    /// thread that also takes new commands, so it must not wait for Herdr.
+    fn look(number: u64) -> Option<std.bytes.Bytes>;
+    /// Drops a request that was kept, because its command is gone.
+    fn forget(number: u64);
+    /// Why files can't be linked to a ticket, if they can't.
+    fn can_link(number: i64) fails { core.private.Refused };
+    /// Adds a file that was just shared to a ticket.
+    fn link(number: i64, source: Option<Source>, file: Record) fails { core.private.Refused };
+}
+
+/// For a Shepherdr whose tickets folder isn't open.
+pub layer NoTickets(): Tickets {
+    fn are_on() -> bool { false }
+    fn answer(_number: u64, _source: Option<Source>, _space: Option<Space>, _request: [u8]) -> Answer { .Nothing }
+    fn look(_number: u64) -> Option<std.bytes.Bytes> { .None }
+    fn forget(_number: u64) {}
+    fn can_link(_number: i64) fails { core.private.Refused } { fail core.private.refused(TICKETS_OFF) }
+    fn link(_number: i64, _source: Option<Source>, _file: Record) fails { core.private.Refused } { fail core.private.refused(TICKETS_OFF) }
+}
+
+priv const TICKETS_OFF: str = "tickets are off in this Shepherdr; its log says why"
+priv const TOO_MANY: str = "too many commands are waiting for tickets; try again later"
+
+/// How many commands are served at the same time, with two threads and three open files each. More
+/// wait. One that waits for a ticket doesn't count, and one that has said nothing yet doesn't either.
+pub const MOST_COMMANDS: u64 = 48
+/// How many of those two kinds there may be. Each costs an open file and no thread.
+pub const MOST_WAITING: u64 = 500
+
+pub struct Options {
+    /// Shepherdr's address, which is printed with each file, or nothing.
+    origin: str
+    /// The slowest that a file may arrive on average, in bytes a second. 0 is as slow as it likes.
+    min_rate: i64
+}
+
+/// The open share socket.
+pub linear struct Door { priv fd: std.os.Fd, priv path: str }
+
+/// Closes a socket that isn't served.
+pub fn Door.close(move d: Door) needs { std.sys.Net } {
+    let Door { fd, path: _ } = move d
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Where today's Shepherdr has its socket: `shepherdr/share.sock` in the folder for running
+/// programs, or beside the settings if there is none.
+pub fn default_socket() -> str needs { std.sys.Env } fails { core.private.Refused } {
+    let running = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if running.starts_with("/") { return std.path.normalize("$running/shepherdr/share.sock") }
+    let settings = core.private.settings_folder() catch { core.private.Refused { text } => fail core.private.refused("find the folder for the share socket: $text") }
+    "$settings/shepherdr/share.sock"
+}
+
+/// Opens the socket, in a folder that has to be this user's alone. One that a stopped Shepherdr left
+/// is removed, but only after nobody answered on it.
+pub fn listen(path: str) -> Door needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.sys.Net, std.sys.Unix, std.tasks.Tasks } fails { core.private.Refused } {
+    if !path.starts_with("/") { fail core.private.refused("the share socket must be an absolute path") }
+    let folder_path = core.folder.folder_of(path)
+    core.folder.make_folders(folder_path) catch { e => fail core.private.refused("create the share socket's folder: mkdir ${e.path}: ${core.folder.words(e)}") }
+    let refusal = "the share socket's folder $folder_path must be an owner-only 0700 folder"
+    let folder = core.folder.Folders.open(folder_path) catch { _ => fail core.private.refused(refusal) }
+    defer core.folder.Folders.close(move folder)
+    if !core.private.is_private(folder) { fail core.private.refused(refusal) }
+    let name = std.bytes.of_str(core.folder.name_of(path))
+    // Nobody else can put anything into the folder, so whatever is there is this user's.
+    let old: Option<u16> = try { .Some(core.folder.Folders.stat(folder, name)?.mode) } catch {
+        e => if e.kind is .NotFound { .None } else { fail core.private.refused("lstat $path: ${core.folder.words(e)}") }
+    }
+    if old is .Some(mode) {
+        // The bits that say what it is, and those of a socket.
+        if mode & 0o170000 != 0o140000 { fail core.private.refused("$path is in the way of the share socket") }
+        let reached: Result<Option<std.os.Fd>, std.sys.IoError> = try core.dial.connect(path, std.time.seconds(1))
+        match move reached {
+            .Ok(.Some(fd)) => {
+                std.sys.Net.close_quiet(move fd)
+                fail core.private.refused("another Shepherdr is already sharing on $path; give this one -share-socket")
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        core.folder.Folders.remove(folder, name) catch { e => fail core.private.refused("remove $path: ${core.folder.words(e)}") }
+    }
+    let fd = std.sys.Unix.listen_with_mode(path, 128, 0o600) catch { e => fail core.private.refused("listen unix $path: bind: ${why_not(path, e)}") }
+    std.sys.Net.set_nonblocking(fd, true) catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail core.private.refused("listen unix $path: ${core.folder.words(e)}")
+        }
+    }
+    Door { fd, path: path.clone() }
+}
+
+/// The words for a socket that can't be opened. A path that is too long for one is an invalid argument.
+/// Blood makes the socket in a folder inside the socket's own first, whose name must fit too.
+fn why_not(path: str, e: std.sys.IoError) -> str {
+    if path.len() > std.os.UNIX_PATH_MAX { return "invalid argument" }
+    if !(e.kind is .Other { code } && code == std.os.ENAMETOOLONG) { return core.folder.words(e) }
+    "the folder's path has ${core.folder.folder_of(path).len()} bytes, and it can have ${std.os.UNIX_PATH_MAX - 14} at most"
+}
+
+priv linear struct Command { number: u64, task: std.tasks.Task<(), std.tasks.NoError> }
+
+/// A command whose request the tickets keep.
+priv linear struct Waiter { number: u64, fd: std.os.Fd, gone: std.sync.WaitSource }
+
+/// A command that has said nothing yet.
+priv linear struct Newcomer { number: u64, fd: std.os.Fd, speaks: std.sync.WaitSource, until: u64 }
+
+/// What a thread is started for: a new command, or the answer that one has waited for.
+priv linear enum Work {
+    /// Its first line has to be there by `until`.
+    Serve { number: u64, fd: std.os.Fd, until: u64 }
+    Send { fd: std.os.Fd, line: std.bytes.Bytes }
+}
+
+priv fn Work.drop(move j: Work) needs { std.sys.Net } {
+    match move j { .Serve { number: _, fd, until: _ } | .Send { fd, line: _ } => std.sys.Net.close_quiet(move fd) }
+}
+
+/// What the threads of `serve` share.
+priv struct Desk {
+    /// Blood can't move a socket into a new task, so it goes through a channel.
+    jobs: std.sync.Channel<Work>
+    /// Commands that wait from now on.
+    waiting: std.sync.Channel<(u64, std.os.Fd)>
+    ended: std.sync.Channel<u64>
+}
+
+/// Serves commands until `Store.stop`. Then it closes the socket and removes it.
+///
+/// This thread takes new commands and watches all those that wait. Everything else that it has to
+/// hear of rings the store's bell.
+pub fn serve(store: Store, move door: Door, options: Options)
+    needs { Herdrs, Listener, Tickets, uploads.Log, core.folder.Folders, core.mac.System, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let Door { fd: listener, path } = move door
+    let slot = std.sync.IoSlot.new()
+    let arrived: Option<std.sync.WaitSource> = try slot.io(listener.borrow(), std.sys.Interest.of(.Readable))
+    let bell = slot.inbox()
+    store.hang(slot.inbox_signal(bell))
+    let desk = Desk { jobs: std.sync.Channel.unbounded<Work>(), waiting: std.sync.Channel.unbounded<(u64, std.os.Fd)>(), ended: std.sync.Channel.unbounded<u64>() }
+    let waiters = Vec.new_linear<Waiter>()
+    let newcomers = Vec.new_linear<Newcomer>()
+    let jobs = Vec.new_linear<Work>()
+    scope {
+        let all = std.tasks.scope_token()
+        let commands = Vec.new_linear<Command>()
+        let number: u64 = 0
+        let came: u64 = 0
+        while !store.stopping.load(.Acquire) {
+            loop {
+                let gone = desk.ended.try_recv() catch { _ => break }
+                join(mut commands, gone)
+            }
+            // What has to be sent is sent whatever else goes on.
+            take_waiting(desk, mut slot, mut waiters, newcomers.len(), mut jobs)
+            if store.tickets_moved.swap(false, .AcqRel) { look_at_all(mut slot, mut waiters, mut jobs) }
+            let is_idle = jobs.len() == 0
+            let is_failing = false
+            // One is always let in, so that those who wait for tickets keep nobody from sharing a file.
+            let listens = newcomers.len() == 0 || newcomers.len() + waiters.len() < MOST_WAITING
+            if listens {
+                match try std.sys.Net.accept_nonblocking(listener) {
+                    .Ok(fd) => {
+                        came += 1
+                        greet(mut slot, mut newcomers, came, move fd)
+                        is_idle = false
+                    }
+                    .Err(e) => if !(e.kind is .WouldBlock) {
+                        uploads.Log.write(.Error, "The share socket couldn't take a command", [("error", core.folder.words(e))])
+                        is_failing = true
+                    }
+                }
+            }
+            loop {
+                let .Some(job) = jobs.try_remove(0) else { break }
+                number += 1
+                let mine = number
+                match desk.jobs.send(move job) { .Ok(_) => {}, .Err(.Full { item } | .Closed { item }) => item.drop() }
+                let task = fork {
+                    if (try desk.jobs.recv()) is .Ok(job) { work(store, desk, move job, options) }
+                    let _ = desk.ended.send(mine)
+                    store.ring()
+                }
+                commands.push_linear(Command { number: mine, task })
+            }
+            if is_failing { std.tasks.sleep(std.time.millis(200)) catch { _ => {} } }
+            if !is_idle { continue }
+            let sources: Vec<std.sync.WaitSource> = [bell]
+            if listens && arrived is .Some(source) { sources.push(source) }
+            let first = sources.len()
+            for w in waiters { sources.push(w.gone) }
+            let second = sources.len()
+            // While all places are taken, what newcomers say waits, and nobody is given up for it.
+            let is_full = commands.len() >= MOST_COMMANDS
+            if is_full { for i in 0..newcomers.len() { newcomers[i].until = std.num.max(newcomers[i].until, std.sync.wait_clock_ns() + SECOND) } }
+            let until: Option<u64> = if is_full || newcomers.len() == 0 { .None } else { .Some(newcomers[0].until) }
+            if !is_full { for n in newcomers { sources.push(n.speaks) } }
+            let ready = std.sync.wait_any(mut slot, sources, until) catch { std.sys.IoError { .. } => .None, std.tasks.Cancelled => break }
+            match ready {
+                .Some(i) => {
+                    let at = i.to_u64()
+                    if at >= second {
+                        if newcomers.try_remove(at - second) is .Some(n) {
+                            // It may have waited for a place longer than for its first line.
+                            jobs.push_linear(.Serve { number: n.number, until: std.num.max(n.until, std.sync.wait_clock_ns() + SECOND), fd: part(mut slot, move n) })
+                        }
+                    } else if at >= first {
+                        // A command that waits says nothing more, so whatever comes means that it is gone.
+                        if waiters.try_remove(at - first) is .Some(w) {
+                            Tickets.forget(w.number)
+                            std.sys.Net.close_quiet(leave(mut slot, move w))
+                        }
+                    }
+                }
+                .None => if until is .Some(end) && std.sync.wait_clock_ns() >= end && newcomers.try_remove(0) is .Some(n) { std.sys.Net.close_quiet(part(mut slot, move n)) }
+            }
+        }
+        // Whatever the commands wait for ends now.
+        all.cancel()
+        commands.drain_with { move c => { let Command { number: _, task } = move c; task.join_ok() } }
+    }
+    jobs.drain_with { move job => job.drop() }
+    newcomers.drain_with { move n => std.sys.Net.close_quiet(part(mut slot, move n)) }
+    waiters.drain_with { move w =>
+        Tickets.forget(w.number)
+        std.sys.Net.close_quiet(leave(mut slot, move w))
+    }
+    let Desk { jobs, waiting, ended } = move desk
+    jobs.close_drain { move job => job.drop() }
+    waiting.close_drain { move w => { let (number, fd) = move w; Tickets.forget(number); std.sys.Net.close_quiet(move fd) } }
+    ended.release()
+    store.hang(.None)
+    let _ = try slot.remove(bell)
+    if arrived is .Some(source) { let _ = try slot.remove(source) }
+    slot.close() catch { _ => {} }
+    std.sys.Net.close_quiet(move listener)
+    std.sys.Fs.remove(path) catch { _ => {} }
+}
+
+priv fn join(mut commands: Vec<Command>, number: u64) needs { std.tasks.Tasks } {
+    for i in 0..commands.len() {
+        if commands[i].number != number { continue }
+        if commands.try_remove(i) is .Some(c) {
+            let Command { number: _, task } = move c
+            task.join_ok()
+        }
+        return
+    }
+}
+
+/// Stops watching a command that waits.
+priv fn leave(mut slot: std.sync.IoSlot, move w: Waiter) -> std.os.Fd needs { std.sys.Poll } {
+    let Waiter { number: _, fd, gone } = move w
+    let _ = try slot.remove(gone)
+    fd
+}
+
+/// Watches a command that has just come, until it says something. Only then it gets a thread, so those
+/// that say nothing take no place from others.
+priv fn greet(mut slot: std.sync.IoSlot, mut newcomers: Vec<Newcomer>, number: u64, move fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll } {
+    match try slot.io(fd.borrow(), std.sys.Interest.of(.Readable)) {
+        .Ok(speaks) => newcomers.push_linear(Newcomer { number, fd, speaks, until: std.sync.wait_clock_ns() + LINE_NS })
+        .Err(_) => std.sys.Net.close_quiet(move fd)
+    }
+}
+
+/// Stops watching a newcomer.
+priv fn part(mut slot: std.sync.IoSlot, move n: Newcomer) -> std.os.Fd needs { std.sys.Poll } {
+    let Newcomer { number: _, fd, speaks, until: _ } = move n
+    let _ = try slot.remove(speaks)
+    fd
+}
+
+/// Takes in the commands that wait from now on. The answer may be there already.
+priv fn take_waiting(desk: Desk, mut slot: std.sync.IoSlot, mut waiters: Vec<Waiter>, newcomers: u64, mut jobs: Vec<Work>) needs { Tickets, std.sys.Net, std.sys.Poll } {
+    loop {
+        let (number, fd) = desk.waiting.try_recv() catch { _ => return }
+        if waiters.len() + newcomers >= MOST_WAITING {
+            Tickets.forget(number)
+            let line = core.json.write(Reply { tickets: true, ..error(TOO_MANY) }, .Compact) ?? std.bytes.Bytes.new()
+            jobs.push_linear(.Send { fd, line })
+            continue
+        }
+        if Tickets.look(number) is .Some(line) {
+            jobs.push_linear(.Send { fd, line })
+            continue
+        }
+        match try slot.io(fd.borrow(), std.sys.Interest.of(.Readable)) {
+            .Ok(gone) => waiters.push_linear(Waiter { number, fd, gone })
+            .Err(_) => { Tickets.forget(number); std.sys.Net.close_quiet(move fd) }
+        }
+    }
+}
+
+priv fn look_at_all(mut slot: std.sync.IoSlot, mut waiters: Vec<Waiter>, mut jobs: Vec<Work>) needs { Tickets, std.sys.Poll } {
+    let i: u64 = 0
+    while i < waiters.len() {
+        let .Some(line) = Tickets.look(waiters[i].number) else { i += 1; continue }
+        if waiters.try_remove(i) is .Some(w) { jobs.push_linear(.Send { fd: leave(mut slot, move w), line }) }
+    }
+}
+
+priv fn work(store: Store, desk: Desk, move job: Work, options: Options)
+    needs { Herdrs, Listener, Tickets, uploads.Log, core.folder.Folders, core.mac.System, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    match move job {
+        .Serve { number, fd, until } => answer(store, desk, number, move fd, until, options)
+        .Send { fd, line } => {
+            let .Some(t) = Talk.open(move fd) else { return }
+            defer t.close()
+            let _ = t.send_line(line)
+        }
+    }
+}
+
+/// Serves one command, if it belongs to the same user.
+priv fn answer(store: Store, desk: Desk, number: u64, move fd: std.os.Fd, until: u64, options: Options)
+    needs { Herdrs, Listener, Tickets, uploads.Log, core.folder.Folders, core.mac.System, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let peer: i64 = 0
+    match try std.sys.Unix.peer(fd) {
+        .Ok(who) => if std.os.current_euid() is .Some(us) && who.uid() == us { peer = if who.pid() is .Some(pid) { pid.to_i64() } else { core.mac.peer(fd) ?? 0 } }
+        .Err(_) => {}
+    }
+    if peer <= 0 {
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    let .Some(t) = Talk.open(move fd) else { return }
+    let stored: Vec<Record> = []
+    let waits = converse(store, mut t, number, peer, until, options, mut stored)
+    if waits {
+        match desk.waiting.send((number, t.into_fd())) {
+            .Ok(_) => store.ring()
+            .Err(.Full { item } | .Closed { item }) => { let (_, fd) = move item; std.sys.Net.close_quiet(move fd) }
+        }
+    } else {
+        t.close()
+    }
+    if stored.len() > 0 { Listener.shared(stored) }
+}
+
+priv fn read_line<T: core.json.Data>(mut t: Talk, ns: u64) -> Option<T> needs { std.sys.Net, std.sys.Poll } {
+    let line = t.line(ns, LONGEST_LINE) ?? return .None
+    try core.json.read<T>(line, .Whole)
+}
+
+priv fn error(text: str) -> Reply { Reply { error: text.clone(), ..Reply {} } }
+
+/// Talks with a command until it has nothing more. `true` if it waits for a ticket now.
+priv fn converse(store: Store, mut t: Talk, number: u64, peer: i64, until: u64, options: Options, mut stored: Vec<Record>) -> bool
+    needs { core.mac.System, core.owner.Owner, core.folder.Folders, Herdrs, Listener, Tickets, uploads.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } {
+    let opening = read_line<Opening>(mut t, until.saturating_sub(std.sync.wait_clock_ns())) ?? return false
+    let from = attribute(peer, opening.claim)
+    let source: Option<Source> = .None
+    let space: Option<Space> = .None
+    if from is .Some(found) {
+        source = .Some(found.0.clone())
+        space = found.1.clone()
+    }
+    let link: i64 = 0
+    loop {
+        let head = read_line<FileHead>(mut t, LINE_NS) ?? return false
+        if head.ticket.doc.len() > 0 {
+            return answer_ticket(mut t, number, source, space, head.ticket.doc)
+        }
+        if head.link != 0 {
+            Tickets.can_link(head.link) catch {
+                core.private.Refused { text } => {
+                    t.say(Reply { tickets: true, ..error(text) })
+                    return false
+                }
+            }
+            link = head.link
+            if !t.say(Reply { tickets: true, ..Reply {} }) { return false }
+            continue
+        }
+        if link != 0 {
+            let refusal: Option<str> = try { Tickets.can_link(link)?; .None } catch { core.private.Refused { text } => .Some(text) }
+            if refusal is .Some(text) {
+                if !t.say(error(text)) { return false }
+                continue
+            }
+        }
+        let begun: Result<Incoming, Unkept> = try store.begin(head.name, head.size)
+        let file = match move begun {
+            .Ok(file) => move file
+            .Err(why) => {
+                if !t.say(error(refusal_of(why))) { return false }
+                continue
+            }
+        }
+        if !t.say(Reply { ready: true, ..Reply {} }) || !receive(mut t, mut file, options.min_rate) {
+            store.abort(move file)
+            return false
+        }
+        let record = store.commit(move file, source) catch {
+            core.private.Refused { text } => {
+                uploads.Log.write(.Error, "A shared file couldn't be kept", [("error", text)])
+                t.say(error("Shepherdr couldn't keep the file. Try again."))
+                return false
+            }
+        }
+        stored.push(record.clone())
+        let unlinked = ""
+        if link != 0 { Tickets.link(link, source, record) catch { core.private.Refused { text } => unlinked = text } }
+        let address = if options.origin == "" { "" } else { "${options.origin}/#shared=${record.id}" }
+        if !t.say(Reply { id: record.id.clone(), name: record.name.clone(), size: record.size, address, unlinked, ..Reply {} }) { return false }
+    }
+}
+
+/// Takes exactly the bytes of one file.
+priv fn receive(mut t: Talk, mut file: Incoming, min_rate: i64) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let start = std.sync.wait_clock_ns()
+    t.count = 0
+    while file.left > 0 {
+        if t.got.is_empty() {
+            let until: Option<u64> = if min_rate <= 0 { .None } else { .Some((start + GRACE_NS).saturating_add((t.count / min_rate.to_u64()).saturating_mul(SECOND))) }
+            if !t.fill(until) { return false }
+        }
+        let n = std.num.min<u64>(file.left, t.got.len())
+        file.write(t.got.view_of()[0..n]) catch { _ => return false }
+        t.got.consume(n)
+    }
+    true
+}
+
+/// Why a file isn't taken, for the agent.
+priv fn refusal_of(why: Unkept) -> str {
+    match why {
+        .TooLarge { limit } => "it's larger than ${core.text.limit(limit)}, the most Shepherdr keeps for one file"
+        .Full { kept, total } => "shared files are full: ${core.text.limit(kept)} of ${core.text.limit(total)} kept. Ask the person to delete some in Shepherdr, then share again"
+        .Broken { .. } => "Shepherdr couldn't store it"
+    }
+}
+
+/// Answers the one question of `shepherdr ticket`, unless the answer comes later. Then it is `true`.
+priv fn answer_ticket(mut t: Talk, number: u64, source: Option<Source>, space: Option<Space>, request: [u8]) -> bool
+    needs { Tickets, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    if !Tickets.are_on() {
+        t.say(Reply { tickets: true, ..error(TICKETS_OFF) })
+        return false
+    }
+    let done = t.slot.inbox()
+    let .Some(signal) = t.slot.inbox_signal(done) else { return false }
+    let is_gone = false
+    let answered: Answer = scope {
+        let asking = std.tasks.scope_token()
+        let task = fork {
+            let answered = Tickets.answer(number, source, space, request)
+            signal.signal()
+            answered
+        }
+        // The command says nothing more, so whatever comes means that it is gone.
+        let first: Option<u32> = .None
+        if t.got.is_empty() {
+            first = std.sync.wait_any(mut t.slot, [done, t.ready], .None) catch { std.sys.IoError { .. } => Option.None, std.tasks.Cancelled => Option.None }
+        }
+        if first != .Some(0) {
+            is_gone = true
+            asking.cancel()
+        }
+        task.join_ok()
+    }
+    signal.release()
+    let _ = try t.slot.remove(done)
+    match answered {
+        .Now { line } => { let _ = t.send_line(line); false }
+        .Later => {
+            if is_gone { Tickets.forget(number) }
+            !is_gone
+        }
+        .Nothing => false
+    }
+}

@@ -1,0 +1,294 @@
+namespace terminal.tui
+
+const FIRST: str = "{\"bytes\":\"eA==\",\"encoding\":\"ansi\",\"full\":true,\"height\":24,\"seq\":1,\"type\":\"terminal.frame\",\"width\":80}"
+const INPUT: str = "{\"type\":\"terminal.input\",\"request_id\":7,\"text\":\"ls\"}"
+const RELEASE: str = "{\"type\":\"terminal.release\"}"
+const KEY: str = "{\"type\":\"terminal.send-key\",\"request_id\":8,\"key\":{\"base\":\"enter\"}}"
+const SECOND: u64 = 1_000_000_000
+
+priv fn frame(seq: u64) -> str { FIRST.replace("\"seq\":1", "\"seq\":$seq").replace("true", "false") }
+
+priv fn at(now: u64) -> Facts { Facts { now, current: true, signed_in: true } }
+
+/// All that the page gets now. It writes everything at once.
+priv fn heard(mut s: Session, facts: Facts) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..100 {
+        s.turn(facts)
+        let m = s.next_for_page() ?? break
+        out.push(m.text)
+        s.page_wrote()
+    }
+    out
+}
+
+/// All that `herdr` gets now.
+priv fn told(mut s: Session, facts: Facts) -> str {
+    let out = ""
+    for _ in 0..100 {
+        s.turn(facts)
+        let (text, n): (str, u64) = if s.input() is .Some(bytes) { (core.text.owned(bytes), bytes.len()) } else { ("", 0) }
+        if n == 0 { break }
+        out.push(text)
+        s.input_took(n, facts)
+    }
+    out
+}
+
+/// A page whose terminal has shown something.
+priv fn begun(control: bool) -> Session {
+    let s = Session.new(control, "secret", 0)
+    s.herdr_said(std.bytes.of_str(FIRST))
+    let _ = heard(mut s, at(1))
+    s
+}
+
+priv fn status(text: str) -> str { "{\"message\":${core.text.quote(text)},\"type\":\"terminal.status\"}\n" }
+
+test "a page that controls gets its secret right before the first output, and one that watches gets none" {
+    for control in [true, false] {
+        let s = Session.new(control, "secret", 0)
+        assert heard(mut s, at(1)).len() == 0
+        s.herdr_said(std.bytes.of_str(FIRST))
+        let got = heard(mut s, at(1))
+        if control { assert got == ["{\"handle\":\"secret\",\"type\":\"terminal.controller\"}\n", FIRST.clone()] } else { assert got == [FIRST.clone()] }
+    }
+}
+
+test "input goes out as a line, and then the page hears that it did" {
+    let s = begun(true)
+    s.page_said(std.bytes.of_str(INPUT))
+    assert told(mut s, at(2)) == "{\"text\":\"ls\",\"type\":\"terminal.input\"}\n"
+    assert heard(mut s, at(2)) == ["{\"request_id\":7,\"type\":\"terminal.input-forwarded\"}\n"]
+    assert !s.is_over()
+}
+
+test "input before the first output ends the stream" {
+    let s = Session.new(true, "secret", 0)
+    s.page_said(std.bytes.of_str(INPUT))
+    assert told(mut s, at(2)) == ""
+    assert heard(mut s, at(2)) == [status("Herdr input stream closed")]
+    assert s.is_done()
+}
+
+test "input that herdr doesn't take within a second ends the stream" {
+    let s = begun(true)
+    s.page_said(std.bytes.of_str(INPUT))
+    s.turn(at(10))
+    s.input_took(5, at(10))
+    assert s.wakes_at() == SECOND + 10
+    assert heard(mut s, at(SECOND + 9)).len() == 0
+    assert heard(mut s, at(SECOND + 10)) == [status("Herdr input stream closed")]
+}
+
+test "a page that leaves more than a second after its last input doesn't say goodbye (ODD-11)" {
+    let s = begun(true)
+    assert s.says_goodbye(100 * SECOND)
+    s.page_said(std.bytes.of_str(INPUT))
+    let _ = told(mut s, at(10))
+    let _ = heard(mut s, at(10))
+    assert s.says_goodbye(SECOND + 9)
+    assert !s.says_goodbye(SECOND + 10)
+    // A key doesn't change that, more input does.
+    s.page_said(std.bytes.of_str(KEY))
+    s.turn(at(5 * SECOND))
+    let _ = heard(mut s, at(5 * SECOND))
+    assert s.key == .Some("enter")
+    s.key_done(.Accepted, at(5 * SECOND))
+    assert !s.says_goodbye(5 * SECOND)
+    let _ = heard(mut s, at(5 * SECOND))
+    s.page_said(std.bytes.of_str(INPUT))
+    let _ = told(mut s, at(6 * SECOND))
+    assert s.says_goodbye(6 * SECOND)
+    assert !begun(false).says_goodbye(1)
+}
+
+test "a page that lets go is told nothing, and herdr is" {
+    let s = begun(true)
+    s.page_said(std.bytes.of_str(RELEASE))
+    assert told(mut s, at(2)) == "{\"type\":\"terminal.release\"}\n"
+    assert heard(mut s, at(2)).len() == 0
+    assert s.is_done()
+}
+
+test "a page that only watches is told once that it can't type, and goes on watching" {
+    let s = begun(false)
+    for _ in 0..3 { s.page_said(std.bytes.of_str(INPUT)) }
+    s.page_said(std.bytes.of_str(KEY))
+    assert told(mut s, at(2)) == ""
+    assert heard(mut s, at(2)) == [status("An observing terminal cannot send input")]
+    s.herdr_said(std.bytes.of_str(frame(2)))
+    assert heard(mut s, at(3)) == [frame(2)]
+    assert !s.is_over()
+}
+
+test "a command waits for the key before it, but the output doesn't" {
+    let s = begun(true)
+    s.page_said(std.bytes.of_str(KEY))
+    s.turn(at(2))
+    assert s.key == .Some("enter")
+    s.key = .None
+    assert !s.hears_page()
+    s.herdr_said(std.bytes.of_str(frame(2)))
+    assert heard(mut s, at(3)) == [frame(2)]
+    s.key_done(.Unknown, at(4))
+    assert heard(mut s, at(4)) == ["{\"request_id\":8,\"result\":\"unknown\",\"type\":\"terminal.key-result\"}\n"]
+    assert s.hears_page()
+}
+
+test "a key isn't pressed once the stream ended, or while the terminal isn't there" {
+    for which in 0..3 {
+        let s = begun(which != 0)
+        if which == 1 { s.herdr_said(std.bytes.of_str("{\"reason\":\"gone\",\"type\":\"terminal.closed\"}")) }
+        // The page hasn't taken what came before.
+        s.herdr_said(std.bytes.of_str(frame(2)))
+        s.page_said(std.bytes.of_str(KEY))
+        let facts = if which == 2 { Facts { now: 2, current: false, signed_in: true } } else { at(2) }
+        let _ = heard(mut s, facts)
+        assert s.key == .None
+    }
+}
+
+test "the page hears every two seconds that all is well, also before there is any output" {
+    let s = Session.new(true, "secret", 0)
+    assert s.wakes_at() == HEARTBEAT_NS
+    for i in 1..4u64 {
+        assert heard(mut s, at(i * HEARTBEAT_NS - 1)).len() == 0
+        assert heard(mut s, at(i * HEARTBEAT_NS)) == ["{\"type\":\"terminal.heartbeat\"}\n"]
+    }
+}
+
+test "what the page is told last says why it ended" {
+    let ends: [(Option<str>, str, Vec<str>); 4] = [
+        (.None, "", []), (.None, "careful", [status("careful")]), (.Some("exit status 1"), "", [status("Herdr terminal stream exited")]), (.Some("exit status 1"), "no such terminal", [status("no such terminal")])
+    ]
+    for (failure, complaint, want) in ends {
+        let s = begun(true)
+        // Its last output still comes first.
+        s.herdr_said(std.bytes.of_str(frame(2)))
+        s.herdr_left(failure, complaint)
+        let all: Vec<str> = [frame(2)]
+        for each in want { all.push(each.clone()) }
+        assert heard(mut s, at(2)) == all
+        assert s.is_done()
+    }
+    let s = begun(true)
+    assert heard(mut s, Facts { now: 2, current: false, signed_in: true }) == [status("This terminal is no longer current")]
+}
+
+test "without a sign-in nothing goes to herdr, and the page only hears that it has to sign in" {
+    let out = Facts { now: 2, current: true, signed_in: false }
+    let s = begun(true)
+    s.page_said(std.bytes.of_str(INPUT))
+    s.herdr_said(std.bytes.of_str(frame(2)))
+    assert told(mut s, out) == ""
+    assert heard(mut s, out).len() == 0
+    assert s.is_done()
+    let s = begun(true)
+    s.page_said(std.bytes.of_str(INPUT))
+    assert told(mut s, out) == ""
+    assert heard(mut s, out) == [status("Sign in again")]
+    // Once it has signed out it hears nothing.
+    let s = begun(true)
+    s.herdr_said(std.bytes.of_str(frame(2)))
+    s.leave()
+    assert heard(mut s, at(3)).len() == 0
+}
+
+test "somebody else can write only while the page controls and does nothing itself" {
+    let watching = begun(false)
+    assert watching.lend(at(5)) == .None
+    let s = begun(true)
+    assert s.lend(Facts { now: 5, current: false, signed_in: true }) == .None
+    assert s.lend(at(5)) == .Some(SECOND + 5)
+    assert s.lend(at(5)) == .None
+    s.page_said(std.bytes.of_str(INPUT))
+    assert told(mut s, at(6)) == ""
+    s.returned()
+    assert told(mut s, at(6)) != ""
+}
+
+test "a slow page holds back what is read from herdr" {
+    let s = begun(true)
+    let n: u64 = 0
+    while s.hears_herdr() {
+        n += 1
+        s.herdr_said(std.bytes.of_str(frame(n + 1)))
+        s.turn(at(3))
+        let _ = s.next_for_page()
+        assert n < 100
+    }
+    s.page_wrote()
+    assert heard(mut s, at(3)).len() == n - 1
+    assert s.hears_herdr()
+}
+
+test "herdr's lines are checked before they go to the page" {
+    let bad: [str; 16] = [
+        "", "x", "[]", "{}", "{\"type\":1}", "{\"type\":\"terminal.other\"}", "$FIRST {}", FIRST.replace("eA==", "eA="), FIRST.replace("80", "0"), FIRST.replace("80", "1001"), FIRST.replace("24", "null")
+        FIRST.replace("ansi", "utf8"), FIRST.replace("true", "false"), FIRST.replace("\"seq\":1", "\"seq\":0"), FIRST.replace("{", "{\"more\":1,"), "{\"reason\":\"\",\"type\":\"terminal.closed\"}"
+    ]
+    for line in bad {
+        let l = Lines {}
+        let refused = (try l.read(std.bytes.of_str(line))) is .Err(_)
+        assert (refused, line.clone()) == (true, line.clone())
+    }
+    let l = Lines {}
+    assert (try l.read(std.bytes.of_str(FIRST))) == .Ok(.Frame)
+    assert (try l.read(std.bytes.of_str(FIRST))) is .Err(_)
+    assert (try l.read(std.bytes.of_str(frame(3)))) is .Err(_)
+    assert (try l.read(std.bytes.of_str(frame(2)))) == .Ok(.Frame)
+    assert (try l.read(std.bytes.of_str(FIRST.replace("\"seq\":1", "\"seq\":9")))) == .Ok(.Frame)
+    assert (try l.read(std.bytes.of_str("{\"reason\":\"gone\",\"type\":\"terminal.closed\"}"))) == .Ok(.Closed { reason: "gone" })
+}
+
+/// The lines of what comes in such pieces.
+priv fn lines_in(text: [u8], piece: u64) -> (Vec<str>, bool) {
+    let o = Output.new()
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while o.is_heard() {
+        let end = std.num.min<u64>(at + piece, text.len())
+        o.bytes.push_bytes(text[at..end])
+        o.ended = end == text.len()
+        at = end
+        while o.next_line() is .Some(line) { out.push(core.text.owned(line)) }
+    }
+    (out, o.is_taken())
+}
+
+test "output is cut into lines wherever it was cut before" {
+    for piece in [1u64, 2, 3, 100] {
+        let (got, taken) = lines_in(std.bytes.of_str("one\r\n\ntwo\r\r\nlast"), piece)
+        assert got == ["one", "", "two\r", "last"]
+        assert taken
+        assert lines_in(std.bytes.of_str("one\n"), piece).0 == ["one"]
+        assert lines_in(std.bytes.of_str(""), piece).0.len() == 0
+    }
+}
+
+test "a line of 4 MiB with its end is read, and one more byte is too much" {
+    for more in [0u64, 1] {
+        let text = std.bytes.Bytes.new()
+        text.push_str("one\n")
+        text.push_str("x".repeat(MOST_LINE - 1 + more))
+        text.push_str("\ntwo\n")
+        let (got, taken) = lines_in(text.view_of(), 65536)
+        assert got.len() == if more == 0 { 3u64 } else { 1u64 }
+        assert taken
+    }
+}
+
+test "herdr gets the recorded lines for what a page says" {
+    provide { std.sys.Host } {
+        let n: u64 = 0
+        for c in core.samples.rows("rules/terminal-commands.tsv") {
+            if c.len() < 6 || !core.text.owned(c[3]).starts_with("[{") { continue }
+            let r = core.model.commands.read(c[0])?
+            let got = [core.text.owned(l).trim() for l in lines_of(r.command)]
+            assert "[${std.text.join(got, ",")}]" == core.text.owned(c[3])
+            n += 1
+        }
+        assert n > 15
+    }
+}

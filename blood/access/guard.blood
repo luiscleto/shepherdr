@@ -1,0 +1,32 @@
+/// Who asks. Whatever acts for a person takes a `Caller`, so a handler can't forget to ask for the
+/// sign-in: it would have no `Caller` to give.
+namespace access
+
+/// Someone who may act here. Nothing outside this package can make one except by asking `enter`
+/// or, for a program that was started without sign-in, `anyone`.
+@derive(Eq, Show)
+pub struct Caller { priv who: Option<Identity> }
+
+/// Checks the session cookie for an address that needs one. It gives the caller, or has `send`
+/// send the answer that the browser gets instead.
+///
+/// That never deletes the cookie. A request can come late, with a cookie that the browser has
+/// replaced since, and deleting would take the newer sign-in away. An old cookie does no harm: it
+/// opens nothing, and the next sign-in replaces it. And a browser leaves a strict cookie off when
+/// another site leads here.
+pub fn Manager.enter(m: Manager, cookies: Vec<Vec<u8>>, send: |Answer| -> ()) -> Option<Caller> needs { std.sys.Clock } {
+    if cookie(cookies, SESSION_COOKIE) is .Some(token) && m.authenticate(token) is .Some(who) { return .Some(Caller { who: .Some(who) }) }
+    send(sign_in_again())
+    .None
+}
+
+/// The caller when Shepherdr was started without sign-in. The program asks for it once, where it
+/// decides that; nothing else may.
+pub fn anyone() -> Caller { Caller { who: .None } }
+
+/// Names the sign-in, to compare it with another one. Empty without sign-in. Neither a page nor the
+/// log may have it.
+pub fn Caller.name(c: Caller) -> str { if c.who is .Some(i) { "${i.digest} ${i.trust_id}" } else { "" } }
+
+/// The caller's sign-in. `.None` without sign-in.
+pub fn Caller.identity(c: Caller) -> Option<Identity> { c.who.clone() }

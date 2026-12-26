@@ -1,0 +1,224 @@
+/// One terminal's stream, on a framed connection of its own. It holds no socket: it is given what
+/// Herdr Core sent and has what is to be sent back in `out`.
+namespace herdr.core
+
+/// What to attach to, and how. An observer never types and never changes the size.
+pub struct Wish { address: str, cols: u64, rows: u64, observe: bool, events: bool, history: u64 }
+
+priv enum Step { Hello, Subscribe, Attach, Open }
+
+/// The most frames that may come before the answer to the attach, and the most bytes in them.
+const MOST_EARLY: u64 = 256
+const MOST_EARLY_SIZE: u64 = 16 << 20
+
+pub struct Attach {
+    wish: Wish
+    /// To be sent, in order.
+    out: std.bytes.Bytes
+    /// What to tell once about a version that wasn't tried.
+    warning: Option<str>
+    priv step: Step
+    priv got: std.bytes.Bytes
+    /// How many bytes of `got` were taken already. Removing each small frame by itself would move all
+    /// that is behind it every time, so they go once they are half of it.
+    priv taken: u64
+    /// Frames of the streams that came before the answer to the attach.
+    priv early: Vec<Frame>
+    priv early_at: u64
+    /// How many bytes are in them.
+    priv early_size: u64
+    priv lines: std.bytes.Bytes
+    /// How much of `lines`, or of `got` while it waits for the hello, has no line break.
+    priv no_break: u64
+    priv last_id: u64
+    priv events: Option<u32>
+    priv channel: u32
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    /// Attached. The size is the terminal's, not the one that was asked for.
+    Opened { cols: i64, rows: i64 }
+    /// Output. It has to be credited once it is used.
+    Data { bytes: Vec<u8> }
+    Size { cols: i64, rows: i64 }
+    /// The answer to `keys`. `refused` has Herdr Core's word for why not.
+    Answer { id: u64, refused: Option<str> }
+    Closed { reason: str }
+}
+
+/// Starts with the hello, which is in `out` already.
+pub fn Attach.new(move wish: Wish) -> Attach fails { Failure } {
+    Attach {
+        wish: move wish, out: request(0, "hello", HelloParams { framed: true, generation: GENERATION })?, warning: .None, step: .Hello
+        got: std.bytes.Bytes.new(), taken: 0, early: [], early_at: 0, early_size: 0, lines: std.bytes.Bytes.new(), no_break: 0, last_id: 0, events: .None, channel: 0
+    }
+}
+
+pub fn Attach.is_open(a: Attach) -> bool { a.step is .Open }
+
+pub fn Attach.receive(mut a: Attach, bytes: [u8]) { a.got.push_bytes(bytes) }
+
+/// What happened next. Call it until it has nothing more.
+pub fn Attach.next(mut a: Attach) -> Option<Event> fails { Failure } {
+    if a.step is .Hello {
+        let .Some(line) = take_line(mut a.got, mut a.no_break)? else { return .None }
+        a.greeted(line)?
+    }
+    loop {
+        if take_line(mut a.lines, mut a.no_break)? is .Some(line) {
+            if size_in(line) is .Some(size) { return .Some(size) }
+            continue
+        }
+        let .Some(f) = a.next_frame()? else { return .None }
+        if a.is_open() {
+            if a.streamed(move f)? is .Some(e) { return .Some(e) }
+        } else if f.channel != 0 || f.kind != DATA {
+            a.early_size += f.payload.len()
+            if a.early.len() == MOST_EARLY || a.early_size > MOST_EARLY_SIZE { fail .Wrong { text: "Herdr Core sent too much before its attach response" } }
+            a.early.push(f)
+        } else if a.answered(f.payload)? is .Some(e) {
+            return .Some(e)
+        }
+    }
+}
+
+/// The frames of streams that came while attaching come first after it.
+priv fn Attach.next_frame(mut a: Attach) -> Option<Frame> fails { Failure } {
+    if a.is_open() && a.early_at < a.early.len() {
+        a.early_at += 1
+        return .Some(std.mem.replace(mut a.early[a.early_at - 1], Frame { channel: 0, kind: CLOSE, payload: [] }))
+    }
+    let f = first_frame(a.got.view_of()[a.taken..])?
+    if f is .Some(f) { a.taken += f.size() }
+    if a.taken >= a.got.len() / 2 {
+        a.got.consume(a.taken)
+        a.taken = 0
+    }
+    f
+}
+
+/// A line without its line break. One that grows past any frame isn't one. `no_break` is how much
+/// was looked at before, so a line that comes in small pieces isn't read again for each.
+priv fn take_line(mut from: std.bytes.Bytes, mut no_break: u64) -> Option<Vec<u8>> fails { Failure } {
+    let bytes = from.view_of()
+    let found = std.bytes.find_byte_opt(bytes[no_break..bytes.len()], '\n')
+    let end = if found is .Some(at) { no_break + at } else { bytes.len() }
+    if end > MOST_IN_FRAME { fail .Wrong { text: "Herdr Core sent a line that is too long" } }
+    if found is .None {
+        no_break = end
+        return .None
+    }
+    let line = bytes[0..end].to_vec()
+    from.consume(end + 1)
+    no_break = 0
+    .Some(line)
+}
+
+/// The size in an event, if that is what it tells.
+priv fn size_in(line: [u8]) -> Option<Event> {
+    let n: Note = core.json.read(line, .Whole) ?? return .None
+    if n.method != "event" || n.params.kind != "size" { return .None }
+    let d: SizeData = core.json.read(n.params.data.doc, .Whole) ?? return .None
+    .Some(.Size { cols: d.cols, rows: d.rows })
+}
+
+priv fn Attach.greeted(mut a: Attach, line: [u8]) fails { Failure } {
+    let r: Response = try { read<Response>(line, .Whole)? } catch { f => fail f.during("decode Herdr Core hello") }
+    let hello: Hello = r.answer("hello")?
+    a.warning = hello.check()?
+    if a.wish.events {
+        a.step = .Subscribe
+        a.ask("events.subscribe", TerminalParams { terminal: a.wish.address.clone() })?
+    } else {
+        a.ask_attach()?
+    }
+}
+
+priv fn Attach.ask<P: core.json.Data>(mut a: Attach, method: str, move params: P) fails { Failure } {
+    a.last_id += 1
+    let bytes = request(a.last_id, method, move params)?
+    // A frame says how long it is, so the line break stays out.
+    put_frame(mut a.out, 0, DATA, core.text.trim(bytes.view_of()))
+}
+
+priv fn Attach.ask_attach(mut a: Attach) fails { Failure } {
+    a.step = .Attach
+    a.ask("terminal.attach", AttachParams {
+        cols: a.wish.cols, rows: a.wish.rows, history: a.wish.history, observe: a.wish.observe, terminal: a.wish.address.clone()
+        // The page's own colours. Herdr Core answers a program that asks for them from the viewer
+        // in use, so while Shepherdr controls, it learns the colours it is really drawn on.
+        display: if a.wish.observe { .None } else { .Some(Display { bg: "#101715", cursor: "#e89b73", fg: "#e5e7df" }) }
+    })?
+}
+
+/// An answer while attaching. One to another question is passed over.
+priv fn Attach.answered(mut a: Attach, payload: [u8]) -> Option<Event> fails { Failure } {
+    let method = if a.step is .Subscribe { "events.subscribe" } else { "terminal.attach" }
+    let r: Response = try { read<Response>(payload, .Whole)? } catch { f => fail f.during("decode Herdr Core $method response") }
+    if core.text.owned(r.id.doc) != "${a.last_id}" { return .None }
+    if a.step is .Subscribe {
+        let s: Subscribed = r.answer(method)?
+        let .Some(channel) = s.channel else { fail .Wrong { text: "Herdr Core returned an unexpected subscription response" } }
+        a.events = .Some(channel)
+        a.ask_attach()?
+        return .None
+    }
+    let t: Attached = r.answer(method)?
+    a.channel = t.channel ?? 0
+    if a.channel == 0 || a.events is .Some(events) && events == a.channel { fail .Wrong { text: "Herdr Core returned an unexpected attach response" } }
+    a.step = .Open
+    .Some(.Opened { cols: t.terminal.cols, rows: t.terminal.rows })
+}
+
+priv fn Attach.streamed(mut a: Attach, move f: Frame) -> Option<Event> fails { Failure } {
+    let is_events = a.events is .Some(events) && events != 0 && f.channel == events
+    match f.kind {
+        DATA => {
+            if f.channel == 0 { return answer_in(f.payload) }
+            if f.channel == a.channel { return .Some(.Data { bytes: f.payload }) }
+            if is_events {
+                a.lines.push_bytes(f.payload)
+                put_credit(mut a.out, f.channel, f.payload.len())
+            }
+        }
+        CLOSE => {
+            if f.channel == a.channel {
+                let closed: ClosedData = core.json.read(f.payload, .Whole) ?? ClosedData { reason: "" }
+                return .Some(.Closed { reason: if closed.reason == "" { "closed" } else { closed.reason.clone() } })
+            }
+            if is_events { fail .Away { text: "Herdr Core ended the terminal's event stream" } }
+        }
+        _ => {}
+    }
+    .None
+}
+
+/// The answer to a call on the open stream. What isn't one is passed over.
+priv fn answer_in(payload: [u8]) -> Option<Event> {
+    let r: Response = core.json.read(payload, .Whole) ?? return .None
+    let id: u64 = core.json.read(r.id.doc, .Whole) ?? return .None
+    .Some(.Answer { id, refused: if r.error is .Some(e) { .Some(e.data.kind.clone()) } else { .None } })
+}
+
+pub fn Attach.write(mut a: Attach, bytes: [u8]) { put_frame(mut a.out, a.channel, DATA, bytes) }
+
+/// Gives this viewer's size. Herdr Core takes none from an observer.
+pub fn Attach.resize(mut a: Attach, cols: u64, rows: u64) {
+    let size = std.bytes.Bytes.new()
+    size.push_u16_le(cols.to_u16())
+    size.push_u16_le(rows.to_u16())
+    put_frame(mut a.out, a.channel, RESIZE, size.view_of())
+}
+
+/// Tells that so many bytes of output were used.
+pub fn Attach.credit(mut a: Attach, bytes: u64) { put_credit(mut a.out, a.channel, bytes) }
+
+/// Presses a key by its name. `Event.Answer` has the id that this answers.
+pub fn Attach.press(mut a: Attach, name: str) -> u64 fails { Failure } {
+    a.ask("terminal.keys", KeysParams { keys: [name.clone()], terminal: a.wish.address.clone() })?
+    a.last_id
+}
+
+/// Detaches.
+pub fn Attach.end(mut a: Attach) { if a.is_open() { put_frame(mut a.out, a.channel, CLOSE, []) } }

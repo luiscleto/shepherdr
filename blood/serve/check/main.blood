@@ -1,0 +1,261 @@
+/// A server for trying `serve` on, with the same answers as `_go/main.go`.
+///
+///     check PORT
+///     check PORT protected     answers as a server for https://a.example with sign-in on, for protected.py
+namespace serve.check
+
+@derive(Copy)
+priv enum Public { Health, Page, Long, Echo, Small, Item, Exact, Count, Fault, Late, Cookies, Refuse }
+@derive(Copy)
+priv enum Private { Home, Terminal, Devices, SignOut, SendFile }
+
+/// Without sign-in, everybody. With `protected` nobody.
+priv struct Who {}
+
+priv const BEAT: u64 = 2_000_000_000
+
+struct App { protected: bool, routes: serve.Routes<Public, Private>, boundary: serve.Boundary, bell: serve.Bell, room: std.sync.Shared<serve.Room> }
+
+fn close_app(move app: std.sync.Shared<App>) {
+    app.release_with { move a =>
+        let App { protected: _, routes: _, boundary: _, bell, room } = move a
+        bell.close()
+        serve.release_room(move room)
+    }
+}
+
+layer Site(move app: std.sync.Shared<App>): serve.Site needs { serve.Wire, std.tasks.Tasks, std.sys.Stdio } {
+    defer close_app(move app)
+    fn answer(mut x: serve.Exchange) { app.with { a => a.answer(mut x) } }
+    fn trouble(error: std.sys.IoError, wait: u64) { std.sys.Stdio.eprintln("accept: $error, next in $wait") }
+}
+
+priv fn App.answer(a: App, mut x: serve.Exchange) needs { serve.Wire, std.tasks.Tasks } {
+    x.body_within(3_000_000_000)
+    x.set("X-Frame-Options", "DENY")
+    match a.routes.enter(mut x, a.boundary, { mut x, to => a.sign_in(mut x, to) }) {
+        .Answered => {}
+        .Open { to } => { if a.protected { x.error(200, "passed") } else { a.open(mut x, to) } }
+        .SignedIn { to, who: _ } => match to { .Devices | .SignOut | .SendFile | .Home | .Terminal => x.error(404, "not here") }
+        .Socket { to, who: _, permit } => match to {
+            .Home => home(mut x, move permit, a.bell)
+            .Terminal => terminal(mut x, move permit)
+            .Devices | .SignOut | .SendFile => { permit.release(); x.error(404, "not here") }
+        }
+    }
+}
+
+priv fn App.sign_in(a: App, mut _x: serve.Exchange, _to: Private) -> Option<Who> { if a.protected { .None } else { .Some(Who {}) } }
+
+priv fn App.open(a: App, mut x: serve.Exchange, to: Public) needs { serve.Wire } {
+    match to {
+        .Health => { x.set("Content-Type", "text/plain; charset=utf-8"); x.reply(200, "ok\n") }
+        .Page => { x.set("Content-Type", "text/html; charset=utf-8"); let path = serve.copy(x.path()); x.reply(200, path) }
+        .Long => long(mut x)
+        .Echo => echo(mut x)
+        .Small => small(mut x)
+        .Item => { x.set("Content-Type", "text/plain"); let id = serve.copy(x.param(0)); x.reply(200, id) }
+        .Exact => { x.set("Content-Type", "text/plain"); x.reply(200, "exact") }
+        .Late => late(mut x)
+        .Cookies => {
+            x.set("content-type", "text/html")
+            x.set("Content-TYPE", "text/plain")
+            x.set("Set-Cookie", "gone=1")
+            x.set("set-cookie", "a=; Max-Age=0")
+            x.add("X-Last", "1")
+            x.add("Set-Cookie", "b=2")
+            let all = std.bytes.Bytes.new()
+            for i in 0..x.header_count("Cookie") { all.push_bytes(x.header_at("cookie", i) ?? b""); all.push_str(";") }
+            x.reply(200, all)
+        }
+        .Refuse => x.refuse(403, "a \"quoted\" <text> & more\n")
+        .Count => {
+            a.bell.ring()
+            let text = a.room.with { r => "${r.sockets_open()} threads for WebSockets, ${r.files_open()} files\n" }
+            x.set("Content-Type", "text/plain")
+            x.reply(200, text)
+        }
+        .Fault => { let none: Vec<u64> = []; x.reply(200, "${none[x.path().len()]}") }
+    }
+}
+
+/// Starts its answer before it reads the body.
+priv fn late(mut x: serve.Exchange) needs { serve.Wire } {
+    x.set("Content-Type", "text/plain")
+    x.set("Content-Length", "4")
+    if !x.write("done") || !x.flush() { return }
+    let body = std.bytes.Bytes.new()
+    // What the body was doesn't matter here, only what becomes of the connection.
+    let _ = try x.read_all(mut body, 100_000)
+}
+
+/// A long answer in many parts.
+priv fn long(mut x: serve.Exchange) needs { serve.Wire } {
+    x.set("Content-Type", "text/plain")
+    let line = std.bytes.Bytes.new()
+    for i in 0..1000 { line.push_byte(97 + (i % 26).to_u8()) }
+    for _ in 0..300 { if !x.write(line) { return } }
+}
+
+/// Answers how much came, and why reading stopped.
+priv fn echo(mut x: serve.Exchange) needs { serve.Wire } {
+    let part = std.bytes.Bytes.new()
+    let total: u64 = 0
+    let why = "end"
+    loop {
+        part.clear()
+        match try x.read(mut part, 32_768) {
+            .Ok(0) => { break }
+            .Ok(n) => { total += n }
+            .Err(.TooLate) => { why = "late"; break }
+            .Err(_) => { why = "broken"; break }
+        }
+    }
+    x.set("Content-Type", "text/plain")
+    x.reply(200, "$total $why")
+}
+
+/// Takes at most 1000 bytes.
+priv fn small(mut x: serve.Exchange) needs { serve.Wire } {
+    let body = std.bytes.Bytes.new()
+    match try x.read_all(mut body, 1000) {
+        .Ok(_) => { x.set("Content-Type", "text/plain"); x.reply(200, body) }
+        .Err(.TooLarge) => x.error(413, "too large")
+        .Err(_) => x.error(400, "bad body")
+    }
+}
+
+/// As Home will be: a state at once, again after each change, and a heartbeat.
+priv fn home(mut x: serve.Exchange, move permit: serve.Permit, bell: serve.Bell) needs { serve.Wire } {
+    if !serve.socket.open(mut x, move permit, serve.socket.Options { most_bytes: 1024 }) { return }
+    let .Some(post) = serve.socket.post(x) else { return }
+    let seat = bell.join(move post)
+    defer bell.leave(move seat)
+    let _ = serve.socket.send(mut x, "{\"state\":1}\n")
+    let beat = std.sys.Clock.now() + BEAT
+    loop {
+        match serve.socket.next(mut x, .Some(beat)) {
+            .Text(text) => { if text.len() > 0 && text.byte(0) == 61 { let _ = serve.socket.send(mut x, text) } }
+            .Binary(_) => {}
+            .Woken => { let _ = serve.socket.send(mut x, "{\"state\":1}\n") }
+            .TimedOut => {
+                let _ = serve.socket.send(mut x, "{\"type\":\"home.heartbeat\"}\n")
+                beat = std.sys.Clock.now() + BEAT
+            }
+            .Closed => { return }
+        }
+    }
+}
+
+/// As a terminal will be: a second task sends events, as many as the browser asks for.
+priv fn terminal(mut x: serve.Exchange, move permit: serve.Permit) needs { serve.Wire, std.tasks.Tasks } {
+    let options = serve.socket.Options { most_bytes: 1_048_576, threads: 2, files: 8, pong_within: .Some(6_000_000_000) }
+    if !serve.socket.open(mut x, move permit, options) { return }
+    let .Some(post) = serve.socket.post(x) else { return }
+    // As many files more as the options say.
+    let files = Vec.new_linear<std.sys.Poller>()
+    for _ in 0..5 { match try std.sys.Poll.open() { .Ok(p) => files.push_linear(move p), .Err(_) => {} } }
+    let orders = std.sync.Channel.new<u64>(4)
+    let over = std.sync.Atomic.new<bool>(false)
+    scope {
+        let herdr = fork {
+            let n: u64 = 0
+            while (try orders.recv()) is .Ok(many) {
+                // There is room for another order.
+                post.wake()
+                // From a million on, an order keeps this side busy for the milliseconds above it.
+                if many >= 1_000_000 {
+                    for _ in 0..(many - 1_000_000) / 10 { 
+                        if over.load(.Acquire) { break }
+                        // It fails only when this task is cancelled, and nobody does that.
+                        let _ = try std.tasks.sleep(std.time.Duration { ns: 10_000_000 })
+                    }
+                    continue
+                }
+                for _ in 0..many {
+                    n += 1
+                    let event = std.bytes.Bytes.new()
+                    event.push_str("event $n ")
+                    for _ in 0..1000 { event.push_str("0123456789") }
+                    if !post.send(move event) { break }
+                }
+            }
+        }
+        let beat = std.sys.Clock.now() + BEAT
+        // An order that had no room. Until it has, nothing more is read.
+        let held: u64 = 0
+        loop {
+            if held > 0 && orders.try_send(held) is .Ok(_) { held = 0 }
+            match (if held > 0 { serve.socket.wait(mut x, .Some(beat)) } else { serve.socket.next(mut x, .Some(beat)) }) {
+                .Text(text) => {
+                    held = std.num.parse_u64(text.to_str() ?? "") ?? 0
+                    if held == 0 { break }
+                }
+                .TimedOut => { let _ = serve.socket.ping(mut x); beat = std.sys.Clock.now() + BEAT }
+                .Closed => { break }
+                _ => {}
+            }
+        }
+        // Whoever waits to send must be let go before the task can be joined.
+        serve.socket.end(mut x)
+        over.store(true, .Release)
+        orders.close()
+        herdr.join_ok()
+    }
+    orders.release()
+    // Nobody waits on these.
+    files.drain_with { move p => { let _ = try std.sys.Poll.close(mut p) } }
+    post.release()
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let port = (if args.len() > 0 { std.num.parse_u64(args[0]) ?? 0 } else { 0 }).to_u16()
+        let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port)
+        let listener = std.sys.Net.listen(at, std.sys.ListenOptions { reuse_addr: true, backlog: 4096 })?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+
+        let protected = args.len() > 1 && args[1] == "protected"
+        let list = serve.RouteList.new<Public, Private>()
+        list.open(.Get, "/healthz", .Health)
+        list.open(.Get, "/", .Page)
+        if protected {
+            // A few of today's addresses.
+            list.open(.Post { sends: serve.JSON }, "/api/auth/sign-in/begin", .Echo)
+            list.signed_in(.Get, "/api/devices", .Devices)
+            list.signed_in(.Post { sends: serve.JSON }, "/api/auth/sign-out", .SignOut)
+            list.signed_in(.Post { sends: "application/octet-stream" }, "/api/terminal/files", .SendFile)
+        } else {
+            list.open(.Get, "/long", .Long)
+            list.open(.Post { sends: "" }, "/echo", .Echo)
+            list.open(.Post { sends: "" }, "/small", .Small)
+            list.open(.Post { sends: "" }, "/late", .Late)
+            list.open(.Get, "/item/{id}/part", .Item)
+            list.open(.Delete { sends: "" }, "/item/{id}", .Item)
+            list.open(.Post { sends: "" }, "/item/exact", .Exact)
+            list.open(.Get, "/cookies", .Cookies)
+            list.open(.Get, "/refuse", .Refuse)
+            list.open(.Get, "/count", .Count)
+            list.open(.Get, "/fault", .Fault)
+        }
+        list.socket("/api/home", .Home)
+        list.socket("/api/terminal", .Terminal)
+        let routes = list.done() catch { c => { std.sys.Stdio.eprintln("two routes take the same: $c"); return 2 } }
+        let boundary = if !protected { serve.Boundary.no_sign_in(port, .None) }
+            else if core.Origin.read("https://a.example") is .Some(origin) { serve.Boundary.protected(origin) }
+            else { serve.Boundary.shut() }
+        let bell = serve.Bell.new()
+        let room = std.sync.Shared.new(serve.Room.new(serve.Allowance {
+            threads: std.tasks.Tasks.carrier_limit(), own_threads: 4, files: std.os.nofile_soft_limit(), own_files: 16,
+        }))
+        defer serve.release_room(move room)
+        room.with { r => std.sys.Stdio.eprintln("room for ${r.connections()} connections, ${r.sockets(1, 3)} pages or ${r.sockets(2, 8)} terminals") }
+        let app = std.sync.Shared.new(App { protected, routes, boundary, bell, room: room.share() })
+        provide { Site(move app) } {
+            serve.run(listener, room)?
+        }
+        0
+    }
+}

@@ -1,0 +1,29 @@
+/// Who may use Shepherdr: trusted devices and their passkeys, invitations and sign-ins. It knows
+/// nothing about HTTP; `answers.blood` gives what to send as data.
+namespace access
+
+priv const LIFETIME_WORDS: str = "-session-lifetime must be none or a whole number of days from 1d through 365d"
+priv const ORIGIN_WORDS: str = "-public-origin must be exactly https://lowercase-ascii-dns-name[:nondefault-port] without a path"
+
+/// How long a sign-in lasts: a number of days, or `.None` for as long as the device is trusted.
+@derive(Copy)
+pub struct Lifetime { priv days: Option<i64> }
+
+pub fn Lifetime.read(text: str) -> Option<Lifetime> {
+    if text == "none" { return .Some(Lifetime { days: .None }) }
+    let len = text.len()
+    if len < 2 || len > 4 || text.byte(len - 1) != 'd' || text.byte(0) == '0' { return .None }
+    let days: i64 = 0
+    for b in std.bytes.of_str(text)[0..len - 1] {
+        if !std.text.is_ascii_digit(b) { return .None }
+        days = days * 10 + (b - '0').to_i64()
+    }
+    if days > 365 { return .None }
+    .Some(Lifetime { days: .Some(days) })
+}
+
+priv fn lifetime_text(l: Lifetime) -> str { if l.days is .Some(n) { "${n}d" } else { "none" } }
+
+priv fn invitation_link(o: core.Origin, token: str) -> str { "${o.text()}/#trust=$token" }
+
+priv fn passkey_site(o: core.Origin) -> access.passkey.Site { access.passkey.Site { name: o.name(), authority: o.host() } }

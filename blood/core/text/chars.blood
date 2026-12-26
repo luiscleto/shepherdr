@@ -1,0 +1,137 @@
+/// Text as Go sees it: bytes that are nearly always UTF-8. A byte that isn't counts as one
+/// character, `BAD`. A `str` can be given wherever these functions take bytes.
+///
+/// Character classes and case follow Unicode 17, like the Go version. Blood's own are newer.
+namespace core.text
+
+/// U+FFFD, which also stands for a byte that isn't UTF-8.
+pub const BAD: u32 = 0xFFFD
+
+/// A character and how many bytes it takes: one byte for `BAD` means the byte wasn't UTF-8.
+@derive(Copy, Eq, Show)
+pub struct Char { cp: u32, width: u64 }
+
+pub fn Char.is_broken(c: Char) -> bool { c.cp == BAD && c.width == 1 }
+
+/// The character at `at`, which must be inside `text`.
+pub fn char_at(text: [u8], at: u64) -> Char {
+    let first = text[at]
+    if first < 128 { return Char { cp: first.to_u32(), width: 1 } }
+    let d = std.bytes.decode_utf8_at(text, at) ?? return Char { cp: BAD, width: 1 }
+    Char { cp: d.c, width: d.len }
+}
+
+/// How many characters there are.
+pub fn count(text: [u8]) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        at += char_at(text, at).width
+        n += 1
+    }
+    n
+}
+
+/// Reads one number of a table.
+priv fn take(table: [u8], mut at: u64) -> u32 {
+    let value: u32 = 0
+    let shift: u32 = 0
+    loop {
+        let b = table[at]
+        at += 1
+        value = value | ((b & 127).to_u32() << shift)
+        if b < 128 { return value }
+        shift += 7
+    }
+}
+
+/// Undoes `zigzag`: the distance `d` from `cp`.
+priv fn moved(cp: u32, d: u32) -> u32 { if d & 1 == 0 { cp + d / 2 } else { cp - (d + 1) / 2 } }
+
+/// Where to start reading a table for `cp`, and the code point that its gaps count from there.
+/// Without this a long text of rare characters would take seconds.
+priv fn seek(index: [u32], cp: u32) -> (u64, u32) {
+    let low: u64 = 0
+    let high = index.len() / 2
+    while low < high {
+        let middle = (low + high) / 2
+        if index[middle * 2] <= cp { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { (0, 0) } else { (index[low * 2 - 1].to_u64(), index[low * 2 - 2]) }
+}
+
+priv fn in_set(table: [u8], index: [u32], cp: u32) -> bool {
+    let (at, next) = seek(index, cp)
+    while at < table.len() {
+        let from = next + take(table, mut at)
+        if cp < from { return false }
+        let to = from + take(table, mut at)
+        if cp <= to { return true }
+        next = to + 1
+    }
+    false
+}
+
+priv fn shifted(table: [u8], index: [u32], cp: u32) -> u32 {
+    let (at, next) = seek(index, cp)
+    while at < table.len() {
+        let from = next + take(table, mut at)
+        if cp < from { return cp }
+        let run = take(table, mut at)
+        let by = take(table, mut at)
+        let step = (run & 1) + 1
+        let to = from + (run >> 1) * step
+        if cp <= to { return if (cp - from) % step == 0 { moved(cp, by) } else { cp } }
+        next = to + 1
+    }
+    cp
+}
+
+pub fn is_control(cp: u32) -> bool { cp < 32 || (cp >= 127 && cp < 160) }
+
+pub fn is_space(cp: u32) -> bool {
+    if cp < 128 { cp == 32 || (cp >= 9 && cp <= 13) } else { in_set(core.text.tables.WHITE_SPACE, core.text.tables.WHITE_SPACE_INDEX, cp) }
+}
+
+/// Whether Go prints it as it is.
+pub fn is_print(cp: u32) -> bool {
+    if cp < 128 { cp >= 32 && cp < 127 } else { in_set(core.text.tables.ISPRINT, core.text.tables.ISPRINT_INDEX, cp) }
+}
+
+pub fn is_letter(cp: u32) -> bool {
+    if cp < 128 { (cp | 32) >= 97 && (cp | 32) <= 122 } else { in_set(core.text.tables.L, core.text.tables.L_INDEX, cp) }
+}
+
+pub fn is_digit(cp: u32) -> bool {
+    if cp < 128 { cp >= 48 && cp <= 57 } else { in_set(core.text.tables.ND, core.text.tables.ND_INDEX, cp) }
+}
+
+/// A format character, such as one that turns the text around.
+pub fn is_format(cp: u32) -> bool { cp >= 128 && in_set(core.text.tables.CF, core.text.tables.CF_INDEX, cp) }
+
+/// A mark on the letter before it.
+pub fn is_mark(cp: u32) -> bool { cp >= 0x300 && in_set(core.text.tables.MN, core.text.tables.MN_INDEX, cp) }
+
+pub fn is_selector(cp: u32) -> bool { cp >= 0x180B && in_set(core.text.tables.VARIATION_SELECTOR, core.text.tables.VARIATION_SELECTOR_INDEX, cp) }
+
+pub fn is_ignorable(cp: u32) -> bool {
+    cp >= 0x34F && in_set(core.text.tables.OTHER_DEFAULT_IGNORABLE_CODE_POINT, core.text.tables.OTHER_DEFAULT_IGNORABLE_CODE_POINT_INDEX, cp)
+}
+
+pub fn is_quotation_mark(cp: u32) -> bool { in_set(core.text.tables.QUOTES, core.text.tables.QUOTES_INDEX, cp) }
+
+pub fn lower_char(cp: u32) -> u32 {
+    if cp < 128 { if cp >= 65 && cp <= 90 { cp + 32 } else { cp } } else { shifted(core.text.tables.LOWER, core.text.tables.LOWER_INDEX, cp) }
+}
+
+pub fn upper_char(cp: u32) -> u32 {
+    if cp < 128 { if cp >= 97 && cp <= 122 { cp - 32 } else { cp } } else { shifted(core.text.tables.UPPER, core.text.tables.UPPER_INDEX, cp) }
+}
+
+/// The same for all characters that differ only in case.
+pub fn fold_char(cp: u32) -> u32 { upper_char_ascii(cp) ?? shifted(core.text.tables.FOLD, core.text.tables.FOLD_INDEX, cp) }
+
+priv fn upper_char_ascii(cp: u32) -> Option<u32> {
+    if cp >= 128 { return .None }
+    .Some(if cp >= 97 && cp <= 122 { cp - 32 } else { cp })
+}

@@ -1,0 +1,588 @@
+/// Projects, which are a name and the spaces linked to it, and the spaces themselves. They filter
+/// tickets and do nothing else.
+namespace tickets
+
+pub const MOST_PROJECTS: u64 = 50
+/// How many projects a space can be in before its agents can't create another one
+pub const MOST_SPACE_PROJECTS: u64 = 5
+pub const MOST_LINKED: u64 = 500
+/// How long a space that an agent's request showed first can be missing from Home, whose read may be
+/// a little older
+const ADOPTED: i64 = 10 * SECOND
+
+/// The choices that Shepherdr lists beside projects, such as in the filter, so no project can have
+/// one. The browser writes them.
+priv const OWN_NAMES: [str; 7] = [
+    "All projects and spaces", "All projects and workspaces", "No project", "Follow its space", "Follow its workspace", "Closed spaces"
+    "Closed workspaces"
+]
+
+@core.json.Data(go: "tickets.Project")
+@derive(core.json.Data)
+pub struct Project {
+    id: str
+    name: str
+    /// The keys of the linked spaces
+    @core.json.Data(omit) spaces: Vec<str> = []
+    by: Who
+    at: core.text.Time
+    /// Goes up with every edit.
+    revision: i64
+}
+
+/// A space or workspace. Its key is Shepherdr's own, because a Herdr TUI can give a closed
+/// workspace's ID to another one. Only those that a ticket or a project uses are kept on disk.
+@core.json.Data(go: "tickets.Space")
+@derive(core.json.Data)
+pub struct Space {
+    key: str
+    herdr: str
+    id: str
+    /// Its last known name
+    name: str
+    /// The key of the workspace that Home groups this worktree under, or last did
+    @core.json.Data(omit) parent: str = ""
+    /// The terminal IDs that an open workspace of the Herdr TUI last had
+    @core.json.Data(omit) terminals: Vec<str> = []
+    @core.json.Data(omit) closed_at: core.text.Time = core.text.NO_TIME
+    /// Its place in Home
+    @core.json.Data(skip) order: u64 = 0
+    /// A Home has had it since Shepherdr started.
+    @core.json.Data(skip) is_seen: bool = false
+    @core.json.Data(skip) adopted: core.text.Time = core.text.NO_TIME
+    /// It is in the file.
+    @core.json.Data(skip) is_saved: bool = false
+}
+
+pub fn Space.is_closed(s: Space) -> bool { is_set(s.closed_at) }
+
+/// A name on one line of at most `limit` characters, or `otherwise` if that shows nothing.
+priv fn shown(name: str, limit: u64, otherwise: str) -> str {
+    let line = core.text.plain_line(name)
+    if core.text.count(line) > limit { line = "${core.text.owned(core.text.first(line, limit - 1))}…" }
+    if core.text.is_blank(line) { otherwise.clone() } else { line }
+}
+
+/// Its name on one line, for showing
+pub fn Space.shown_name(s: Space) -> str { shown(s.name, MOST_TITLE, if s.herdr == "tui" { "Workspace" } else { "Space" }) }
+
+/// Whether an open space is the one that a read shows with the same ID. Herdr Core never gives an ID
+/// to another space. A Herdr TUI can, but only after it restarts, so there the ID is enough while
+/// the connection to it is unbroken. After a break its name must match too, or one of its terminals
+/// must still be there.
+priv fn Space.is_still(s: Space, seen: Place, unbroken: bool) -> bool {
+    if s.herdr != "tui" || unbroken || s.name == seen.name { return true }
+    for id in s.terminals { if seen.terminals.contains(id) { return true } }
+    false
+}
+
+@core.json.Data(go: "tickets.projectsFile")
+@derive(core.json.Data)
+struct ProjectsFile { version: i64, projects: Option<Vec<Project>>, spaces: Option<Vec<Space>> }
+
+/// Whether it is 16 hexadecimal digits, as the IDs of projects and the keys of spaces are.
+fn is_id(text: str) -> bool {
+    if text.len() != 16 { return false }
+    for b in std.bytes.of_str(text) { if std.enc.hex_nibble(b) is .None { return false } }
+    true
+}
+
+priv fn random_id() -> str needs { std.sys.Random } fails { Refusal } {
+    let bytes = std.sys.Random.bytes(8) catch { _ => fail failed("Shepherdr couldn't make a random name, so nothing changed") }
+    std.enc.hex_str(bytes.view_of())
+}
+
+/// The projects by name, and the spaces: open ones in Home's order, then closed ones, the last
+/// closed first.
+pub struct Groups {
+    projects: Vec<Project>
+    spaces: Vec<Space>
+    /// The projects can't be read, and so can't be changed.
+    is_unreadable: bool
+}
+
+pub fn Groups.space(g: Groups, key: str) -> Option<view Space> from { g } {
+    if key == "" { return .None }
+    for s in g.spaces { if s.key == key { return .Some(s) } }
+    .None
+}
+
+/// The project a ticket was put in, while that project exists
+pub fn Groups.put(g: Groups, id: str) -> Option<view Project> from { g } {
+    if id == "" { return .None }
+    for p in g.projects { if p.id == id { return .Some(p) } }
+    .None
+}
+
+/// The projects that include a space: those linked to it, or to the workspace it is a worktree of
+fn Groups.with_space(g: Groups, key: str) -> Vec<Project> {
+    let out: Vec<Project> = []
+    let .Some(s) = g.space(key) else { return out }
+    for p in g.projects { if p.spaces.contains(key) || (s.parent != "" && p.spaces.contains(s.parent)) { out.push(p.clone()) } }
+    out
+}
+
+/// The projects a ticket is in: the one it was put in, or else every project that includes its space
+pub fn Groups.of_ticket(g: Groups, t: Ticket) -> Vec<Project> {
+    if g.put(t.project) is .Some(p) { return [p.to_owned()] }
+    g.with_space(t.space)
+}
+
+/// The name of a ticket's space, or empty for none. When the projects can't be read, it is the name
+/// that the space of whoever wrote it had.
+fn Groups.space_name(g: Groups, t: Ticket) -> str {
+    if g.space(t.space) is .Some(s) { return s.shown_name() }
+    if g.is_unreadable && t.trail.len() > 0 && t.trail[0].who.terminal is .Some(terminal) { return core.text.plain_line(terminal.place) }
+    ""
+}
+
+priv struct Active { key: str, terminal: Terminal, ticket: u64, at: core.text.Time }
+
+/// A terminal's latest active project
+struct Latest { terminal: Terminal, project: str, at: core.text.Time }
+
+/// The latest active projects of the terminals that have one: the project of the ticket that the
+/// terminal most recently made, changed, commented on, started, finished or was assigned. A ticket in
+/// several projects or none gives none.
+fn Groups.latest(g: Groups, tickets: [Ticket]) -> Vec<Latest> {
+    let found: Vec<Active> = []
+    let places: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..tickets.len() {
+        for e in tickets[i].trail {
+            let who: Option<Who> = match e.what {
+                "created" | "asked" | "question_changed" | "asked_again" | "task_changed" | "review_asked" | "file_linked" | "commented" | "started" | "finished" => .Some(e.who.clone())
+                "assigned" => e.whom.clone()
+                _ => .None
+            }
+            let .Some(w) = who else { continue }
+            let .Some(terminal) = w.terminal else { continue }
+            let key = terminal_key(terminal)
+            match places.get_cloned(key) {
+                .Some(at) => {
+                    if is_before(e.at, found[at].at) { continue }
+                    found[at].terminal = terminal.clone()
+                    found[at].ticket = i
+                    found[at].at = e.at
+                }
+                .None => {
+                    // Nothing is before the first moment of all.
+                    if is_before(e.at, core.text.NO_TIME) { continue }
+                    places.insert(key.clone(), found.len())
+                    found.push(Active { key, terminal: terminal.clone(), ticket: i, at: e.at })
+                }
+            }
+        }
+    }
+    found.sort_by { a, b => a.key.cmp(b.key) }
+    let out: Vec<Latest> = []
+    for a in found {
+        let projects = g.of_ticket(tickets[a.ticket])
+        if projects.len() == 1 { out.push(Latest { terminal: a.terminal.clone(), project: projects[0].id.clone(), at: a.at }) }
+    }
+    out
+}
+
+pub fn Store.groups(s: Store) -> Groups {
+    let g = Groups { projects: s.projects.clone(), spaces: s.spaces.clone(), is_unreadable: s.are_projects_unreadable }
+    g.projects.sort_by { a, b => core.text.lower(a.name).cmp(core.text.lower(b.name)) }
+    g.spaces.sort_by { a, b =>
+        if a.is_closed() != b.is_closed() {
+            if a.is_closed() { .Greater } else { .Less }
+        } else if a.is_closed() {
+            compare(b.closed_at, a.closed_at)
+        } else if a.herdr != b.herdr {
+            a.herdr.cmp(b.herdr)
+        } else {
+            a.order.cmp(b.order)
+        }
+    }
+    g
+}
+
+/// Reads the projects. A file that can't be read is left as it is: tickets still work, and projects
+/// can't be changed.
+fn Store.load_projects(mut s: Store) needs { Log, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    try {
+        let file = read_json<ProjectsFile>(s.folder, PROJECTS, "tickets.projectsFile")?
+        file.check()?
+        if file.projects is .Some(projects) {
+            // Names are checked when they are given, but the file may have been edited.
+            s.projects = [Project { name: shown(p.name, MOST_PROJECT_NAME, "Project"), ..p.clone() } for p in projects]
+            file.projects = .Some(s.projects.clone())
+        }
+        if file.spaces is .Some(spaces) { s.spaces = [Space { is_saved: true, ..x.clone() } for x in spaces] }
+        s.projects_data = .Some(core.json.write(file, .File) catch { _ => std.bytes.Bytes.new() })
+    } catch {
+        Broken { text, is_missing } => {
+            if is_missing { return }
+            s.are_projects_unreadable = true
+            log_error("Projects can't be read, so they aren't shown and can't be changed", [("file", PROJECTS), ("error", text.clone())])
+        }
+    }
+}
+
+fn ProjectsFile.check(f: ProjectsFile) fails { Broken } {
+    if f.version != VERSION { fail broken("the file isn't one this Shepherdr can read") }
+    let keys: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    if f.spaces is .Some(spaces) {
+        for x in spaces {
+            if !is_id(x.key) || keys.contains(x.key) { fail broken("a space has no key of its own") }
+            keys.insert(x.key.clone(), true)
+        }
+    }
+    let ids: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    if f.projects is .Some(projects) {
+        for p in projects {
+            if !is_id(p.id) || ids.contains(p.id) || !p.by.is_sound() { fail broken("a project isn't one this Shepherdr can read") }
+            ids.insert(p.id.clone(), true)
+        }
+    }
+}
+
+/// The keys of the spaces that tickets, projects and `also` use, with the workspaces that their
+/// worktrees are grouped under
+priv fn Store.used(s: Store, also: str) -> std.BTreeMap<str, bool> {
+    let used: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for t in s.tickets { if t.space != "" { used.insert(t.space.clone(), true) } }
+    for p in s.projects { for key in p.spaces { used.insert(key.clone(), true) } }
+    if also != "" { used.insert(also.clone(), true) }
+    // A ticket that can't be read may use any of them.
+    if s.unreadable.len() > 0 { for x in s.spaces { if x.is_saved { used.insert(x.key.clone(), true) } } }
+    for x in s.spaces { if used.contains(x.key) && x.parent != "" { used.insert(x.parent.clone(), true) } }
+    used
+}
+
+/// Writes the projects and the spaces in use, when that changes the file.
+fn Store.save_projects(mut s: Store, also: str) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+    if s.are_projects_unreadable { return }
+    let used = s.used(also)
+    let spaces = [x.clone() for x in s.spaces if used.contains(x.key)]
+    let is_empty = s.projects.len() == 0 && spaces.len() == 0
+    let file = ProjectsFile { version: VERSION, projects: .Some(s.projects.clone()), spaces: .Some(spaces) }
+    let data = core.json.write(file, .File) catch { core.json.Unwritable { text } => fail Broken { text } }
+    let is_same = if s.projects_data is .Some(old) { old.view_of().eq(data.view_of()) } else { is_empty }
+    if is_same { return }
+    write_file(s.folder, s.path, PROJECTS, data.view_of())?
+    s.projects_data = .Some(data)
+    for x in mut s.spaces { x.is_saved = used.contains(x.key) }
+}
+
+/// Forgets closed spaces that nothing uses, and saves the rest.
+priv fn Store.tidy(mut s: Store) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+    let used = s.used("")
+    s.spaces.retain({ x => !x.is_closed() || used.contains(x.key) })
+    s.save_projects("")?
+}
+
+/// The same where a failure changes nothing that the caller asked for. What changed is saved with
+/// the next change.
+fn Store.tidy_spaces(mut s: Store) needs { Log, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    s.tidy() catch { Broken { text, .. } => log_error("The spaces that tickets and projects use couldn't be saved", [("error", text.clone())]) }
+}
+
+fn Store.has_space(s: Store, key: str) -> bool {
+    for x in s.spaces { if x.key == key { return true } }
+    false
+}
+
+/// Where the record of an open space is. Herdr Core never gives an ID to another space, so one that
+/// comes back is the same one. A Herdr TUI does, so a workspace that closed stays closed.
+priv fn Store.record(mut s: Store, herdr: str, id: str) -> Option<u64> {
+    for i in 0..s.spaces.len() {
+        if s.spaces[i].herdr != herdr || s.spaces[i].id != id || (herdr == "tui" && s.spaces[i].is_closed()) { continue }
+        s.spaces[i].closed_at = core.text.NO_TIME
+        return .Some(i)
+    }
+    .None
+}
+
+priv fn Store.new_space(mut s: Store, seen: Place) -> u64 needs { std.sys.Clock, std.sys.Random } fails { Refusal } {
+    let at = s.spaces.len()
+    s.spaces.push(Space { key: random_id()?, herdr: seen.herdr.clone(), id: seen.id.clone(), name: seen.name.clone(), order: at, adopted: now() })
+    at
+}
+
+priv fn Store.close_space(mut s: Store, at: u64) needs { std.sys.Clock } {
+    s.spaces[at].closed_at = now()
+    s.spaces[at].terminals = []
+}
+
+priv fn Store.connection(s: Store, herdr: str) -> Option<u64> {
+    for c in s.connections { if c.0 == herdr { return .Some(c.1) } }
+    .None
+}
+
+/// Takes the spaces that a Herdr has open, in Home's order, from the Home that Shepherdr just
+/// published over this connection to it. With `every` they are all of them, so any other one closed.
+/// A read that may leave out open spaces closes none.
+pub fn Store.see_spaces(mut s: Store, herdr: str, connection: u64, open: Vec<Seen>, every: bool) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    let unbroken = s.connection(herdr) == .Some(connection)
+    s.connections.retain({ c => c.0 != herdr })
+    s.connections.push((herdr.clone(), connection))
+    let by_id: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..open.len() { by_id.insert(open[i].place.id.clone(), i) }
+    // Only terminals moved, which nobody is shown.
+    let has_moved = false
+    let has_changed = false
+    for i in 0..s.spaces.len() {
+        if !every || s.spaces[i].herdr != herdr || s.spaces[i].is_closed() { continue }
+        let is_there = match by_id.get_cloned(s.spaces[i].id) {
+            .Some(at) => s.spaces[i].is_still(open[at].place, unbroken)
+            .None => !s.spaces[i].is_seen && since(exactly_now(), s.spaces[i].adopted) < ADOPTED
+        }
+        if is_there { continue }
+        s.close_space(i)
+        has_changed = true
+    }
+    let places: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for order in 0..open.len() {
+        let seen: view Place = open[order].place
+        let at: u64 = match s.record(herdr, seen.id) {
+            .Some(found) => found
+            .None => {
+                has_changed = true
+                s.new_space(seen) catch {
+                    Refusal { text, .. } => {
+                        log_error("A space couldn't be noted", [("error", text.clone())])
+                        continue
+                    }
+                }
+            }
+        }
+        has_changed = has_changed || !s.spaces[at].is_seen || s.spaces[at].name != seen.name || s.spaces[at].order != order
+        has_moved = has_moved || s.spaces[at].terminals != seen.terminals
+        s.spaces[at].name = seen.name.clone()
+        s.spaces[at].terminals = seen.terminals.clone()
+        s.spaces[at].order = order
+        s.spaces[at].is_seen = true
+        places.insert(seen.id.clone(), at)
+    }
+    for seen in open {
+        let .Some(parent) = seen.parent else { continue }
+        let .Some(above) = places.get_cloned(parent.id) else { continue }
+        let .Some(at) = s.record(herdr, seen.place.id) else { continue }
+        let key = s.spaces[above].key.clone()
+        has_changed = has_changed || s.spaces[at].parent != key
+        s.spaces[at].parent = key
+    }
+    if has_changed || has_moved { s.tidy_spaces() }
+    if has_changed { s.announce() }
+}
+
+priv fn Store.adopt_place(mut s: Store, seen: Place) -> u64 needs { std.sys.Clock, std.sys.Random } fails { Refusal } {
+    let unbroken = seen.connection is .Some(_) && s.connection(seen.herdr) == seen.connection
+    let at = s.record(seen.herdr, seen.id)
+    if at is .Some(i) && !s.spaces[i].is_still(seen, unbroken) {
+        s.close_space(i)
+        at = .None
+    }
+    let found: u64 = match at {
+        .Some(i) => i
+        .None => s.new_space(seen)?
+    }
+    s.spaces[found].name = seen.name.clone()
+    s.spaces[found].terminals = seen.terminals.clone()
+    found
+}
+
+/// The key of the space that a fresh read found a caller in, under the same rules as `see_spaces`,
+/// which may not have had it yet.
+fn Store.adopt(mut s: Store, seen: Option<Seen>) -> Option<str> needs { std.sys.Clock, std.sys.Random } fails { Refusal } {
+    let .Some(x) = seen else { return .None }
+    let parent: Option<str> = .None
+    if x.parent is .Some(above) {
+        let at = s.adopt_place(above)?
+        parent = .Some(s.spaces[at].key.clone())
+    }
+    let at = s.adopt_place(x.place)?
+    if parent is .Some(key) { s.spaces[at].parent = key.clone() }
+    .Some(s.spaces[at].key.clone())
+}
+
+/// Whether two names look the same, here or in what agents read, where every quotation mark looks
+/// alike.
+priv fn is_same_project(a: str, b: str) -> bool { core.text.same_label(core.text.quoted(a), core.text.quoted(b)) }
+
+/// The ID of the project with this name
+priv fn named(projects: [Project], name: str) -> Option<str> {
+    for p in projects { if is_same_project(p.name, name) { return .Some(p.id.clone()) } }
+    .None
+}
+
+/// The names that an agent may use, such as "Moon" or "Sun"
+priv fn project_names(projects: [Project]) -> str {
+    let out = ""
+    for i in 0..projects.len() {
+        if i > 0 { out.push(if i + 1 == projects.len() { " or " } else { ", " }) }
+        out.push(core.text.quoted(projects[i].name))
+    }
+    out
+}
+
+fn Store.check_changeable(s: Store) fails { Refusal } {
+    if s.are_projects_unreadable { fail refused(.NotAllowed, "Shepherdr can't read its projects, so it can't change them; its log says why") }
+}
+
+/// Checks a name for the project with this ID, or for a new one.
+priv fn Store.project_name(s: Store, id: str, name: str) -> str fails { Refusal } {
+    let checked = check_line("the project's name", name, MOST_PROJECT_NAME)?
+    for own in OWN_NAMES {
+        if core.text.looks_like(checked, own) {
+            fail refused(.Invalid, "a project can't have this name, because Shepherdr uses ${core.text.quoted(own)} itself; pick another one")
+        }
+    }
+    for p in s.projects {
+        if p.id != id && is_same_project(p.name, checked) { fail refused(.Invalid, "there's already a project that looks the same: ${core.text.quoted(p.name)}") }
+    }
+    checked
+}
+
+/// Keeps a new list of projects, or on an error the old one.
+priv fn Store.replace_projects(mut s: Store, move projects: Vec<Project>) needs { Listener, Log, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let before = s.projects.clone()
+    s.projects = projects
+    s.tidy() catch {
+        Broken { text, .. } => {
+            s.projects = before
+            log_error("Projects couldn't be saved", [("error", text.clone())])
+            fail failed("Shepherdr couldn't save the project, so nothing changed")
+        }
+    }
+    s.announce()
+}
+
+priv fn Store.add_project(mut s: Store, name: str, spaces: Vec<str>, by: Who) -> Project needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    if s.projects.len() >= MOST_PROJECTS { fail refused(.Full, "there are already $MOST_PROJECTS projects, the most there can be") }
+    let p = Project { id: random_id()?, name: name.clone(), spaces: spaces.clone(), by: by.clone(), at: now(), revision: 1 }
+    let all = s.projects.clone()
+    all.push(p.clone())
+    s.replace_projects(all)?
+    p
+}
+
+/// Creates a project linked to the caller's own space, and no other.
+fn Store.new_project(mut s: Store, c: Caller, name: str) -> Project needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    if c.who.terminal is .None { fail refused(.NotAllowed, "Shepherdr can't tell which terminal this is, so it can't create a project; the person can") }
+    if c.space is .None { fail refused(.NotAllowed, "this terminal isn't in a space, so it can't create a project; the person can") }
+    s.check_changeable()?
+    let checked = s.project_name("", name)?
+    let key = s.adopt(c.space)? ?? ""
+    let g = s.groups()
+    let with = g.with_space(key)
+    if with.len() >= MOST_SPACE_PROJECTS {
+        fail refused(.Full, "this space is already in ${with.len()} projects, the most an agent can add to; use ${project_names(with)}")
+    }
+    s.add_project(checked, [key], c.who)?
+}
+
+/// The ID of the project of the caller's space with this name
+fn Store.choose(mut s: Store, c: Caller, name: str) -> str needs { std.sys.Clock, std.sys.Random } fails { Refusal } {
+    if c.who.terminal is .None {
+        fail refused(.NotAllowed, "Shepherdr can't tell which space this is, so it can't choose a project; leave out --project, and the person can put the ticket in one")
+    }
+    s.check_changeable()?
+    let key = s.adopt(c.space)? ?? ""
+    let g = s.groups()
+    let with = g.with_space(key)
+    if named(with, name) is .Some(id) { return id.clone() }
+    if with.len() == 0 { fail refused(.NotAllowed, "this terminal's space isn't in a project, so leave out --project") }
+    fail refused(.NotAllowed, "${in_quotes(name)} isn't a project of this terminal's space; use ${project_names(with)}")
+}
+
+/// Every project, and the IDs of those that include the caller's space
+fn Store.projects_for(mut s: Store, c: Caller) -> (Vec<Project>, Vec<str>) needs { std.sys.Clock, std.sys.Random } fails { Refusal } {
+    if s.are_projects_unreadable { fail refused(.NotFound, "Shepherdr can't read its projects; its log says why") }
+    let key = s.adopt(c.space)? ?? ""
+    let g = s.groups()
+    let here = [p.id.clone() for p in g.with_space(key)]
+    (g.projects.clone(), here)
+}
+
+/// What a list leaves out: tickets outside a project, and with `own_space` those outside the caller's
+/// own space.
+struct Within { space: Option<str>, project: Option<str> }
+
+fn Store.within(mut s: Store, c: Caller, project: str, own_space: bool) -> Within needs { std.sys.Clock, std.sys.Random } fails { Refusal } {
+    let out = Within { space: .None, project: .None }
+    if own_space {
+        if c.who.terminal is .None { fail refused(.NotAllowed, "Shepherdr can't tell which space this is; use shepherdr ticket list") }
+        let .Some(key) = s.adopt(c.space)? else { fail refused(.NotAllowed, "this terminal isn't in a space; use shepherdr ticket list") }
+        out.space = .Some(key)
+    }
+    if project == "" { return out }
+    let g = s.groups()
+    if g.is_unreadable { fail refused(.NotFound, "Shepherdr can't read its projects; its log says why") }
+    let .Some(id) = named(g.projects, project) else {
+        if g.projects.len() == 0 { fail refused(.NotFound, "there are no projects") }
+        fail refused(.NotFound, "there's no project ${in_quotes(project)}; use ${project_names(g.projects)}")
+    }
+    out.project = .Some(id)
+    out
+}
+
+fn Within.has(w: Within, t: Ticket, g: Groups) -> bool {
+    if w.space is .Some(key) && t.space != key { return false }
+    let .Some(id) = w.project else { return true }
+    for p in g.of_ticket(t) { if p.id == id { return true } }
+    false
+}
+
+/// Creates a project, or with an ID changes the one that the person saw at `revision`. `spaces` are
+/// the keys of all its linked spaces.
+pub fn Store.save_project(mut s: Store, id: str, revision: i64, name: str, spaces: Vec<str>) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    s.check_changeable()?
+    let at: Option<u64> = if id != "" { .Some(s.editing(id, revision)?) } else { .None }
+    let checked = s.project_name(id, name)?
+    let linked: Vec<str> = []
+    for key in spaces {
+        if !s.has_space(key) { fail refused(.NotFound, "something you ticked has closed; look again") }
+        if !linked.contains(key) { linked.push(key.clone()) }
+    }
+    if linked.len() > MOST_LINKED { fail refused(.Full, "a project can have at most $MOST_LINKED linked") }
+    let .Some(i) = at else {
+        let _ = s.add_project(checked, linked, the_person())?
+        return
+    }
+    let is_same = s.projects[i].name == checked && linked.len() == s.projects[i].spaces.len()
+    for key in linked { if !s.projects[i].spaces.contains(key) { is_same = false } }
+    if is_same { return }
+    let all = s.projects.clone()
+    all[i].name = checked
+    all[i].spaces = linked
+    all[i].revision = all[i].revision.wrapping_add(1)
+    s.replace_projects(all)?
+}
+
+/// Finds a project that the person changes as they saw it.
+priv fn Store.editing(s: Store, id: str, revision: i64) -> u64 fails { Refusal } {
+    for i in 0..s.projects.len() {
+        if s.projects[i].id != id { continue }
+        if s.projects[i].revision != revision { fail refused(.Stale, "this project has changed") }
+        return i
+    }
+    fail refused(.NotFound, "this project was deleted")
+}
+
+/// Removes a project as the person saw it. No ticket changes: one that was put in it follows its
+/// space again.
+pub fn Store.delete_project(mut s: Store, id: str, revision: i64) needs { Listener, Log, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    s.check_changeable()?
+    let at = s.editing(id, revision)?
+    let all = s.projects.clone()
+    let _ = try all.remove(at)
+    s.replace_projects(all)?
+}
+
+/// Puts a ticket in one project or, without an ID, lets it follow its space again.
+pub fn Store.move_to_project(mut s: Store, number: i64, id: str) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    s.check_changeable()?
+    let g = s.groups()
+    let (to, name) = if g.put(id) is .Some(p) { (p.id.clone(), p.name.clone()) } else { ("", "") }
+    if id != "" && to == "" { fail refused(.NotFound, "that project was deleted") }
+    let next = s.draft(number)?
+    let was = if g.put(next.project) is .Some(p) { p.id.clone() } else { "" }
+    if was == to { return }
+    next.project = to
+    next.add(Entry { who: the_person(), what: MOVED, text: name })
+    s.save(next, false)?
+}

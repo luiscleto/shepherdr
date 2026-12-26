@@ -1,0 +1,219 @@
+/// One request to a push service: a connection of its own over TLS 1.3, and nothing after it.
+namespace push
+
+priv const SECOND: u64 = 1_000_000_000
+/// How long one notification may take, and each part of it.
+priv const PATIENCE: u64 = 8 * SECOND
+priv const PART: u64 = 5 * SECOND
+/// How long a push service keeps a notification for a browser that is away, in seconds.
+priv const KEEP: u64 = 300
+priv const MOST_PAYLOAD: u64 = 2 << 10
+/// The most bytes of an answer until its headers end.
+priv const MOST_HEAD: u64 = 16 << 10
+
+@derive(Copy, Eq, Show)
+priv enum Outcome {
+    Accepted
+    /// The browser doesn't want any more.
+    Gone
+    Failed
+}
+
+/// Who sends, from the store.
+priv struct Sender { contact: str, keys: Keys }
+
+priv fn send(s: Sender, to: Subscription, e: Event, resolver: Resolver, roots: std.sync.Shared<tls.TrustStore>) -> Outcome
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    match try post(s, to, e, resolver, roots) {
+        .Ok(404 | 410) => .Gone
+        .Ok(status) => if status >= 200 && status < 300 { .Accepted } else { .Failed }
+        .Err(_) => .Failed
+    }
+}
+
+/// Sends it and answers the status. Redirects aren't followed.
+priv fn post(s: Sender, to: Subscription, e: Event, resolver: Resolver, roots: std.sync.Shared<tls.TrustStore>) -> u64
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Broken } {
+    let until = std.sys.Clock.now() + PATIENCE
+    let payload = payload_of(e)?
+    if payload.len() > MOST_PAYLOAD { fail broken("the message is too long") }
+    let link = read_endpoint(to.endpoint)?
+    let (name, port) = place_of(link)?
+    if port == 0 { fail broken("the port can't be used") }
+    let request = std.bytes.Bytes.from_vec(request_to(s, to, link, payload.view_of())?)
+    let addresses = addresses_of(resolver, name, until)?
+
+    let slot = std.sync.IoSlot.new()
+    defer slot.close() ?? {}
+    let fd = connect(addresses, port, mut slot, until)?
+    let stream = secure(move fd, name, roots, mut slot, sooner(until))?
+    let status = try exchange(mut stream, request.view_of(), mut slot, until)
+    stream.close()
+    status?
+}
+
+/// The time for one part, within the whole.
+priv fn sooner(until: u64) -> u64 needs { std.sys.Clock } { std.num.min<u64>(until, std.sys.Clock.now() + PART) }
+
+/// The name or the address without brackets, and the port, or 0 for one that no address has. Names in other scripts and zones aren't sent
+/// to: no push service has one.
+priv fn place_of(l: Link) -> (str, u16) fails { Broken } {
+    let text = std.bytes.of_str(l.host)
+    if std.bytes.find_byte_opt(text, '%') is .Some(_) { fail broken("the address can't be used") }
+    let close = std.bytes.rfind_byte(text, ']')
+    let colon = std.bytes.find_byte(text, close ?? 0, text.len(), ':')
+    let port: u64 = if colon + 1 < text.len() { l.host[colon + 1..text.len()].parse_u64() ?? 0 } else { 443 }
+    (if close is .Some(at) { l.host[1..at].clone() } else { l.host[0..colon].clone() }, if port > 65535 { 0 } else { port.to_u16() })
+}
+
+priv fn request_to(s: Sender, to: Subscription, l: Link, payload: [u8]) -> Vec<u8> needs { std.sys.Clock, std.sys.Random } fails { Broken } {
+    let body = seal(payload, to.keys, new_secret("make a key")?, random(16, "make a salt")?, PADDED)?
+    // Half of the longest time that a push service takes.
+    let half_a_day = std.sys.Clock.wall().ns / 1_000_000_000 + 12 * 3600
+    let host = if l.host.ends_with(":") { l.host[0..l.host.len() - 1].clone() } else { l.host.clone() }
+    let lines: Vec<str> = [
+        "POST ${if l.target.starts_with("/") { l.target.clone() } else { "/${l.target}" }} HTTP/1.1", "Host: $host", "Connection: close"
+        "Content-Length: ${body.len()}", "Content-Encoding: aes128gcm", "Content-Type: application/octet-stream", "TTL: $KEEP"
+        "Authorization: ${authorization(s.keys, s.contact, l.host, half_a_day)?}", "", ""
+    ]
+    let all = std.bytes.of_str(std.text.join(lines, "\r\n"))
+    all.append_copy(body)
+    all
+}
+
+/// Waits for the socket, and fails once `until` has passed or Shepherdr stops.
+priv fn wait(mut slot: std.sync.IoSlot, fd: std.os.BorrowedFd, what: std.sys.Interest, until: u64) needs { std.sys.Clock, std.sys.Poll } fails { Broken } {
+    if std.sys.Clock.now() >= until { fail broken("i/o timeout") }
+    let ready = slot.io(fd, what) catch { _ => fail broken("wait for the push service") }
+    let which: Option<Option<u32>> = try std.sync.wait_any(mut slot, [ready], .Some(until))
+    let _ = try slot.remove(ready)
+    match which {
+        .Some(.Some(_)) => {}
+        .Some(.None) => fail broken("i/o timeout")
+        .None => fail broken("wait for the push service")
+    }
+}
+
+/// Connects to the first address that answers. They were checked, and no name is looked up again.
+priv fn connect(all: Vec<std.sys.IpAddr>, port: u16, mut slot: std.sync.IoSlot, until: u64) -> std.os.Fd needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Broken } {
+    let problem = broken("no address")
+    for ip in all {
+        match try connect_to(std.sys.SocketAddr.from_ip(ip, port), mut slot, sooner(until)) {
+            .Ok(fd) => return move fd
+            .Err(e) => problem = e
+        }
+    }
+    fail problem
+}
+
+priv fn connect_to(to: std.sys.SocketAddr, mut slot: std.sync.IoSlot, until: u64) -> std.os.Fd needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Broken } {
+    match std.sys.Net.connect_start(to) catch { e => fail broken("connect: ${core.folder.words(e)}") } {
+        .Connected { fd } => move fd
+        .InProgress { fd } => {
+            let done = try {
+                wait(mut slot, fd.borrow(), std.sys.Interest.of(.Writable), until)?
+                std.sys.Net.connect_finish(fd) catch { e => fail broken("connect: ${core.folder.words(e)}") }
+            }
+            if done is .Err(e) {
+                std.sys.Net.close_quiet(move fd)
+                fail e
+            }
+            move fd
+        }
+    }
+}
+
+priv fn interest(writes: bool) -> std.sys.Interest {
+    let i = std.sys.Interest.of(.Readable)
+    if writes { i.with(.Writable) } else { i }
+}
+
+/// Speaks TLS with it. Its certificate must be good for `name`.
+priv fn secure(move fd: std.os.Fd, name: str, roots: std.sync.Shared<tls.TrustStore>, mut slot: std.sync.IoSlot, until: u64) -> tls.io.Stream
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Broken } {
+    let ready: Result<([u8; 32], tls.ServerName), Broken> = try {
+        let seed: [u8; 32] = [0; 32]
+        let bytes = random(32, "begin TLS")?
+        for i in 0..32 { seed[i] = bytes[i] }
+        (seed, tls.ServerName.parse(name) catch { _ => fail broken("the name can't be used") })
+    }
+    let (seed, server) = match ready {
+        .Ok(both) => both
+        .Err(e) => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        }
+    }
+    let client = tls.Client.from_shared(server, roots.share(), [], [])
+    let hs = tls.io.Handshake.from_client_manual(client, move fd, seed, std.sys.Clock.wall())
+    client.close()
+    loop {
+        match hs.advance() catch { e => fail broken("TLS: $e") } {
+            .Open { stream } => return move stream
+            .Waiting { hs: next } => {
+                hs = move next
+                if (try wait(mut slot, hs.borrow_fd(), interest(hs.wants_write()), until)) is .Err(e) {
+                    hs.close()
+                    fail e
+                }
+            }
+        }
+    }
+}
+
+/// Sends the request and reads the answer until its headers end. What follows changes nothing.
+priv fn exchange(mut s: tls.io.Stream, request: [u8], mut slot: std.sync.IoSlot, until: u64) -> u64
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Broken } {
+    let sent = {
+        let (next, sent) = s.write(request)
+        s = move next
+        sent
+    }
+    if !(sent is .Moved { .. }) { fail broken("send the request") }
+    loop {
+        match s.flush() {
+            .Done => break
+            .Pending => wait(mut slot, s.borrow_fd(), std.sys.Interest.of(.Writable), until)?
+            .Failed { error } => fail broken("send the request: $error")
+        }
+    }
+    let answer_by = sooner(until)
+    let got = std.bytes.Bytes.new()
+    loop {
+        if status_of(mut got)? is .Some(status) { return status }
+        if got.len() > MOST_HEAD { fail broken("the answer is too long") }
+        // Also while bytes keep coming: announcements (1xx) without end never have to be waited for.
+        if std.sys.Clock.now() >= answer_by { fail broken("i/o timeout") }
+        let flow = {
+            let (next, flow) = s.read(mut got)
+            s = move next
+            flow
+        }
+        match flow {
+            .Moved { .. } => {}
+            .Blocked => wait(mut slot, s.borrow_fd(), interest(s.wants_write()), answer_by)?
+            .Ended => fail broken("no answer")
+            .Failed { error } => fail broken("read the answer: $error")
+        }
+    }
+}
+
+/// The status of an answer, once its headers are here. Those with 1xx only announce another one.
+priv fn status_of(mut got: std.bytes.Bytes) -> Option<u64> fails { Broken } {
+    loop {
+        let all = got.view_of()
+        let end = std.bytes.find(all, 0, all.len(), "\r\n\r\n")
+        if end == all.len() { return .None }
+        // "HTTP/1.1 201 Created"
+        let line = all[0..std.bytes.find(all, 0, all.len(), "\r\n")]
+        if line.len() < 12 || !line.starts_with("HTTP/1.") || line[8] != ' ' || (line.len() > 12 && line[12] != ' ') { fail broken("the answer isn't HTTP") }
+        let status: u64 = 0
+        for b in line[9..12] {
+            if !std.text.is_ascii_digit(b) { fail broken("the answer isn't HTTP") }
+            status = status * 10 + (b - '0').to_u64()
+        }
+        if status < 100 { fail broken("the answer isn't HTTP") }
+        if status >= 200 || status == 101 { return .Some(status) }
+        got.consume(end + 4)
+    }
+}

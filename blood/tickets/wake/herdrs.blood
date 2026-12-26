@@ -1,0 +1,325 @@
+/// The terminals of both Herdrs, for shared files and for tickets.
+namespace tickets.wake
+
+/// What Shepherdr follows. The page shows both boards, also that of a Herdr Core without a socket.
+pub struct Herdrs {
+    /// Its path is empty if no Herdr Core is followed.
+    core: herdr.core.Client
+    core_board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
+    tui: herdr.tui.Client
+    tui_board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>
+    /// The person's own folder, which Home shows as `~`
+    person_folder: str
+}
+
+pub fn Herdrs.release(move h: std.sync.Shared<Herdrs>) {
+    h.release_with { move gone =>
+        let Herdrs { core: _, core_board, tui: _, tui_board, person_folder: _ } = move gone
+        herdr.core.Board.release(move core_board)
+        herdr.tui.Board.release(move tui_board)
+    }
+}
+
+/// One Herdr as it was read, or as Home has it now
+priv struct View {
+    herdr: shares.Herdr
+    is_live: bool
+    /// The connection, for a read that was within one
+    connection: Option<u64>
+    home: core.model.home.Home
+    panes: Vec<Spot>
+    /// In the Herdr's own order, by id and name
+    spaces: Vec<(str, str)>
+}
+
+priv struct Spot {
+    pane_id: str
+    terminal_id: str
+    space: str
+    name: str = ""
+    /// Herdr Core's own word
+    status: str = ""
+}
+
+/// What Home calls a terminal
+priv struct Label { terminal_id: str, place: str, tab: str, agent: str, status: str }
+
+priv fn status_word(s: core.model.home.Status) -> str {
+    match s { .Working => "working", .Blocked => "blocked", .Error => "error", .Idle => "idle", .Done => "done", .Unknown => "unknown" }
+}
+
+priv fn core_view(s: herdr.core.Snapshot, home: core.model.home.Home, is_live: bool, connection: Option<u64>) -> View {
+    let statuses: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for a in s.agents { statuses.insert(a.address.clone(), status_word(a.status)) }
+    View {
+        herdr: .Core, is_live, connection, home: home.clone(), spaces: [(x.id.clone(), x.label.clone()) for x in s.spaces]
+        panes: [Spot { pane_id: p.address.clone(), terminal_id: p.terminal_id.clone(), space: p.space.clone(), name: p.own_name.clone(), status: statuses.get_cloned(p.address) ?? "" } for p in s.panes]
+    }
+}
+
+priv fn tui_view(s: herdr.tui.Snapshot, home: core.model.home.Home, is_live: bool, connection: Option<u64>) -> View {
+    View {
+        herdr: .Tui, is_live, connection, home: home.clone(), spaces: [(x.workspace_id.clone(), x.label.clone()) for x in s.workspaces]
+        panes: [Spot { pane_id: p.pane_id.clone(), terminal_id: p.terminal_id.clone(), space: p.workspace_id.clone(), name: p.label.clone() ?? "" } for p in s.panes]
+    }
+}
+
+priv fn is_live(s: core.model.home.Side) -> bool { s.connection is .Live && !s.last_known }
+
+/// The connection now. Each break in following a Herdr starts another one.
+priv fn connection_of(s: core.model.home.Side) -> Option<u64> { if is_live(s) { .Some(s.gap) } else { .None } }
+
+/// The connection that a read was within, if it held all the while
+priv fn unbroken(before: Option<u64>, after: Option<u64>) -> Option<u64> { if before == after { after } else { .None } }
+
+/// What Home shows of a Herdr now
+priv fn Herdrs.shown(h: Herdrs, which: shares.Herdr) -> View {
+    match which {
+        .Core => {
+            let side = herdr.core.Board.side(h.core_board)
+            core_view(herdr.core.Board.snapshot(h.core_board), side.home, is_live(side), .Some(side.gap))
+        }
+        .Tui => {
+            let side = herdr.tui.Board.side(h.tui_board)
+            tui_view(herdr.tui.Board.snapshot(h.tui_board), side.home, is_live(side), .Some(side.gap))
+        }
+    }
+}
+
+/// The terminal in a pane, with the names that the page shows. On Herdr Core a space with several
+/// tabs adds the tab: the name a person gave it, or its place. The automatic name isn't used, as it
+/// follows whatever program runs at that moment.
+priv fn label_in(spaces: Vec<core.model.home.Workspace>, pane_id: str, is_core: bool) -> Option<Label> {
+    for w in spaces {
+        for tab in w.tabs {
+            for t in tab.terminals {
+                if t.pane_id != pane_id { continue }
+                let l = Label { terminal_id: t.terminal_id.clone(), place: w.label.clone(), tab: "", agent: "", status: "" }
+                if is_core && w.tabs.len() > 1 { l.tab = tab.manual_name.clone() ?? "${tab.number}" }
+                if t.agent is .Some(a) {
+                    l.agent = a.name.clone()
+                    l.status = status_word(a.status)
+                }
+                return .Some(l)
+            }
+        }
+        if w.worktrees is .Some(inner) { if label_in(inner, pane_id, is_core) is .Some(l) { return .Some(l) } }
+    }
+    .None
+}
+
+priv fn View.label(v: View, pane_id: str) -> Option<Label> { label_in(v.home.workspaces, pane_id, v.herdr == .Core) }
+
+/// The spaces that are open, in Home's order, each worktree after the workspace that Home groups it
+/// under
+priv fn View.open_spaces(v: View) -> Vec<shares.Space> {
+    let terminals: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    if v.herdr == .Tui {
+        for p in v.panes {
+            let there = terminals.remove(p.space) ?? []
+            there.push(p.terminal_id.clone())
+            terminals.insert(p.space.clone(), there)
+        }
+    }
+    let by_id: std.BTreeMap<str, shares.Space> = std.BTreeMap.new()
+    for (id, name) in v.spaces {
+        let there = terminals.get_cloned(id) ?? []
+        there.sort()
+        by_id.insert(id.clone(), shares.Space { herdr: v.herdr, id: id.clone(), name: name.clone(), parent: .None, connection: v.connection, terminals: there })
+    }
+    let inner: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    let is_inner: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for w in v.home.workspaces {
+        let ids: Vec<str> = []
+        for x in w.worktrees ?? [] {
+            ids.push(x.id.clone())
+            is_inner.insert(x.id.clone(), true)
+        }
+        inner.insert(w.id.clone(), ids)
+    }
+    let out: Vec<shares.Space> = []
+    for (id, _) in v.spaces {
+        if is_inner.contains(id) { continue }
+        let outer = by_id.get_cloned(id) ?? continue
+        out.push(outer.clone())
+        for i in inner.get_cloned(id) ?? [] {
+            let one = by_id.get_cloned(i) ?? continue
+            one.parent = .Some(shares.Parent { id: outer.id.clone(), name: outer.name.clone(), connection: outer.connection, terminals: outer.terminals.clone() })
+            out.push(one)
+        }
+    }
+    out
+}
+
+priv fn View.space_of(v: View, open: Vec<shares.Space>, pane_id: str) -> Option<shares.Space> {
+    for p in v.panes {
+        if p.pane_id != pane_id { continue }
+        for s in open { if s.id == p.space { return .Some(s.clone()) } }
+    }
+    .None
+}
+
+/// The terminal in a pane, without its process
+priv fn View.terminal(v: View, pane_id: str) -> Option<shares.Terminal> {
+    let l = v.label(pane_id)?
+    .Some(shares.Terminal {
+        pid: 0, pane_id: pane_id.clone(), terminal_id: l.terminal_id, place: l.place, tab: l.tab, agent: l.agent, status: "", space: v.space_of(v.open_spaces(), pane_id)
+    })
+}
+
+/// Reads a terminal of Herdr Core now, by its address.
+priv fn Herdrs.read_core(h: Herdrs, mut slot: std.sync.IoSlot, address: str) -> Option<shares.Terminal>
+    needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.Failure } {
+    let before = connection_of(herdr.core.Board.side(h.core_board))
+    let read = h.core.read(mut slot)?
+    let connection = unbroken(before, connection_of(herdr.core.Board.side(h.core_board)))
+    let made = herdr.core.project(read, h.person_folder, { _ => "" })?
+    let .Some(t) = core_view(made.snapshot, made.home, true, connection).terminal(address) else { return .None }
+    for r in read.terminals {
+        if r.address != address { continue }
+        // None while Herdr Core starts it again
+        t.pid = (r.pid ?? 0).to_i64()
+        if r.status is .Some(s) { t.status = s.state.clone() }
+        return .Some(t)
+    }
+    .None
+}
+
+/// Reads a terminal of the Herdr TUI now, by its pane.
+priv fn Herdrs.read_tui(h: Herdrs, mut slot: std.sync.IoSlot, pane_id: str) -> Option<shares.Terminal>
+    needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.Failure } {
+    let before = connection_of(herdr.tui.Board.side(h.tui_board))
+    let read = h.tui.snapshot(mut slot)?
+    let connection = unbroken(before, connection_of(herdr.tui.Board.side(h.tui_board)))
+    let .Some(t) = tui_view(read, herdr.tui.project(read)?, true, connection).terminal(pane_id) else { return .None }
+    let pid = h.tui.shell_pid(pane_id) catch { herdr.core.NotDone { why, .. } => fail why }
+    t.pid = pid.to_i64()
+    .Some(t)
+}
+
+/// Finds the terminals of commands and of shared files.
+pub layer ForShares(h: std.sync.Shared<Herdrs>): shares.Herdrs needs { core.mac.System, herdr.core.Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    fn socket(herdr: shares.Herdr) -> Option<str> {
+        let path = h.with { x => match herdr { .Core => x.core.path.clone(), .Tui => x.tui.path.clone() } }
+        if path == "" { .None } else { .Some(path) }
+    }
+    fn terminal(herdr: shares.Herdr, name: str) -> Option<shares.Terminal> fails { core.private.Refused } {
+        let slot = std.sync.IoSlot.new()
+        // A layer for several threads can't ask for this one, so it brings its own.
+        let found: Result<Option<shares.Terminal>, herdr.core.Failure> = provide { std.sys.Unix.Live } {
+            h.with { x => match herdr { .Core => try x.read_core(mut slot, name), .Tui => try x.read_tui(mut slot, name) } }
+        }
+        let _ = try slot.close()
+        match found { .Ok(t) => t.clone(), .Err(f) => fail core.private.refused(f.text()) }
+    }
+    fn is_current(source: shares.Source) -> bool {
+        let .Some(which) = shares.Herdr.read(source.herdr) else { return false }
+        let v = h.with { x => x.shown(which) }
+        if !v.is_live { return false }
+        for p in v.panes { if p.pane_id == source.pane_id && p.terminal_id == source.terminal_id { return shares.is_running(source) } }
+        false
+    }
+}
+
+priv fn source_of(t: tickets.Terminal) -> shares.Source {
+    shares.Source {
+        herdr: t.herdr.clone(), pane_id: t.pane_id.clone(), terminal_id: t.terminal_id.clone(), pid: t.pid, start: t.start
+        place: t.place.clone(), tab: t.tab.clone(), agent: t.agent.clone()
+    }
+}
+
+/// A checked terminal, as tickets keep it
+pub fn terminal_of(s: shares.Source) -> tickets.Terminal {
+    tickets.Terminal {
+        herdr: s.herdr.clone(), pane_id: s.pane_id.clone(), terminal_id: s.terminal_id.clone(), pid: s.pid, start: s.start
+        place: s.place.clone(), tab: s.tab.clone(), agent: s.agent.clone()
+    }
+}
+
+/// A space, as tickets take it
+pub fn seen_of(s: shares.Space) -> tickets.Seen {
+    let herdr = s.herdr.word()
+    let parent: Option<tickets.Place> = .None
+    if s.parent is .Some(p) { parent = .Some(tickets.Place { herdr: herdr.clone(), id: p.id.clone(), name: p.name.clone(), connection: p.connection, terminals: p.terminals.clone() }) }
+    tickets.Seen { place: tickets.Place { herdr, id: s.id.clone(), name: s.name.clone(), connection: s.connection, terminals: s.terminals.clone() }, parent }
+}
+
+priv fn live_of(a: shares.LiveAgent) -> tickets.Live {
+    tickets.Live { terminal: terminal_of(a.source), space: if a.space is .Some(s) { .Some(seen_of(s)) } else { .None }, status: a.status.clone(), name: a.name.clone() }
+}
+
+priv fn gone_of(n: shares.NoAgent) -> tickets.NoAgent { match n { .NotThere => .NoTerminal, .WithoutAgent => .Empty, .Unread { .. } => .Unread } }
+
+/// One side of what the store asks for
+priv fn View.side(v: View) -> tickets.Side {
+    let panes: Vec<tickets.Pane> = []
+    for p in v.panes {
+        let pane = tickets.Pane { space: p.space.clone(), pane_id: p.pane_id.clone(), terminal_id: p.terminal_id.clone(), status: p.status.clone() }
+        if v.label(p.pane_id) is .Some(l) {
+            pane.agent = l.agent
+            if v.herdr == .Tui { pane.status = l.status }
+        }
+        panes.push(pane)
+    }
+    tickets.Side { is_live: v.is_live, panes }
+}
+
+/// The agents that Home lists, in its order
+priv fn View.agents(v: View, spaces: Vec<core.model.home.Workspace>, open: Vec<shares.Space>, mut into: Vec<tickets.Live>) {
+    for w in spaces {
+        for tab in w.tabs {
+            for t in tab.terminals {
+                let a = t.agent.clone() ?? continue
+                let l = v.label(t.pane_id) ?? continue
+                let name = ""
+                for p in v.panes { if p.pane_id == t.pane_id { name = p.name.clone() } }
+                into.push(tickets.Live {
+                    terminal: tickets.Terminal { herdr: v.herdr.word(), pane_id: t.pane_id.clone(), terminal_id: t.terminal_id.clone(), pid: 0, start: 0, place: l.place, tab: l.tab, agent: l.agent }
+                    space: if v.space_of(open, t.pane_id) is .Some(s) { .Some(seen_of(s)) } else { .None }
+                    status: status_word(a.status), name
+                })
+            }
+        }
+        if w.worktrees is .Some(inner) { v.agents(inner, open, mut into) }
+    }
+}
+
+/// Finds the terminals of tickets.
+pub layer ForTickets(h: std.sync.Shared<Herdrs>): tickets.Herdrs needs { core.mac.System, shares.Herdrs, std.sys.Fs, std.sys.Process } {
+    fn find(id: str) -> tickets.Live fails { tickets.NoAgent } { live_of(shares.agent_by_id(id) catch { gone => fail gone_of(gone) }) }
+    fn terminal(herdr: str, id: str) -> tickets.Live fails { tickets.NoAgent } {
+        let .Some(which) = shares.Herdr.read(herdr) else { fail .Unread }
+        live_of(shares.agent_terminal(which, id) catch { gone => fail gone_of(gone) })
+    }
+    fn agents() -> Option<Vec<tickets.Live>> {
+        let out: Vec<tickets.Live> = []
+        let is_reached = false
+        for which in [shares.Herdr.Core, .Tui] {
+            let v = h.with { x => x.shown(which) }
+            if !v.is_live { continue }
+            is_reached = true
+            // A list isn't kept, so it needs no connection to tell spaces apart.
+            v.connection = .None
+            v.agents(v.home.workspaces, v.open_spaces(), mut out)
+        }
+        if is_reached { .Some(out) } else { .None }
+    }
+    fn home() -> tickets.Home {
+        h.with { x =>
+            let side = x.shown(.Core).side()
+            side.id = herdr.core.Board.snapshot(x.core_board).core_id.clone()
+            side.is_old = side.is_live && !herdr.core.can_send(herdr.core.Board.side(x.core_board).herdr_version)
+            tickets.Home { core: side, tui: x.shown(.Tui).side(), can_type: x.core.path != "" }
+        }
+    }
+    fn is_running(t: tickets.Terminal) -> bool { shares.is_running(source_of(t)) }
+    fn has_ended(t: tickets.Terminal) -> bool { shares.is_closed(source_of(t)) }
+}
+
+/// Tells the store which spaces are open. Call it from `published` of that Herdr's `Listener`.
+pub fn tell_spaces(store: std.sync.Shared<std.sync.Mutex<tickets.Store>>, h: std.sync.Shared<Herdrs>, which: shares.Herdr)
+    needs { tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    let (v, is_whole) = h.with { x => (x.shown(which), which == .Tui || !herdr.core.Board.snapshot(x.core_board).no_layout) }
+    let open = [seen_of(s) for s in v.open_spaces()]
+    store.with_mutex { mut s => s.see_spaces(which.word(), v.connection ?? 0, open, is_whole) }
+}

@@ -1,0 +1,93 @@
+/// Presses a key. The Herdr TUI does that on its socket and not in a terminal's stream, because
+/// only it knows how the program in the terminal wants a key. It is asked for everything first: the
+/// key has to go to the very terminal that the page shows.
+namespace terminal.tui
+
+linear struct Press {
+    priv name: str
+    /// Empty until the Herdr TUI takes the connection.
+    priv link: Vec<herdr.core.Link>
+    priv dial_at: u64
+    priv until: u64
+    /// The number of the question that is asked.
+    priv id: str
+    /// The terminal is the right one, so what is asked now is to press the key.
+    priv found: bool
+    /// The Herdr TUI may have that already, so the key may be pressed.
+    submitted: bool
+}
+
+fn Press.new(name: str, now: u64) -> Press {
+    Press { name: name.clone(), link: Vec.new_linear<herdr.core.Link>(), dial_at: 0, until: now + herdr.core.PATIENCE_NS, id: "", found: false, submitted: false }
+}
+
+fn Press.close(move p: Press, mut slot: std.sync.IoSlot) needs { std.sys.Net, std.sys.Poll } {
+    let Press { name: _, link, dial_at: _, until: _, id: _, found: _, submitted: _ } = move p
+    link.drain_with { move l => l.close(mut slot) }
+}
+
+/// What it waits for.
+fn Press.add_sources(p: Press, mut all: Vec<std.sync.WaitSource>) { for i in 0..p.link.len() { all.push(p.link[i].ready) } }
+
+/// When it has to look again even if nothing happens.
+fn Press.wakes_at(p: Press) -> u64 { if p.link.len() == 0 { std.num.min<u64>(p.dial_at, p.until) } else { p.until } }
+
+/// Goes on with what can be done now, and answers once it is known what became of the key. `may`
+/// says whether the page can press keys now.
+fn Press.turn(mut p: Press, c: herdr.tui.Client, target: Target, mut slot: std.sync.IoSlot, ready: Option<std.sync.WaitSource>, now: u64, may: bool) -> Option<Outcome> needs { access.session.SignIn, herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    match try p.go_on(c, target, mut slot, ready, now, may) {
+        .Ok(false) => .None
+        .Ok(true) => .Some(.Accepted)
+        // It said no, so it did nothing.
+        .Err(.Refused { .. }) => .Some(.NotSent)
+        .Err(_) => .Some(if p.submitted { .Unknown } else { .NotSent })
+    }
+}
+
+priv fn Press.go_on(mut p: Press, c: herdr.tui.Client, target: Target, mut slot: std.sync.IoSlot, ready: Option<std.sync.WaitSource>, now: u64, may: bool) -> bool needs { access.session.SignIn, herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.Failure } {
+    if now >= p.until { fail .Away { text: "i/o timeout" } }
+    if !p.submitted && !may { fail .Wrong { text: "the terminal can't be used any more" } }
+    if p.link.len() == 0 {
+        if now < p.dial_at { return false }
+        let .Some(fd) = herdr.core.dial_to("Herdr", c.path, std.time.nanos(herdr.core.DIAL_NS))? else {
+            p.dial_at = now + herdr.core.DIAL_NS * 2
+            return false
+        }
+        p.until = std.sync.wait_clock_ns() + herdr.core.PATIENCE_NS
+        let l = herdr.core.Link.new(move fd, mut slot, c.limit, p.until)?
+        p.link.push_linear(move l)
+        let (id, question) = if p.found {
+            c.request("pane-send-keys", "pane.send_keys", herdr.tui.KeysParams { pane_id: target.pane.clone(), keys: [p.name.clone()] })?
+        } else {
+            c.request("snapshot", "session.snapshot", herdr.tui.Nothing {})?
+        }
+        p.id = id
+        p.link[0].out.push_bytes(question.view_of())
+    } else if ready == .Some(p.link[0].ready) {
+        p.link[0].receive()?
+        if p.link[0].next()? is .Some(value) {
+            if p.found {
+                herdr.tui.expect(herdr.tui.result_of(value, p.id, "pane.send_keys")?, "ok", [])?
+                return true
+            }
+            let s = c.read_snapshot(herdr.tui.result_of(value, p.id, "snapshot")?)?
+            let there = if s.place(target.pane, target.terminal_id) is .Some(at) { at.workspace == target.place.workspace && at.tab == target.place.tab } else { false }
+            if !there { fail .Wrong { text: "terminal was replaced" } }
+            // The question that presses it has a connection of its own.
+            while p.link.try_pop() is .Some(l) { l.close(mut slot) }
+            p.found = true
+            p.dial_at = 0
+            p.until = now + herdr.core.PATIENCE_NS
+            return false
+        }
+    }
+    if p.link[0].out.len() > 0 {
+        let sent: Result<(), herdr.core.Failure> = .Ok(())
+        let presses = p.found
+        if !access.session.SignIn.guard({ || sent = try p.link[0].push() }) { fail .Wrong { text: "signed out" } }
+        if presses { p.submitted = true }
+        sent?
+    }
+    p.link[0].settle(mut slot)?
+    false
+}

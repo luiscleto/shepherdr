@@ -1,0 +1,232 @@
+/// Sends pieces of text to a terminal for somebody who isn't its page: the names of files, for an
+/// agent that is to read them.
+namespace terminal.tui
+
+/// What became of it, and why.
+@derive(Eq, Show)
+pub enum Sent {
+    /// `herdr` has all of it.
+    Forwarded
+    /// None of it went out.
+    NotSent { why: str }
+    /// Somebody else controls the terminal.
+    Occupied { why: str }
+    /// Some of it may have arrived.
+    Unknown { why: str }
+}
+
+const TAKEN: str = "already has an attached client"
+
+priv fn lines_for(chunks: [str]) -> Vec<Vec<u8>> fails { Bad } {
+    if chunks.len() == 0 { fail bad("terminal input batch is empty") }
+    for chunk in chunks { if chunk == "" { fail bad("terminal input batch contains an empty chunk") } }
+    [text_line(chunk) for chunk in chunks]
+}
+
+/// Sends it in a short stream of its own, which controls the terminal meanwhile. `takeover` throws
+/// out who controls it now. `check` says why it can't be sent after all, if it can't: it is asked
+/// once, right before the first byte, while no sign-out can come between, so it must not wait.
+/// `has_left` says whether whoever sent it is gone.
+pub fn send(
+    b: Bridge
+    board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>
+    pane: str
+    terminal_id: str
+    takeover: bool
+    chunks: [str]
+    check: || -> Option<str>
+    has_left: || -> bool
+) -> Sent needs { access.session.SignIn, std.sys.Poll, terminal.tui.child.Children, std.tasks.Tasks } {
+    let lines = lines_for(chunks) catch { Bad { why } => return .NotSent { why } }
+    let .Some(target) = find(board, pane, terminal_id) else { return .NotSent { why: "terminal is unavailable" } }
+    let slot = std.sync.IoSlot.new()
+    let (over, joined) = access.session.join(mut slot)
+    let (changed, watcher) = watch_home(board, mut slot)
+    let e = Ears {}
+    let desk = Desk.new()
+    let size = terminal.core.Size { cols: target.place.cols, rows: target.place.rows }
+    let sent: Sent = match try Desk.start(desk, b.program, target, if takeover { .Takeover } else { .Control }, size) {
+        .Ok(false) => .NotSent { why: "session authority is no longer current" }
+        .Err(e) => .NotSent { why: e.kind.message() }
+        .Ok(true) => match acquire(desk, board, target, mut slot, [over, changed], mut e) {
+            .Forwarded => {
+                let done = forward(desk, .None, board, target, lines, mut slot, [over, changed], mut e, check, has_left)
+                let _ = Desk.write(desk, release_line())
+                if done is .Forwarded && !access.session.SignIn.guard({ || () }) { .Unknown { why: "session authority is no longer current" } } else { done }
+            }
+            other => other
+        }
+    }
+    e.close(mut slot)
+    let gone = desk.with_mutex { mut d => d.take() }
+    // The wait above may have heard already that the session is over, and won't hear it twice.
+    gone.drain_with { move c => c.close(mut slot, [over, changed], { || !target.is_current(board) || !access.session.SignIn.guard({ || () }) }) }
+    Desk.release(move desk)
+    if watcher is .Some(id) { herdr.tui.Board.leave(board, id) }
+    let _ = try std.sync.IoSlot.close(move slot)
+    if joined is .Some(id) { access.session.SignIn.leave(id) }
+    sent
+}
+
+/// Waits until the stream controls the terminal, which its first output shows. Answers `Forwarded`
+/// then. `herdr` has five seconds for it.
+priv fn acquire(desk: std.sync.Shared<std.sync.Mutex<Desk>>, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, target: Target, mut slot: std.sync.IoSlot, stops: [std.sync.WaitSource], mut e: Ears) -> Sent needs { terminal.tui.child.Children, std.sys.Poll } {
+    let until = std.sync.wait_clock_ns() + terminal.core.PATIENCE_NS
+    loop {
+        if !target.is_current(board) { return .NotSent { why: "terminal is no longer current" } }
+        if std.sync.wait_clock_ns() >= until { return .NotSent { why: "Herdr gave no control in time" } }
+        let (line, complaint): (Option<Vec<u8>>, Option<str>) = desk.with_mutex { mut d =>
+            let line = d.child[0].output.next_line()
+            let gone = line is .None && d.child[0].is_gone()
+            (line, if gone { .Some(d.child[0].complaint()) } else { .None })
+        }
+        if complaint is .Some(why) {
+            if why.contains(TAKEN) { return .Occupied { why } }
+            return .NotSent { why: if why == "" { "Herdr terminal stream ended before control was acquired" } else { why } }
+        }
+        let .Some(first) = line else {
+            if !hear(desk, mut slot, stops, mut e, true, false, until) { return .NotSent { why: "context canceled" } }
+            continue
+        }
+        let lines = Lines {}
+        return match try lines.read(first) {
+            .Ok(.Frame) => .Forwarded
+            .Ok(.Closed { reason }) => if reason.contains(TAKEN) { .Occupied { why: reason } } else { .NotSent { why: reason } }
+            .Err(Bad { why }) => .NotSent { why }
+        }
+    }
+}
+
+/// Sends it through the page that has this handle and controls the terminal, in turn with what the
+/// page itself sends. `who` has to be the page's own. The rest is as for `send`.
+pub fn send_through(
+    b: Bridge
+    board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>
+    handle: str
+    pane: str
+    terminal_id: str
+    who: str
+    chunks: [str]
+    check: || -> Option<str>
+) -> Sent needs { access.session.SignIn, std.sys.Poll, terminal.tui.child.Children, std.tasks.Tasks } {
+    let found = b.controllers.with_mutex { mut c => c.find(handle, pane, terminal_id, who) }
+    let desk = match move found {
+        .Ok(desk) => move desk
+        .Err(why) => return .NotSent { why }
+    }
+    let slot = std.sync.IoSlot.new()
+    let (over, joined) = access.session.join(mut slot)
+    let sent = through(desk, board, pane, terminal_id, chunks, mut slot, over, check)
+    Desk.release(move desk)
+    let _ = try std.sync.IoSlot.close(move slot)
+    if joined is .Some(id) { access.session.SignIn.leave(id) }
+    sent
+}
+
+priv fn through(desk: std.sync.Shared<std.sync.Mutex<Desk>>, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, pane: str, terminal_id: str, chunks: [str], mut slot: std.sync.IoSlot, over: std.sync.WaitSource, check: || -> Option<str>) -> Sent needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Poll } {
+    let lines = lines_for(chunks) catch { Bad { why } => return .NotSent { why } }
+    let .Some(target) = find(board, pane, terminal_id) else { return .NotSent { why: "terminal is no longer current" } }
+    let mine = slot.inbox()
+    let .Some(signal) = slot.inbox_signal(mine) else { return .NotSent { why: "controlling connection is unavailable" } }
+    let id = desk.with_mutex { mut d => d.ask(move signal) }
+    let sent: Sent = loop {
+        match desk.with_mutex({ mut d => d.turn_of(id) }) {
+            .Has { until } => {
+                let e = Ears {}
+                let done = forward(desk, .Some((id, until)), board, target, lines, mut slot, [over, mine], mut e, check, { || false })
+                e.close(mut slot)
+                break done
+            }
+            .Never => break .NotSent { why: "controlling connection ended" }
+            .Waits => {}
+        }
+        match try herdr.core.wait(mut slot, [over, mine], .None) {
+            .Ok(.Some(0)) | .Err(_) => break .NotSent { why: "context canceled" }
+            _ => {}
+        }
+    }
+    desk.with_mutex { mut d => d.done(id) }
+    sent
+}
+
+/// Waits until `herdr` has said something or takes more, or until something else happened. Answers
+/// `false` if that is the first of `stops`. The output is read only from a stream of its `own`.
+priv fn hear(desk: std.sync.Shared<std.sync.Mutex<Desk>>, mut slot: std.sync.IoSlot, stops: [std.sync.WaitSource], mut e: Ears, own: bool, room: bool, until: u64) -> bool needs { terminal.tui.child.Children, std.sys.Poll } {
+    let looks_at: Result<u64, std.sys.IoError> = .Ok(0)
+    desk.with_mutex { mut d =>
+        if d.child.len() > 0 {
+            looks_at = try {
+                e.tune(mut slot, d.child[0], own, own, room)?
+                if own { d.child[0].wakes_at(std.sync.wait_clock_ns()) } else { std.u64.MAX }
+            }
+        }
+    }
+    let .Ok(at) = looks_at else { return false }
+    let sources = stops.to_vec()
+    e.add_to(mut sources)
+    match try herdr.core.wait(mut slot, sources, .Some(std.num.min<u64>(at, until))) {
+        .Ok(.Some(0)) | .Err(_) => return false
+        .Ok(which) => if own {
+            let ready: Option<std.sync.WaitSource> = if which is .Some(i) { .Some(sources[i.to_u64()]) } else { .None }
+            desk.with_mutex { mut d => d.child[0].listen(e, ready) }
+        }
+    }
+    true
+}
+
+/// One try to write.
+priv enum Step { Took { bytes: u64 }, Full, No { why: str } }
+
+/// Writes the lines. `turn` is whose turn it is and until when, if there is more than one who
+/// writes. Otherwise it waits for as long as `herdr` takes: some of it may have been typed by then, and
+/// whoever sent it again would type that twice. Only when they are gone does it stop, within a second.
+priv fn forward(desk: std.sync.Shared<std.sync.Mutex<Desk>>, turn: Option<(u64, u64)>, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, target: Target, lines: [Vec<u8>], mut slot: std.sync.IoSlot, stops: [std.sync.WaitSource], mut e: Ears, check: || -> Option<str>, has_left: || -> bool) -> Sent needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Poll } {
+    let checked = false
+    let written: u64 = 0
+    for line in lines {
+        let at: u64 = 0
+        while at < line.len() {
+            let step: Step = .No { why: "session authority is no longer current" }
+            let _ = access.session.SignIn.guard({ || step = desk.with_mutex { mut d =>
+                let mine = if turn is .Some((id, _)) { d.turn_of(id) is .Has { .. } } else { d.child.len() > 0 }
+                if !mine {
+                    .No { why: "control ended" }
+                } else if !target.is_current(board) {
+                    .No { why: "terminal is no longer current" }
+                } else {
+                    let refusal: Option<str> = if checked { .None } else { check() }
+                    checked = true
+                    if refusal is .Some(why) {
+                        .No { why }
+                    } else {
+                        match try terminal.tui.child.Children.write(d.child[0].process, line.view_of()[at..line.len()]) {
+                            .Ok(bytes) => .Took { bytes }
+                            .Err(e) => if e.kind is .WouldBlock { .Full } else { .No { why: e.kind.message() } }
+                        }
+                    }
+                }
+            } })
+            if step is .Full {
+                let now = std.sync.wait_clock_ns()
+                let until = if turn is .Some((_, end)) { end } else { now + 1_000_000_000 }
+                if now >= until {
+                    step = .No { why: "i/o timeout" }
+                } else if !hear(desk, mut slot, stops, mut e, turn is .None, true, until) || has_left() {
+                    step = .No { why: "context canceled" }
+                } else if turn is .None {
+                    // Nobody wants what a stream of its own writes, but `herdr` waits until it is read.
+                    desk.with_mutex { mut d => d.child[0].output.bytes.clear() }
+                }
+            }
+            match step {
+                .Took { bytes } => {
+                    at += bytes
+                    written += bytes
+                }
+                .Full => {}
+                .No { why } => return if written > 0 { .Unknown { why } } else { .NotSent { why } }
+            }
+        }
+    }
+    .Forwarded
+}

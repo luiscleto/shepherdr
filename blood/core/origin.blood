@@ -1,0 +1,96 @@
+/// The address that a person gives Shepherdr. Sign-in and the check of each request both go by it.
+namespace core
+
+/// The private HTTPS address of Shepherdr that a person may name, in exactly the form a browser sends.
+/// Only `Origin.read` makes one, so whoever has one has a checked address.
+@derive(Eq, Show)
+pub struct Origin {
+    /// As the `Host` header has it: the name, and the port if it isn't 443.
+    priv authority: str
+    priv name: str
+    /// As the `Origin` header has it.
+    priv value: str
+}
+
+/// Reads `https://name` or `https://name:port`. `.None` for anything else: capitals, a path, the
+/// usual port 443, `localhost` or a number.
+pub fn Origin.read(value: str) -> Option<Origin> {
+    let authority = value.strip_prefix("https://") ?? return .None
+    let colon = authority.find(":") ?? authority.len()
+    let name = authority[0..colon].clone()
+    if !is_name(name) || is_number(name) { return .None }
+    for label in name.split(".") { if label == "localhost" { return .None } }
+    if colon < authority.len() {
+        let digits = std.bytes.of_str(authority)[colon + 1..authority.len()]
+        if digits.len == 0 || digits.len > 5 || digits[0] == '0' { return .None }
+        let port: u64 = 0
+        for b in digits {
+            if !std.text.is_ascii_digit(b) { return .None }
+            port = port * 10 + (b - '0').to_u64()
+        }
+        if port > 65535 || port == 443 { return .None }
+    }
+    .Some(Origin { authority: authority.clone(), name, value: value.clone() })
+}
+
+priv fn is_name(name: str) -> bool {
+    if name.len() > 253 { return false }
+    for label in name.split(".") {
+        if label.len() == 0 || label.len() > 63 || label.byte(0) == '-' || label.byte(label.len() - 1) == '-' { return false }
+        for b in std.bytes.of_str(label) { if !(b >= 'a' && b <= 'z') && !std.text.is_ascii_digit(b) && b != '-' { return false } }
+    }
+    true
+}
+
+/// Whether a browser could take a name for an IPv4 address: up to four numbers.
+priv fn is_number(name: str) -> bool {
+    let parts = name.split(".")
+    if parts.len() > 4 { return false }
+    for part in parts {
+        let found = if part.len() > 2 && part.starts_with("0x") {
+            number(part[2..part.len()], 16)
+        } else if part.len() > 1 && part.byte(0) == '0' {
+            number(part[1..part.len()], 8)
+        } else {
+            number(part, 10)
+        }
+        let n = found ?? return false
+        if n > 0xFFFF_FFFF { return false }
+    }
+    true
+}
+
+/// A number that fits a u64, in lower-case digits.
+priv fn number(digits: str, base: u64) -> Option<u64> {
+    if digits.is_empty() { return .None }
+    let n: u64 = 0
+    for b in std.bytes.of_str(digits) {
+        let digit = if std.text.is_ascii_digit(b) { b - '0' } else if b >= 'a' && b <= 'z' { b - 'a' + 10 } else { return .None }
+        if digit.to_u64() >= base { return .None }
+        if n > 0xFFFF_FFFF_FFFF_FFFF / base || n * base > 0xFFFF_FFFF_FFFF_FFFF - digit.to_u64() { return .None }
+        n = n * base + digit.to_u64()
+    }
+    .Some(n)
+}
+
+/// The whole address, such as `https://name.example:8443`.
+pub fn Origin.text(o: Origin) -> str { o.value.clone() }
+
+/// What the `Host` header holds: the name, and the port if there is one.
+pub fn Origin.host(o: Origin) -> str { o.authority.clone() }
+
+/// The name without a port.
+pub fn Origin.name(o: Origin) -> str { o.name.clone() }
+
+/// Whether browsers allow passkeys on this address: not on a name of one word, nor where the
+/// last word is a number.
+pub fn Origin.takes_passkeys(o: Origin) -> bool {
+    let labels = o.name.split(".")
+    if labels.len() == 1 { return false }
+    let last = labels[labels.len() - 1]
+    let all_digits = true
+    for b in std.bytes.of_str(last) { if !std.text.is_ascii_digit(b) { all_digits = false } }
+    if all_digits { return false }
+    let base: u64 = if last.starts_with("0x") { 16 } else if last.starts_with("0b") { 2 } else if last.starts_with("0o") { 8 } else { return true }
+    number(last[2..last.len()], base) is .None
+}

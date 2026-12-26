@@ -1,0 +1,41 @@
+/// The Herdr app's window: whether it is open decides what Home offers for Herdr Core. It is asked
+/// in a task of its own, because one that hangs takes seconds to answer.
+namespace app
+
+const ASK_EVERY: u64 = 5_000_000_000
+
+/// Finds the app and checks it, or logs once why its actions are off. The app follows the usual
+/// Herdr Core, so another one's socket turns them off.
+fn find_app(s: Settings) -> Option<herdr.actions.App> needs { Machine, std.Log } {
+    if s.core_socket_given {
+        std.Log.info("Herdr app actions are off: Shepherdr follows a custom Herdr Core socket")
+        return .None
+    }
+    let .Some(found) = herdr.actions.App.find(s.herdr_reply_most.to_u64()) else {
+        std.Log.info("Herdr app actions are off: herdr-app is not on PATH")
+        return .None
+    }
+    let checked: Result<(), herdr.core.Failure> = provide { HerdrLog() } { try found.check() }
+    if checked is .Err(why) {
+        std.Log.warn("Herdr app actions are off", [.Str("detail", why.text())])
+        return .None
+    }
+    .Some(found)
+}
+
+/// Asks at once, or right after the question that is on its way.
+fn Core.ask_window(c: Core) { let _ = c.asked.try_send(()) }
+
+/// Asks every five seconds and after each `ask_window`. Without the app nobody ever answers.
+fn follow_window(app: std.sync.Shared<App>) needs { std.sys.Clock, std.sys.Poll, terminal.tui.child.Children } {
+    app.with { a =>
+        let .Some(window) = a.core.app else { return }
+        let next = std.sync.wait_clock_ns() + ASK_EVERY
+        loop {
+            let now = std.sync.wait_clock_ns()
+            if a.core.asked.recv_timeout(if next > now { next - now } else { 0 }) is .Err(.Closed) { return }
+            if std.sync.wait_clock_ns() >= next { next = std.sync.wait_clock_ns() + ASK_EVERY }
+            herdr.core.Board.window_is(a.core.board, window.window_open())
+        }
+    }
+}

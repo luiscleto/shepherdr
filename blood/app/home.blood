@@ -1,0 +1,64 @@
+/// Home's connection: the whole state at once and after each change, and a heartbeat between.
+namespace app
+
+priv const BEAT: u64 = 2_000_000_000
+
+/// A Herdr Core that Shepherdr doesn't follow.
+priv fn not_followed() -> core.model.home.Side {
+    core.model.home.Side {
+        connection: .NotRunning, detail: "", gap: 0, has_home: false, herdr_version: "", last_known: false, can_open_terminals: false,
+        home: core.model.home.Home { actions: .None, app_window: .None, blocked_count: 0, error_count: 0, working_count: 0, workspaces: [] },
+    }
+}
+
+/// None of these types can fail to be written.
+priv fn message<T: core.json.Data>(m: T) -> std.bytes.Bytes { core.json.write(m, .Line) ?? std.bytes.Bytes.new() }
+
+priv fn App.home_state(a: App) -> std.bytes.Bytes {
+    let core_side = if a.core.followed { herdr.core.Board.side(a.core.board) } else { not_followed() }
+    message(core.model.home.State { epoch: a.epoch.clone(), tui: herdr.tui.Board.side(a.tui.board), core: core_side })
+}
+
+fn App.home(a: App, mut x: serve.Exchange, move who: access.Caller, move permit: serve.Permit) needs { Handler } {
+    // Once the socket is open, the request's own words are gone.
+    let wants_tickets = a.has_tickets() && core.text.owned(x.query("tickets") ?? []) == "5"
+    if !serve.socket.open(mut x, move permit, serve.socket.Options { most_bytes: 1024 }) { return }
+    let .Some(visit) = a.sit(mut x, move who) else { return }
+    defer a.leave(move visit)
+    let .Some(post) = serve.socket.post(x) else { return }
+    let seat = a.home_changed.join(move post)
+    defer a.home_changed.leave(move seat)
+    let beat = std.sys.Clock.now() + BEAT
+    // What the page has. Each is sent again only when it is another.
+    let (state, files, list) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let viewer = a.agents.viewers.fetch_add(1, .AcqRel)
+    defer a.stop_showing(viewer)
+    // The first turn sends everything.
+    let changed = true
+    loop {
+        if changed {
+            if !a.send_new(visit, mut x, mut state, a.home_state()) { return }
+            // Before the tickets that link to them
+            if a.has_files() && !a.send_new(visit, mut x, mut files, a.file_list()) { return }
+            if wants_tickets && !a.send_new(visit, mut x, mut list, a.ticket_list()) { return }
+        }
+        changed = false
+        match serve.socket.next(mut x, .Some(beat)) {
+            .Woken => changed = true
+            .TimedOut => {
+                // After a slow send the missed ones are left out.
+                beat = std.sys.Clock.now() + BEAT
+                if !a.send(visit, mut x, message(core.model.home.heartbeat(a.epoch))) { return }
+            }
+            .Text(text) | .Binary(text) => a.hear_page(visit, viewer, text)
+            .Closed => { return }
+        }
+    }
+}
+
+/// Sends a message if it isn't the one that the page has. On `false` the page has to end.
+priv fn App.send_new(a: App, v: Visit, mut x: serve.Exchange, mut had: std.bytes.Bytes, move now: std.bytes.Bytes) -> bool needs { Handler } {
+    if now.view_of().eq(had.view_of()) { return true }
+    had = now
+    a.send(v, mut x, had.view_of())
+}

@@ -1,0 +1,340 @@
+/// Finishing the same thing more than once at the same moment.
+namespace access
+
+/// The first recorded request of this kind that was taken, from this state if one is named: its
+/// state, time, invitation, challenge and body.
+priv fn taken(kind: str, state: str) -> Option<Vec<Vec<u8>>> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let refused = std.sys.Fs.read_text("access/samples/refused-now.tsv") ?? ""
+    for r in core.samples.rows("passkeys/cases.tsv") {
+        let is_refused = false
+        for n in refused.lines() { if r[0][..].eq(n) { is_refused = true } }
+        if r[1][..].eq(kind) && r[7][..].eq("accepted") && !is_refused && (state == "" || r[2][..].eq(state)) { return .Some(r.clone()) }
+    }
+    .None
+}
+
+/// Four browsers send the same valid finish at once. Answers how many were taken, how many
+/// sign-ins there are more than before, and whether a begin was refused while one is checked.
+priv fn finish_at_once(state: [u8], kind: str, invitation: str, body: [u8]) -> (u64, u64, bool)
+    needs { core.owner.Owner, Notices, Pages, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let folder = new_folder(state)?
+    defer drop_folder(folder)
+    let (m, _) = Manager.open(Settings { path: "$folder/access.json", public_origin: "", lifetime: .None })?
+    defer end_manager(move m)
+    let before = state_of(m).sessions.len()
+    let is_trust = kind == "trust"
+    if is_trust {
+        let _ = begin_trust(m, COOKIE, invitation, "Sample") catch { e => fail broken(text_of(e)) }
+    } else {
+        let _ = begin_use(m, COOKIE, .None) catch { e => fail broken(text_of(e)) }
+    }
+    // As if one were being checked.
+    m.tries.with { mut t => t.ceremonies[0].is_busy = true }
+    let is_kept = if is_trust {
+        let again: Result<Begun<core.model.sign_in.NewPasskey>, No> = try begin_trust(m, COOKIE, invitation, "Other")
+        again is .Err(_)
+    } else {
+        let again: Result<Begun<core.model.sign_in.UsePasskey>, No> = try begin_use(m, COOKIE, .None)
+        again is .Err(_)
+    }
+    m.tries.with { mut t => t.ceremonies[0].is_busy = false }
+    let count = std.sync.Atomic.new(0u64)
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..4 {
+            all.push_linear(fork {
+                let made: Result<SignedIn, NotTaken> = if is_trust { try finish_trust(m, COOKIE, body, .None) } else { try finish_use(m, COOKIE, body, .None, false) }
+                if made is .Ok(_) { let _ = count.fetch_add(1, .SeqCst) }
+            })
+        }
+        all.drain_with { move t => t.join_ok() }
+    }
+    (count.load(.SeqCst), state_of(m).sessions.len() - before, is_kept)
+}
+
+priv fn only_one(kind: str) -> bool needs { core.owner.Owner, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Broken } {
+    let r = taken(kind, "") ?? return false
+    let at = core.text.parse_time(r[4]) ?? core.text.NO_TIME
+    let challenge = core.text.Base64.read(.RawUrl, r[5]) ?? []
+    let state = core.samples.read("passkeys/states/${core.text.owned(r[2])}.json")
+    provide { At(at.seconds, at.nanos.to_i64()), Given(challenge), NoNotices(), NoPages() } {
+        for _ in 0..25 {
+            let got = finish_at_once(state, kind, core.text.owned(r[3]), r[6])?
+            if got != (1, 1, true) {
+                std.sys.Stdio.eprintln("$kind: ${got.0} taken, ${got.1} sign-ins more, a begin was refused: ${got.2}")
+                return false
+            }
+        }
+        true
+    }
+}
+
+test "of several finishes at once with one passkey, one signs in" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true) } { assert only_one("sign-in")? }
+}
+
+test "of several finishes at once with one invitation, one is trusted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true) } { assert only_one("trust")? }
+}
+
+/// A sign-in that the browser has already.
+priv fn old_sign_in(m: Manager) -> Identity needs { std.sys.Clock } {
+    let trust_id = devices(m)[0].trust_id.clone()
+    m.live.with { mut l => l.store.state.sessions.push(Session {
+        digest: digest("old"), trust_id: trust_id.clone(), created_at: now(), lifetime: "none", expires_at: .None, fresh_trust_id: trust_id.clone(), fresh_at: now()
+    }) }
+    Identity { digest: digest("old"), trust_id }
+}
+
+/// A finish replaces a sign-in whose page takes its time to leave. Answers whether the same
+/// browser can begin again meanwhile, and whether the finish waited for the page.
+priv fn begins_while_page_leaves(doors: Doors<TestPage>, gone: std.sync.Shared<std.sync.WaitFlag>, state: [u8], body: [u8]) -> (bool, bool)
+    needs { core.owner.Owner, Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let folder = new_folder(state)?
+    defer drop_folder(folder)
+    let (m, _) = Manager.open(Settings { path: "$folder/access.json", public_origin: "", lifetime: .None })?
+    defer { provide { NoPages() } { end_manager(move m) } }
+    let old = old_sign_in(m)
+    let _ = begin_use(m, COOKIE, .None) catch { e => fail broken(text_of(e)) }
+    let seat = doors.enter(m, old, TestPage { gone: gone.share() })
+    let has_answered = std.sync.Atomic.new(0u64)
+    let (begins, waited) = (false, false)
+    scope {
+        let finish = fork {
+            let made: Result<SignedIn, NotTaken> = provide { TestPages(doors) } { try finish_use(m, COOKIE, body, .Some(old.clone()), false) }
+            has_answered.store(1, .SeqCst)
+            made is .Ok(_)
+        }
+        let was_ended = gone.with { f => f.wait_timeout(20_000_000_000) }
+        let again: Result<Begun<core.model.sign_in.UsePasskey>, No> = try begin_use(m, COOKIE, .None)
+        begins = was_ended && again is .Ok(_)
+        waited = has_answered.load(.SeqCst) == 0
+        if move seat is .Some(s) { doors.leave(m, move s) }
+        waited = finish.join_ok() && waited
+    }
+    let _ = std.sync.Atomic.into_inner(move has_answered)
+    (begins, waited)
+}
+
+priv fn begins_again() -> (bool, bool) needs { core.owner.Owner, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Broken } {
+    let r = taken("sign-in", "") ?? return (false, false)
+    let at = core.text.parse_time(r[4]) ?? core.text.NO_TIME
+    let challenge = core.text.Base64.read(.RawUrl, r[5]) ?? []
+    let state = core.samples.read("passkeys/states/${core.text.owned(r[2])}.json")
+    let doors = Doors.new<TestPage>()
+    let gone = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let got: Result<(bool, bool), Broken> = provide { At(at.seconds, at.nanos.to_i64()), Given(challenge), NoNotices() } { try begins_while_page_leaves(doors, gone, state, r[6]) }
+    doors.close()
+    gone.release()
+    match move got { .Ok(x) => x, .Err(e) => fail e }
+}
+
+test "a browser can begin again while a finish waits for the old page" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true) } { assert begins_again()? == (true, true) }
+}
+
+/// Notes whether the page was ended when it hears of a trusted device.
+priv layer Hearing(gone: std.sync.Shared<std.sync.WaitFlag>, after: std.sync.Atomic<u64>): Notices {
+    fn trusted(label: str) { if (gone.with { f => f.is_set() }) { after.store(1, .SeqCst) } }
+    fn revoked(trust_id: str, label: str) -> Option<str> { .None }
+    fn reset() -> Option<str> { .None }
+}
+
+/// Trusting a device replaces a sign-in with an open page.
+priv fn trust_over_page(doors: Doors<TestPage>, gone: std.sync.Shared<std.sync.WaitFlag>, after: std.sync.Atomic<u64>, r: Vec<Vec<u8>>, state: [u8]) -> bool
+    needs { core.owner.Owner, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let folder = new_folder(state)?
+    defer drop_folder(folder)
+    let (m, _) = Manager.open(Settings { path: "$folder/access.json", public_origin: "", lifetime: .None })?
+    defer { provide { NoPages() } { end_manager(move m) } }
+    let old = old_sign_in(m)
+    let _ = begin_trust(m, COOKIE, core.text.owned(r[3]), "Sample") catch { e => fail broken(text_of(e)) }
+    let seat = doors.enter(m, old, TestPage { gone: gone.share() })
+    let is_trusted = false
+    scope {
+        let finish = fork {
+            let made: Result<SignedIn, NotTaken> = provide { TestPages(doors), Hearing(gone, after) } { try finish_trust(m, COOKIE, r[6], .Some(old.clone())) }
+            made is .Ok(_)
+        }
+        gone.with { f => f.wait_timeout(20_000_000_000) }
+        if move seat is .Some(s) { doors.leave(m, move s) }
+        is_trusted = finish.join_ok()
+    }
+    is_trusted
+}
+
+/// Whether a device was trusted, and heard of only after the old page was ended.
+priv fn heard_after_page() -> (bool, bool) needs { core.owner.Owner, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Broken } {
+    let r = taken("trust", "devices") ?? return (false, false)
+    let at = core.text.parse_time(r[4]) ?? core.text.NO_TIME
+    let challenge = core.text.Base64.read(.RawUrl, r[5]) ?? []
+    let state = core.samples.read("passkeys/states/${core.text.owned(r[2])}.json")
+    let doors = Doors.new<TestPage>()
+    let gone = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let after = std.sync.Atomic.new(0u64)
+    let got: Result<bool, Broken> = provide { At(at.seconds, at.nanos.to_i64()), Given(challenge) } { try trust_over_page(doors, gone, after, r, state) }
+    let was_after = std.sync.Atomic.into_inner(move after) == 1
+    doors.close()
+    gone.release()
+    match move got { .Ok(x) => (x, was_after), .Err(e) => fail e }
+}
+
+test "a new device is told of only after the page of the old sign-in was ended" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true) } { assert heard_after_page()? == (true, true) }
+}
+
+/// The sign-in in a browser's cookie ran out before it asks for another, and its page is still
+/// there. Answers whether the finish waited for that page.
+priv fn waits_for_expired(m: Manager, doors: Doors<TestPage>, gone: std.sync.Shared<std.sync.WaitFlag>, body: Vec<u8>) -> bool
+    needs { core.owner.Owner, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let old = old_sign_in(m)
+    let _ = begin_use(m, COOKIE, .None) catch { e => fail broken(text_of(e)) }
+    let seat = doors.enter(m, old, TestPage { gone: gone.share() })
+    let has_answered = std.sync.WaitFlag.new()
+    let waited = false
+    provide { TestPages(doors) } {
+        end(m, .Expire, old)
+        scope {
+            let finish = fork {
+                let header = "${cookie_name(.SignIn)}=$COOKIE; $SESSION_COOKIE=old"
+                let a = m.answer_open(.SignInFinish, [std.bytes.of_str(header)], .Some(body.clone()))
+                has_answered.notify_all()
+                a.status == 200
+            }
+            waited = !has_answered.wait_timeout(150_000_000)
+            if move seat is .Some(s) { doors.leave(m, move s) }
+            waited = finish.join_ok() && waited
+        }
+    }
+    has_answered.close()
+    waited
+}
+
+priv fn expired_page() -> bool needs { core.owner.Owner, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Broken } {
+    let r = taken("sign-in", "") ?? return false
+    let at = core.text.parse_time(r[4]) ?? core.text.NO_TIME
+    let challenge = core.text.Base64.read(.RawUrl, r[5]) ?? []
+    let folder = new_folder(core.samples.read("passkeys/states/${core.text.owned(r[2])}.json"))?
+    defer drop_folder(folder)
+    let doors = Doors.new<TestPage>()
+    let gone = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let waited: Result<bool, Broken> = provide { At(at.seconds, at.nanos.to_i64()), Given(challenge), NoNotices() } { try {
+        let (m, _) = Manager.open(Settings { path: "$folder/access.json", public_origin: "", lifetime: .None })?
+        defer { provide { NoPages() } { end_manager(move m) } }
+        waits_for_expired(m, doors, gone, r[6].clone())?
+    } }
+    doors.close()
+    gone.release()
+    match move waited { .Ok(x) => x, .Err(e) => fail e }
+}
+
+test "a finish waits for the page of a sign-in that ran out before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true) } { assert expired_page()? }
+}
+
+/// The browser begins to confirm its sign-in, and sends what the passkey signed. Answers the status and
+/// the names of the cookies that it was told of.
+priv fn confirms(m: Manager, who: Identity, body: Vec<u8>) -> (u16, Vec<str>) needs { core.owner.Owner, Notices, Pages, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let _: Result<Begun<core.model.sign_in.UsePasskey>, No> = try begin_use(m, COOKIE, .Some(who.clone()))
+    let a = m.answer(.AgainFinish, Caller { who: .Some(who.clone()) }, [std.bytes.of_str("${cookie_name(.Again)}=$COOKIE")], .Some(body.clone()))
+    (a.status, [core.text.owned(c[..c.find("=") ?? c.len()]) for c in a.cookies])
+}
+
+/// Confirms a sign-in in a folder that can't be written, then once it can be, and then the old one, which
+/// that ended. Answers what each was told, and whether the first left everything as it was.
+priv fn confirms_unsaved() -> (Vec<(u16, Vec<str>)>, bool) needs { core.owner.Owner, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Broken } {
+    let r = taken("reauth", "") ?? return ([], false)
+    let at = core.text.parse_time(r[4]) ?? core.text.NO_TIME
+    let challenge = core.text.Base64.read(.RawUrl, r[5]) ?? []
+    let folder = new_folder(core.samples.read("passkeys/states/${core.text.owned(r[2])}.json"))?
+    defer drop_folder(folder)
+    provide { At(at.seconds, at.nanos.to_i64()), Given(challenge), NoNotices(), NoPages() } {
+        let (m, _) = Manager.open(Settings { path: "$folder/access.json", public_origin: "", lifetime: .None })?
+        defer end_manager(move m)
+        let first = state_of(m).sessions[0].clone()
+        let before = std.sys.Fs.read_text("$folder/access.json") ?? ""
+        let who = Identity { digest: first.digest.clone(), trust_id: first.trust_id.clone() }
+        protect_folder(folder, 0o500)
+        let said: Vec<(u16, Vec<str>)> = []
+        // Once more than a passkey may be tried: this doesn't count.
+        for _ in 0..MOST_TRIES + 1 { said.push(confirms(m, who, r[6])) }
+        let is_same = m.guard(who) { nothing() } && (std.sys.Fs.read_text("$folder/access.json") ?? "") == before && state_of(m).sessions[0].digest == first.digest
+        protect_folder(folder, 0o700)
+        said.push(confirms(m, who, r[6]))
+        said.push(confirms(m, who, r[6]))
+        (said, is_same)
+    }
+}
+
+test "a passkey check that can't be saved leaves the sign-in and its cookie, and can be tried again" {
+    provide { std.sys.Host, Owners(true) } {
+        let own = cookie_name(.Again)
+        let (said, is_same) = confirms_unsaved()?
+        let expected: Vec<(u16, Vec<str>)> = [(503, [own.clone()]) for _ in 0..MOST_TRIES + 1]
+        expected.push((200, [own.clone(), core.text.owned(SESSION_COOKIE)]))
+        expected.push((401, [own.clone()]))
+        assert said == expected && is_same
+    }
+}
+
+/// Every way to fail the passkey check while signed in. Answers what each was told, begin before finish
+/// where there is one, and whether nothing of the sign-in had changed when it still counted.
+priv fn fails_check() -> (Vec<(u16, u64)>, bool) needs { core.owner.Owner, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Broken } {
+    let r = taken("reauth", "") ?? return ([], false)
+    let at = core.text.parse_time(r[4]) ?? core.text.NO_TIME
+    let challenge = core.text.Base64.read(.RawUrl, r[5]) ?? []
+    let folder = new_folder(core.samples.read("passkeys/states/${core.text.owned(r[2])}.json"))?
+    defer drop_folder(folder)
+    let said: Vec<(u16, u64)> = []
+    provide { At(at.seconds, at.nanos.to_i64()), Given(challenge), NoNotices(), NoPages() } {
+        let (m, _) = Manager.open(Settings { path: "$folder/access.json", public_origin: "", lifetime: .None })?
+        defer end_manager(move m)
+        let first = state_of(m).sessions[0].clone()
+        let before = std.sys.Fs.read_text("$folder/access.json") ?? ""
+        let who = Identity { digest: first.digest.clone(), trust_id: first.trust_id.clone() }
+        // Without a question, as when another tab's took its place.
+        said.push(asks(m, who, .AgainFinish, r[6]))
+        // After more than five minutes.
+        said.push(asks(m, who, .AgainBegin, std.bytes.of_str("{}")))
+        provide { At(at.seconds + 301, at.nanos.to_i64()) } { said.push(asks(m, who, .AgainFinish, r[6])) }
+        // With a passkey that isn't trusted, until the tries are used up. Then the right one is too late.
+        let own = core.text.Base64.write(.RawUrl, state_of(m).credentials[0].credential.passkey.id.view_of())
+        let strange = std.bytes.of_str(core.text.owned(r[6]).replace(own, "A".repeat(own.len())))
+        for _ in 0..MOST_TRIES {
+            said.push(asks(m, who, .AgainBegin, std.bytes.of_str("{}")))
+            said.push(asks(m, who, .AgainFinish, strange))
+        }
+        said.push(asks(m, who, .AgainBegin, std.bytes.of_str("{}")))
+        said.push(asks(m, who, .AgainFinish, r[6]))
+        let is_same = m.guard(who) { nothing() } && state_of(m).sessions[0].digest == first.digest && state_of(m).sessions[0].fresh_at == first.fresh_at
+            && (std.sys.Fs.read_text("$folder/access.json") ?? "") == before
+        end(m, .SignOut, who)
+        said.push(asks(m, who, .AgainBegin, std.bytes.of_str("{}")))
+        said.push(asks(m, who, .AgainFinish, r[6]))
+        (said, is_same)
+    }
+}
+
+/// The status, and how many cookies it brought.
+priv fn asks(m: Manager, who: Identity, act: Act, body: Vec<u8>) -> (u16, u64) needs { core.owner.Owner, Notices, Pages, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let a = m.answer(act, Caller { who: .Some(who.clone()) }, [std.bytes.of_str("${cookie_name(.Again)}=$COOKIE")], .Some(body.clone()))
+    (a.status, a.cookies.len())
+}
+
+test "who fails the passkey check stays signed in, and only an ended sign-in is told so" {
+    provide { std.sys.Host, Owners(true) } {
+        let (said, is_same) = fails_check()?
+        let expected: Vec<(u16, u64)> = [(409, 1), (200, 1), (409, 1)]
+        for i in 1..=MOST_TRIES {
+            expected.push((200, 1))
+            // The last try ends the question, and takes its cookie away.
+            expected.push((409, if i < MOST_TRIES { 0 } else { 1 }))
+        }
+        expected.push((409, 0))
+        expected.push((409, 1))
+        expected.push((401, 0))
+        expected.push((401, 1))
+        if said != expected { std.sys.Stdio.eprintln("$said") }
+        assert said == expected && is_same
+    }
+}

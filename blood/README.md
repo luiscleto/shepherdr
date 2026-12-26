@@ -1,0 +1,172 @@
+# Bloodhound
+
+Shepherdr written in [Blood](https://github.com/anomalyco/blood), page included. It does what [Shepherdr](../README.md) does, with a new terminal, and is released beside it.
+
+Shepherdr lets you check and control your local Herdr workspaces, terminals, and agents from your phone. It runs on your machine alongside Herdr TUI or the Herdr app over your own private HTTPS address.
+
+- **Agent status** — See working, blocked, idle, done, unknown, or error (Herdr app), and spot agents that need you.
+- **Direct terminal control** — Type, search, and send shortcuts in the terminal; on a phone, also read in Reader, write messages, and use touch as a mouse.
+- **Files for agents** — Give a running agent photos and files as local paths.
+- **Agent shortcuts** — Keys and slash commands for Claude Code, Codex, Gemini, Antigravity, Grok, oh-my-pi, and OpenCode, plus your own pins.
+- **Herdr TUI and Herdr app** — Follow both, switch on Home, and browse Herdr Core spaces and tabs.
+- **Shared files** — Agents run `shepherdr share` to send files you can preview, download, or delete.
+- **Two-way tickets** — Answer agent questions, give agents tasks, and group tickets into projects (`shepherdr ticket --help`).
+- **Workspace actions** — Create workspaces, add worktrees, close finished ones, and delete clean checkouts through Herdr.
+- **Notifications** — Alerts open a blocked or done agent's terminal, a ticket, or shared files; workspace and trusted sign-in changes open Home.
+- **Themes** — Pick **Shepherdr** or **Bloodhound** in **Settings**.
+- **Passkeys, not accounts** — Trust your phone once, then sign in with a passkey—no email or password.
+- **Private by default** — Listens on loopback behind your tailnet; reaching Shepherdr never trusts a new device.
+
+## Install
+
+> [!WARNING]
+> **Bloodhound is an experiment.** Blood is very new. Its cryptography, which Shepherdr uses for passkeys and notifications, hasn't been audited, and Blood itself says not to use it in production. For daily use, take [Shepherdr](../README.md).
+
+- **Used by a person:** for a day, on an Android phone with Chrome and Shepherdr on Linux x86-64. A real push notification arrived there.
+- **Only checked by automated tests:** a computer's browser and keyboard, in Chromium and Firefox.
+- **Not tried by a person:** iPhone, Safari, macOS, a real ARM64 computer, and push notifications in other browsers or on Apple's devices.
+- **Needs:** [Herdr](https://github.com/herdrdev/herdr) 0.9.0 or later, or the Herdr app, under the same OS account, with `herdr` (or `herdr-app`) on `PATH` in the version that is running. On a Mac, macOS 15 or later.
+- **Known versions:** Herdr up to 0.9.5, the Herdr app up to 0.1.21, and Herdr Core up to 0.1.23. Newer ones run best effort with a warning.
+- The program is called `shepherdr`, like the Go version's, because agents call it by that name. Install one of the two.
+- Both use the same saved state. Run only one of them at a time, and before you try this one, stop Shepherdr and back up `~/.config/shepherdr` and `~/.local/share/shepherdr`, or `~/Library/Application Support/shepherdr` on macOS.
+
+### Download
+
+Its [releases](https://github.com/luiscleto/shepherdr/releases?q=bloodhound) are named **Bloodhound** and marked as pre-releases. If there is none yet, build it. Take the archive for your machine and the checksum file, then:
+
+```sh
+version=0.1.0 system=linux_amd64      # or linux_arm64, darwin_arm64, darwin_amd64
+grep "_$system.tar.gz" "bloodhound_${version}_checksums.txt" | shasum -a 256 -c -
+tar -xzf "bloodhound_${version}_$system.tar.gz"
+mkdir -p "$HOME/.local/bin"
+install -m 0755 "bloodhound_${version}_$system/shepherdr" "$HOME/.local/bin/shepherdr"
+"$HOME/.local/bin/shepherdr" --version
+```
+
+- Add `$HOME/.local/bin` to `PATH` if needed.
+- If macOS won't open it because it can't check who made it: `xattr -d com.apple.quarantine "$HOME/.local/bin/shepherdr"`.
+- To check that this repository built it: `gh attestation verify bloodhound_0.1.0_linux_amd64.tar.gz --repo luiscleto/shepherdr`.
+
+### Build it
+
+- **Needs:** [Blood 0.0.23](https://github.com/anomalyco/blood#readme), Clang 16 or later with `wasm-ld` (often in a package named `lld`), Git, Bash, `curl`, `tar`, and the network the first time.
+- **Intel and AMD:** Haswell, Zen, or newer. Set `BLOOD_CPU=generic` when building for an older one.
+
+From a checkout of this repository:
+
+```sh
+(cd blood && blood pkg fetch)
+sh blood/app/build.sh "$HOME/shepherdr-build"      # a folder that doesn't exist yet
+mkdir -p "$HOME/.local/bin"
+install -m 0755 "$HOME/shepherdr-build/shepherdr" "$HOME/.local/bin/shepherdr"
+"$HOME/.local/bin/shepherdr" --version
+```
+
+To upgrade, stop Shepherdr, install the new one, and start it again. Your state and settings stay.
+
+## Start
+
+Start Herdr first, then give Shepherdr a stable private HTTPS address (such as Tailscale Serve):
+
+```sh
+tailscale serve --bg 8787
+```
+
+Copy the printed address without a trailing slash, then start Shepherdr:
+
+```sh
+shepherdr \
+  -public-origin PRIVATE_HTTPS_ADDRESS \
+  -vapid-contact mailto:you@example.com
+```
+
+- `-public-origin` takes `https://` and a lowercase DNS name with a dot, such as `https://shepherdr.example.com`, plus a port if it isn't 443—no path or trailing slash. You cannot change it later.
+- The first start prints a one-time setup link and QR code (valid for ten minutes). Open the link, name your device, and choose **Trust this device**.
+- If you miss them, stop Shepherdr, run `shepherdr access invite`, and start Shepherdr again before you open the link.
+
+### Later starts
+
+```sh
+shepherdr
+```
+
+Open your private HTTPS address and sign in with a passkey. `http://127.0.0.1:8787` is only the local listen address.
+
+### Sign-in off (not recommended)
+
+```sh
+shepherdr -no-sign-in -no-sign-in-origin PRIVATE_HTTPS_ADDRESS
+```
+
+- Anyone who can reach Shepherdr, including other accounts on this machine, can do everything in it.
+- Omit `-no-sign-in-origin` to allow only loopback.
+- Shepherdr does not save these flags. Do not combine them with `-public-origin` or `-session-lifetime`.
+
+## Keep it private
+
+Keep Shepherdr on a network of people and devices you trust with this machine.
+
+- Use one private HTTPS hostname only for Shepherdr, with no other service on any port of it. When sign-in is on, open only Shepherdr's own address—never loopback, IP, `localhost`, another name, or another port.
+- Never expose Shepherdr publicly or via Tailscale Funnel. Passkeys are an extra lock, not permission to publish.
+
+## Devices
+
+Manage trusted sign-ins in **Settings → Devices**, or stop Shepherdr to run local commands:
+
+```sh
+shepherdr access invite          # ten-minute link + QR
+shepherdr access devices         # list trust IDs
+shepherdr access revoke <id>     # refuses to remove the last passkey
+shepherdr access reset           # wipe passkeys, sign-ins, invitations, notification subscriptions
+```
+
+- `reset` keeps your private HTTPS address and notification contact. The next protected start prints a new setup link.
+
+## Notifications
+
+- Pick events per browser in **Settings**. That needs a contact (`mailto:` or an HTTPS website): if you left out `-vapid-contact` above, start Shepherdr with it once.
+- On iPhone or iPad, add Shepherdr to the Home Screen and open it there before turning on notifications.
+- Notifications are best effort, with no history or delivery guarantee.
+- To reset them, stop Shepherdr and run `shepherdr -reset-notifications`.
+
+## Files
+
+- For agents to share files and use tickets, keep `shepherdr` on `PATH`. An agent in a sandbox that blocks local sockets must run `shepherdr share` and `shepherdr ticket` outside it.
+- Paste the note from **Settings → For your agents** (or `shepherdr --skill`) into your agents' global instructions, such as `~/.claude/CLAUDE.md`.
+- The [shared files guide](../docs/bloodhound/shared-files.md) says what happens to a file.
+
+## Tickets
+
+- **Agents** ask you for a decision or a review with `shepherdr ticket ask`, and add tasks with `shepherdr ticket new`.
+- **You** answer, comment, create tasks, assign tickets to agents, and group them by space into projects.
+- Your answer is typed into the asking agent's Herdr app terminal only after you tap **Send**. Otherwise it is saved for the agent to read.
+- Agents can give tickets to each other. That is on by default; **Let agents assign tickets to each other** in **Settings → Tickets** turns it off.
+- **Wake watching agents** is on by default: when a ticket changes, Shepherdr types a one-line notice to the Herdr app agents watching it. Turn it off in **Settings → Tickets**.
+- The [tickets guide](../docs/tickets.md) covers sending, tasks, waking and assigning. See `shepherdr ticket --help` for commands, and [Files](#files) for agent setup.
+
+## Flags
+
+Upload and share size flags accept bytes, `KiB`/`MiB`/`GiB`, or `none`.
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-listen` | `127.0.0.1:8787` | Loopback only. Match this port with `tailscale serve --bg`. |
+| `-session-lifetime` | `30d` | `1d`–`365d`, or `none`. Saved; activity does not extend it. |
+| `-herdr-socket` | `~/.config/herdr/herdr.sock` | Uses `$XDG_CONFIG_HOME/herdr/herdr.sock` when nonempty (including on macOS). Must be an absolute path. |
+| `-herdr-core-socket` | `$XDG_RUNTIME_DIR/herdr-core/default.sock` | Herdr Core, behind the Herdr app. Absolute path. When unset along with `XDG_RUNTIME_DIR`, Shepherdr follows only Herdr TUI. |
+| `-log-level` | `info` | `debug`, `info`, `warn`, or `error`. |
+| `-upload-parent` | system temp | Folder for attached files (sent as local paths). System temp may be in RAM. |
+| `-upload-limit` | `1GiB` | Per send. |
+| `-upload-min-rate` | `8KiB` | Per second, after a send's first 30 seconds. |
+| `-request-body-time` | `30s` | Timeout for every other request body. At least `1s`. |
+| `-herdr-reply-limit` | `64MiB` | Largest reply read from Herdr. At least `1MiB`. |
+| `-share-dir` | `$XDG_DATA_HOME/shepherdr/shared` | Shared files (kept until deleted) and tickets (in `tickets`). Falls back to `~/.local/share/shepherdr/shared`, or the user config folder on macOS without `XDG_DATA_HOME`. |
+| `-share-limit` | `1GiB` | Largest shared file. |
+| `-share-total` | `10GiB` | Total cap for shared files; refuses new shares past it. |
+| `-share-socket` | `$XDG_RUNTIME_DIR/shepherdr/share.sock` | Owner-only socket for `shepherdr share` and `shepherdr ticket` (`-socket` to match). Without `XDG_RUNTIME_DIR`, sits beside Shepherdr's state. |
+
+## How it works
+
+[Architecture](../docs/bloodhound/architecture.md) has pictures of the parts, of who may do what, and of a key's way to the terminal and back. [The source](SOURCE.md) says what is where and how to test it. [Changes](CHANGELOG.md) lists what differs from the Go version.
+
+Apache License 2.0.

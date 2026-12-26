@@ -1,0 +1,190 @@
+namespace core.json
+
+/// How a document is written.
+@derive(Copy, Eq, Show)
+pub enum Form {
+    /// On one line, like Go's `json.Marshal`.
+    Compact
+    /// `Compact` and a line break, like Go's `Encoder`. Answers and messages are like this.
+    Line
+    /// `Line`, but `<`, `>` and `&` stay as they are. What `--json` prints.
+    PlainLine
+    /// Indented by two spaces, with a line break at the end. Stored files are like this. Each
+    /// line has its depth's spaces, so a deep `Raw` can grow a thousandfold: never write one
+    /// from outside like this.
+    File
+}
+
+/// Why something has no JSON, in Go's words.
+@derive(Eq, Show)
+pub struct Unwritable { text: str }
+
+/// Where values are written to.
+pub struct Writer {
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Whether `<`, `>` and `&` are escaped.
+    html: bool = true
+    /// Whether nothing is in the current list or object yet.
+    first: bool = true
+    problem: Option<str> = .None
+}
+
+pub fn write<T: Data>(x: T, form: Form) -> std.bytes.Bytes fails { Unwritable } {
+    let out = compact(x, !(form is .PlainLine))?
+    if form is .File { out = indented(out.view_of()) }
+    if !(form is .Compact) { out.push_byte('\n') }
+    out
+}
+
+priv fn compact<T: Data>(x: T, html: bool) -> std.bytes.Bytes fails { Unwritable } {
+    let w = Writer { html }
+    Data.write(x, mut w)
+    if w.problem is .Some(text) { fail Unwritable { text: text.clone() } }
+    w.out
+}
+
+/// Notes the first thing that can't be written.
+pub fn Writer.refuse(mut w: Writer, text: str) { if w.problem is .None { w.problem = .Some(text.clone()) } }
+
+pub fn Writer.open(mut w: Writer, start: u8) {
+    w.out.push_byte(start)
+    w.first = true
+}
+
+pub fn Writer.close(mut w: Writer, end: u8) {
+    w.out.push_byte(end)
+    w.first = false
+}
+
+/// The comma before an element, except the first.
+pub fn Writer.item(mut w: Writer) {
+    if !w.first { w.out.push_byte(',') }
+    w.first = false
+}
+
+pub fn Writer.name(mut w: Writer, name: str) {
+    w.item()
+    w.string(name)
+    w.out.push_byte(':')
+}
+
+pub fn Writer.raw(mut w: Writer, text: str) { w.out.push_str(text) }
+
+pub fn Writer.string(mut w: Writer, text: str) {
+    w.out.push_byte('"')
+    let bytes: [u8] = text
+    let done: u64 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        // U+2028 and U+2029 are E2 80 A8 and E2 80 A9.
+        let line = b == 0xE2 && bytes[i + 1] == 0x80 && bytes[i + 2] & 0xFE == 0xA8
+        let special = b < 32 || b == '"' || b == '\\' || line || (w.html && (b == '<' || b == '>' || b == '&'))
+        if !special { continue }
+        w.out.push_bytes(bytes[done..i])
+        done = i + 1
+        w.out.push_byte('\\')
+        if line {
+            w.out.push_str(if bytes[i + 2] == 0xA8 { "u2028" } else { "u2029" })
+            done = i + 3
+            continue
+        }
+        match b {
+            '"' | '\\' => w.out.push_byte(b)
+            8 => w.out.push_byte('b')
+            12 => w.out.push_byte('f')
+            10 => w.out.push_byte('n')
+            13 => w.out.push_byte('r')
+            9 => w.out.push_byte('t')
+            _ => {
+                w.out.push_str("u00")
+                w.out.push_hex(b.to_u64(), 2, .Lower)
+            }
+        }
+    }
+    w.out.push_bytes(bytes[done..bytes.len()])
+    w.out.push_byte('"')
+}
+
+/// A document that is JSON already, without the space in it. Its escapes and spellings stay.
+pub fn Writer.document(mut w: Writer, doc: [u8]) {
+    let bad = try {
+        let end = after_gap(doc, scan(doc, 0)?)
+        if end < doc.len() { fail strange(doc, end, move .Rest) }
+        ""
+    } catch { f => f.text(doc, .Whole, "") }
+    if bad != "" {
+        w.refuse("json: error calling MarshalJSON for type *jsontext.Value: $bad")
+        return
+    }
+    let inside = false
+    let i: u64 = 0
+    while i < doc.len() {
+        let b = doc[i]
+        i += 1
+        if inside && b == '\\' {
+            w.out.push_byte(b)
+            w.out.push_byte(byte_at(doc, i))
+            i += 1
+            continue
+        }
+        if b == '"' { inside = !inside }
+        if !inside && is_gap(b) { continue }
+        if inside && b == 0xE2 && byte_at(doc, i) == 0x80 && byte_at(doc, i + 1) & 0xFE == 0xA8 {
+            w.out.push_str(if doc[i + 1] == 0xA8 { "\\u2028" } else { "\\u2029" })
+            i += 2
+        } else if w.html && (b == '<' || b == '>' || b == '&') {
+            w.out.push_str("\\u00")
+            w.out.push_hex(b.to_u64(), 2, .Lower)
+        } else {
+            w.out.push_byte(b)
+        }
+    }
+}
+
+/// A compact document with a line for each element, two spaces further in for each level
+priv fn indented(doc: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(doc.len() * 2)
+    let depth: u64 = 0
+    let inside = false
+    let i: u64 = 0
+    while i < doc.len() {
+        let b = doc[i]
+        i += 1
+        if inside {
+            out.push_byte(b)
+            if b == '\\' {
+                out.push_byte(byte_at(doc, i))
+                i += 1
+            }
+            inside = b != '"'
+            continue
+        }
+        if b == '}' || b == ']' {
+            depth = depth.saturating_sub(1)
+            break_line(mut out, depth)
+        }
+        out.push_byte(b)
+        if b == '"' {
+            inside = true
+        } else if b == ':' {
+            out.push_byte(' ')
+        } else if b == ',' {
+            break_line(mut out, depth)
+        } else if b == '{' || b == '[' {
+            let next = byte_at(doc, i)
+            if next == '}' || next == ']' {
+                out.push_byte(next)
+                i += 1
+            } else {
+                depth += 1
+                break_line(mut out, depth)
+            }
+        }
+    }
+    out
+}
+
+priv fn break_line(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..depth { out.push_str("  ") }
+}

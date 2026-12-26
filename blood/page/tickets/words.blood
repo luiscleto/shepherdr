@@ -1,0 +1,88 @@
+/// What Shepherdr says about sending to agents and waking them.
+namespace page.tickets
+
+/// A terminal's space and tab, as Home names it now.
+pub fn place_el(f: From, terminals: Vec<Live>) -> El { bold(place_text(live_from(f, terminals).from)) }
+
+/// Why nothing was typed into a terminal. A reason this page doesn't know counts as unreachable.
+priv fn reason(why: str) -> str {
+    match why {
+        "assigning_off" => "assigning tickets to other agents was turned off"
+        "blocked" => "its agent was blocked"
+        "changed" => "its agent's status changed just before"
+        "closed" => "its terminal had closed"
+        "dropped" => "the ticket was dropped"
+        "error" => "its agent was in error"
+        "no_agent" => "its agent had ended"
+        "off" => "waking was turned off"
+        "old_core" => "its Herdr Core was older than 0.1.20"
+        "other_agent" => "a different agent was there"
+        "outside" => "it was asked from outside Herdr"
+        "reassigned" => "the ticket was no longer assigned to it"
+        "restarted" => "Shepherdr restarted"
+        "signed_out" => "this device was signed out just then"
+        "too_many" => "waking stopped after too many wakes"
+        "tui" => "Shepherdr doesn't type into Herdr TUI terminals"
+        "unknown" => "its agent's status was unknown"
+        "unsupported" => "this Herdr can't do that"
+        "unwatched" => "it no longer watches this ticket"
+        _ => "Shepherdr couldn't reach its Herdr"
+    }
+}
+
+/// The end of a sentence about a text that may not have arrived.
+fn unconfirmed_why(why: str) -> str { if why == "" { "" } else { ": ${reason(why)}" } }
+
+/// The end of a sentence about a wake that went wrong.
+fn wake_why(why: str) -> str { " — ${reason(why)}" }
+
+fn not_sent(to: Option<From>, why: str, terminals: Vec<Live>) -> Vec<El> {
+    [words("Not sent to "), if to is .Some(f) { place_el(f, terminals) } else { words("the agent you picked") }, words(": ${reason(why)}")]
+}
+
+/// How sending an answer, or telling an agent about a new ticket, went.
+pub fn delivery_text(x: Delivery, terminals: Vec<Live>) -> Vec<El> {
+    let name = if x.to is .Some(f) { place_el(f, terminals) } else { words("the agent you picked") }
+    match x.result {
+        .Sending => [words("Sending to "), move name, words("…")]
+        .Sent => [words("Sent to "), move name, words(".")]
+        .Unconfirmed => {
+            let end = if x.why == "" { ". Somebody may have been typing there." } else { "${unconfirmed_why(x.why)}." }
+            [words("Couldn't confirm that this reached "), move name, words("$end Check that terminal.")]
+        }
+        .NotSent => {
+            let list = not_sent(x.to, x.why, terminals)
+            list.push(words("."))
+            list
+        }
+    }
+}
+
+/// That a ticket was created and, once it is known, how telling its agent went.
+pub fn created_text(number: u64, x: Option<Delivery>, terminals: Vec<Live>) -> Vec<El> {
+    let created = "Ticket #$number created"
+    let .Some(how) = x else { return [words(created)] }
+    match how.result {
+        .Sending => [words(created)]
+        .Sent => [words("$created and sent to "), if how.to is .Some(f) { place_el(f, terminals) } else { words("the agent you picked") }]
+        .NotSent => [words("$created. Not sent: ${reason(how.why)}")]
+        .Unconfirmed => [words("$created. Couldn't confirm it was sent")]
+    }
+}
+
+/// The watchers that a change of the person's wakes, without the one with this source.
+fn woken_by(list: Vec<Watcher>, except: str) -> Vec<From> { [w.from.clone() for w in list if w.wakes && (except == "" || w.from.source != except)] }
+
+/// None of the agents woken is in its terminal now.
+fn all_away(woken: Vec<From>, terminals: Vec<Live>) -> bool { woken.len() > 0 && woken.all(|f| is_away(f, terminals)) }
+
+/// Ends a sentence about waking one agent or several with when. The assignee of an Open or Started
+/// ticket is woken while it works too. `back` says that none of them is there now.
+fn when_woken(t: Ticket, woken: Vec<From>, one: bool, back: bool) -> str {
+    let active = t.state == State.Open || t.state == State.Started
+    let working = active && t.assignee is .Some(a) && woken.any(|f| is_from(a.who, f.source))
+    let first = if back { "back and " } else { "" }
+    if one { return if working { "once it is ${first}working, idle or done." } else { "once it is ${first}idle or done." } }
+    let more = if !working { "" } else if back { ", or working for the agent assigned to it" } else { ", or right away for the agent assigned to it" }
+    "once they are ${first}idle or done$more."
+}

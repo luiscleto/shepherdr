@@ -1,0 +1,99 @@
+namespace herdr.tui
+
+const PANE: str = "{\"pane_id\":\"p1\",\"tab_id\":\"t1\",\"terminal_id\":\"term1\",\"workspace_id\":\"w1\",\"cwd\":\"/srv\",\"terminal_title_stripped\":\"sh\"}"
+const PLAIN: str = "{\"version\":\"0.9.5\",\"protocol\":22,\"focused_workspace_id\":\"w1\",\"focused_tab_id\":\"t1\",\"focused_pane_id\":\"p1\",\"agents\":[],\"panes\":[$PANE],\"tabs\":[{\"tab_id\":\"t1\",\"workspace_id\":\"w1\",\"number\":1,\"label\":\"\"}],\"workspaces\":[{\"workspace_id\":\"w1\",\"active_tab_id\":\"t1\",\"label\":\"one\",\"number\":1}],\"layouts\":[{\"tab_id\":\"t1\",\"workspace_id\":\"w1\",\"focused_pane_id\":\"p1\",\"zoomed\":false,\"panes\":[{\"pane_id\":\"p1\",\"focused\":true,\"rect\":{\"x\":0,\"y\":0,\"width\":80,\"height\":24}}]}]}"
+
+priv fn read_plain(text: str) -> Snapshot fails { herdr.core.Failure } { check_snapshot(std.bytes.of_str("{\"type\":\"session_snapshot\",\"snapshot\":$text}"))?.0 }
+
+priv fn why<T>(r: Result<T, herdr.core.Failure>) -> str { match r { .Ok(_) => "", .Err(f) => f.text() } }
+
+priv fn answered(text: str) -> str { why(try result_of(std.bytes.of_str(text), "a:1", "x")) }
+
+test "an answer counts only with the id that was asked with, and an error comes before a result" {
+    assert answered("{\"id\":\"a:1\",\"result\":{}}") == ""
+    assert answered("{\"id\":\"a:2\",\"result\":{}}") == "Herdr response id \"a:2\" did not match request \"a:1\""
+    assert answered("{\"id\":\"a:1\",\"result\":{},\"error\":{\"code\":\"c\",\"message\":\"m\"}}") == "Herdr API c: m"
+    assert answered("{\"id\":\"a:1\"}") == "Herdr response omitted its result"
+}
+
+test "each request has a number of its own and leaves out what isn't given" {
+    let c = Client.new("/none", 1 << 20)
+    let (id, bytes) = c.request("workspace-close", "workspace.close", CloseParams { workspace_id: "w1", close_group: false })?
+    assert id == "shepherdr:workspace-close:1"
+    assert core.text.owned(bytes.view_of()) == "{\"id\":\"shepherdr:workspace-close:1\",\"method\":\"workspace.close\",\"params\":{\"workspace_id\":\"w1\"}}\n"
+    let (id, bytes) = c.request("pane-rename", "pane.rename", RenameParams { pane_id: "p", label: .Some("") })?
+    assert id == "shepherdr:pane-rename:2"
+    assert core.text.owned(bytes.view_of()).ends_with("\"params\":{\"pane_id\":\"p\",\"label\":\"\"}}\n")
+}
+
+test "only versions that were tried are followed without a word" {
+    let all: [(str, u32, str, str); 11] = [
+        ("0.9.0", 22, "", ""), ("0.9.5", 22, "", ""), ("0.9.5+build", 22, "", ""), ("0.8.9", 22, "older", ""), ("0.9.0-rc.1", 22, "older", ""), ("0.9.5", 21, "inconsistent", "")
+        ("0.9.6", 9, "", "newer"), ("1.0.0", 22, "", "newer"), ("0.9.3-beta", 9, "", "outside"), ("v0.9.1", 9, "", "could not verify"), ("0.9", 9, "", "could not verify")
+    ]
+    for (version, protocol, refusal, warning) in all {
+        let got: Result<Option<str>, herdr.core.Failure> = try check_version(version, protocol)
+        assert why(got).contains(refusal)
+        assert (why(got) == "") == (refusal == "")
+        if got is .Ok(said) {
+            assert (said is .None) == (warning == "")
+            assert (said ?? "").contains(warning)
+        }
+    }
+}
+
+test "terminals can be changed only on a version that was tried" {
+    for v in ["0.8.0", "0.8.2", "0.9.0", "0.9.5"] { assert manages_terminals(v) }
+    for v in ["0.8.1", "0.9.6", "0.9.5-rc.1", "v0.9.5", ""] { assert !manages_terminals(v) }
+}
+
+test "a subscription names each pane once, and only its events are taken" {
+    let s = read_plain(PLAIN.replace("\"panes\":[$PANE]", "\"panes\":[$PANE,$PANE]"))?
+    let all = subscriptions(s)
+    assert all.len() == 25
+    assert all[24].pane_id == "p1" && all[24].kind == "pane.agent_status_changed"
+    for name in ["pane_created", "worktree_removed", "layout_updated", "pane.agent_status_changed"] { assert is_event(name) }
+    for name in ["", "pane.created", "pane_agent_status_changed", "pane_output_matched"] { assert !is_event(name) }
+}
+
+test "a snapshot whose parts don't fit together is refused whole" {
+    let bad: [str; 6] = [
+        PLAIN.replace("\"panes\":[$PANE]", "\"panes\":[$PANE,$PANE]"), PLAIN.replace("\"focused_pane_id\":\"p1\",\"agents\"", "\"focused_pane_id\":\"p9\",\"agents\"")
+        PLAIN.replace("\"tab_id\":\"t1\",\"terminal_id\"", "\"tab_id\":\"t9\",\"terminal_id\""), PLAIN.replace("\"active_tab_id\":\"t1\"", "\"active_tab_id\":\"t9\"")
+        PLAIN.replace("\"terminal_id\":\"term1\"", "\"terminal_id\":\"\""), PLAIN.replace("\"workspaces\":[{\"workspace_id\":\"w1\"", "\"workspaces\":[{\"workspace_id\":\"w2\"")
+    ]
+    for text in bad { assert why(try project(read_plain(text)?)).starts_with("Herdr returned an incoherent snapshot: ") }
+    let agent = "{\"pane_id\":\"p1\",\"tab_id\":\"t1\",\"terminal_id\":\"term1\",\"workspace_id\":\"w1\",\"agent\":\"claude\",\"agent_status\":\"error\"}"
+    assert why(try project(read_plain(PLAIN.replace("\"agents\":[]", "\"agents\":[$agent]"))?)) == "Herdr returned unsupported agent status \"error\""
+    assert why(try check_snapshot(std.bytes.of_str("{\"type\":\"other\",\"snapshot\":$PLAIN}"))) == "Herdr returned unexpected snapshot response type \"other\""
+}
+
+test "the only terminal of a workspace has the workspace's name" {
+    let home = project(read_plain(PLAIN)?)?
+    assert home.workspaces.len() == 1
+    assert home.workspaces[0].tabs[0].terminals[0].title == "one"
+    assert home.workspaces[0].tabs[0].label == "Tab"
+}
+
+test "a worktree that can't be read leaves its workspace without actions" {
+    for (tree, n) in [("null", 2u64), ("{\"is_linked_worktree\":\"no\",\"repo_key\":\"r\"}", 0), ("{\"is_linked_worktree\":false,\"repo_key\":\"\"}", 0), ("{\"is_linked_worktree\":false,\"repo_key\":\"r\"}", 2)] {
+        let home = project(read_plain(PLAIN.replace("\"active_tab_id\":\"t1\"", "\"active_tab_id\":\"t1\",\"worktree\":$tree"))?)?
+        assert home.workspaces[0].actions.len() == n
+    }
+}
+
+test "a terminal has a place only where the page can show it" {
+    let s = read_plain(PLAIN)?
+    assert s.place("p1", "term1") == .Some(Place { workspace: "w1", tab: "t1", cols: 80, rows: 24 })
+    assert s.place("p1", "term2") == .None
+    assert read_plain(PLAIN.replace("\"width\":80", "\"width\":1"))?.place("p1", "term1") == .None
+}
+
+priv fn expected(text: str) -> str { why(try expect(std.bytes.of_str(text), "made", ["a"])) }
+
+test "a result has to be of the kind that was expected, with all its parts" {
+    assert expected("{\"type\":\"made\",\"a\":0}") == ""
+    assert expected("{\"type\":\"made\",\"a\":null}") == "Herdr made result omitted a"
+    assert expected("{\"type\":\"ok\",\"a\":0}") == "Herdr returned unexpected result type \"ok\""
+    assert expected("null") != ""
+}

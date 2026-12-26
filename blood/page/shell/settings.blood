@@ -1,0 +1,70 @@
+/// Settings on the page: opening it, and what it needs from the server and the browser.
+namespace page.shell
+
+/// Questions for the devices have numbers above those of `Work`.
+const LOADS: u32 = 2_000_000
+/// The keys of Settings' own changes.
+priv const ERRAND: u32 = 1
+
+fn Page.show_settings(mut p: Page) {
+    if !p.settings.shows(p.d) { p.settings.show(mut p.d) }
+}
+
+/// Drops a press that was meant for what a fold of Settings has moved.
+fn Page.settings_drops(mut p: Page, e: page.dom.Heard) -> bool {
+    if !p.settings.drops_tap(p.d, e.target, p.a.clock) { return false }
+    p.d.out.ignore()
+    true
+}
+
+fn Page.press_settings(mut p: Page, target: page.dom.Node) {
+    let busy = p.work.is_some()
+    p.settings.press(mut p.d, target, p.a.clock, busy)
+}
+
+/// Gives whether this was an answer to Settings.
+fn Page.settings_reply(mut p: Page, key: u32, status: u32, text: str) -> bool {
+    if key <= LOADS { return false }
+    if key > page.settings.ASKS {
+        p.settings.replied(mut p.d, key - page.settings.ASKS, status, text)
+        return true
+    }
+    p.settings.loaded(mut p.d, key - LOADS, status, text)
+    true
+}
+
+/// Does what Settings has asked for, and tells it what came of its changes.
+fn Page.serve_settings(mut p: Page) {
+    if p.errand.is_some() && p.changed is .Some(x) && x.0 == ERRAND {
+        let answer = std.mem.replace(mut p.changed, .None)
+        if std.mem.replace(mut p.errand, .None) is .Some(errand) && answer is .Some(a) {
+            let how: page.settings.Outcome = match a.1 {
+                .Done(text) => .Done(text.clone())
+                .Refused { status, .. } => if status == 401 { .SignedOut } else { .Failed }
+                .Failed => .Failed
+            }
+            p.settings.sent(mut p.d, errand, how)
+        }
+    }
+    while p.settings.wants.len() > 0 {
+        for want in std.mem.take(mut p.settings.wants) {
+            match want {
+                .Load { key } => p.d.out.get(LOADS + key, "/api/devices")
+                // Settings asks only while nothing else is under way. Signing out needs no passkey.
+                .Send(errand) => if p.request(ERRAND, errand.path(), errand.body(), !(errand is .SignOut)) { p.errand = .Some(errand.clone()) }
+                .SignedOut => p.signed_out()
+                .Closed => p.a.taps.sheet_closed(p.a.clock)
+                .Theme(name) => p.choose_theme(name)
+            }
+        }
+    }
+}
+
+/// Where `js/theme.js` looks before the page is painted.
+const THEME_NAME: str = "shepherdr.theme"
+
+/// Kept in this browser too. The browser answers with the colours, for the terminal.
+priv fn Page.choose_theme(mut p: Page, name: str) {
+    if name == "" { p.d.out.unsave(THEME_NAME) } else { p.d.out.save(THEME_NAME, name) }
+    p.d.out.theme(name)
+}

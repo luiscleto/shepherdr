@@ -1,0 +1,346 @@
+/// What agents bring: the files they share, their tickets, and the socket of `shepherdr share` and
+/// `shepherdr ticket`. The rules are in `shares`, `tickets` and `tickets.wake`.
+namespace app
+
+/// How many taps' texts are typed at once. Each takes a thread for up to 25 seconds; more wait for
+/// their turn. On 8 processors this leaves threads for 53 pages, or for 26 terminals.
+const MOST_TAPS: u64 = 32
+
+/// A text that somebody tapped to send, and who they are.
+priv struct Tap { text: tickets.Delivering, who: access.Caller }
+
+struct Agents {
+    /// One, or none while another Shepherdr has the folder. Then tickets are off too. It isn't an
+    /// `Option` because Blood can't lend out of one what holds a lock.
+    files: Vec<shares.Store>
+    /// One, or none.
+    tickets: Vec<std.sync.Shared<std.sync.Mutex<tickets.Store>>>
+    herdrs: std.sync.Shared<tickets.wake.Herdrs>
+    stops: std.sync.Shared<std.sync.Mutex<tickets.wake.Stops>>
+    /// The commands that wait for tickets, by their number.
+    waiting: std.sync.Mutex<std.BTreeMap<u64, tickets.Waiting>>
+    taps: std.sync.Channel<Tap>
+    /// How many connections of pages there have been, to tell which one shows which files.
+    viewers: std.sync.Atomic<u64>
+    /// How many of the parts below run, whether they were asked to stop, and whether all have ended since.
+    running: std.sync.Atomic<u64>
+    stopping: std.sync.Atomic<bool>
+    ended: std.sync.WaitFlag
+}
+
+/// Opens the folders. Only shared files that can't be read stop the program: with a folder that is
+/// in use it goes on without them, as it does without tickets.
+fn Agents.open(s: Settings, core: Core, tui: Tui) -> Agents needs { Machine, std.Log } fails { Stop } {
+    let files = Vec.new_linear<shares.Store>()
+    let store = Vec.new_linear<std.sync.Shared<std.sync.Mutex<tickets.Store>>>()
+    provide { FileLog(), TicketLog(), NobodyYet() } {
+        match try shares.Store.open(s.share_dir, limit_of(s.share_most), limit_of(s.share_most_total), [own_program(), shares.DECODER]) {
+            .Ok(opened) => {
+                files.push_linear(move opened)
+                match try tickets.open(join_path(s.share_dir, "tickets")) {
+                    .Ok(opened) => store.push_linear(move opened)
+                    .Err(e) => std.Log.error("Agents can't use tickets with this Shepherdr", [.Str("error", e.text)])
+                }
+            }
+            .Err(.InUse { text }) => say_no_sharing(text)
+            .Err(.Broken { text }) => {
+                files.drain_with { move f => f.close() }
+                store.drain_with { move t => tickets.close(move t) }
+                fail Stop { text: "open shared files: $text" }
+            }
+        }
+    }
+    let most = s.herdr_reply_most.to_u64()
+    Agents {
+        files: move files, tickets: move store, stops: tickets.wake.Stops.new()
+        waiting: std.sync.Mutex.new(std.BTreeMap.new<u64, tickets.Waiting>()), taps: std.sync.Channel.unbounded<Tap>(), running: std.sync.Atomic.new<u64>(0), viewers: std.sync.Atomic.new<u64>(0)
+        stopping: std.sync.Atomic.new<bool>(false), ended: std.sync.WaitFlag.new()
+        herdrs: std.sync.Shared.new(tickets.wake.Herdrs {
+            core: herdr.core.Client.new(s.core_socket, most), core_board: core.board.share()
+            tui: herdr.tui.Client.new(s.herdr_socket, most), tui_board: tui.board.share()
+            person_folder: std.sys.Env.var("HOME") ?? ""
+        })
+    }
+}
+
+fn Agents.close(move g: Agents) needs { core.folder.Folders, std.sys.Fs } {
+    let Agents { files, tickets: store, herdrs, stops, waiting, taps, running: _, viewers: _, stopping: _, ended } = move g
+    ended.close()
+    store.drain_with { move t => tickets.close(move t) }
+    files.drain_with { move f => f.close() }
+    tickets.wake.Herdrs.release(move herdrs)
+    tickets.wake.Stops.release(move stops)
+    let _ = std.sync.Mutex.into_inner(move waiting)
+    taps.release()
+}
+
+priv fn limit_of(most: i64) -> uploads.Limit { uploads.Limit { bytes: if most > 0 { .Some(most) } else { .None } } }
+
+priv fn say_no_sharing(why: str) needs { std.Log } { std.Log.error("Agents can't share files with this Shepherdr", [.Str("error", why)]) }
+
+fn App.has_tickets(a: App) -> bool { a.agents.tickets.len() > 0 }
+
+// What the packages ask for.
+
+layer FileLog(): uploads.Log needs { std.Log } {
+    fn write(level: uploads.Level, text: str, facts: [(str, str)]) {
+        log(match level { .Debug => .Debug, .Info => .Info, .Warn => .Warn, .Error => .Error }, text, facts_of(facts))
+    }
+}
+
+layer TicketLog(): tickets.Log needs { std.Log } {
+    fn write(level: tickets.Level, text: str, facts: [(str, str)]) { log(match level { .Info => .Info, .Error => .Error }, text, facts_of(facts)) }
+}
+
+priv fn facts_of(facts: [(str, str)]) -> Vec<herdr.core.Fact> { [herdr.core.Fact { name: name.clone(), value: value.clone() } for (name, value) in facts] }
+
+/// While the tickets are opened nobody is there to hear of them.
+priv layer NobodyYet(): tickets.Listener {
+    fn changed() {}
+    fn saved(_t: tickets.Ticket, _from: u64) {}
+    fn stopped(_id: u64) {}
+}
+
+/// The store is locked while this is called, so it only rings bells and leaves notifications to others.
+layer TicketsHeard(app: std.sync.Shared<App>): tickets.Listener needs { std.Log } {
+    fn changed() {
+        app.with { a =>
+            a.home_changed.ring()
+            if a.agents.files.len() > 0 { a.agents.files[0].tickets_changed() }
+        }
+    }
+    fn saved(t: tickets.Ticket, from: u64) {
+        app.with { a =>
+            if t.has_stopped_waking(from) { a.push.ticket_stopped(t.number, steps_of(t.trail[0..])) } else { a.push.ticket_changed(t.number, steps_of(t.trail[from..])) }
+        }
+    }
+    fn stopped(id: u64) { app.with { a => tickets.wake.Stops.stop(a.agents.stops, id) } }
+}
+
+/// What notifications need of a trail. Nothing that anybody wrote is in it.
+priv fn steps_of(trail: [tickets.Entry]) -> Vec<push.Step> {
+    [push.Step {
+        what: e.what.clone(), to: e.to.clone(), whom: match e.whom { .Some(w) => w.kind.clone(), .None => "" }, who: e.who.kind.clone()
+        terminal: match e.who.terminal {
+            .Some(t) => .Some(push.Terminal { herdr: t.herdr.clone(), pane_id: t.pane_id.clone(), terminal_id: t.terminal_id.clone(), place: t.place.clone() })
+            .None => .None
+        }
+    } for e in trail]
+}
+
+layer FilesHeard(app: std.sync.Shared<App>): shares.Listener needs { std.Log } {
+    fn changed() { app.with { a => a.home_changed.ring() } }
+    /// All of them come from the same terminal, or from outside Herdr.
+    fn shared(files: [shares.Record]) {
+        if files.len() == 0 { return }
+        app.with { a => match files[0].source {
+            .Some(s) => a.push.shared(.Some(push.Terminal { herdr: s.herdr.clone(), pane_id: s.pane_id.clone(), terminal_id: s.terminal_id.clone(), place: s.place.clone() }), s.handle())
+            .None => a.push.shared(.None, "")
+        } }
+    }
+}
+
+/// The shared files that tickets link to.
+layer Linked(app: std.sync.Shared<App>): tickets.Files {
+    fn shared(id: str) -> Option<tickets.Shared> {
+        app.with { a =>
+            if a.agents.files.len() == 0 { return .None }
+            match a.agents.files[0].get(id) { .Some(r) => .Some(linked(r)), .None => .None }
+        }
+    }
+}
+
+priv fn linked(r: shares.Record) -> tickets.Shared { tickets.Shared { id: r.id.clone(), name: r.name.clone(), size: r.size, from: terminal_from(r.source) } }
+
+priv fn terminal_from(source: Option<shares.Source>) -> Option<tickets.Terminal> {
+    match source { .Some(s) => .Some(tickets.wake.terminal_of(s)), .None => .None }
+}
+
+/// `shepherdr ticket`, as the socket brings it. Only for an `App` that has tickets.
+priv layer TicketsAsked(a: App): shares.Tickets needs { tickets.Files, tickets.Herdrs, tickets.Listener, tickets.Log, core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn are_on() -> bool { true }
+    fn answer(number: u64, source: Option<shares.Source>, space: Option<shares.Space>, request: [u8]) -> shares.Answer {
+        let seen: Option<tickets.Seen> = match space { .Some(s) => .Some(tickets.wake.seen_of(s)), .None => .None }
+        match tickets.answer(a.agents.tickets[0], tickets.Caller.new(terminal_from(source), seen), request) {
+            .Now(r) => .Now { line: line_of(r) }
+            .Later(waiting) => {
+                a.agents.waiting.with { mut all => all.insert(number, waiting) }
+                .Later
+            }
+        }
+    }
+    fn look(number: u64) -> Option<std.bytes.Bytes> {
+        a.agents.waiting.with { mut all =>
+            let .Some(waiting) = all.get_cloned(number) else { return .None }
+            let .Some(r) = waiting.look(a.agents.tickets[0]) else { return .None }
+            let _ = all.remove(number)
+            .Some(line_of(r))
+        }
+    }
+    fn forget(number: u64) { a.agents.waiting.with { mut all => { let _ = all.remove(number) } } }
+    fn can_link(number: i64) fails { core.private.Refused } {
+        try { a.agents.tickets[0].with_mutex { mut s => s.can_link(number)? } } catch { no => fail core.private.refused(no.text) }
+    }
+    fn link(number: i64, source: Option<shares.Source>, file: shares.Record) fails { core.private.Refused } {
+        try { a.agents.tickets[0].with_mutex { mut s => s.link_file(terminal_from(source), number, linked(file))? } } catch { no => fail core.private.refused(no.text) }
+    }
+}
+
+/// A response, without the line break that the socket adds.
+priv fn line_of(r: tickets.Response) -> std.bytes.Bytes {
+    let line = r.line()
+    if line.len() > 0 { line.truncate(line.len() - 1) }
+    line
+}
+
+// What runs beside the connections.
+
+/// Opens the socket, if files can be shared. Without it Shepherdr goes on.
+fn App.open_socket(a: App, path: str) -> Option<shares.Door> needs { Machine, std.Log, std.tasks.Tasks } {
+    if a.agents.files.len() == 0 { return .None }
+    match try shares.listen(path) {
+        .Ok(door) => .Some(move door)
+        .Err(e) => { say_no_sharing(e.text); .None }
+    }
+}
+
+/// Serves commands until `stop_agents`.
+fn App.hear_agents(a: App, doors: std.sync.Channel<shares.Door>, options: shares.Options)
+    needs { Handler, std.sys.Unix } {
+    let door = doors.recv() catch { _ => return }
+    a.agents.part_begins()
+    if a.has_tickets() {
+        provide { TicketsAsked(a) } { shares.serve(a.agents.files[0], move door, options) }
+    } else {
+        provide { shares.NoTickets() } { shares.serve(a.agents.files[0], move door, options) }
+    }
+    a.agents.part_ends()
+}
+
+/// Wakes agents until `stop_agents`.
+fn App.wake_agents(a: App) needs { Handler, std.sys.Unix } {
+    if !a.has_tickets() { return }
+    a.agents.part_begins()
+    provide { HerdrLog() } { tickets.wake.run(a.agents.tickets[0], a.agents.herdrs, a.agents.stops) }
+    a.agents.part_ends()
+}
+
+/// Ends the watches of terminals that closed, until the program ends.
+fn App.drop_closed(a: App) needs { Handler } {
+    while a.has_tickets() {
+        nap(3000)
+        a.agents.tickets[0].with_mutex { mut s => s.drop_closed() }
+    }
+}
+
+/// Types what people tapped to send, until `stop_agents`.
+fn App.type_taps(a: App) needs { Handler, std.sys.Unix } {
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..MOST_TAPS {
+            all.push_linear(fork {
+                loop {
+                    let tap = a.agents.taps.recv() catch { _ => break }
+                    a.type_tap(tap)
+                }
+            })
+        }
+        all.drain_with { move t => t.join_ok() }
+    }
+}
+
+priv fn App.type_tap(a: App, tap: Tap) needs { Handler, std.sys.Unix } {
+    a.agents.part_begins()
+    // Nothing is typed any more once this person is signed out.
+    let visit = Visit { who: tap.who.clone(), seat: .None }
+    provide { HerdrLog(), Session(a, visit) } { tickets.wake.send(a.agents.tickets[0], a.agents.herdrs, a.agents.stops, tap.text) }
+    a.leave(move visit)
+    a.agents.part_ends()
+}
+
+/// Stops typing and waiting commands. It takes about a second until all of it has ended.
+fn App.stop_agents(a: App) {
+    tickets.wake.Stops.stop_all(a.agents.stops)
+    a.agents.taps.close()
+    if a.agents.files.len() > 0 { a.agents.files[0].stop() }
+    a.agents.stopping.store(true, .SeqCst)
+    if a.agents.running.load(.SeqCst) == 0 { a.agents.ended.notify_all() }
+}
+
+fn Agents.part_begins(g: Agents) { let _ = g.running.fetch_add(1, .SeqCst) }
+fn Agents.part_ends(g: Agents) { if g.running.fetch_sub(1, .SeqCst) == 1 && g.stopping.load(.SeqCst) { g.ended.notify_all() } }
+
+/// Waits until all of it has ended, or the time is over.
+fn App.wait_for_agents(a: App, ns: u64) { let _ = a.agents.ended.wait_cancel(.Some(ns)) }
+
+// The page.
+
+/// The list for a page that asked for this form of it. An older page would take it for a mistake.
+fn App.ticket_list(a: App) -> std.bytes.Bytes needs { Handler } {
+    core.json.write(tickets.page_tickets(a.agents.tickets[0], a.epoch), .Compact) ?? std.bytes.Bytes.new()
+}
+
+fn App.show_ticket(a: App, mut x: serve.Exchange) needs { Handler } {
+    let .Some(number) = ticket_number(x) else { x.error(404, "404 page not found"); return }
+    if !a.has_tickets() { x.error(404, "404 page not found"); return }
+    answer_ticket(mut x, tickets.page_ticket(a.agents.tickets[0], number))
+}
+
+/// The number in the address. One that is written in another way is no address at all.
+fn ticket_number(x: serve.Exchange) -> Option<i64> {
+    let path = x.path()
+    if path.len() <= TICKETS.len() { return .None }
+    tickets.address_number(core.text.owned(path[TICKETS.len()..]))
+}
+
+/// One change that a person makes. What it needs from Herdr is read first, as that can take seconds.
+fn App.change_ticket(a: App, mut x: serve.Exchange, name: str, move who: access.Caller) needs { Handler } {
+    // Then only the page's address is left to take it, and that takes no POST.
+    if !a.has_tickets() { x.set("Allow", "GET, HEAD"); x.error(405, "Method Not Allowed"); return }
+    let change: Option<tickets.Change> = if json_only(mut x, tickets.MOST_REQUEST) is .Some(body) { try tickets.read_change(a.agents.tickets[0], name, body) } else { .None }
+    let .Some(change) = change else { refuse_action(mut x, 400, "invalid_request"); return }
+    let visit = Visit { who: who.clone(), seat: .None }
+    defer a.leave(move visit)
+    let to_type: Option<tickets.Delivering> = .None
+    let made = a.guard(visit, { =>
+        let outcome = change.make(a.agents.tickets[0])
+        to_type = outcome.send.clone()
+        answer_ticket(mut x, outcome)
+    })
+    if !made { sign_in_again(mut x) }
+    if to_type is .Some(text) { let _ = a.agents.taps.send(Tap { text: text.clone(), who }) }
+}
+
+priv fn answer_ticket(mut x: serve.Exchange, outcome: tickets.Outcome) needs { serve.Wire } { x.reply_json(outcome.status, outcome.body.view_of()) }
+
+// The command.
+
+layer Here(): tickets.Zone needs { std.sys.Clock } {
+    fn offset(at: core.text.Time) -> i32 {
+        // Without a known zone the time is told in UTC. The clock knows about 292 years either way;
+        // a time further away has the offset of the last one it knows.
+        (std.sys.Clock.zone_offset(std.time.Timestamp { ns: at.seconds.saturating_mul(1_000_000_000) }) ?? 0).to_i32()
+    }
+}
+
+/// `shepherdr ticket`. Answers the exit code.
+fn run_ticket() -> u8 needs { Machine, std.tasks.Tasks } {
+    let args: Vec<str> = []
+    let broken: Vec<u64> = []
+    for bytes in std.os.args_bytes() {
+        let word = core.text.repair(bytes.view_of())
+        // `ticket` itself comes first.
+        if !std.bytes.is_valid_utf8(bytes.view_of()) && args.len() > 0 { broken.push(args.len() - 1) }
+        args.push(word)
+    }
+    let done = match tickets.start(args[1..], broken) {
+        .Done(d) => d.clone()
+        .Ask(command) => match try shares.send_ticket(command.socket, command.request.view_of()) {
+            .Ok(line) => provide { Here() } { command.finish(line) }
+            .Err(e) => command.fail_with(e.text)
+        }
+    }
+    print(done.out)
+    let _ = try std.sys.Stdio.write_err_bytes(done.err)
+    done.code
+}

@@ -1,0 +1,181 @@
+/// Sends what the person tapped to send, and wakes the agents whose tickets changed. The store
+/// decides what is typed and to whom; here it is typed at most once.
+namespace tickets.wake
+
+/// How often it looks at who has to be woken
+priv const LOOK_NS: u64 = 1_000_000_000
+
+/// How many terminals are woken at the same time. Each takes a thread. The others wait a little more.
+pub const MOST_AT_ONCE: u64 = 16
+
+/// How a try went, in the store's words
+priv struct Ending { what: str, why: str }
+
+priv fn ending(what: str, why: str) -> Ending { Ending { what: what.clone(), why: why.clone() } }
+
+/// Types into a terminal that was just read.
+priv fn type_now(store: std.sync.Shared<std.sync.Mutex<tickets.Store>>, h: std.sync.Shared<Herdrs>, stops: std.sync.Shared<std.sync.Mutex<Stops>>, id: u64, to: tickets.Terminal, text: str, only_if: str, until: u64) -> Ending
+    needs { herdr.core.Log, access.session.SignIn, tickets.Herdrs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    let slot = std.sync.IoSlot.new()
+    let (over, stopped) = (slot.inbox(), slot.inbox())
+    let joined: Option<u64> = match slot.inbox_signal(over) { .Some(s) => .Some(access.session.SignIn.join(move s)), .None => .None }
+    match slot.inbox_signal(stopped) { .Some(s) => Stops.join(stops, id, move s), .None => {} }
+    // It may have been stopped before anybody listened.
+    let typed: Typed = if joined is .None || store.with_mutex({ mut s => s.is_stopped(id) }) { .Unreached } else {
+        h.with { x => type_text(x.core, mut slot, over, stopped, to.pane_id, text, only_if, until) }
+    }
+    Stops.leave(stops, id)
+    if joined is .Some(n) { access.session.SignIn.leave(n) }
+    let _ = try slot.close()
+    match typed {
+        .At { status } => typed_at(to, status)
+        .Unsure => ending(tickets.UNCONFIRMED, "")
+        .Unsupported => ending(tickets.NOT_SENT, tickets.UNSENT_UNSUPPORTED)
+        .TooOld => ending(tickets.NOT_SENT, tickets.UNSENT_OLD_CORE)
+        .Unreached => ending(tickets.NOT_SENT, tickets.UNSENT_UNREACHABLE)
+        .Refused { code } => ending(tickets.NOT_SENT, match code {
+            "cancelled" => tickets.UNSENT_STOPPED
+            "blocked" => tickets.UNSENT_BLOCKED
+            "not_found" | "finished" => tickets.UNSENT_CLOSED
+            "status_mismatch" => tickets.UNSENT_CHANGED
+            _ => tickets.UNSENT_UNSUPPORTED
+        })
+    }
+}
+
+/// Whether the agent was there for a text that was typed at this status. An agent that is done can
+/// end or fail while Herdr Core waits, which then types all the same. It also takes Herdr Core a
+/// moment to notice that an agent ended, so this looks once more.
+priv fn typed_at(to: tickets.Terminal, status: str) -> Ending needs { tickets.Herdrs } {
+    if status == "" { return ending(tickets.UNCONFIRMED, tickets.UNSENT_NO_AGENT) }
+    let at = tickets.form_for(status)
+    if at.form == .Nothing { return ending(tickets.UNCONFIRMED, at.why) }
+    let (reply, _) = tickets.fresh_reply(tickets.terminal_who(to))
+    if reply.why == tickets.UNSENT_CLOSED || reply.why == tickets.UNSENT_NO_AGENT || reply.why == tickets.UNSENT_OTHER_AGENT { return ending(tickets.UNCONFIRMED, reply.why) }
+    ending(tickets.SENT, "")
+}
+
+/// Sends what a tap sends, once, if its terminal still has the same agent at a status that allows it.
+/// The trail says how it went. It can take 25 seconds, so it needs a thread of its own, and `SignIn`
+/// has to be that of the person who tapped.
+pub fn send(store: std.sync.Shared<std.sync.Mutex<tickets.Store>>, h: std.sync.Shared<Herdrs>, stops: std.sync.Shared<std.sync.Mutex<Stops>>, d: tickets.Delivering)
+    needs { herdr.core.Log, access.session.SignIn, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    if !access.session.SignIn.guard({ || () }) {
+        store.with_mutex { mut s => s.send_result(d.number, d.of, tickets.NOT_SENT, tickets.UNSENT_SIGNED_OUT) }
+        return
+    }
+    let .Some(id) = store.with_mutex { mut s => s.start_send(d.number, d.of) } else { return }
+    let until = std.sync.wait_clock_ns() + TYPING_NS
+    let (reply, status) = tickets.fresh_reply(tickets.terminal_who(d.to))
+    let e = if reply.form == .Nothing {
+        ending(tickets.NOT_SENT, reply.why)
+    } else if d.form == .Whole && reply.form != .Whole {
+        // The fixed line may go wherever the whole answer may, but not the other way round.
+        ending(tickets.NOT_SENT, tickets.UNSENT_CHANGED)
+    } else {
+        type_now(store, h, stops, id, d.to, d.text, condition(status), until)
+    }
+    store.with_mutex { mut s => s.end_send(id, e.what, e.why) }
+}
+
+/// Herdr Core has no condition for an agent that is done.
+priv fn condition(status: str) -> str { if status == "done" { "" } else { status.clone() } }
+
+priv fn may_wake_at(status: str, even_working: bool) -> bool { status == "idle" || status == "done" || (status == "working" && even_working) }
+
+/// Whether Home has this agent there, at a status to wake it at
+priv fn is_worth_reading(side: tickets.Side, to: tickets.Terminal, even_working: bool) -> bool {
+    if !side.is_live { return false }
+    for p in side.panes { if p.pane_id == to.pane_id && p.terminal_id == to.terminal_id { return p.agent == to.agent && may_wake_at(p.status, even_working) } }
+    false
+}
+
+/// Whether it is worth to read this terminal now, and then whether it may be woken while its agent
+/// works. It ends the wake for a Herdr Core that is too old to type with.
+fn is_wakeable(store: std.sync.Shared<std.sync.Mutex<tickets.Store>>, side: tickets.Side, to: tickets.Terminal) -> Option<bool> needs { tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    if side.is_live && side.is_old {
+        store.with_mutex { mut s => s.drop_wake(to, tickets.UNSENT_OLD_CORE) }
+        return .None
+    }
+    let even_working = store.with_mutex { mut s => s.may_wake_working(to) }
+    if is_worth_reading(side, to, even_working) { .Some(even_working) } else { .None }
+}
+
+/// Types the notice, if the agent is still there and may be woken now. Otherwise its wake goes on
+/// waiting, also while the terminal or its agent is down: the watch ends once Herdr has removed the
+/// terminal.
+fn wake(store: std.sync.Shared<std.sync.Mutex<tickets.Store>>, h: std.sync.Shared<Herdrs>, stops: std.sync.Shared<std.sync.Mutex<Stops>>, to: tickets.Terminal, even_working: bool)
+    needs { herdr.core.Log, access.session.SignIn, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    let (reply, status) = tickets.fresh_reply(tickets.terminal_who(to))
+    if reply.form == .Nothing || !may_wake_at(status, even_working) { return }
+    let .Some(w) = store.with_mutex { mut s => s.start_wake(to, status == "working") } else { return }
+    let e = type_now(store, h, stops, w.id, to, w.line, condition(status), std.sync.wait_clock_ns() + TYPING_NS)
+    store.with_mutex { mut s => s.end_wake(w.id, e.what, e.why) }
+}
+
+/// Waits until it is time to look again. On `false` everything ends, which it sees soon.
+priv fn rest(stops: std.sync.Shared<std.sync.Mutex<Stops>>) -> bool needs { std.tasks.Tasks } {
+    for _ in 0..20 {
+        std.tasks.sleep(std.time.nanos(LOOK_NS / 20)) catch { _ => return false }
+        if Stops.is_over(stops) { return false }
+    }
+    true
+}
+
+priv linear struct Waking { handle: str, task: std.tasks.Task<(), std.tasks.NoError> }
+
+/// Wakes agents until `Stops.stop_all`. It needs a thread of its own, and up to `MOST_AT_ONCE` more.
+/// Without a Herdr Core there is nobody to wake, and it returns at once.
+pub fn run(store: std.sync.Shared<std.sync.Mutex<tickets.Store>>, h: std.sync.Shared<Herdrs>, stops: std.sync.Shared<std.sync.Mutex<Stops>>)
+    needs { herdr.core.Log, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    if h.with({ x => x.core.path == "" }) { return }
+    let named = std.sync.Channel.unbounded<(tickets.Terminal, bool)>()
+    let ended = std.sync.Channel.unbounded<str>()
+    scope {
+        let busy = Vec.new_linear<Waking>()
+        while !Stops.is_over(stops) {
+            if !rest(stops) { break }
+            loop {
+                let handle = ended.try_recv() catch { _ => break }
+                join(mut busy, handle)
+            }
+            let side = tickets.Herdrs.home().core
+            let due = store.with_mutex { mut s => s.due_wakes() }
+            for to in due {
+                let handle = to.handle()
+                if busy.len() == MOST_AT_ONCE { break }
+                if is_busy(busy, handle) { continue }
+                let .Some(even_working) = is_wakeable(store, side, to) else { continue }
+                // What a new thread gets has to go through a channel.
+                let _ = named.send((to.clone(), even_working))
+                let task = fork {
+                    if (try named.recv()) is .Ok(job) {
+                        // Nobody's sign-in is behind it.
+                        provide { access.session.Everybody() } { wake(store, h, stops, job.0, job.1) }
+                        let _ = ended.send(job.0.handle())
+                    }
+                }
+                busy.push_linear(Waking { handle, task })
+            }
+        }
+        busy.drain_with { move w => { let Waking { handle: _, task } = move w; task.join_ok() } }
+    }
+    named.release()
+    ended.release()
+}
+
+priv fn is_busy(busy: Vec<Waking>, handle: str) -> bool {
+    for i in 0..busy.len() { if busy[i].handle == handle { return true } }
+    false
+}
+
+priv fn join(mut busy: Vec<Waking>, handle: str) needs { std.tasks.Tasks } {
+    for i in 0..busy.len() {
+        if busy[i].handle != handle { continue }
+        if busy.try_remove(i) is .Some(w) {
+            let Waking { handle: _, task } = move w
+            task.join_ok()
+        }
+        return
+    }
+}

@@ -1,0 +1,233 @@
+/// The rules that matter most, each in the words that people and agents get. The recordings of
+/// today's Shepherdr in `tickets.check` have all of them.
+namespace tickets
+
+layer Unlogged(): Log { fn write(_level: Level, _text: str, _facts: [(str, str)]) {} }
+
+layer Unheard(): Listener {
+    fn changed() {}
+    fn saved(_t: Ticket, _from: u64) {}
+    fn stopped(_id: u64) {}
+}
+
+priv fn new_folder(name: str) -> str needs { std.sys.Clock, std.sys.Env } { "${std.sys.Env.var("TMPDIR") ?? "."}/rules-$name-${std.sys.Clock.wall().ns}" }
+
+priv fn terminal(id: str) -> Terminal { Terminal { herdr: "core", pane_id: id.clone(), terminal_id: "core:$id", pid: 4194304, start: 7, place: "lantern", agent: "claude-code" } }
+
+priv fn agent(id: str) -> Caller { Caller.new(.Some(terminal(id)), .None) }
+
+priv fn decision() -> Question { Question { title: .Some("Which door?"), options: ["Left", "Right"] } }
+
+priv fn task() -> Question { Question { title: .Some("Paint the door") } }
+
+/// Why nothing changed, or nothing if something did
+priv fn why<T>(r: Result<T, Refusal>) -> str { if r is .Err(e) { e.text.clone() } else { "" } }
+
+test "the person's first answer to the question as they saw it stands" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
+        let folder = new_folder("answer")
+        let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
+        store.with_mutex { mut s =>
+            let asker = agent("a")
+            assert (try s.ask(asker, decision())) is .Ok(1)
+            assert why(try s.answer(1, 1, CHOICE, "Middle", "", "", .OldSave)) == "that isn't an answer to #1"
+            assert why(try s.answer(1, 1, APPROVED, "", "", "", .OldSave)) == "that isn't an answer to #1"
+            assert why(try s.ask_again(asker, 1, Question { options: ["Left", "Up"] })) == ""
+            assert why(try s.answer(1, 1, CHOICE, "Left", "", "", .OldSave)) == "#1 has changed"
+            assert why(try s.answer(1, 2, CHOICE, "Up", "", "", .OldSave)) == ""
+            assert why(try s.answer(1, 2, CHOICE, "Left", "", "", .OldSave)) == "#1 is already answered"
+            assert why(try s.ask_again(asker, 1, decision())) == "#1 is Finished; open a new ticket"
+
+            assert (try s.ask(asker, Question { title: .Some("Good?"), review: true })) is .Ok(2)
+            assert why(try s.answer(2, 1, CHANGES, "", " ", "", .OldSave)) == "asking for changes needs a note"
+            assert why(try s.answer(2, 1, CHANGES, "", "Higher", "", .OldSave)) == ""
+            // After changes the same ticket asks again.
+            assert why(try s.ask_again(asker, 2, Question { review: true })) == ""
+            assert why(try s.answer(2, 2, APPROVED, "", "", "", .OldSave)) == ""
+        }
+        close(move store)
+        std.sys.Fs.remove_tree(folder)?
+    } }
+}
+
+test "an agent changes only what is its own" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
+        let folder = new_folder("own")
+        let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
+        store.with_mutex { mut s =>
+            let (one, other, outside) = (agent("a"), agent("b"), Caller.new(.None, .None))
+            assert (try s.ask(one, decision())) is .Ok(1)
+            assert why(try s.ask_again(other, 1, Question { title: .Some("Mine") })) == "only the terminal that asked #1 can change it"
+            assert why(try s.drop_own(other, 1)) == "only the terminal that asked #1 can withdraw it"
+            // The same pane with another process is another terminal.
+            let agentless = Caller.new(.Some(Terminal { pid: 9, agent: "", ..terminal("a") }), .None)
+            assert why(try s.drop_own(agentless, 1)) == "only the terminal that asked #1 can withdraw it"
+            assert (try s.ask(outside, decision())) is .Ok(2)
+            assert why(try s.drop_own(one, 2)) == "only the terminal that asked #2 can withdraw it"
+            // Two callers from outside Herdr can't be told apart.
+            assert why(try s.drop_own(outside, 2)) == ""
+            assert why(try s.watch(outside, 1)).starts_with("Shepherdr can't tell which terminal this is")
+
+            assert (try s.new_task(one, task(), .Itself, [])) is .Ok(3)
+            assert why(try s.start(other, 3)) != ""
+            assert why(try s.start(one, 3)) == ""
+            assert why(try s.finish(other, 3)) != ""
+            // Nobody brings back what the person removed.
+            assert why(try s.remove_watcher(3, terminal("a").handle())) == ""
+            assert why(try s.watch(one, 3)) == "the person removed this terminal from #3's watchers, and only they can add it back"
+            assert why(try s.finish(one, 3)) == ""
+        }
+        close(move store)
+        std.sys.Fs.remove_tree(folder)?
+    } }
+}
+
+test "a terminal can have 20 questions that wait and 50 unfinished tasks" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
+        let folder = new_folder("many")
+        let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
+        store.with_mutex { mut s =>
+            let c = agent("a")
+            for _ in 0..20 { assert why(try s.ask(c, decision())) == "" }
+            assert why(try s.ask(c, decision())) == "20 questions from this terminal are waiting for the person, the most there can be; wait for answers or drop one"
+            assert why(try s.ask(agent("b"), decision())) == ""
+            assert why(try s.drop_own(c, 1)) == ""
+            assert why(try s.ask(c, decision())) == ""
+            for _ in 0..50 { assert why(try s.new_task(c, task(), .Nobody, [])) == "" }
+            assert why(try s.new_task(c, task(), .Nobody, [])) == "50 tasks created from this terminal aren't finished, the most there can be; finish or drop one first"
+        }
+        close(move store)
+        std.sys.Fs.remove_tree(folder)?
+    } }
+}
+
+/// The same ticket with another comment
+priv fn Ticket.saying(t: Ticket, text: str) -> Ticket {
+    let out = t.clone()
+    out.trail[1].text = "@$text"
+    out
+}
+
+test "agents fill a ticket up to 512 KiB, and the person can always add to it" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
+        let folder = new_folder("size")
+        let base = core.samples.read("rules/ticket-size.json")
+        let whole: Ticket = core.json.read<Ticket>(base, .Strict)?
+        let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
+        let checked: u64 = 0
+        store.with_mutex { mut s =>
+            for r in core.samples.rows("rules/ticket-size.tsv") {
+                let (filler, times) = (core.text.repair_each(r[0]), core.text.owned(r[1]))
+                let empty = whole.clone()
+                let _ = try empty.trail.pop()
+                s.put(empty)
+                std.test.assert_eq_str("$times times $filler", why(try s.save(whole.saying(filler.repeat(std.num.parse_u64(times) ?? 0)), true)), core.text.owned(r[4]))
+                checked += 1
+            }
+            // The next question may not fit.
+            for r in core.samples.rows("rules/ticket-full.tsv") {
+                let bytes = core.text.owned(r[0])
+                let t = whole.saying("x".repeat((std.num.parse_u64(bytes) ?? 0) - base.len()))
+                std.test.assert_eq_str("$bytes bytes", "${t.is_full()}", core.text.owned(r[1]))
+                checked += 1
+            }
+            s.put(whole.saying("x".repeat(MOST_BYTES - base.len())))
+            assert why(try s.comment(agent("a"), 1, "More")).starts_with("#1 has no room for this")
+            assert why(try s.comment_by_person(1, "More", "")) == ""
+        }
+        assert checked > 40
+        close(move store)
+        std.sys.Fs.remove_tree(folder)?
+    } }
+}
+
+priv fn Store.ready(s: Store) -> Vec<i64> { [t.number for t in s.all() if s.is_ready(t)] }
+
+test "tasks can't wait on each other in a circle, and one is ready when the last before it is over" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
+        let folder = new_folder("waits")
+        let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
+        store.with_mutex { mut s =>
+            let c = agent("a")
+            assert why(try s.new_task(c, task(), .Nobody, [])) == ""
+            assert why(try s.new_task(c, task(), .Nobody, [1])) == ""
+            assert why(try s.new_task(c, task(), .Nobody, [1, 2])) == ""
+            assert why(try s.change_waits(c, 1, [1], false)) == "#1 can't wait on itself"
+            assert why(try s.change_waits(c, 1, [3], false)) == "#1 can't wait on #3, because #3 already waits on #1, directly or through other tickets"
+            assert s.ready() == [1]
+            assert why(try s.finish_by_person(1)) == ""
+            assert s.ready() == [2]
+            assert why(try s.delete(2)) == ""
+            assert s.ready() == [3]
+        }
+        close(move store)
+        std.sys.Fs.remove_tree(folder)?
+    } }
+}
+
+test "after a restart no number is used again, and a text that was being typed is said to be unconfirmed" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
+        let folder = new_folder("restart")
+        let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
+        store.with_mutex { mut s =>
+            let c = agent("a")
+            assert why(try s.ask(c, decision())) == ""
+            assert why(try s.ask(c, decision())) == ""
+            assert why(try s.delete(2)) == ""
+            let text = answer_text(1, Answer { kind: CHOICE, option: "Left", note: "", at: now() })
+            // The start is in the file before anything is typed.
+            let sent = try s.answer(1, 1, CHOICE, "Left", "", "", .Send { source: terminal("a").handle(), text, now: .Whole })
+            assert why(sent) == ""
+            assert sent is .Ok(.Some(_))
+        }
+        close(move store)
+        let again = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open again", text, ""); return } }
+        again.with_mutex { mut s =>
+            assert [1u64 for e in s.all()[0].trail if e.what == UNCONFIRMED].len() == 1
+            assert (try s.ask(agent("a"), decision())) is .Ok(3)
+        }
+        close(move again)
+        std.sys.Fs.remove_tree(folder)?
+    } }
+}
+
+priv fn sixteen_digits(n: u64) -> str {
+    let digits = "$n"
+    "${"0".repeat(16 - digits.len())}$digits"
+}
+
+priv fn space(n: u64) -> Space { Space { key: sixteen_digits(n), herdr: "core", id: "s$n", name: "lantern" } }
+
+priv fn project(n: u64) -> Project { Project { id: sixteen_digits(n), name: "Moon", by: the_person(), at: core.text.NO_TIME, revision: 1 } }
+
+/// Why a file with these can't be read
+priv fn checked(spaces: Vec<Space>, projects: Vec<Project>) -> str {
+    let r: Result<(), Broken> = try ProjectsFile { version: VERSION, projects: .Some(projects.clone()), spaces: .Some(spaces.clone()) }.check()
+    if r is .Err(e) { e.text.clone() } else { "" }
+}
+
+test "a key or an ID that two have makes the projects unreadable, however many there are" {
+    // Looked up in a list, each would be compared with all before it.
+    let (spaces, projects) = ([space(n) for n in 0..200_000], [project(n) for n in 0..200_000])
+    assert checked(spaces, projects) == ""
+    assert checked([space(1), space(2), space(1)], []) == "a space has no key of its own"
+    assert checked([], [project(1), project(2), project(1)]) == "a project isn't one this Shepherdr can read"
+}
+
+/// What `shepherdr ticket` says to these words before it asks Shepherdr, or nothing if it would ask.
+priv fn said(words: [str], broken: Vec<u64>) -> str { match start(words, broken) { .Done(d) => d.err, .Ask(_) => "" } }
+
+test "only the text that isn't valid UTF-8 itself is refused" {
+    // The body's last letter is the whole title, option or project.
+    assert said(["ask", "--title", "a", "--option", "a", "--option", "b", "--project", "a", "--body", "\u{fffd}a"], [10]) == ""
+    assert said(["ask", "--title=a", "--review", "--body=\u{fffd}a"], [3]) == ""
+    assert said(["new-project", "a", "--json=\u{fffd}a"], [2]) != "The project's name isn't valid UTF-8 text.\n"
+    assert said(["ask", "--review", "--title", "\u{fffd}a", "--body", "a"], [3]) == "The title isn't valid UTF-8 text.\n"
+    assert said(["ask", "--review", "--title=\u{fffd}a"], [2]) == "The title isn't valid UTF-8 text.\n"
+    assert said(["ask", "--title", "a", "--option", "\u{fffd}", "--option", "b"], [4]) == "An option isn't valid UTF-8 text.\n"
+    assert said(["new", "--title", "a", "--project", "\u{fffd}"], [4]) == "The project isn't valid UTF-8 text.\n"
+    assert said(["list", "--project", "\u{fffd}"], [2]) == "The project's name isn't valid UTF-8 text.\n"
+    assert said(["new-project", "Blue", "--", "\u{fffd}a"], [3]) == "The project's name isn't valid UTF-8 text.\n"
+    // The last title counts.
+    assert said(["new", "--title", "\u{fffd}", "--title", "a"], [2]) == ""
+}

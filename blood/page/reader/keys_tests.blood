@@ -1,0 +1,129 @@
+namespace page.reader
+
+priv fn joined(list: Vec<str>, between: str) -> str {
+    let out = ""
+    for i in 0..list.len() { out.push("${if i > 0 { between } else { "" }}${list[i]}") }
+    out
+}
+
+/// As saved keys, and as an agent's row, as people see them.
+fn key_names(keys: Vec<core.model.keys.Key>) -> str { joined(keys.map(|k| label(k)), " ") }
+fn row_names(row: Vec<Item>) -> str { joined(row.map(|x| match x { .Key(k) => row_label(k), .Command(c) => c.clone() }), " | ") }
+
+priv fn base(x: str) -> str { key("{\"base\":${plain_json(x.clone())}}") }
+priv fn on_row(base: str, ctrl: bool, alt: bool) -> str { row_label(core.model.keys.Key { base: base.clone(), ctrl, alt, shift: false, super: false }) }
+
+priv fn key(text: str) -> str { if read_key(text) is .Some(k) { "${label(k)}|${if core_can_send(k) { "core" } else { "-" }}" } else { "no" } }
+
+test "stored keys are read strictly" {
+    for x in ["F13", "home", "a+b", "", "e\u{301}", "\n", "\u{202e}"] { assert base(x) == "no" }
+    for (x, y) in [
+        ("f1", "F1|core"), ("F12", "F12|core"), ("A", "A|core"), ("é", "é|-"), (" ", "Space|core"), ("+", "+|-"), ("Return", "Enter|core"), ("space", "Space|core")
+        ("percent", "%|-"), ("backspace", "Backspace|core"), ("界", "界|-"), ("😀", "😀|-"), ("\\", "\\|core"), (";", ";|core"), ("\"", "\"|-"), ("7", "7|core")
+    ] { assert base(x) == y }
+    assert key(r#"{"base":"a","ctrl":true,"alt":true,"shift":true,"super":true}"#) == "Ctrl + Alt + Shift + Super + a|core"
+    assert key(r#"{"base":"a","ctrl":false}"#) == "a|core"
+    for x in [
+        r#"{"base":"a","destination":"other"}"#, r#"{"base":"a","hyper":true}"#, r#"{"base":"a","ctrl":1}"#, r#"{"ctrl":true}"#
+        r#"{"base":7}"#, "[]", "null", "", "{"
+    ] { assert key(x) == "no" }
+}
+
+test "a row writes letters as keyboards do and never hides a Shift" {
+    assert on_row("o", true, false) == "Ctrl + O" && on_row("O", true, false) == "Ctrl + Shift + O" && on_row("p", false, true) == "Alt + P"
+    assert on_row("a", false, false) == "a" && on_row("]", true, false) == "Ctrl + ]"
+}
+
+test "every shipped shortcut is valid and one that Herdr Core can send" {
+    let with_row = ""
+    shipped().entries.for_each(|key, _| {
+        let .Some(a) = known_agent(key) else { return }
+        if a.row.len() > 0 {
+            with_row.push("$key ")
+            // Neither ever arrives as plain Enter, which would send the message.
+            assert a.row[0] is .Key(k) && row_label(k) == (if key == "omp" { "Alt + Enter" } else { "Ctrl + J" }) && a.does[0] == "new line"
+        }
+        for i in 0..a.row.len() {
+            assert match a.row[i] {
+                .Command(c) => is_command(c) && a.does[i] == ""
+                .Key(k) => core_can_send(k) && a.does[i] != "" && read_item(plain_json(k)) == .Some(.Key(k.clone()))
+            }
+        }
+    })
+    assert with_row == "antigravity claude codex gemini grok omp opencode "
+    for x in ["nobody", "constructor", "__proto__", "Claude", ""] { assert known_agent(x).is_none() }
+}
+
+/// The browser's storage, which can refuse to store.
+struct Shelf { d: page.dom.Tree, s: Saved, keys: Option<str> = .None, rows: Option<str> = .None, full: bool = false }
+
+priv fn Shelf.answer(mut b: Shelf) {
+    if !b.full && b.s.key_store.wrote is .Some(x) { b.keys = .Some(x.clone()) }
+    if !b.full && b.s.row_store.wrote is .Some(x) { b.rows = .Some(x.clone()) }
+    b.s.stored(KEYS, b.keys)
+    b.s.stored(ROWS, b.rows)
+}
+
+priv fn Shelf.row(b: Shelf, agent: str) -> str { if known_agent(agent) is .Some(a) { row_names(b.s.row(a)) } else { "" } }
+
+priv fn Shelf.list(b: Shelf) -> str { key_names(b.s.keys) }
+
+test "the saved keys outlive a full storage, and another tab's change is taken" {
+    let b = Shelf { d: page.dom.Tree.new(), s: Saved.new() }
+    b.answer()
+    assert b.list() == "Esc ↑ ↓ Backspace Ctrl + c"
+    b.full = true
+    b.s.save_keys(mut b.d, [.Key(plain_key("tab"))])
+    b.answer()
+    b.answer()
+    assert b.list() == "Tab"
+    b.full = false
+    b.s.save_keys(mut b.d, [])
+    b.answer()
+    assert b.list() == "" && b.keys == .Some("[]")
+    b.keys = .Some(r#"[{"base":"esc"},{"base":"a","ctrl":true,"hyper":true},null,{"base":"up","super":true}]"#)
+    b.answer()
+    assert b.list() == "Esc Super + ↑"
+    for x in ["{", "{}", "7"] {
+        b.keys = .Some(x.clone())
+        b.answer()
+        assert b.list() == "Esc Super + ↑"
+    }
+}
+
+test "only changed rows are stored, and what isn't valid in them is left out" {
+    let b = Shelf { d: page.dom.Tree.new(), s: Saved.new() }
+    let .Some(claude) = known_agent("claude") else { return }
+    let .Some(codex) = known_agent("codex") else { return }
+    let first = "Ctrl + J | Shift + Tab | Ctrl + Enter | ← | → | Tab | Ctrl + O | Ctrl + B | Alt + P | /compact | /context | /usage | /rewind | /resume | /clear"
+    assert b.row("claude") == first
+    b.s.save_row(mut b.d, claude, .Some([.Key(plain_key("tab")), .Command("/plan now")]))
+    b.answer()
+    assert b.rows == .Some(r#"{"claude":[{"base":"tab"},{"command":"/plan now"}]}"#)
+    b.s.save_row(mut b.d, codex, .Some([]))
+    b.answer()
+    assert b.row("claude") == "Tab | /plan now" && b.row("codex") == ""
+    b.s.save_row(mut b.d, claude, .None)
+    b.answer()
+    assert b.rows == .Some(r#"{"codex":[]}"#) && b.row("claude") == first
+
+    let long = "/${"a".repeat(199)}"
+    b.rows = .Some("{\"claude\":[{\"base\":\"f13\"},{\"command\":\"rm -rf\"},{\"command\":\"/a\\nb\"},{\"command\":\"/a\\u001b[0m\"},{\"command\":\"/\\u202eevil\"},{\"command\":\"${long}a\"},{\"command\":\"/x\",\"base\":\"tab\"},null,3,{\"base\":\"tab\",\"does\":\"lies\"},{\"command\":\"$long\"},{\"base\":\"esc\"}],\"codex\":\"not a list\",\"nobody\":[{\"command\":\"/x\"}]}")
+    b.answer()
+    assert b.row("claude") == "$long | Esc" && b.row("codex").starts_with("Ctrl + J | Shift + ←")
+    b.rows = .Some("[]")
+    b.answer()
+    assert b.row("claude") == first
+}
+
+test "nothing stored makes the readers fail" (seed: u64, bytes: [u8; 48]) {
+    let _ = seed
+    let text = core.text.owned(bytes)
+    for x in ["$text", "[$text]", "[{\"base\":\"$text\"}]", "{\"claude\":[{\"command\":\"$text\"}]}", "{\"claude\":$text}"] {
+        let s = Saved.new()
+        s.stored(KEYS, .Some(x.clone()))
+        s.stored(ROWS, .Some(x.clone()))
+        for k in s.keys { assert read_key(plain_json(k)) == .Some(k.clone()) }
+        for r in s.rows { for i in r.1 { if i is .Command(c) { assert is_command(c) && !c.contains("\n") && !c.contains("\u{1b}") } } }
+    }
+}

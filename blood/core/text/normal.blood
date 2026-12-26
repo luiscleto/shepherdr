@@ -1,0 +1,184 @@
+/// Unicode's compatibility forms, as Go's `x/text` 0.45 makes them.
+namespace core.text
+
+/// How many marks may follow each other. After these comes a joiner (U+034F), as in Go.
+priv const MOST_MARKS: u64 = 30
+priv const JOINER: u32 = 0x34F
+
+/// A code point with its combining class: 0 for a letter, more for a mark.
+@derive(Copy)
+priv struct Part { cp: u32, class: u32 }
+
+/// NFKD: each character taken apart.
+pub fn nfkd(text: [u8]) -> std.bytes.Bytes { written(text, taken_apart(text)) }
+
+/// NFKC: taken apart, then joined again.
+pub fn nfkc(text: [u8]) -> std.bytes.Bytes {
+    let parts = taken_apart(text)
+    join(mut parts)
+    written(text, parts)
+}
+
+/// Bytes that aren't UTF-8 stay: they are kept as code points past the last one.
+priv const RAW: u32 = 0x110000
+
+priv fn written(text: [u8], parts: Vec<Part>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for p in parts { if p.cp >= RAW { out.push_byte((p.cp - RAW).to_u8()) } else { out.push_scalar(p.cp) } }
+    out
+}
+
+priv fn class_of(cp: u32) -> u32 {
+    let table: [u8] = core.text.tables.CLASSES
+    let (at, next) = seek(core.text.tables.CLASSES_INDEX, cp)
+    while cp >= 0x300 && at < table.len() {
+        let from = next + take(table, mut at)
+        if cp < from { return 0 }
+        let to = from + take(table, mut at)
+        let class = take(table, mut at)
+        if cp <= to { return class }
+        next = to + 1
+    }
+    0
+}
+
+/// Appends what `cp` is made of.
+priv fn push_parts(mut out: Vec<u32>, cp: u32) {
+    if cp >= 0xAC00 && cp <= 0xD7A3 {
+        let n = cp - 0xAC00
+        out.push(0x1100 + n / 588)
+        out.push(0x1161 + n % 588 / 28)
+        if n % 28 != 0 { out.push(0x11A7 + n % 28) }
+        return
+    }
+    let table: [u8] = core.text.tables.DECOMPOSITIONS
+    let (at, next) = seek(core.text.tables.DECOMPOSITIONS_INDEX, cp)
+    let last: [u32; 3] = [0, 0, 0]
+    while cp >= 0xA0 && at < table.len() {
+        let from = next + take(table, mut at)
+        if cp < from { break }
+        let run = take(table, mut at)
+        next = from + run / 2
+        if run & 1 == 1 {
+            let by = take(table, mut at)
+            if cp < next {
+                out.push(moved(cp, by))
+                return
+            }
+            continue
+        }
+        for each in from..next {
+            for n: u64 in 0..take(table, mut at).to_u64() {
+                let place = std.num.min(n, 2)
+                last[place] = moved(last[place], take(table, mut at))
+                if each == cp { out.push(last[place]) }
+            }
+            if each == cp { return }
+        }
+    }
+    out.push(cp)
+}
+
+/// The code point that `a` and `b` join to, or 0.
+priv fn joined(a: u32, b: u32) -> u32 {
+    if a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176 { return 0xAC00 + (a - 0x1100) * 588 + (b - 0x1161) * 28 }
+    if a >= 0xAC00 && a <= 0xD7A3 && (a - 0xAC00) % 28 == 0 && b > 0x11A7 && b < 0x11C3 { return a + b - 0x11A7 }
+    let table: [u8] = core.text.tables.COMPOSITIONS
+    let (at, next) = seek(core.text.tables.COMPOSITIONS_INDEX, b)
+    while b >= 0x300 && at < table.len() {
+        let second = next + take(table, mut at)
+        if b < second { return 0 }
+        let first: u32 = 0
+        for _ in 0..take(table, mut at) {
+            first += take(table, mut at)
+            let by = take(table, mut at)
+            if second == b && first == a { return moved(a, by) }
+        }
+        next = second + 1
+    }
+    0
+}
+
+/// Whether `cp` can join the character before it, so it counts as a mark.
+priv fn follows(cp: u32) -> bool {
+    if cp < 0x300 { return false }
+    if class_of(cp) > 0 || (cp >= 0x1161 && cp < 0x1176) || (cp > 0x11A7 && cp < 0x11C3) { return true }
+    let table: [u8] = core.text.tables.COMPOSITIONS
+    let (at, next) = seek(core.text.tables.COMPOSITIONS_INDEX, cp)
+    while at < table.len() {
+        let second = next + take(table, mut at)
+        if cp <= second { return cp == second }
+        for _ in 0..take(table, mut at) * 2 { take(table, mut at) }
+        next = second + 1
+    }
+    false
+}
+
+priv fn taken_apart(text: [u8]) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let marks: u64 = 0
+    let made: Vec<u32> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let c = char_at(text, at)
+        if c.is_broken() && text[at] >= 0xF0 && text[at] < 0xF8 && text.len() - at < 4 {
+            // Go takes this for the start of a longer character and leaves the rest alone.
+            for i in at..text.len() { out.push(Part { cp: RAW + text[i].to_u32(), class: 0 }) }
+            break
+        }
+        if c.cp < 0xA0 || c.is_broken() {
+            out.push(Part { cp: if c.is_broken() { RAW + text[at].to_u32() } else { c.cp }, class: 0 })
+            marks = 0
+            at += c.width
+            continue
+        }
+        at += c.width
+        made.clear()
+        push_parts(mut made, c.cp)
+        let leading: u64 = 0
+        while leading < made.len() && follows(made[leading]) { leading += 1 }
+        marks += leading
+        if marks > MOST_MARKS {
+            out.push(Part { cp: JOINER, class: 0 })
+            marks = leading
+        }
+        if leading == 0 {
+            marks = 0
+            while marks < made.len() && follows(made[made.len() - 1 - marks]) { marks += 1 }
+        }
+        for cp in made { place(mut out, Part { cp, class: class_of(cp) }) }
+    }
+    out
+}
+
+/// Marks after a letter go in order of their class.
+priv fn place(mut out: Vec<Part>, p: Part) {
+    let i = out.len()
+    out.push(p)
+    while p.class > 0 && i > 0 && out[i - 1].class > p.class {
+        out[i] = out[i - 1]
+        i -= 1
+    }
+    out[i] = p
+}
+
+priv fn join(mut parts: Vec<Part>) {
+    if parts.len() == 0 { return }
+    let kept: u64 = 1
+    let letter: u64 = 0
+    for i in 1..parts.len() {
+        let p = parts[i]
+        let before = parts[kept - 1].class
+        if before == 0 { letter = kept - 1 }
+        if letter == kept - 1 || before < p.class {
+            let one = joined(parts[letter].cp, p.cp)
+            if one != 0 {
+                parts[letter] = Part { cp: one, class: 0 }
+                continue
+            }
+        }
+        parts[kept] = p
+        kept += 1
+    }
+    parts.truncate(kept)
+}

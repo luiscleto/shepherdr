@@ -1,0 +1,160 @@
+/// The process of an open terminal, for the two who write to it: the page's own thread, and
+/// somebody who sends a file through the page. They take turns. Whoever writes holds the page's
+/// sign-in first and this second, and waits for nobody meanwhile.
+namespace terminal.tui
+
+priv linear struct Borrower { id: u64, signal: std.sync.InboxSignal }
+
+linear struct Desk {
+    /// Empty once the stream has ended.
+    child: Vec<Child>
+    priv last_id: u64
+    priv waiting: Vec<Borrower>
+    /// Whose turn it is, and until when.
+    priv given: Option<(u64, u64)>
+    /// What wakes the page's thread.
+    priv wake: Vec<std.sync.InboxSignal>
+}
+
+fn Desk.new() -> std.sync.Shared<std.sync.Mutex<Desk>> {
+    std.sync.Shared.new_mutex(Desk { child: Vec.new_linear<Child>(), last_id: 0, waiting: Vec.new_linear<Borrower>(), given: .None, wake: Vec.new_linear<std.sync.InboxSignal>() })
+}
+
+/// Starts the process, if the page may. Answers whether it may.
+fn Desk.start(d: std.sync.Shared<std.sync.Mutex<Desk>>, p: Program, target: Target, mode: core.model.terminal.Mode, size: terminal.core.Size) -> bool needs { terminal.tui.child.Children, access.session.SignIn } fails { std.sys.IoError } {
+    let started: Result<(), std.sys.IoError> = .Ok(())
+    let may = access.session.SignIn.guard({ || started = d.with_mutex { mut d => try { d.child.push_linear(p.open(target.terminal_id, mode, size)?) } } })
+    started?
+    may
+}
+
+/// Writes as much as there is room for, if the page may. Answers how much that was.
+fn Desk.write(d: std.sync.Shared<std.sync.Mutex<Desk>>, bytes: [u8]) -> Option<Result<u64, std.sys.IoError>> needs { access.session.SignIn, terminal.tui.child.Children } {
+    let took: Result<u64, std.sys.IoError> = .Ok(0)
+    let may = access.session.SignIn.guard({ || took = d.with_mutex { mut d => if d.child.len() > 0 { try terminal.tui.child.Children.write(d.child[0].process, bytes) } else { .Ok(0) } } })
+    if may { .Some(took) } else { .None }
+}
+
+/// Gives a handle back. The process has to be gone.
+fn Desk.release(move d: std.sync.Shared<std.sync.Mutex<Desk>>) needs { terminal.tui.child.Children } {
+    d.release_mutex_with { move gone =>
+        let Desk { child, last_id: _, waiting, given: _, wake } = move gone
+        child.drain_with { move c => c.kill() }
+        waiting.drain_with { move b => release(move b) }
+        wake.drain_with { move w => w.release() }
+    }
+}
+
+priv fn release(move b: Borrower) {
+    let Borrower { id: _, signal } = move b
+    signal.release()
+}
+
+/// Signals `wake` when somebody comes or goes.
+fn Desk.attend(mut d: Desk, move wake: std.sync.InboxSignal) { d.wake.push_linear(wake) }
+
+priv fn Desk.call(d: Desk) { for i in 0..d.wake.len() { let _ = d.wake[i].signal() } }
+
+/// Asks for a turn. `signal` is signalled when it comes, or when it never will.
+fn Desk.ask(mut d: Desk, move signal: std.sync.InboxSignal) -> u64 {
+    d.last_id += 1
+    let id = d.last_id
+    d.waiting.push_linear(Borrower { id, signal })
+    d.call()
+    id
+}
+
+/// Whether somebody waits for a turn or has it.
+fn Desk.is_wanted(d: Desk) -> bool { d.waiting.len() > 0 }
+fn Desk.is_given(d: Desk) -> bool { d.given is .Some(_) }
+
+/// Gives the next one a turn until then, or tells all of them that there is none.
+fn Desk.give(mut d: Desk, until: Option<u64>) {
+    if until is .Some(end) && d.waiting.len() > 0 {
+        d.given = .Some((d.waiting[0].id, end))
+        let _ = d.waiting[0].signal.signal()
+    }
+    if until is .None {
+        // Who isn't in the list any more has been refused.
+        while d.waiting.try_pop() is .Some(b) {
+            let _ = b.signal.signal()
+            release(move b)
+        }
+    }
+}
+
+@derive(Copy, Eq)
+enum Turn { Waits, Has { until: u64 }, Never }
+
+fn Desk.turn_of(d: Desk, id: u64) -> Turn {
+    if d.child.len() == 0 { return .Never }
+    if d.given is .Some((whose, until)) && whose == id { return .Has { until } }
+    for i in 0..d.waiting.len() { if d.waiting[i].id == id { return .Waits } }
+    .Never
+}
+
+/// Gives a turn back, or doesn't want it any more.
+fn Desk.done(mut d: Desk, id: u64) {
+    if d.given is .Some((whose, _)) && whose == id { d.given = .None }
+    let at: Option<u64> = .None
+    for i in 0..d.waiting.len() { if d.waiting[i].id == id { at = .Some(i) } }
+    if at is .Some(i) {
+        match move d.waiting.try_remove(i) {
+            .Some(b) => release(move b)
+            .None => {}
+        }
+    }
+    d.call()
+}
+
+/// Takes the process, for its end. Nobody writes from now on.
+fn Desk.take(mut d: Desk) -> Vec<Child> {
+    d.given = .None
+    d.give(.None)
+    std.mem.replace(mut d.child, Vec.new_linear<Child>())
+}
+
+/// A page that controls a terminal.
+priv linear struct Controller { handle: str, pane: str, terminal_id: str, who: str, desk: std.sync.Shared<std.sync.Mutex<Desk>> }
+
+/// All of them. A handle only says which page it is. It gives nobody the right to anything.
+pub linear struct Controllers { priv all: Vec<Controller> }
+
+fn Controllers.new() -> std.sync.Shared<std.sync.Mutex<Controllers>> { std.sync.Shared.new_mutex(Controllers { all: Vec.new_linear<Controller>() }) }
+
+fn Controllers.release(move c: std.sync.Shared<std.sync.Mutex<Controllers>>) needs { terminal.tui.child.Children } {
+    c.release_mutex_with { move gone =>
+        let Controllers { all } = move gone
+        all.drain_with { move each => drop_controller(move each) }
+    }
+}
+
+priv fn drop_controller(move c: Controller) needs { terminal.tui.child.Children } {
+    let Controller { handle: _, pane: _, terminal_id: _, who: _, desk } = move c
+    Desk.release(move desk)
+}
+
+fn Controllers.add(mut c: Controllers, handle: str, target: Target, who: str, move desk: std.sync.Shared<std.sync.Mutex<Desk>>) {
+    c.all.push_linear(Controller { handle: handle.clone(), pane: target.pane.clone(), terminal_id: target.terminal_id.clone(), who: who.clone(), desk })
+}
+
+fn Controllers.remove(mut c: Controllers, handle: str) needs { terminal.tui.child.Children } {
+    let at: Option<u64> = .None
+    for i in 0..c.all.len() { if c.all[i].handle == handle { at = .Some(i) } }
+    if at is .Some(i) {
+        match move c.all.try_remove(i) {
+            .Some(gone) => drop_controller(move gone)
+            .None => {}
+        }
+    }
+}
+
+/// The process of the page with that handle, if it has this terminal and is of the same sign-in.
+fn Controllers.find(c: Controllers, handle: str, pane: str, terminal_id: str, who: str) -> Result<std.sync.Shared<std.sync.Mutex<Desk>>, str> {
+    for i in 0..c.all.len() {
+        if c.all[i].handle != handle || c.all[i].pane != pane || c.all[i].terminal_id != terminal_id { continue }
+        if c.all[i].who != who { return .Err("controlling connection belongs to another sign-in") }
+        return .Ok(c.all[i].desk.share())
+    }
+    .Err("controlling connection is unavailable")
+}

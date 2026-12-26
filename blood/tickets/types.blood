@@ -1,0 +1,235 @@
+/// What a ticket's file holds, in the order and with the names that it has on disk. States, kinds
+/// and the like are texts, because a file may hold one that this version doesn't know.
+namespace tickets
+
+// Where a ticket stands. These are never Herdr's status words.
+pub const OPEN: str = "open"
+pub const STARTED: str = "started"
+/// A task that its assignee keeps but isn't working on.
+pub const PAUSED: str = "paused"
+pub const FOR_YOU: str = "for_you"
+pub const FINISHED: str = "finished"
+pub const DROPPED: str = "dropped"
+
+// What it asks for.
+pub const DECISION: str = "decision"
+pub const REVIEW: str = "review"
+/// Something to do, without options. It is For you only while its assignee waits for a review.
+pub const TASK: str = "task"
+
+// Who did something.
+pub const TERMINAL: str = "terminal"
+/// A caller without a checked terminal. Two of them can't be told apart.
+pub const OUTSIDE: str = "outside"
+/// Whoever uses the browser.
+pub const PERSON: str = "person"
+/// What Shepherdr does by itself, such as ending the watch of a terminal that closed.
+pub const SHEPHERDR: str = "shepherdr"
+
+// Why a terminal watches.
+pub const WHY_ASKED: str = "asked"
+pub const WHY_ASSIGNED: str = "assigned"
+pub const WHY_ITSELF: str = "itself"
+pub const WHY_PERSON: str = "person"
+/// It got the roles of a terminal that closed, and wrote nothing itself.
+pub const WHY_MOVED: str = "moved"
+
+// The person's answers.
+pub const CHOICE: str = "choice"
+pub const APPROVED: str = "approved"
+pub const CHANGES: str = "changes"
+
+// What a line of the trail says happened.
+pub const CREATED: str = "created"
+pub const ASKED: str = "asked"
+pub const QUESTION_CHANGED: str = "question_changed"
+pub const ASKED_AGAIN: str = "asked_again"
+pub const ANSWERED: str = "answered"
+pub const REVIEW_ASKED: str = "review_asked"
+pub const REVIEW_WITHDRAWN: str = "review_withdrawn"
+pub const TASK_CHANGED: str = "task_changed"
+pub const COMMENTED: str = "commented"
+pub const FILE_LINKED: str = "file_linked"
+/// `whom` is missing for nobody.
+pub const ASSIGNED: str = "assigned"
+/// Again, when `from` is paused.
+pub const STARTED_IT: str = "started"
+pub const PAUSED_IT: str = "paused"
+pub const FINISHED_IT: str = "finished"
+pub const DROPPED_IT: str = "dropped"
+pub const WATCHED: str = "watched"
+pub const UNWATCHED: str = "unwatched"
+pub const WATCHER_REMOVED: str = "watcher_removed"
+pub const WATCHER_CLOSED: str = "watcher_closed"
+/// The person put the ticket in the project that `text` names, or without it lets it follow its
+/// space again.
+pub const MOVED: str = "moved"
+/// The person gave `whom` every role that `was`, a terminal that closed, had on the ticket.
+pub const TERMINAL_MOVED: str = "terminal_moved"
+// How typing an answer, or the line about a new task, into the terminal of `whom` went. `text` is
+// why it wasn't typed.
+pub const SENT: str = "sent"
+pub const NOT_SENT: str = "not_sent"
+pub const UNCONFIRMED: str = "unconfirmed"
+// How waking `whom`, a watcher, went. `text` is why not.
+pub const WOKE: str = "woke"
+pub const NOT_WOKEN: str = "not_woken"
+pub const WAKE_UNCONFIRMED: str = "wake_unconfirmed"
+// A task's link to the ticket `ticket`.
+pub const WAITS_ON: str = "waits_on"
+pub const WAITS_ON_REMOVED: str = "waits_on_removed"
+/// `who` finished or dropped `ticket`, the last one that this one waited on. `text` is its state.
+pub const UNBLOCKED: str = "unblocked"
+
+/// The state as Shepherdr shows it, or nothing for one that doesn't exist.
+pub fn state_label(state: str) -> str {
+    match state {
+        "open" => "Open"
+        "started" => "Started"
+        "paused" => "Paused"
+        "for_you" => "For you"
+        "finished" => "Finished"
+        "dropped" => "Dropped"
+        _ => ""
+    }
+}
+
+/// Whether nothing follows this state.
+pub fn is_over(state: str) -> bool { state == FINISHED || state == DROPPED }
+
+/// The exact terminal somebody was in, checked at that moment, with its names from then. The
+/// process and its start are what no other terminal has.
+@core.json.Data(go: "shares.Source")
+@derive(core.json.Data, Eq)
+pub struct Terminal {
+    /// `core` for the Herdr app, or `tui`
+    herdr: str
+    pane_id: str
+    terminal_id: str
+    pid: i64
+    start: u64
+    place: str
+    @core.json.Data(omit) tab: str = ""
+    @core.json.Data(omit) agent: str = ""
+}
+
+/// Who did something, or has the ticket.
+@core.json.Data(go: "tickets.Who")
+@derive(core.json.Data, Eq)
+pub struct Who { kind: str, @core.json.Data(omit) terminal: Option<Terminal> = .None }
+
+@core.json.Data(go: "tickets.Assignee")
+@derive(core.json.Data)
+pub struct Assignee { who: Who, by: Who, at: core.text.Time }
+
+@core.json.Data(go: "tickets.Watcher")
+@derive(core.json.Data)
+pub struct Watcher { terminal: Terminal, why: str, since: core.text.Time }
+
+/// The person's answer. `option` is the one they chose in a decision.
+@core.json.Data(go: "tickets.Answer")
+@derive(core.json.Data)
+pub struct Answer {
+    kind: str
+    @core.json.Data(omit) option: str = ""
+    @core.json.Data(omit) note: str = ""
+    at: core.text.Time
+}
+
+/// The assignee of a task asks the person to review it. Only `by` gets the answer.
+@core.json.Data(go: "tickets.Asking")
+@derive(core.json.Data)
+pub struct Asking { by: Who, at: core.text.Time, @core.json.Data(omit) text: str = "" }
+
+/// A linked shared file. Its name, size and kind stay when the shared file is deleted.
+@core.json.Data(go: "tickets.File")
+@derive(core.json.Data)
+pub struct File { share_id: str, name: str, size: i64, kind: str, by: Who }
+
+/// One line of the trail. Lines are only ever added.
+@core.json.Data(go: "tickets.Entry")
+@derive(core.json.Data)
+pub struct Entry {
+    at: core.text.Time = core.text.NO_TIME
+    who: Who
+    what: str
+    /// The states, when the line changed it
+    @core.json.Data(omit) from: str = ""
+    @core.json.Data(omit) to: str = ""
+    /// The assignee or watcher that the line is about
+    @core.json.Data(omit) whom: Option<Who> = .None
+    /// The terminal that closed, of `TERMINAL_MOVED`. Shepherdr up to v0.10.1 can't read it.
+    @core.json.Data(omit) was: Option<Who> = .None
+    /// The comment, the linked file's name, what changed, why a terminal watches, or why nothing
+    /// was typed. `closed` when the ticket was left to nobody because its terminal closed.
+    @core.json.Data(omit) text: str = ""
+    @core.json.Data(omit) answer: Option<Answer> = .None
+    /// The other ticket that a link is about
+    @core.json.Data(omit) ticket: i64 = 0
+    /// The page's own for what the person made. The same key again changes nothing.
+    @core.json.Data(omit) key: str = ""
+    /// The person also chose to send this. A later line says how that went, with `of`.
+    @core.json.Data(omit) send: bool = false
+    /// The place in the trail of the line with `send` that this one is about
+    @core.json.Data(omit) of: i64 = 0
+    /// An answer that is only saved wakes the watchers, because it couldn't be sent. Only the
+    /// change that adds the line reads it.
+    @core.json.Data(skip) wakes: bool = false
+    /// The wake was for the person's own change, so it doesn't count as one of `MOST_WAKES`.
+    @core.json.Data(omit) by_person: bool = false
+}
+
+/// A watcher to wake because the ticket changed.
+@core.json.Data(go: "tickets.Wake")
+@derive(core.json.Data)
+pub struct Wake {
+    terminal: Terminal
+    /// The first change that it is for
+    since: core.text.Time
+    /// Set right before the line is typed. It is never typed again, unless nothing was typed
+    /// because Shepherdr stopped it for another ticket.
+    @core.json.Data(omit) tried: bool = false
+    /// The person's own change is one that it is for. Such a wake comes even when the ticket
+    /// stopped waking agents.
+    @core.json.Data(omit) by_person: bool = false
+    /// One of the changes ended a ticket of this terminal that was Open or Started.
+    @core.json.Data(omit) was_started: bool = false
+    /// It is only for another agent assigning the ticket. It waits while the agent works, and ends
+    /// when the person turns assigning off.
+    @core.json.Data(omit) by_assigning: bool = false
+}
+
+/// A ticket with its trail
+@core.json.Data(go: "tickets.Ticket")
+@derive(core.json.Data)
+pub struct Ticket {
+    version: i64 = 1
+    number: i64 = 0
+    /// The key of the space it belongs to, or empty. It never changes.
+    @core.json.Data(omit) space: str = ""
+    /// The one project it was put in. Without one, or once that is deleted, it follows its space.
+    @core.json.Data(omit) project: str = ""
+    kind: str
+    title: str
+    @core.json.Data(omit) body: str = ""
+    state: str
+    /// Who asked the question or made the task
+    asked_by: Who
+    @core.json.Data(omit) assignee: Option<Assignee> = .None
+    @core.json.Data(omit) watchers: Vec<Watcher> = []
+    @core.json.Data(omit) removed: Vec<Terminal> = []
+    /// The watchers to wake once the status of their agents allows it
+    @core.json.Data(omit) wakes: Vec<Wake> = []
+    @core.json.Data(omit) options: Vec<str> = []
+    /// The review of a task that was asked for last. It stays with its answer, and ends without one
+    /// when it is taken back or the task is dropped or assigned to somebody else.
+    @core.json.Data(omit) review: Option<Asking> = .None
+    /// The answer to the question or to `review`. Asking again clears it; the trail keeps them all.
+    @core.json.Data(omit) answer: Option<Answer> = .None
+    @core.json.Data(omit) files: Vec<File> = []
+    /// The numbers of the tickets that a task waits on, lowest first. One may be over or deleted.
+    @core.json.Data(omit) waits_on: Vec<i64> = []
+    /// Goes up when the question or task, its options or its files change, and with each review.
+    revision: i64 = 0
+    trail: Vec<Entry> = []
+}

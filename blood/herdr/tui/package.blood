@@ -1,0 +1,11 @@
+/// The Herdr TUI: its protocol, and its state as Home.
+Package {
+    name: "herdr.tui"
+    // `herdr.core` uses the clock and files, and Blood wants whoever uses it to hold them as well.
+    caps: [.Clock, .Fs, .Net, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "core", caps: [] }
+        Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
+    ]
+}

@@ -1,0 +1,139 @@
+/// One step of a recorded history, as `blood/oracle/_record/tickets` writes it.
+namespace tickets.check
+
+@derive(core.json.Data)
+struct Space {
+    herdr: str = ""
+    id: str = ""
+    name: str = ""
+    connection: Option<u64> = .None
+    terminals: Vec<str> = []
+}
+
+@derive(core.json.Data)
+struct Parented {
+    herdr: str = ""
+    id: str = ""
+    name: str = ""
+    connection: Option<u64> = .None
+    terminals: Vec<str> = []
+    parent: Option<Space> = .None
+}
+
+@derive(core.json.Data)
+struct Agent {
+    gone: str = ""
+    terminal: Option<tickets.Terminal> = .None
+    space: Option<Parented> = .None
+    status: str = ""
+    name: str = ""
+}
+
+@derive(core.json.Data)
+struct Fresh { herdr: str = "", id: str = "", live: Agent = Agent {} }
+
+@derive(core.json.Data)
+struct Found { id: str = "", herdr: str = "", gone: str = "" }
+
+@derive(core.json.Data)
+struct Process { pid: i64 = 0, start: u64 = 0 }
+
+@derive(core.json.Data)
+struct Pane {
+    space: str = ""
+    pane_id: str = ""
+    terminal_id: str = ""
+    agent: str = ""
+    status: str = ""
+}
+
+@derive(core.json.Data)
+struct Herdr {
+    live: bool = false
+    id: str = ""
+    old: bool = false
+    panes: Vec<Pane> = []
+}
+
+@derive(core.json.Data)
+struct SeenNow {
+    herdr: str = ""
+    connection: u64 = 0
+    every: bool = false
+    spaces: Vec<Parented> = []
+}
+
+/// What changed around tickets. What isn't there is as before.
+@derive(core.json.Data)
+struct Facts {
+    core: Option<Herdr> = .None
+    tui: Option<Herdr> = .None
+    can_type: Option<bool> = .None
+    fresh: Option<Vec<Fresh>> = .None
+    found: Option<Vec<Found>> = .None
+    reached: Option<bool> = .None
+    agents: Option<Vec<Agent>> = .None
+    processes: Option<Vec<Process>> = .None
+    seen: Vec<SeenNow> = []
+}
+
+@derive(core.json.Data)
+struct SharedFile { id: str = "", name: str = "", size: i64 = 0, from: Option<tickets.Terminal> = .None }
+
+@derive(core.json.Data)
+struct PutFile { name: str = "", kind: str = "", data: str = "", mode: u32 = 0 }
+
+@derive(core.json.Data)
+struct Step {
+    @core.json.Data(name: "do") what: str = ""
+    at: i64 = 0
+    who: Option<tickets.Terminal> = .None
+    space: Option<Parented> = .None
+    name: str = ""
+    text: str = ""
+    bytes: str = ""
+    run: str = ""
+    times: u64 = 0
+    rest: str = ""
+    number: i64 = 0
+    ids: Vec<str> = []
+    file: Option<SharedFile> = .None
+    world: Option<Facts> = .None
+    files: Vec<PutFile> = []
+}
+
+/// The request that the step sends
+fn Step.raw(s: Step) -> Vec<u8> {
+    if s.bytes != "" { return base64(s.bytes) }
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(s.text) { out.push(b) }
+    for _ in 0..s.times { for b in std.bytes.of_str(s.run) { out.push(b) } }
+    for b in std.bytes.of_str(s.rest) { out.push(b) }
+    out
+}
+
+fn base64(text: str) -> Vec<u8> { std.enc.base64_decode_vec(text, .Standard) ?? [] }
+
+fn Space.place(s: Space) -> tickets.Place {
+    tickets.Place { herdr: s.herdr.clone(), id: s.id.clone(), name: s.name.clone(), connection: s.connection, terminals: s.terminals.clone() }
+}
+
+fn Parented.seen(s: Parented) -> tickets.Seen {
+    tickets.Seen {
+        place: tickets.Place { herdr: s.herdr.clone(), id: s.id.clone(), name: s.name.clone(), connection: s.connection, terminals: s.terminals.clone() }
+        parent: if s.parent is .Some(p) { .Some(p.place()) } else { .None }
+    }
+}
+
+fn seen_of(s: Option<Parented>) -> Option<tickets.Seen> { if s is .Some(x) { .Some(x.seen()) } else { .None } }
+
+fn Agent.live(a: Agent) -> tickets.Live fails { tickets.NoAgent } {
+    match a.gone {
+        "no_terminal" => fail .NoTerminal
+        "empty" => fail .Empty
+        "unread" => fail .Unread
+        _ => {}
+    }
+    let .Some(t) = a.terminal else { fail .NoTerminal }
+    tickets.Live { terminal: t.clone(), space: seen_of(a.space), status: a.status.clone(), name: a.name.clone() }
+}

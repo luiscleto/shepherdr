@@ -1,0 +1,103 @@
+namespace herdr.actions.check
+
+/// Writes a script to a path of its own, and tells whether that worked.
+@inline
+priv fn script_that(does: str -> str) -> (str, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let here = std.sys.Env.var("TMPDIR") ?? ""
+    assert here != ""
+    let path = "$here/app-${(terminal.core.new_handle() ?? "x")[0..8]}"
+    let made: Result<(), std.sys.IoError> = try {
+        let f = std.sys.AtomicFile.create(path, 0o700)?
+        let written = try f.write_all(std.bytes.of_str("#!/bin/sh\n${does(path)}\n"))
+        f.commit()?
+        written?
+    }
+    (path, made is .Ok(_))
+}
+
+/// What becomes of a new name for a space if `herdr-app` does what `script` says, and whether
+/// the window was asked.
+@inline
+priv fn told(script: str, signed_in: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, terminal.tui.child.Children } {
+    let (path, made) = script_that { path => "[ $$1 = status ] && exit 0\n: > $path.ran\n$script" }
+    let door = terminal.core.check.Door.new()
+    if !signed_in { terminal.core.check.Door.expire(door) }
+    let (tui, core_board) = (herdr.tui.Board.new(false), herdr.core.Board.new(true))
+    let actions = herdr.actions.Actions {
+        tui: herdr.actions.Tui.new(herdr.tui.Client.new("/nowhere/tui", 1000), "")
+        core: [herdr.actions.Core.new(herdr.core.Client.new("/nowhere/core", 1000), .Some(herdr.actions.App { path: path.clone(), env: [], limit: 1000 }), "")]
+    }
+    let body = core.model.actions.Action.RenameSpace { space: "sp1", name: "\"; $$(x)" }.write(.Core)
+    let got = provide { Log(), terminal.core.check.SignedIn(door) } { actions.run(tui, core_board, std.bytes.of_str(body), false) }
+    herdr.tui.Board.release(move tui)
+    herdr.core.Board.release(move core_board)
+    terminal.core.check.Door.release(move door)
+    let ran = std.sys.Fs.exists("$path.ran") ?? false
+    std.sys.Fs.remove(path) ?? ()
+    if ran { std.sys.Fs.remove("$path.ran") ?? () }
+    if !made { return "no script" }
+    "${if ran { "asked" } else { "not asked" }} ${match got {
+        .Some(a) => "${a.status()} ${core.text.owned(core.text.trim(a.write()))}"
+        .None => "401"
+    }}"
+}
+
+test "tells what the app's window did, and what nobody knows" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        let done = "asked 200 {\"outcome\":\"succeeded\"}"
+        let unknown = "asked 502 {\"outcome\":\"unknown\"}"
+        assert told("[ \"$$1 $$2\" = 'do space.rename' ] && printf '{\"ok\":true}'", true) == done
+        // The name is one argument, and no shell reads it.
+        assert told("[ \"$$3\" = '{\"id\":\"sp1\",\"name\":\"\\\"; $$(x)\"}' ] && printf '{\"ok\":true}'", true) == done
+        assert told("printf '{\"error\":\"no\"}'; exit 1", true) == "asked 422 {\"outcome\":\"refused\",\"reason\":\"herdr_refused\",\"detail\":\"no\"}"
+        assert told("printf '{\"error\":\"the window did not answer\"}'; exit 1", true) == unknown
+        assert told("echo 'herdr-app: no Herdr window at /x' >&2; exit 2", true) == "asked 503 {\"outcome\":\"refused\",\"reason\":\"app_closed\"}"
+        assert told("echo 'herdr-app: the window hung up' >&2; exit 2", true) == unknown
+        assert told("while :; do echo 0123456789; done", true) == unknown
+        assert told("printf '{\"ok\":false}'", true) == unknown
+        assert told("printf '{\"ok\":true}'", false) == "not asked 401"
+    } }
+}
+
+/// What the log and the failure say about an app that answers like this.
+@inline
+priv fn found(version: str, commands: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Stdio, terminal.tui.child.Children } {
+    let (path, made) = script_that { _ => "[ $$1 = --version ] && printf '$version'\n[ $$1 = commands ] && printf '$commands'\nexit 0" }
+    let app = herdr.actions.App { path: path.clone(), env: [], limit: 10_000 }
+    let checked: Result<(), herdr.core.Failure> = provide { Log() } { try app.check() }
+    std.sys.Fs.remove(path) ?? ()
+    if !made { return "no script" }
+    match checked {
+        .Ok(_) => "right"
+        .Err(why) => why.text()
+    }
+}
+
+const COMMANDS: str = "[{\"name\":\"space.new\",\"args\":[{\"name\":\"name\"},{\"name\":\"folder\"}]},{\"name\":\"pane.split\",\"args\":[{\"name\":\"direction\"},{\"name\":\"pane\"}]},{\"name\":\"space.rename\",\"args\":[{\"name\":\"id\"},{\"name\":\"name\"}]},{\"name\":\"tab.rename\",\"args\":[{\"name\":\"id\"},{\"name\":\"name\"}]},{\"name\":\"tab.new\",\"args\":[{\"name\":\"space\"}]},{\"name\":\"tab.move\",\"args\":[{\"name\":\"id\"},{\"name\":\"index\"}]}]"
+
+test "uses only an app that is new enough and has every command" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        for version in ["herdr-app 0.1.10", "herdr-app 0.1.21\\n", "0.1.15", "herdr-app 0.2.0", "herdr-app next"] { assert found(version, COMMANDS) == "right" }
+        assert found("herdr-app 0.1.9", COMMANDS) == "Herdr app 0.1.9 is older than the validated Herdr app 0.1.10 through 0.1.21"
+        assert found("0.1.21", "[]") == "this Herdr app doesn't offer space.new"
+        assert found("0.1.21", COMMANDS.replace("\"index\"", "\"to\"")) == "this Herdr app's tab.move doesn't take index"
+        assert found("0.1.21", "hello") == "herdr-app commands printed an unexpected list"
+    } }
+}
+
+test "a window that hangs counts as closed after two seconds, and a command as unknown after ten" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        let start = std.sync.wait_clock_ns()
+        assert told("[ $$1 = do ] && exec /bin/sleep 30", true) == "asked 504 {\"outcome\":\"unknown\"}"
+        let took = (std.sync.wait_clock_ns() - start) / 1_000_000
+        assert took >= 9_900 && took < 13_000
+        // It prints all the time, but no more than memory holds.
+        let (path, made) = script_that { _ => "while :; do echo y; done" }
+        let app = herdr.actions.App { path: path.clone(), env: [], limit: 1 << 40 }
+        let again = std.sync.wait_clock_ns()
+        let open = app.window_open()
+        std.sys.Fs.remove(path) ?? ()
+        assert made && !open
+        assert (std.sync.wait_clock_ns() - again) / 1_000_000 < 4_000
+    } }
+}

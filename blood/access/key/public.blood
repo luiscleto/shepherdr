@@ -1,0 +1,125 @@
+/// The public key of a passkey, in the form authenticators send it (COSE).
+namespace access.key
+
+pub enum Public {
+    /// ES256 and ES384, by Blood's own package: the point as 4, x, y
+    Short { curve: tls.Curve, point: Vec<u8> }
+    /// ES512
+    Long { x: Vec<u8>, y: Vec<u8> }
+    Edwards { point: Vec<u8> }
+    Rsa { key: Rsa, hash: Hash, pss: bool }
+}
+
+pub const EDDSA: i64 = -8
+
+/// What new passkeys may use, in the order in which Shepherdr asks for it.
+pub const OFFERED: [i64; 10] = [-7, -35, -36, -257, -258, -259, -37, -38, -39, -8]
+
+priv fn number(key: access.cbor.Fields, name: i64) -> i64 fails { Trouble } {
+    let item = key.numbered(name) ?? return 0
+    item.number() ?? fail .Unusable
+}
+
+priv fn bytes(key: access.cbor.Fields, name: i64) -> Vec<u8> fails { Trouble } {
+    let item = key.numbered(name) ?? return []
+    item.bytes() ?? fail .Unusable
+}
+
+priv fn read(encoded: [u8]) -> access.cbor.Fields fails { Trouble } {
+    let item = access.cbor.whole(encoded) ?? fail .Unusable
+    item.fields() ?? fail .Unusable
+}
+
+/// Reads a key that signatures can be checked with. ES256K, ML-DSA and RSA with SHA-1 are not among them:
+/// Shepherdr never offered these, so no device has one.
+pub fn Public.read(encoded: [u8]) -> Public fails { Trouble } {
+    let key = read(encoded)?
+    let algorithm = number(key, 3)?
+    match number(key, 1)? {
+        1 => {
+            let curve = number(key, -1)?
+            let point = bytes(key, -2)?
+            if !(algorithm == EDDSA && curve == 6 || algorithm == -19 && (curve == 6 || curve == 0)) { fail .Unusable }
+            if point.len() != 32 { fail .Unusable }
+            .Edwards { point }
+        }
+        2 => {
+            let curve = number(key, -1)?
+            let x = bytes(key, -2)?
+            let y = bytes(key, -3)?
+            let (want, len, may_omit) = match algorithm {
+                -7 => (1i64, 32u64, false)
+                -9 => (1i64, 32u64, true)
+                -35 => (2i64, 48u64, false)
+                -51 => (2i64, 48u64, true)
+                -36 => (3i64, 66u64, false)
+                -52 => (3i64, 66u64, true)
+                _ => fail .Unusable
+            }
+            if curve != want && !(may_omit && curve == 0) { fail .Unusable }
+            if x.len() != len || y.len() != len { fail .Unusable }
+            if want == 3 {
+                let on = p521() ?? fail .Unusable
+                if !on.has(x, y) { fail .Unusable }
+                return .Long { x, y }
+            }
+            let point: Vec<u8> = [4]
+            for b in x { point.push(b) }
+            for b in y { point.push(b) }
+            let which: tls.Curve = if want == 1 { .P256 } else { .P384 }
+            if !tls.ec_point_valid(which, point) { fail .Unusable }
+            .Short { curve: which, point }
+        }
+        3 => {
+            let modulus = bytes(key, -1)?
+            let e: u64 = 0
+            for b in bytes(key, -2)? {
+                e = e * 256 + b.to_u64()
+                if e > 0x7FFF_FFFF { fail .Unusable }
+            }
+            let (hash, pss) = match algorithm {
+                -257 => (Hash.Sha256, false)
+                -258 => (Hash.Sha384, false)
+                -259 => (Hash.Sha512, false)
+                -37 => (Hash.Sha256, true)
+                -38 => (Hash.Sha384, true)
+                -39 => (Hash.Sha512, true)
+                _ => fail .Unusable
+            }
+            .Rsa { key: Rsa.new(modulus, e)?, hash, pss }
+        }
+        _ => fail .Unusable
+    }
+}
+
+pub fn Public.verify(k: Public, message: [u8], sig: [u8]) -> bool {
+    match k {
+        .Short { curve, point } => {
+            let digest = if curve is .P256 { Hash.Sha256.of(message) } else { Hash.Sha384.of(message) }
+            try { tls.ecdsa_verify(curve, point, digest, sig)?; true } catch { tls.BadSignature => false }
+        }
+        .Long { x, y } => {
+            let curve = p521() ?? return false
+            curve.verify(x, y, Hash.Sha512.of(message), sig)
+        }
+        .Edwards { point } => verify_ed25519(point, message, sig)
+        .Rsa { key, hash, pss } => if pss { key.verify_pss(hash, message, sig) } else { key.verify(hash, message, sig) }
+    }
+}
+
+/// The algorithm that a key names, before anything else about it is looked at.
+pub fn algorithm(encoded: [u8]) -> i64 fails { Trouble } {
+    let key = read(encoded)?
+    number(key, 1)?
+    number(key, 3)?
+}
+
+/// Refuses a key that anyone can sign for without its private key, and one that no signature fits.
+/// A point of the other curves was checked when it was read, and they have no weak ones.
+pub fn Public.check(k: Public) fails { Trouble } {
+    match k {
+        .Short { .. } | .Long { .. } => {}
+        .Edwards { point } => check_ed25519(point)?
+        .Rsa { key, .. } => key.check()?
+    }
+}

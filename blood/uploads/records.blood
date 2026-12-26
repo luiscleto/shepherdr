@@ -1,0 +1,73 @@
+/// `uploads.json`: which folder belongs to which space.
+namespace uploads
+
+@derive(core.json.Data)
+@core.json.Data(go: "uploads.persistedState")
+priv struct Saved { associations: Vec<Record>, version: i64 }
+
+/// The most bytes of the file.
+priv const MOST_BYTES: u64 = 4 << 20
+
+/// Reads what the file says, and refuses anything that Shepherdr wouldn't write.
+fn read_records(data: [u8]) -> Vec<Record> needs { std.sys.Random } fails { core.private.Refused } {
+    let saved: Saved = core.json.Data.blank()
+    let end = core.json.fill(mut saved, data, .Strict) catch { f => fail core.private.refused("decode upload association state: ${f.text(data, .Strict, "uploads.persistedState")}") }
+    if !core.json.ends(data, end) { fail core.private.refused("upload state contains extra JSON") }
+    if saved.version != 1 { fail core.private.refused("upload association state version ${saved.version} is not supported") }
+    let seen = std.SecureMap.new<str, bool>() catch { e => fail core.private.refused(core.folder.words(e)) }
+    for r in saved.associations {
+        if !is_identity(r.workspace_id) || seen.contains(r.workspace_id) { fail core.private.refused("upload association state has an invalid or duplicate workspace") }
+        if !is_clean_path(r.directory) { fail core.private.refused("upload association state has a non-absolute directory") }
+        seen.insert(r.workspace_id.clone(), true)
+    }
+    saved.associations
+}
+
+fn load_records(path: str) -> Vec<Record> needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.sys.Random } fails { core.private.Refused } {
+    if path == "" { fail core.private.refused("upload association state path is required") }
+    let folder = core.folder.Folders.open_linked(core.folder.folder_of(path)) catch { e => if e.kind is .NotFound { return [] } else { fail core.private.refused(core.folder.words(e)) } }
+    defer core.folder.Folders.close(move folder)
+    let fd = core.private.open_index(folder, std.bytes.of_str(core.folder.name_of(path)), "upload association state") catch {
+        core.private.Refused { text } => fail core.private.Refused { text }
+        std.sys.IoError { kind, path: at } => {
+            if kind is .NotFound { return [] }
+            fail core.private.refused(core.folder.words(std.sys.io(kind, at)))
+        }
+    }
+    defer std.sys.close_quiet(move fd)
+    let data = (core.private.read_file(fd, MOST_BYTES) ?? .None) ?? fail core.private.refused("upload association state cannot be read within its size bound")
+    read_records(data.view_of())?
+}
+
+/// Replaces the file in one step.
+fn save_records(path: str, move records: Vec<Record>) needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.sys.Random } fails { core.private.Refused } {
+    records.sort_by(|a, b| a.workspace_id.cmp(b.workspace_id))
+    let data = core.json.write(Saved { associations: records, version: 1 }, .File) catch {
+        core.json.Unwritable { text } => fail core.private.refused("encode upload association state: $text")
+    }
+    if data.len() > MOST_BYTES { fail core.private.refused("upload association state is too large") }
+    let folder_path = core.folder.folder_of(path)
+    core.folder.make_folders(folder_path) catch { e => fail core.private.refused("create upload state directory: mkdir ${e.path}: ${core.folder.words(e)}") }
+    let folder = core.folder.Folders.open(folder_path) catch { _ => fail core.private.refused("upload state directory must be an owner-only 0700 directory") }
+    defer core.folder.Folders.close(move folder)
+    if !core.private.is_private(folder) { fail core.private.refused("upload state directory must be an owner-only 0700 directory") }
+    let name = std.bytes.of_str(core.folder.name_of(path))
+    // An old one that isn't private isn't replaced either.
+    try {
+        let old = core.private.open_index(folder, name, "upload association state")?
+        std.sys.close_quiet(move old)
+    } catch {
+        core.private.Refused { text } => fail core.private.refused(text)
+        std.sys.IoError { kind, path: at } => if !(kind is .NotFound) { fail core.private.refused(core.folder.words(std.sys.io(kind, at))) }
+    }
+    core.folder.replace(folder, name, ".uploads-", data.view_of()) catch {
+        // Today's Shepherdr gives three of the steps no name.
+        e => fail core.private.refused(match e.step { .Protect | .Close | .SyncFolder => e.text(folder_path), _ => e.about("upload association state", folder_path) })
+    }
+}
+
+/// Where today's Shepherdr keeps the file: `shepherdr/uploads.json` in the folder for settings. The
+/// one for Herdr Core is `uploads-core.json` beside it.
+pub fn default_path() -> str needs { std.sys.Env } fails { core.private.Refused } {
+    "${core.private.settings_folder() catch { core.private.Refused { text } => fail core.private.refused("find user configuration directory: $text") }}/shepherdr/uploads.json"
+}

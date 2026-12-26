@@ -1,0 +1,13 @@
+/// `terminal.core.check`: Home and the terminals on standard input and output, to compare with today's
+/// Shepherdr and to try things on. The product doesn't have it.
+Package {
+    name: "terminal.core.check"
+    entry: "terminal.core.check.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "access.session", caps: [] }
+        Dep { name: "core", caps: [] }
+        Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "terminal.core", caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+    ]
+}

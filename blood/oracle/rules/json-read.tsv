@@ -1,0 +1,511 @@
+mode	input	value	error	then
+all		{}	unexpected end of JSON input	
+first		{}	EOF	
+first-strict		{}	EOF	
+all	 	{}	unexpected end of JSON input	
+first	 	{}	EOF	
+first-strict	 	{}	EOF	
+all	null	{}		
+first	null	{}		end
+first-strict	null	{}		end
+all	{}	{}		
+first	{}	{}		end
+first-strict	{}	{}		end
+all	[]	{}	json: cannot unmarshal array into Go value of type shares_test.sample	
+first	[]	{}	json: cannot unmarshal array into Go value of type shares_test.sample	
+first-strict	[]	{}	json: cannot unmarshal array into Go value of type shares_test.sample	
+all	"x"	{}	json: cannot unmarshal string into Go value of type shares_test.sample	
+first	"x"	{}	json: cannot unmarshal string into Go value of type shares_test.sample	
+first-strict	"x"	{}	json: cannot unmarshal string into Go value of type shares_test.sample	
+all	1	{}	json: cannot unmarshal number into Go value of type shares_test.sample	
+first	1	{}	json: cannot unmarshal number into Go value of type shares_test.sample	
+first-strict	1	{}	json: cannot unmarshal number into Go value of type shares_test.sample	
+all	true	{}	json: cannot unmarshal bool into Go value of type shares_test.sample	
+first	true	{}	json: cannot unmarshal bool into Go value of type shares_test.sample	
+first-strict	true	{}	json: cannot unmarshal bool into Go value of type shares_test.sample	
+all	 { } 	{}		
+first	 { } 	{}		end
+first-strict	 { } 	{}		end
+all	\x09\x0d\x0a{}\x0a	{}		
+first	\x09\x0d\x0a{}\x0a	{}		end
+first-strict	\x09\x0d\x0a{}\x0a	{}		end
+all	\xc2\xa0{}	{}	invalid character '\\u00a0' looking for beginning of value	
+first	\xc2\xa0{}	{}	invalid character '\\u00a0' looking for beginning of value	
+first-strict	\xc2\xa0{}	{}	invalid character '\\u00a0' looking for beginning of value	
+all	\xef\xbb\xbf{}	{}	invalid character '\\ufeff' looking for beginning of value	
+first	\xef\xbb\xbf{}	{}	invalid character '\\ufeff' looking for beginning of value	
+first-strict	\xef\xbb\xbf{}	{}	invalid character '\\ufeff' looking for beginning of value	
+all	\x0c{}	{}	invalid character '\\f' looking for beginning of value	
+first	\x0c{}	{}	invalid character '\\f' looking for beginning of value	
+first-strict	\x0c{}	{}	invalid character '\\f' looking for beginning of value	
+all	{	{}	unexpected end of JSON input	
+first	{	{}	unexpected EOF	
+first-strict	{	{}	unexpected EOF	
+all	}	{}	invalid character '}' looking for beginning of value	
+first	}	{}	invalid character '}' looking for beginning of value	
+first-strict	}	{}	invalid character '}' looking for beginning of value	
+all	{]	{}	invalid character ']' looking for beginning of object key string	
+first	{]	{}	invalid character ']' looking for beginning of object key string	
+first-strict	{]	{}	invalid character ']' looking for beginning of object key string	
+all	{"text"	{}	unexpected end of JSON input	
+first	{"text"	{}	unexpected EOF	
+first-strict	{"text"	{}	unexpected EOF	
+all	{"text":	{}	unexpected end of JSON input	
+first	{"text":	{}	unexpected EOF	
+first-strict	{"text":	{}	unexpected EOF	
+all	{"text":"a"	{}	unexpected end of JSON input	
+first	{"text":"a"	{}	unexpected EOF	
+first-strict	{"text":"a"	{}	unexpected EOF	
+all	{"text":"a",	{}	unexpected end of JSON input	
+first	{"text":"a",	{}	unexpected EOF	
+first-strict	{"text":"a",	{}	unexpected EOF	
+all	{"text":"a",}	{}	invalid character '}' looking for beginning of object key string	
+first	{"text":"a",}	{}	invalid character '}' looking for beginning of object key string	
+first-strict	{"text":"a",}	{}	invalid character '}' looking for beginning of object key string	
+all	{,}	{}	invalid character ',' looking for beginning of object key string	
+first	{,}	{}	invalid character ',' looking for beginning of object key string	
+first-strict	{,}	{}	invalid character ',' looking for beginning of object key string	
+all	{"text" "a"}	{}	invalid character '"' after object key	
+first	{"text" "a"}	{}	invalid character '"' after object key	
+first-strict	{"text" "a"}	{}	invalid character '"' after object key	
+all	{'text':'a'}	{}	invalid character '\\'' looking for beginning of object key string	
+first	{'text':'a'}	{}	invalid character '\\'' looking for beginning of object key string	
+first-strict	{'text':'a'}	{}	invalid character '\\'' looking for beginning of object key string	
+all	{text:"a"}	{}	invalid character 't' looking for beginning of object key string	
+first	{text:"a"}	{}	invalid character 't' looking for beginning of object key string	
+first-strict	{text:"a"}	{}	invalid character 't' looking for beginning of object key string	
+all	{"text":"a"/**/}	{}	invalid character '/' after object key:value pair	
+first	{"text":"a"/**/}	{}	invalid character '/' after object key:value pair	
+first-strict	{"text":"a"/**/}	{}	invalid character '/' after object key:value pair	
+all	{"text":"a"}{"text":"b"}	{}	invalid character '{' after top-level value	
+first	{"text":"a"}{"text":"b"}	{"text":"a"}		another value
+first-strict	{"text":"a"}{"text":"b"}	{"text":"a"}		another value
+all	{"text":"a"} x	{}	invalid character 'x' after top-level value	
+first	{"text":"a"} x	{"text":"a"}		error: invalid character 'x' looking for beginning of value
+first-strict	{"text":"a"} x	{"text":"a"}		error: invalid character 'x' looking for beginning of value
+all	{"text":"a"} {	{}	invalid character '{' after top-level value	
+first	{"text":"a"} {	{"text":"a"}		error: unexpected EOF
+first-strict	{"text":"a"} {	{"text":"a"}		error: unexpected EOF
+all	{"text":"a"},	{}	invalid character ',' after top-level value	
+first	{"text":"a"},	{"text":"a"}		error: invalid character ',' looking for beginning of value
+first-strict	{"text":"a"},	{"text":"a"}		error: invalid character ',' looking for beginning of value
+all	{"text":"a"}null	{}	invalid character 'n' after top-level value	
+first	{"text":"a"}null	{"text":"a"}		another value
+first-strict	{"text":"a"}null	{"text":"a"}		another value
+all	{"text":"a"}\x00	{}	invalid character '\\x00' after top-level value	
+first	{"text":"a"}\x00	{"text":"a"}		error: invalid character '\\x00' looking for beginning of value
+first-strict	{"text":"a"}\x00	{"text":"a"}		error: invalid character '\\x00' looking for beginning of value
+all	nul	{}	unexpected end of JSON input	
+first	nul	{}	unexpected EOF	
+first-strict	nul	{}	unexpected EOF	
+all	nulll	{}	invalid character 'l' after top-level value	
+first	nulll	{}		error: invalid character 'l' looking for beginning of value
+first-strict	nulll	{}		error: invalid character 'l' looking for beginning of value
+all	NULL	{}	invalid character 'N' looking for beginning of value	
+first	NULL	{}	invalid character 'N' looking for beginning of value	
+first-strict	NULL	{}	invalid character 'N' looking for beginning of value	
+all	True	{}	invalid character 'T' looking for beginning of value	
+first	True	{}	invalid character 'T' looking for beginning of value	
+first-strict	True	{}	invalid character 'T' looking for beginning of value	
+all	{"TEXT":"a"}	{"text":"a"}		
+first	{"TEXT":"a"}	{"text":"a"}		end
+first-strict	{"TEXT":"a"}	{"text":"a"}		end
+all	{"Text":"a","tEXT":"b"}	{"text":"b"}		
+first	{"Text":"a","tEXT":"b"}	{"text":"b"}		end
+first-strict	{"Text":"a","tEXT":"b"}	{"text":"b"}		end
+all	{"text":"a","TEXT":"b"}	{"text":"b"}		
+first	{"text":"a","TEXT":"b"}	{"text":"b"}		end
+first-strict	{"text":"a","TEXT":"b"}	{"text":"b"}		end
+all	{"TEXT":"a","text":"b"}	{"text":"b"}		
+first	{"TEXT":"a","text":"b"}	{"text":"b"}		end
+first-strict	{"TEXT":"a","text":"b"}	{"text":"b"}		end
+all	{"text":"a","text":"b"}	{"text":"b"}		
+first	{"text":"a","text":"b"}	{"text":"b"}		end
+first-strict	{"text":"a","text":"b"}	{"text":"b"}		end
+all	{"\\u0074ext":"a"}	{"text":"a"}		
+first	{"\\u0074ext":"a"}	{"text":"a"}		end
+first-strict	{"\\u0074ext":"a"}	{"text":"a"}		end
+all	{"li\\u017ft":["a"]}	{"list":["a"]}		
+first	{"li\\u017ft":["a"]}	{"list":["a"]}		end
+first-strict	{"li\\u017ft":["a"]}	{"list":["a"]}		end
+all	{"li\xc5\xbft":["a"]}	{"list":["a"]}		
+first	{"li\xc5\xbft":["a"]}	{"list":["a"]}		end
+first-strict	{"li\xc5\xbft":["a"]}	{"list":["a"]}		end
+all	{"\\u212Aey":"a"}	{"key":"a"}		
+first	{"\\u212Aey":"a"}	{"key":"a"}		end
+first-strict	{"\\u212Aey":"a"}	{"key":"a"}		end
+all	{"Request_ID":1}	{"request_id":1}		
+first	{"Request_ID":1}	{"request_id":1}		end
+first-strict	{"Request_ID":1}	{"request_id":1}		end
+all	{"requestid":1}	{}		
+first	{"requestid":1}	{}		end
+first-strict	{"requestid":1}	{}	json: unknown field "requestid"	
+all	{"request-id":1}	{}		
+first	{"request-id":1}	{}		end
+first-strict	{"request-id":1}	{}	json: unknown field "request-id"	
+all	{"RequestID":1}	{}		
+first	{"RequestID":1}	{}		end
+first-strict	{"RequestID":1}	{}	json: unknown field "RequestID"	
+all	{"Kept":"a"}	{}		
+first	{"Kept":"a"}	{}		end
+first-strict	{"Kept":"a"}	{}	json: unknown field "Kept"	
+all	{"kept":"a"}	{}		
+first	{"kept":"a"}	{}		end
+first-strict	{"kept":"a"}	{}	json: unknown field "kept"	
+all	{"-":"a"}	{}		
+first	{"-":"a"}	{}		end
+first-strict	{"-":"a"}	{}	json: unknown field "-"	
+all	{"":"a"}	{}		
+first	{"":"a"}	{}		end
+first-strict	{"":"a"}	{}	json: unknown field ""	
+all	{"te\xffxt":"a"}	{}		
+first	{"te\xffxt":"a"}	{}		end
+first-strict	{"te\xffxt":"a"}	{}	json: unknown field "te\xef\xbf\xbdxt"	
+all	{"text ":"a"}	{}		
+first	{"text ":"a"}	{}		end
+first-strict	{"text ":"a"}	{}	json: unknown field "text "	
+all	{"extra":1}	{}		
+first	{"extra":1}	{}		end
+first-strict	{"extra":1}	{}	json: unknown field "extra"	
+all	{"extra":{"text":[1,{"b":null}]},"text":"a"}	{"text":"a"}		
+first	{"extra":{"text":[1,{"b":null}]},"text":"a"}	{"text":"a"}		end
+first-strict	{"extra":{"text":[1,{"b":null}]},"text":"a"}	{"text":"a"}	json: unknown field "extra"	
+all	{"text":"a","extra":}	{}	invalid character '}' looking for beginning of value	
+first	{"text":"a","extra":}	{}	invalid character '}' looking for beginning of value	
+first-strict	{"text":"a","extra":}	{}	invalid character '}' looking for beginning of value	
+all	{"inner":{"extra":1}}	{}		
+first	{"inner":{"extra":1}}	{}		end
+first-strict	{"inner":{"extra":1}}	{}	json: unknown field "extra"	
+all	{"inner":{"name":"a","NAME":"b"}}	{"inner":{"name":"b","count":0}}		
+first	{"inner":{"name":"a","NAME":"b"}}	{"inner":{"name":"b","count":0}}		end
+first-strict	{"inner":{"name":"a","NAME":"b"}}	{"inner":{"name":"b","count":0}}		end
+all	{"items":[{"name":"a","extra":1}]}	{"items":[{"name":"a","count":0}]}		
+first	{"items":[{"name":"a","extra":1}]}	{"items":[{"name":"a","count":0}]}		end
+first-strict	{"items":[{"name":"a","extra":1}]}	{"items":[{"name":"a","count":0}]}	json: unknown field "extra"	
+all	{"inner":{"name":"a"},"inner":{"count":2}}	{"inner":{"name":"a","count":2}}		
+first	{"inner":{"name":"a"},"inner":{"count":2}}	{"inner":{"name":"a","count":2}}		end
+first-strict	{"inner":{"name":"a"},"inner":{"count":2}}	{"inner":{"name":"a","count":2}}		end
+all	{"pointer":{"name":"a"},"pointer":{"count":2}}	{"pointer":{"name":"a","count":2}}		
+first	{"pointer":{"name":"a"},"pointer":{"count":2}}	{"pointer":{"name":"a","count":2}}		end
+first-strict	{"pointer":{"name":"a"},"pointer":{"count":2}}	{"pointer":{"name":"a","count":2}}		end
+all	{"pointer":{"name":"a"},"pointer":null}	{}		
+first	{"pointer":{"name":"a"},"pointer":null}	{}		end
+first-strict	{"pointer":{"name":"a"},"pointer":null}	{}		end
+all	{"map":{"a":"1"},"map":{"b":"2"}}	{"map":{"a":"1","b":"2"}}		
+first	{"map":{"a":"1"},"map":{"b":"2"}}	{"map":{"a":"1","b":"2"}}		end
+first-strict	{"map":{"a":"1"},"map":{"b":"2"}}	{"map":{"a":"1","b":"2"}}		end
+all	{"list":["a","b"],"list":["c"]}	{"list":["c"]}		
+first	{"list":["a","b"],"list":["c"]}	{"list":["c"]}		end
+first-strict	{"list":["a","b"],"list":["c"]}	{"list":["c"]}		end
+all	{"list":["a","b"],"list":null}	{}		
+first	{"list":["a","b"],"list":null}	{}		end
+first-strict	{"list":["a","b"],"list":null}	{}		end
+all	{"items":[{"name":"a","count":1}],"items":[{"count":2}]}	{"items":[{"name":"a","count":2}]}		
+first	{"items":[{"name":"a","count":1}],"items":[{"count":2}]}	{"items":[{"name":"a","count":2}]}		end
+first-strict	{"items":[{"name":"a","count":1}],"items":[{"count":2}]}	{"items":[{"name":"a","count":2}]}		end
+all	{"map":{"a":"1","a":"2"}}	{"map":{"a":"2"}}		
+first	{"map":{"a":"1","a":"2"}}	{"map":{"a":"2"}}		end
+first-strict	{"map":{"a":"1","a":"2"}}	{"map":{"a":"2"}}		end
+all	{"list":["a","b"],"list":[null]}	{"list":["a"]}		
+first	{"list":["a","b"],"list":[null]}	{"list":["a"]}		end
+first-strict	{"list":["a","b"],"list":[null]}	{"list":["a"]}		end
+all	{"text":null,"request_id":null,"number":null,"flag":null,"real":null,"maybe":null,"inner":null,"pointer":null,"list":null,"map":null,"raw":null,"bytes":null,"at":null,"later":null}	{"raw":null}		
+first	{"text":null,"request_id":null,"number":null,"flag":null,"real":null,"maybe":null,"inner":null,"pointer":null,"list":null,"map":null,"raw":null,"bytes":null,"at":null,"later":null}	{"raw":null}		end
+first-strict	{"text":null,"request_id":null,"number":null,"flag":null,"real":null,"maybe":null,"inner":null,"pointer":null,"list":null,"map":null,"raw":null,"bytes":null,"at":null,"later":null}	{"raw":null}		end
+all	{"text":"a","text":null}	{"text":"a"}		
+first	{"text":"a","text":null}	{"text":"a"}		end
+first-strict	{"text":"a","text":null}	{"text":"a"}		end
+all	{"number":1,"number":null}	{"number":1}		
+first	{"number":1,"number":null}	{"number":1}		end
+first-strict	{"number":1,"number":null}	{"number":1}		end
+all	{"list":[null,"a"]}	{"list":["","a"]}		
+first	{"list":[null,"a"]}	{"list":["","a"]}		end
+first-strict	{"list":[null,"a"]}	{"list":["","a"]}		end
+all	{"items":[null]}	{"items":[{"name":"","count":0}]}		
+first	{"items":[null]}	{"items":[{"name":"","count":0}]}		end
+first-strict	{"items":[null]}	{"items":[{"name":"","count":0}]}		end
+all	{"map":{"a":null}}	{"map":{"a":""}}		
+first	{"map":{"a":null}}	{"map":{"a":""}}		end
+first-strict	{"map":{"a":null}}	{"map":{"a":""}}		end
+all	{"text":"\\u003c\\/\\b\\f\\n\\r\\t\\"\\\\"}	{"text":"\\u003c/\\b\\f\\n\\r\\t\\"\\\\"}		
+first	{"text":"\\u003c\\/\\b\\f\\n\\r\\t\\"\\\\"}	{"text":"\\u003c/\\b\\f\\n\\r\\t\\"\\\\"}		end
+first-strict	{"text":"\\u003c\\/\\b\\f\\n\\r\\t\\"\\\\"}	{"text":"\\u003c/\\b\\f\\n\\r\\t\\"\\\\"}		end
+all	{"text":"\\ud83d\\ude00"}	{"text":"\xf0\x9f\x98\x80"}		
+first	{"text":"\\ud83d\\ude00"}	{"text":"\xf0\x9f\x98\x80"}		end
+first-strict	{"text":"\\ud83d\\ude00"}	{"text":"\xf0\x9f\x98\x80"}		end
+all	{"text":"\\ud83d"}	{"text":"\xef\xbf\xbd"}		
+first	{"text":"\\ud83d"}	{"text":"\xef\xbf\xbd"}		end
+first-strict	{"text":"\\ud83d"}	{"text":"\xef\xbf\xbd"}		end
+all	{"text":"\\ude00"}	{"text":"\xef\xbf\xbd"}		
+first	{"text":"\\ude00"}	{"text":"\xef\xbf\xbd"}		end
+first-strict	{"text":"\\ude00"}	{"text":"\xef\xbf\xbd"}		end
+all	{"text":"\\ud83dx"}	{"text":"\xef\xbf\xbdx"}		
+first	{"text":"\\ud83dx"}	{"text":"\xef\xbf\xbdx"}		end
+first-strict	{"text":"\\ud83dx"}	{"text":"\xef\xbf\xbdx"}		end
+all	{"text":"\\ud83d\\u0041"}	{"text":"\xef\xbf\xbdA"}		
+first	{"text":"\\ud83d\\u0041"}	{"text":"\xef\xbf\xbdA"}		end
+first-strict	{"text":"\\ud83d\\u0041"}	{"text":"\xef\xbf\xbdA"}		end
+all	{"text":"\\ud83d\\ud83d\\ude00"}	{"text":"\xef\xbf\xbd\xf0\x9f\x98\x80"}		
+first	{"text":"\\ud83d\\ud83d\\ude00"}	{"text":"\xef\xbf\xbd\xf0\x9f\x98\x80"}		end
+first-strict	{"text":"\\ud83d\\ud83d\\ude00"}	{"text":"\xef\xbf\xbd\xf0\x9f\x98\x80"}		end
+all	{"text":"\\ufffd"}	{"text":"\xef\xbf\xbd"}		
+first	{"text":"\\ufffd"}	{"text":"\xef\xbf\xbd"}		end
+first-strict	{"text":"\\ufffd"}	{"text":"\xef\xbf\xbd"}		end
+all	{"text":"\\u0000"}	{"text":"\\u0000"}		
+first	{"text":"\\u0000"}	{"text":"\\u0000"}		end
+first-strict	{"text":"\\u0000"}	{"text":"\\u0000"}		end
+all	{"text":"\\uD83D\\uDE00\\u00E9"}	{"text":"\xf0\x9f\x98\x80\xc3\xa9"}		
+first	{"text":"\\uD83D\\uDE00\\u00E9"}	{"text":"\xf0\x9f\x98\x80\xc3\xa9"}		end
+first-strict	{"text":"\\uD83D\\uDE00\\u00E9"}	{"text":"\xf0\x9f\x98\x80\xc3\xa9"}		end
+all	{"text":"\\x41"}	{}	invalid escape sequence `\\x` in string	
+first	{"text":"\\x41"}	{}	invalid escape sequence `\\x` in string	
+first-strict	{"text":"\\x41"}	{}	invalid escape sequence `\\x` in string	
+all	{"text":"\\u12"}	{}	invalid escape sequence `\\u12"}` in string	
+first	{"text":"\\u12"}	{}	invalid escape sequence `\\u12"}` in string	
+first-strict	{"text":"\\u12"}	{}	invalid escape sequence `\\u12"}` in string	
+all	{"text":"\\u12G4"}	{}	invalid escape sequence `\\u12G4` in string	
+first	{"text":"\\u12G4"}	{}	invalid escape sequence `\\u12G4` in string	
+first-strict	{"text":"\\u12G4"}	{}	invalid escape sequence `\\u12G4` in string	
+all	{"text":"\\'"}	{}	invalid escape sequence `\\'` in string	
+first	{"text":"\\'"}	{}	invalid escape sequence `\\'` in string	
+first-strict	{"text":"\\'"}	{}	invalid escape sequence `\\'` in string	
+all	{"text":"\\	{}	unexpected end of JSON input	
+first	{"text":"\\	{}	unexpected EOF	
+first-strict	{"text":"\\	{}	unexpected EOF	
+all	{"text":"a\x0ab"}	{}	invalid character '\\n' in string	
+first	{"text":"a\x0ab"}	{}	invalid character '\\n' in string	
+first-strict	{"text":"a\x0ab"}	{}	invalid character '\\n' in string	
+all	{"text":"a\x09b"}	{}	invalid character '\\t' in string	
+first	{"text":"a\x09b"}	{}	invalid character '\\t' in string	
+first-strict	{"text":"a\x09b"}	{}	invalid character '\\t' in string	
+all	{"text":"\x00"}	{}	invalid character '\\x00' in string	
+first	{"text":"\x00"}	{}	invalid character '\\x00' in string	
+first-strict	{"text":"\x00"}	{}	invalid character '\\x00' in string	
+all	{"text":"\x7f"}	{"text":"\x7f"}		
+first	{"text":"\x7f"}	{"text":"\x7f"}		end
+first-strict	{"text":"\x7f"}	{"text":"\x7f"}		end
+all	{"text":"\xe2\x80\xa8"}	{"text":"\\u2028"}		
+first	{"text":"\xe2\x80\xa8"}	{"text":"\\u2028"}		end
+first-strict	{"text":"\xe2\x80\xa8"}	{"text":"\\u2028"}		end
+all	{"text":"\xff"}	{"text":"\xef\xbf\xbd"}		
+first	{"text":"\xff"}	{"text":"\xef\xbf\xbd"}		end
+first-strict	{"text":"\xff"}	{"text":"\xef\xbf\xbd"}		end
+all	{"text":"\xff\xfe"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd"}		
+first	{"text":"\xff\xfe"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd"}		end
+first-strict	{"text":"\xff\xfe"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd"}		end
+all	{"text":"\xe2\x82"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd"}		
+first	{"text":"\xe2\x82"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd"}		end
+first-strict	{"text":"\xe2\x82"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd"}		end
+all	{"text":"\xe2\x82x"}	{"text":"\xef\xbf\xbd\xef\xbf\xbdx"}		
+first	{"text":"\xe2\x82x"}	{"text":"\xef\xbf\xbd\xef\xbf\xbdx"}		end
+first-strict	{"text":"\xe2\x82x"}	{"text":"\xef\xbf\xbd\xef\xbf\xbdx"}		end
+all	{"text":"\xed\xa0\x80"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"}		
+first	{"text":"\xed\xa0\x80"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"}		end
+first-strict	{"text":"\xed\xa0\x80"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"}		end
+all	{"text":"\xf0\x9f\x98"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"}		
+first	{"text":"\xf0\x9f\x98"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"}		end
+first-strict	{"text":"\xf0\x9f\x98"}	{"text":"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"}		end
+all	{"extra":"\xff"}	{}		
+first	{"extra":"\xff"}	{}		end
+first-strict	{"extra":"\xff"}	{}	json: unknown field "extra"	
+all	\xff	{}	invalid character '\\xff' looking for beginning of value	
+first	\xff	{}	invalid character '\\xff' looking for beginning of value	
+first-strict	\xff	{}	invalid character '\\xff' looking for beginning of value	
+all	{\xff}	{}	invalid character '\\xff' looking for beginning of object key string	
+first	{\xff}	{}	invalid character '\\xff' looking for beginning of object key string	
+first-strict	{\xff}	{}	invalid character '\\xff' looking for beginning of object key string	
+all	{"number":0}	{}		
+first	{"number":0}	{}		end
+first-strict	{"number":0}	{}		end
+all	{"number":-0}	{}		
+first	{"number":-0}	{}		end
+first-strict	{"number":-0}	{}		end
+all	{"number":-1}	{"number":-1}		
+first	{"number":-1}	{"number":-1}		end
+first-strict	{"number":-1}	{"number":-1}		end
+all	{"number":+1}	{}	invalid character '+' looking for beginning of value	
+first	{"number":+1}	{}	invalid character '+' looking for beginning of value	
+first-strict	{"number":+1}	{}	invalid character '+' looking for beginning of value	
+all	{"number":01}	{}	invalid character '1' after object key:value pair	
+first	{"number":01}	{}	invalid character '1' after object key:value pair	
+first-strict	{"number":01}	{}	invalid character '1' after object key:value pair	
+all	{"number":-}	{}	invalid character '}' in numeric literal	
+first	{"number":-}	{}	invalid character '}' in numeric literal	
+first-strict	{"number":-}	{}	invalid character '}' in numeric literal	
+all	{"number":1.0}	{}	json: cannot unmarshal number 1.0 into Go struct field sample.number of type int	
+first	{"number":1.0}	{}	json: cannot unmarshal number 1.0 into Go struct field sample.number of type int	
+first-strict	{"number":1.0}	{}	json: cannot unmarshal number 1.0 into Go struct field sample.number of type int	
+all	{"number":1.5}	{}	json: cannot unmarshal number 1.5 into Go struct field sample.number of type int	
+first	{"number":1.5}	{}	json: cannot unmarshal number 1.5 into Go struct field sample.number of type int	
+first-strict	{"number":1.5}	{}	json: cannot unmarshal number 1.5 into Go struct field sample.number of type int	
+all	{"number":1.}	{}	invalid character '}' in numeric literal	
+first	{"number":1.}	{}	invalid character '}' in numeric literal	
+first-strict	{"number":1.}	{}	invalid character '}' in numeric literal	
+all	{"number":.5}	{}	invalid character '.' looking for beginning of value	
+first	{"number":.5}	{}	invalid character '.' looking for beginning of value	
+first-strict	{"number":.5}	{}	invalid character '.' looking for beginning of value	
+all	{"number":1e3}	{}	json: cannot unmarshal number 1e3 into Go struct field sample.number of type int	
+first	{"number":1e3}	{}	json: cannot unmarshal number 1e3 into Go struct field sample.number of type int	
+first-strict	{"number":1e3}	{}	json: cannot unmarshal number 1e3 into Go struct field sample.number of type int	
+all	{"number":1E+2}	{}	json: cannot unmarshal number 1E+2 into Go struct field sample.number of type int	
+first	{"number":1E+2}	{}	json: cannot unmarshal number 1E+2 into Go struct field sample.number of type int	
+first-strict	{"number":1E+2}	{}	json: cannot unmarshal number 1E+2 into Go struct field sample.number of type int	
+all	{"number":1e}	{}	invalid character '}' in numeric literal	
+first	{"number":1e}	{}	invalid character '}' in numeric literal	
+first-strict	{"number":1e}	{}	invalid character '}' in numeric literal	
+all	{"number":"1"}	{}	json: cannot unmarshal string into Go struct field sample.number of type int	
+first	{"number":"1"}	{}	json: cannot unmarshal string into Go struct field sample.number of type int	
+first-strict	{"number":"1"}	{}	json: cannot unmarshal string into Go struct field sample.number of type int	
+all	{"number":0x10}	{}	invalid character 'x' after object key:value pair	
+first	{"number":0x10}	{}	invalid character 'x' after object key:value pair	
+first-strict	{"number":0x10}	{}	invalid character 'x' after object key:value pair	
+all	{"number":9223372036854775807}	{"number":9223372036854775807}		
+first	{"number":9223372036854775807}	{"number":9223372036854775807}		end
+first-strict	{"number":9223372036854775807}	{"number":9223372036854775807}		end
+all	{"number":9223372036854775808}	{}	json: cannot unmarshal number 9223372036854775808 into Go struct field sample.number of type int	
+first	{"number":9223372036854775808}	{}	json: cannot unmarshal number 9223372036854775808 into Go struct field sample.number of type int	
+first-strict	{"number":9223372036854775808}	{}	json: cannot unmarshal number 9223372036854775808 into Go struct field sample.number of type int	
+all	{"number":-9223372036854775808}	{"number":-9223372036854775808}		
+first	{"number":-9223372036854775808}	{"number":-9223372036854775808}		end
+first-strict	{"number":-9223372036854775808}	{"number":-9223372036854775808}		end
+all	{"number":-9223372036854775809}	{}	json: cannot unmarshal number -9223372036854775809 into Go struct field sample.number of type int	
+first	{"number":-9223372036854775809}	{}	json: cannot unmarshal number -9223372036854775809 into Go struct field sample.number of type int	
+first-strict	{"number":-9223372036854775809}	{}	json: cannot unmarshal number -9223372036854775809 into Go struct field sample.number of type int	
+all	{"request_id":18446744073709551615}	{"request_id":18446744073709551615}		
+first	{"request_id":18446744073709551615}	{"request_id":18446744073709551615}		end
+first-strict	{"request_id":18446744073709551615}	{"request_id":18446744073709551615}		end
+all	{"request_id":18446744073709551616}	{}	json: cannot unmarshal number 18446744073709551616 into Go struct field sample.request_id of type uint64	
+first	{"request_id":18446744073709551616}	{}	json: cannot unmarshal number 18446744073709551616 into Go struct field sample.request_id of type uint64	
+first-strict	{"request_id":18446744073709551616}	{}	json: cannot unmarshal number 18446744073709551616 into Go struct field sample.request_id of type uint64	
+all	{"request_id":-1}	{}	json: cannot unmarshal number -1 into Go struct field sample.request_id of type uint64	
+first	{"request_id":-1}	{}	json: cannot unmarshal number -1 into Go struct field sample.request_id of type uint64	
+first-strict	{"request_id":-1}	{}	json: cannot unmarshal number -1 into Go struct field sample.request_id of type uint64	
+all	{"request_id":-0}	{}	json: cannot unmarshal number -0 into Go struct field sample.request_id of type uint64	
+first	{"request_id":-0}	{}	json: cannot unmarshal number -0 into Go struct field sample.request_id of type uint64	
+first-strict	{"request_id":-0}	{}	json: cannot unmarshal number -0 into Go struct field sample.request_id of type uint64	
+all	{"request_id":9007199254740993}	{"request_id":9007199254740993}		
+first	{"request_id":9007199254740993}	{"request_id":9007199254740993}		end
+first-strict	{"request_id":9007199254740993}	{"request_id":9007199254740993}		end
+all	{"small":4294967295}	{"small":4294967295}		
+first	{"small":4294967295}	{"small":4294967295}		end
+first-strict	{"small":4294967295}	{"small":4294967295}		end
+all	{"small":4294967296}	{}	json: cannot unmarshal number 4294967296 into Go struct field sample.small of type uint32	
+first	{"small":4294967296}	{}	json: cannot unmarshal number 4294967296 into Go struct field sample.small of type uint32	
+first-strict	{"small":4294967296}	{}	json: cannot unmarshal number 4294967296 into Go struct field sample.small of type uint32	
+all	{"real":1e400}	{}	json: cannot unmarshal number 1e400 into Go struct field sample.real of type float64	
+first	{"real":1e400}	{}	json: cannot unmarshal number 1e400 into Go struct field sample.real of type float64	
+first-strict	{"real":1e400}	{}	json: cannot unmarshal number 1e400 into Go struct field sample.real of type float64	
+all	{"real":1e-400}	{}		
+first	{"real":1e-400}	{}		end
+first-strict	{"real":1e-400}	{}		end
+all	{"real":1}	{"real":1}		
+first	{"real":1}	{"real":1}		end
+first-strict	{"real":1}	{"real":1}		end
+all	{"real":-0.0}	{}		
+first	{"real":-0.0}	{}		end
+first-strict	{"real":-0.0}	{}		end
+all	{"real":"1"}	{}	json: cannot unmarshal string into Go struct field sample.real of type float64	
+first	{"real":"1"}	{}	json: cannot unmarshal string into Go struct field sample.real of type float64	
+first-strict	{"real":"1"}	{}	json: cannot unmarshal string into Go struct field sample.real of type float64	
+all	{"real":0.1}	{"real":0.1}		
+first	{"real":0.1}	{"real":0.1}		end
+first-strict	{"real":0.1}	{"real":0.1}		end
+all	{"real":NaN}	{}	invalid character 'N' looking for beginning of value	
+first	{"real":NaN}	{}	invalid character 'N' looking for beginning of value	
+first-strict	{"real":NaN}	{}	invalid character 'N' looking for beginning of value	
+all	{"text":1,"number":2}	{"number":2}	json: cannot unmarshal number into Go struct field sample.text of type string	
+first	{"text":1,"number":2}	{"number":2}	json: cannot unmarshal number into Go struct field sample.text of type string	
+first-strict	{"text":1,"number":2}	{"number":2}	json: cannot unmarshal number into Go struct field sample.text of type string	
+all	{"text":{},"number":2}	{"number":2}	json: cannot unmarshal object into Go struct field sample.text of type string	
+first	{"text":{},"number":2}	{"number":2}	json: cannot unmarshal object into Go struct field sample.text of type string	
+first-strict	{"text":{},"number":2}	{"number":2}	json: cannot unmarshal object into Go struct field sample.text of type string	
+all	{"text":[],"number":2}	{"number":2}	json: cannot unmarshal array into Go struct field sample.text of type string	
+first	{"text":[],"number":2}	{"number":2}	json: cannot unmarshal array into Go struct field sample.text of type string	
+first-strict	{"text":[],"number":2}	{"number":2}	json: cannot unmarshal array into Go struct field sample.text of type string	
+all	{"flag":1,"number":2}	{"number":2}	json: cannot unmarshal number into Go struct field sample.flag of type bool	
+first	{"flag":1,"number":2}	{"number":2}	json: cannot unmarshal number into Go struct field sample.flag of type bool	
+first-strict	{"flag":1,"number":2}	{"number":2}	json: cannot unmarshal number into Go struct field sample.flag of type bool	
+all	{"flag":"true"}	{}	json: cannot unmarshal string into Go struct field sample.flag of type bool	
+first	{"flag":"true"}	{}	json: cannot unmarshal string into Go struct field sample.flag of type bool	
+first-strict	{"flag":"true"}	{}	json: cannot unmarshal string into Go struct field sample.flag of type bool	
+all	{"list":"a","number":2}	{"number":2}	json: cannot unmarshal string into Go struct field sample.list of type []string	
+first	{"list":"a","number":2}	{"number":2}	json: cannot unmarshal string into Go struct field sample.list of type []string	
+first-strict	{"list":"a","number":2}	{"number":2}	json: cannot unmarshal string into Go struct field sample.list of type []string	
+all	{"list":["a",1,"b"],"number":2}	{"number":2,"list":["a","","b"]}	json: cannot unmarshal number into sample.list.1 of type string	
+first	{"list":["a",1,"b"],"number":2}	{"number":2,"list":["a","","b"]}	json: cannot unmarshal number into sample.list.1 of type string	
+first-strict	{"list":["a",1,"b"],"number":2}	{"number":2,"list":["a","","b"]}	json: cannot unmarshal number into sample.list.1 of type string	
+all	{"list":{},"number":2}	{"number":2}	json: cannot unmarshal object into Go struct field sample.list of type []string	
+first	{"list":{},"number":2}	{"number":2}	json: cannot unmarshal object into Go struct field sample.list of type []string	
+first-strict	{"list":{},"number":2}	{"number":2}	json: cannot unmarshal object into Go struct field sample.list of type []string	
+all	{"map":[],"number":2}	{"number":2}	json: cannot unmarshal array into Go struct field sample.map of type map[string]string	
+first	{"map":[],"number":2}	{"number":2}	json: cannot unmarshal array into Go struct field sample.map of type map[string]string	
+first-strict	{"map":[],"number":2}	{"number":2}	json: cannot unmarshal array into Go struct field sample.map of type map[string]string	
+all	{"map":{"a":1,"b":"c"},"number":2}	{"number":2,"map":{"a":"","b":"c"}}	json: cannot unmarshal number into Go struct field sample.map.a of type string	
+first	{"map":{"a":1,"b":"c"},"number":2}	{"number":2,"map":{"a":"","b":"c"}}	json: cannot unmarshal number into Go struct field sample.map.a of type string	
+first-strict	{"map":{"a":1,"b":"c"},"number":2}	{"number":2,"map":{"a":"","b":"c"}}	json: cannot unmarshal number into Go struct field sample.map.a of type string	
+all	{"inner":[],"number":2}	{"number":2}	json: cannot unmarshal array into Go struct field sample.inner of type shares_test.inner	
+first	{"inner":[],"number":2}	{"number":2}	json: cannot unmarshal array into Go struct field sample.inner of type shares_test.inner	
+first-strict	{"inner":[],"number":2}	{"number":2}	json: cannot unmarshal array into Go struct field sample.inner of type shares_test.inner	
+all	{"inner":"a","number":2}	{"number":2}	json: cannot unmarshal string into Go struct field sample.inner of type shares_test.inner	
+first	{"inner":"a","number":2}	{"number":2}	json: cannot unmarshal string into Go struct field sample.inner of type shares_test.inner	
+first-strict	{"inner":"a","number":2}	{"number":2}	json: cannot unmarshal string into Go struct field sample.inner of type shares_test.inner	
+all	{"inner":{"name":1,"count":3},"number":2}	{"number":2,"inner":{"name":"","count":3}}	json: cannot unmarshal number into Go struct field sample.inner.name of type string	
+first	{"inner":{"name":1,"count":3},"number":2}	{"number":2,"inner":{"name":"","count":3}}	json: cannot unmarshal number into Go struct field sample.inner.name of type string	
+first-strict	{"inner":{"name":1,"count":3},"number":2}	{"number":2,"inner":{"name":"","count":3}}	json: cannot unmarshal number into Go struct field sample.inner.name of type string	
+all	{"items":[{"name":1},{"name":"b"}],"number":2}	{"number":2,"items":[{"name":"","count":0},{"name":"b","count":0}]}	json: cannot unmarshal number into Go struct field sample.items.0.name of type string	
+first	{"items":[{"name":1},{"name":"b"}],"number":2}	{"number":2,"items":[{"name":"","count":0},{"name":"b","count":0}]}	json: cannot unmarshal number into Go struct field sample.items.0.name of type string	
+first-strict	{"items":[{"name":1},{"name":"b"}],"number":2}	{"number":2,"items":[{"name":"","count":0},{"name":"b","count":0}]}	json: cannot unmarshal number into Go struct field sample.items.0.name of type string	
+all	{"items":{},"number":2}	{"number":2}	json: cannot unmarshal object into Go struct field sample.items of type []shares_test.inner	
+first	{"items":{},"number":2}	{"number":2}	json: cannot unmarshal object into Go struct field sample.items of type []shares_test.inner	
+first-strict	{"items":{},"number":2}	{"number":2}	json: cannot unmarshal object into Go struct field sample.items of type []shares_test.inner	
+all	{"raw": { "b" : 1 , "a":[ 1.0 ] } }	{"raw":{"b":1,"a":[1.0]}}		
+first	{"raw": { "b" : 1 , "a":[ 1.0 ] } }	{"raw":{"b":1,"a":[1.0]}}		end
+first-strict	{"raw": { "b" : 1 , "a":[ 1.0 ] } }	{"raw":{"b":1,"a":[1.0]}}		end
+all	{"raw":"\\u0041"}	{"raw":"\\u0041"}		
+first	{"raw":"\\u0041"}	{"raw":"\\u0041"}		end
+first-strict	{"raw":"\\u0041"}	{"raw":"\\u0041"}		end
+all	{"bytes":"AAEC"}	{"bytes":"AAEC"}		
+first	{"bytes":"AAEC"}	{"bytes":"AAEC"}		end
+first-strict	{"bytes":"AAEC"}	{"bytes":"AAEC"}		end
+all	{"bytes":"+/8="}	{"bytes":"+/8="}		
+first	{"bytes":"+/8="}	{"bytes":"+/8="}		end
+first-strict	{"bytes":"+/8="}	{"bytes":"+/8="}		end
+all	{"bytes":"-_8="}	{}	json: cannot unmarshal string into Go struct field sample.bytes of type []uint8: illegal base64 data at input byte 0	
+first	{"bytes":"-_8="}	{}	json: cannot unmarshal string into Go struct field sample.bytes of type []uint8: illegal base64 data at input byte 0	
+first-strict	{"bytes":"-_8="}	{}	json: cannot unmarshal string into Go struct field sample.bytes of type []uint8: illegal base64 data at input byte 0	
+all	{"bytes":"+/8"}	{}	json: cannot unmarshal string into Go struct field sample.bytes of type []uint8: illegal base64 data at input byte 0	
+first	{"bytes":"+/8"}	{}	json: cannot unmarshal string into Go struct field sample.bytes of type []uint8: illegal base64 data at input byte 0	
+first-strict	{"bytes":"+/8"}	{}	json: cannot unmarshal string into Go struct field sample.bytes of type []uint8: illegal base64 data at input byte 0	
+all	{"bytes":"AA\\nEC"}	{"bytes":"AAEC"}		
+first	{"bytes":"AA\\nEC"}	{"bytes":"AAEC"}		end
+first-strict	{"bytes":"AA\\nEC"}	{"bytes":"AAEC"}		end
+all	{"bytes":"AAE="}	{"bytes":"AAE="}		
+first	{"bytes":"AAE="}	{"bytes":"AAE="}		end
+first-strict	{"bytes":"AAE="}	{"bytes":"AAE="}		end
+all	{"bytes":"AAF="}	{"bytes":"AAE="}		
+first	{"bytes":"AAF="}	{"bytes":"AAE="}		end
+first-strict	{"bytes":"AAF="}	{"bytes":"AAE="}		end
+all	{"bytes":""}	{"bytes":""}		
+first	{"bytes":""}	{"bytes":""}		end
+first-strict	{"bytes":""}	{"bytes":""}		end
+all	{"bytes":[1,2]}	{"bytes":"AQI="}		
+first	{"bytes":[1,2]}	{"bytes":"AQI="}		end
+first-strict	{"bytes":[1,2]}	{"bytes":"AQI="}		end
+all	{"bytes":"!"}	{}	json: cannot unmarshal string into Go struct field sample.bytes of type []uint8: illegal base64 data at input byte 0	
+first	{"bytes":"!"}	{}	json: cannot unmarshal string into Go struct field sample.bytes of type []uint8: illegal base64 data at input byte 0	
+first-strict	{"bytes":"!"}	{}	json: cannot unmarshal string into Go struct field sample.bytes of type []uint8: illegal base64 data at input byte 0	
+all	{"at":"2026-12-25T10:00:00Z"}	{"at":"2026-12-25T10:00:00Z"}		
+first	{"at":"2026-12-25T10:00:00Z"}	{"at":"2026-12-25T10:00:00Z"}		end
+first-strict	{"at":"2026-12-25T10:00:00Z"}	{"at":"2026-12-25T10:00:00Z"}		end
+all	{"at":""}	{}	parsing time "" as "2006-01-02T15:04:05Z07:00": cannot parse "" as "2006"	
+first	{"at":""}	{}	parsing time "" as "2006-01-02T15:04:05Z07:00": cannot parse "" as "2006"	
+first-strict	{"at":""}	{}	parsing time "" as "2006-01-02T15:04:05Z07:00": cannot parse "" as "2006"	
+all	{"at":1}	{}	json: cannot unmarshal number into Go struct field sample.at of type time.Time	
+first	{"at":1}	{}	json: cannot unmarshal number into Go struct field sample.at of type time.Time	
+first-strict	{"at":1}	{}	json: cannot unmarshal number into Go struct field sample.at of type time.Time	
+all	{"at":"2026-12-25"}	{}	parsing time "2026-12-25" as "2006-01-02T15:04:05Z07:00": cannot parse "" as "T"	
+first	{"at":"2026-12-25"}	{}	parsing time "2026-12-25" as "2006-01-02T15:04:05Z07:00": cannot parse "" as "T"	
+first-strict	{"at":"2026-12-25"}	{}	parsing time "2026-12-25" as "2006-01-02T15:04:05Z07:00": cannot parse "" as "T"	
+all	{"later":"2026-12-25T10:00:00.5+01:00"}	{"later":"2026-12-25T10:00:00.5+01:00"}		
+first	{"later":"2026-12-25T10:00:00.5+01:00"}	{"later":"2026-12-25T10:00:00.5+01:00"}		end
+first-strict	{"later":"2026-12-25T10:00:00.5+01:00"}	{"later":"2026-12-25T10:00:00.5+01:00"}		end

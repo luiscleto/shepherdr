@@ -1,0 +1,15 @@
+what	value	sends
+a touch device at first	has no screen reader rows, stored: null	
+390 by 844, scale 3	44 by 40 cells of 8.409090909090908 by 18, area 390 by 748, padding 8px 2px	
+844 by 390, scale 3	98 by 15 cells of 8.39795918367347 by 18, area 844 by 294, padding 8px 2px	
+360 by 640, scale 2	40 by 29 cells of 8.4 by 18, area 360 by 544, padding 8px 2px	
+an emoji without a key press, support off	\xf0\x9f\x91\x8d	\xf0\x9f\x91\x8d
+a predicted word, support off	\xf0\x9f\x91\x8dhello 	hello 
+key code 229: a letter added		c
+key code 229: a letter gone		\x7f
+key code 229: a word replaced		the
+the on-screen Backspace		\x7f
+typing while Shepherdr doesn't answer	thez	z
+2.7 s later	Home TERMINAL 11 Controlling \xe2\x8b\xae ready The input was handed to the connection, but delivery could not be confirmed. Check the terminal before sending it again. Dismiss Send keys Release Esc Enter \xe2\x86\x91 \xe2\x86\x93 \xe2\x8c\xab Ctrl + c | typing is off	
+support turned on in Settings	has screen reader rows, stored: on	
+an emoji without a key press, support on	\xf0\x9f\x91\x8d	

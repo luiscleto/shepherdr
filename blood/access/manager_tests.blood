@@ -1,0 +1,548 @@
+/// What goes on for a sign-in, and that nothing of it goes on once it has ended.
+namespace access
+
+/// A manager with these devices, each signed in with the token that `token_of` gives.
+priv fn with_devices(names: Vec<str>) -> (Manager, str) needs { core.owner.Owner, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let folder = new_folder([])?
+    let (m, _) = Manager.open(Settings { path: "$folder/access.json", public_origin: "https://shepherdr.example", lifetime: .None })?
+    let state = state_of(m)
+    let now = now()
+    for name in names {
+        let passkey: access.passkey.Passkey = core.json.Data.blank()
+        passkey.id.push_str(name)
+        passkey.key.push_str("key")
+        state.credentials.push(Trusted {
+            trust_id: id_of(name), label: name.clone(), created_at: now, last_used_at: now, backup_observed_at: now, revoked_at: .None, credential: Kept { passkey }
+        })
+        state.sessions.push(Session {
+            digest: digest(token_of(name)), trust_id: id_of(name), created_at: now, lifetime: "30d", expires_at: .Some(later(now, 2592000)), fresh_trust_id: id_of(name), fresh_at: now
+        })
+    }
+    m.live.with { mut l => l.store.state = state.clone() }
+    (move m, folder)
+}
+
+priv fn nothing() {}
+
+priv fn id_of(name: str) -> str { core.text.Base64.write(.RawUrl, std.crypto.sha256(name)[0..16]) }
+
+priv fn token_of(name: str) -> str { digest("token of $name") }
+
+@derive(Copy)
+priv enum Way { SignOut, Revoke, Reset, Expire, Close }
+
+/// Ends the sign-in of "a" in one of the ways there are.
+priv fn end(m: Manager, way: Way, who: Identity) needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    match way {
+        .SignOut => { let _ = try sign_out(m, who) }
+        .Revoke => { let _ = try revoke(m, .None, who.trust_id) }
+        .Reset => { let _ = try reset(m) }
+        .Expire => {
+            m.live.with { mut l =>
+                for i in 0..l.store.state.sessions.len() {
+                    if l.store.state.sessions[i].digest == who.digest { l.store.state.sessions[i].expires_at = .Some(l.store.state.sessions[i].created_at) }
+                }
+            }
+            let _ = try m.expire()
+        }
+        .Close => { let Stopped { ended: _ } = m.stop() }
+    }
+}
+
+/// Six tasks send as fast as they can while the sign-in ends. Answers how many sent afterwards.
+priv fn sent_after(way: Way) -> i64
+    needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let (m, folder) = with_devices(["a", "b"])?
+    defer drop_folder(folder)
+    defer end_manager(move m)
+    let who = m.authenticate(token_of("a")) ?? return -1
+    let is_over = std.sync.Atomic.new(0u64)
+    let sent = std.sync.Atomic.new(0u64)
+    let late = std.sync.Atomic.new(0u64)
+    scope {
+        let senders = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..6 {
+            senders.push_linear(fork {
+                let goes = true
+                while goes {
+                    goes = m.guard(who) {
+                        if is_over.load(.SeqCst) == 1 { let _ = late.fetch_add(1, .SeqCst) }
+                        std.sys.Clock.sleep(std.time.nanos(20_000))
+                        if is_over.load(.SeqCst) == 1 { let _ = late.fetch_add(1, .SeqCst) }
+                        let _ = sent.fetch_add(1, .SeqCst)
+                    }
+                }
+            })
+        }
+        while sent.load(.SeqCst) < 50 { std.sys.Clock.sleep(std.time.millis(1)) }
+        end(m, way, who)
+        is_over.store(1, .SeqCst)
+        senders.drain_with { move t => t.join_ok() }
+    }
+    let n = std.sync.Atomic.into_inner(move late).to_i64()
+    let _ = std.sync.Atomic.into_inner(move is_over)
+    let _ = std.sync.Atomic.into_inner(move sent)
+    n
+}
+
+test "nothing is sent for a sign-in once whatever ended it has answered" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true), NoNotices(), NoPages() } {
+        for _ in 0..20 {
+            assert sent_after(.SignOut)? == 0
+            assert sent_after(.Revoke)? == 0
+            assert sent_after(.Reset)? == 0
+            assert sent_after(.Expire)? == 0
+            assert sent_after(.Close)? == 0
+        }
+    }
+}
+
+/// While a step of "b" is stuck, "a" signs out, and the step ends only after that.
+priv fn passes_a_stuck_step() -> bool
+    needs { core.owner.Owner, Pages, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let (m, folder) = with_devices(["a", "b"])?
+    defer drop_folder(folder)
+    defer end_manager(move m)
+    let a = m.authenticate(token_of("a")) ?? return false
+    let b = m.authenticate(token_of("b")) ?? return false
+    let is_in = std.sync.WaitFlag.new()
+    let may_go = std.sync.WaitFlag.new()
+    let went = false
+    scope {
+        let stuck = fork {
+            m.guard(b) {
+                is_in.notify_all()
+                let _ = may_go.wait_timeout(20_000_000_000)
+            }
+        }
+        is_in.wait_timeout(20_000_000_000)
+        let done: Result<(), No> = try sign_out(m, a)
+        went = done is .Ok(_) && !is_valid(m, a) && is_valid(m, b)
+        may_go.notify_all()
+        went = stuck.join_ok() && went
+    }
+    is_in.close()
+    may_go.close()
+    went
+}
+
+test "a slow terminal of one sign-in holds up no sign-out of another" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true), NoNotices(), NoPages() } { assert passes_a_stuck_step()? }
+}
+
+/// Answers whether the stream was told, and whether it had left when the sign-in's end was answered.
+priv fn waits_for_stream(way: Way) -> (bool, bool)
+    needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let (m, folder) = with_devices(["a", "b"])?
+    defer drop_folder(folder)
+    defer end_manager(move m)
+    let who = m.authenticate(token_of("a")) ?? return (false, false)
+    let is_in = std.sync.WaitFlag.new()
+    let left = std.sync.Atomic.new(0u64)
+    let (was_told, waited) = (false, false)
+    scope {
+        let stream = fork {
+            let slot = std.sync.IoSlot.new()
+            let box = slot.inbox()
+            let told = false
+            if slot.inbox_signal(box) is .Some(signal) {
+                let id = m.join(who, move signal)
+                is_in.notify_all()
+                told = (std.sync.wait_any(mut slot, [box], .Some(std.sync.wait_clock_ns() + 20_000_000_000)) ?? .None) is .Some(_)
+                std.sys.Clock.sleep(std.time.millis(30))
+                left.store(1, .SeqCst)
+                m.leave(id)
+            }
+            let _ = try slot.close()
+            told
+        }
+        is_in.wait_timeout(20_000_000_000)
+        end(m, way, who)
+        waited = left.load(.SeqCst) == 1
+        was_told = stream.join_ok()
+    }
+    is_in.close()
+    let _ = std.sync.Atomic.into_inner(move left)
+    (was_told, waited)
+}
+
+test "whatever ends a sign-in tells its streams and answers when they have left" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true), NoNotices(), NoPages() } {
+        for way in [Way.SignOut, .Revoke, .Reset, .Close] { assert waits_for_stream(way)? == (true, true) }
+        // Nobody waits for the answer of this one.
+        assert waits_for_stream(.Expire)? == (true, false)
+    }
+}
+
+/// A stream that comes late is told at once, and there is nothing to wait for.
+priv fn late_stream_is_told() -> bool needs { core.owner.Owner, Pages, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Random } fails { Broken } {
+    let (m, folder) = with_devices(["a", "b"])?
+    defer drop_folder(folder)
+    defer end_manager(move m)
+    let who = m.authenticate(token_of("a")) ?? return false
+    let _ = try sign_out(m, who)
+    let slot = std.sync.IoSlot.new()
+    let box = slot.inbox()
+    let told = false
+    if slot.inbox_signal(box) is .Some(signal) {
+        m.leave(m.join(who, move signal))
+        let ready: Vec<std.sync.WaitSource> = []
+        told = (slot.turn(mut ready) ?? 0) == 1
+    }
+    let _ = try slot.close()
+    let ran = m.guard(who) { nothing() }
+    told && !ran
+}
+
+test "a stream that opens after the sign-out is told at once" {
+    provide { std.sys.Host, Owners(true) } { provide { NoPages() } { assert late_stream_is_told()? } }
+}
+
+priv fn set_mode(folder: str, mode: u32) needs { std.sys.Fs } fails { Broken } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(folder), .ReadNonBlockNoFollow, 0) catch { e => fail broken("not opened: $e") }
+    defer std.sys.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode) catch { e => fail broken("not set: $e") }
+}
+
+/// Without permission to write, each change fails, and everything goes on as before.
+priv fn failed_write_changes_nothing() -> bool needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let (m, folder) = with_devices(["a", "b"])?
+    defer drop_folder(folder)
+    defer end_manager(move m)
+    let who = m.authenticate(token_of("a")) ?? return false
+    let wrote: Result<(), Broken> = try write_state("$folder/access.json", state_of(m))
+    if wrote is .Err(_) { return false }
+    let before = std.sys.Fs.read("$folder/access.json") ?? []
+    set_mode(folder, 0o500)?
+    let failed: u64 = 0
+    sign_out(m, who) catch { No.SignIn | No.Stale | No.LastDevice | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => failed += 1 }
+    let _ = revoke(m, .Some(who.clone()), id_of("b")) catch { No.SignIn | No.Stale | No.LastDevice | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => { failed += 1; Revoked { label: "", unfinished: .None } } }
+    reset(m) catch { No.SignIn | No.Stale | No.LastDevice | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => failed += 1 }
+    let _ = invite(m, .Some(who.clone())) catch { No.SignIn | No.Stale | No.LastDevice | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => { failed += 1; ("", core.text.NO_TIME) } }
+    let still = is_valid(m, who) && devices(m).len() == 2 && m.guard(who) { nothing() }
+    set_mode(folder, 0o700)?
+    let after = std.sys.Fs.read("$folder/access.json") ?? []
+    failed == 4 && still && before.len() > 0 && before == after
+}
+
+test "a change that can't be written changes nothing" {
+    provide { std.sys.Host, Owners(true), NoNotices(), NoPages() } { assert failed_write_changes_nothing()? }
+}
+
+priv layer NoRandom(): std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: 5 } }
+}
+
+priv fn opens(path: str) -> bool needs { core.owner.Owner, Pages, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let (m, _) = Manager.open(Settings { path: path.clone(), public_origin: "https://shepherdr.example", lifetime: .None }) catch { Broken { .. } => return false }
+    end_manager(move m)
+    true
+}
+
+/// Without random bytes from the system nothing is begun, invited or reset.
+priv fn refuses_without_random() -> bool needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let (m, folder) = with_devices(["a", "b"])?
+    defer drop_folder(folder)
+    defer end_manager(move m)
+    let who = m.authenticate(token_of("a")) ?? return false
+    let failed: u64 = 0
+    provide { NoRandom() } {
+        if (try begin_use(m, "", .None)) is .Err(_) { failed += 1 }
+        if (try begin_use(m, "", .Some(who.clone()))) is .Err(_) { failed += 1 }
+        if (try invite(m, .None)) is .Err(_) { failed += 1 }
+        if (try reset(m)) is .Err(_) { failed += 1 }
+        if !opens("$folder/other/access.json") { failed += 1 }
+    }
+    let still = is_valid(m, who)
+    failed == 5 && still
+}
+
+test "without random bytes nothing is begun" {
+    provide { std.sys.Host, Owners(true), NoNotices(), NoPages() } { assert refuses_without_random()? }
+}
+
+/// What the terminal bridge asks for, in the shape that it has there.
+priv shareable service PageSignIn {
+    fn guard(step: || -> ()) -> bool;
+    fn join(move signal: std.sync.InboxSignal) -> u64;
+    fn leave(id: u64);
+}
+
+priv layer SignInOf(m: Manager, who: Identity, seat: Seat): PageSignIn needs { std.sys.Clock } {
+    fn guard(step: || -> ()) -> bool { seat.guard(step) }
+    fn join(move signal: std.sync.InboxSignal) -> u64 { m.join(who, move signal) }
+    fn leave(id: u64) { m.leave(id) }
+}
+
+priv fn page_sends() -> bool needs { PageSignIn } { PageSignIn.guard({ => nothing() }) }
+
+/// As the handler of a page would: the manager and the seat are lent to it, and to the task of the
+/// terminal. Answers whether it could send before the sign-out and after it.
+priv fn serve_page(m: Manager, doors: Doors<TestPage>, seat: Seat, who: Identity) -> (bool, bool)
+    needs { Notices, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    provide { SignInOf(m, who, seat) } {
+        let before = false
+        scope {
+            let terminal = fork { page_sends() }
+            before = terminal.join_ok()
+        }
+        let e = new_ending()
+        end_again(m, mut e) { w => w == who }
+        drop_ending(move e)
+        (before, page_sends())
+    }
+}
+
+priv fn page_before_and_after(m: Manager, doors: Doors<TestPage>) -> (bool, bool)
+    needs { Notices, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let who = m.authenticate(token_of("a")) ?? return (false, true)
+    let gone = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let got = (false, true)
+    if doors.enter(m, who, TestPage { gone: gone.share() }) is .Some(seat) {
+        got = serve_page(m, doors, seat, who)
+        doors.leave(m, move seat)
+    }
+    gone.release()
+    got
+}
+
+test "the terminal bridge can hold a sign-in in the shape it asks for" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true) } { provide { NoNotices() } {
+        let got = (false, true)
+        let _ = with_pages(["a", "b"]) { m, doors =>
+            got = page_before_and_after(m, doors)
+            true
+        }?
+        assert got == (true, false)
+    } }
+}
+
+/// While somebody else's change is under way, a token that was never made is refused at once.
+priv fn refuses_garbage(m: Manager, doors: Doors<TestPage>) -> bool needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    m.change.with { mut _ =>
+        let made: Result<Begun<core.model.sign_in.NewPasskey>, No> = try begin_trust(m, "", token_of("nobody"), "Sample")
+        made is .Err(.Invitation)
+    }
+}
+
+test "a token that was never made waits for nobody's change" {
+    provide { std.sys.Host, Owners(true) } { assert with_pages(["a"]) { m, doors => refuses_garbage(m, doors) }? }
+}
+
+/// A page of the test, whose connection ends when `gone` is set.
+priv linear struct TestPage { gone: std.sync.Shared<std.sync.WaitFlag> }
+
+impl Page for TestPage {
+    fn hang_up(p: TestPage) { p.gone.with { f => f.notify_all() } }
+    fn release(move p: TestPage) {
+        let TestPage { gone } = move p
+        gone.release()
+    }
+}
+
+priv layer TestPages(d: Doors<TestPage>): Pages { fn hang_up(pages: Vec<u64>) -> HungUp { d.hang_up(pages) } }
+
+/// Two pages of "a" and one of "b" are open while "a" ends. Answers whether only the two were
+/// ended, whether the end waited for them, and whether a page that comes late is refused.
+priv fn pages_end(way: Way) -> (bool, bool, bool)
+    needs { core.owner.Owner, Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let doors = Doors.new<TestPage>()
+    let a = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let b = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let out: Result<(bool, bool, bool), Broken> = try pages_of_two(way, doors, a, b)
+    doors.close()
+    a.release()
+    b.release()
+    match move out { .Ok(x) => x, .Err(e) => fail e }
+}
+
+priv fn pages_of_two(way: Way, doors: Doors<TestPage>, of_a: std.sync.Shared<std.sync.WaitFlag>, of_b: std.sync.Shared<std.sync.WaitFlag>) -> (bool, bool, bool)
+    needs { core.owner.Owner, Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let (m, folder) = with_devices(["a", "b"])?
+    defer drop_folder(folder)
+    defer { provide { NoPages() } { end_manager(move m) } }
+    let a = m.authenticate(token_of("a")) ?? return (false, false, false)
+    let b = m.authenticate(token_of("b")) ?? return (false, false, false)
+    let left = std.sync.Atomic.new(0u64)
+    let is_in = std.sync.Atomic.new(0u64)
+    let waited = false
+    let only_these = false
+    scope {
+        let pages = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..2 {
+            pages.push_linear(fork {
+                if doors.enter(m, a, TestPage { gone: of_a.share() }) is .Some(seat) {
+                    let _ = is_in.fetch_add(1, .SeqCst)
+                    of_a.with { f => while !f.wait_timeout(1_000_000_000) {} }
+                    std.sys.Clock.sleep(std.time.millis(30))
+                    let _ = left.fetch_add(1, .SeqCst)
+                    doors.leave(m, move seat)
+                }
+            })
+        }
+        while is_in.load(.SeqCst) < 2 { std.sys.Clock.sleep(std.time.millis(1)) }
+        let other = doors.enter(m, b, TestPage { gone: of_b.share() })
+        provide { TestPages(doors) } { end(m, way, a) }
+        waited = left.load(.SeqCst) == 2
+        only_these = other is .Some(_) && !of_b.with { f => f.is_set() }
+        if move other is .Some(seat) { doors.leave(m, move seat) }
+        pages.drain_with { move t => t.join_ok() }
+    }
+    let is_late_refused = match doors.enter(m, a, TestPage { gone: of_a.share() }) {
+        .Some(seat) => {
+            doors.leave(m, move seat)
+            false
+        }
+        .None => true
+    }
+    (only_these, waited, is_late_refused)
+}
+
+test "a page is ended with its sign-in, and the answer waits until it has left" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true) } { provide { NoNotices() } {
+        for way in [Way.SignOut, .Revoke] { assert pages_end(way)? == (true, true, true) }
+        assert pages_end(.Expire)? == (true, false, true)
+    } }
+}
+
+/// The sign-in of "a" ends in a moment, first while nothing can be written. Answers whether it was
+/// ended by itself, with its page, and whether `stop` ends the thread.
+priv fn ends_by_itself(doors: Doors<TestPage>, gone: std.sync.Shared<std.sync.WaitFlag>) -> bool
+    needs { core.owner.Owner, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let (m, folder) = with_devices(["a", "b"])?
+    defer drop_folder(folder)
+    let a = m.authenticate(token_of("a")) ?? identity_of_nobody()
+    let right = false
+    let stopped = provide { TestPages(doors) } {
+        let seat = doors.enter(m, a, TestPage { gone: gone.share() })
+        m.live.with { mut l =>
+            for i in 0..l.store.state.sessions.len() {
+                if l.store.state.sessions[i].digest == a.digest { l.store.state.sessions[i].expires_at = .Some(later(now(), 1)) }
+            }
+        }
+        let shut: Result<(), Broken> = try set_mode(folder, 0o500)
+        scope {
+            let expiring = fork { m.keep_expiring() }
+            std.sys.Clock.sleep(std.time.millis(2500))
+            let is_kept = state_of(m).sessions.len() == 2 && !is_valid(m, a) && !gone.with { f => f.is_set() }
+            let opened: Result<(), Broken> = try set_mode(folder, 0o700)
+            let is_ended = gone.with { f => f.wait_timeout(10_000_000_000) }
+            let had_seat = seat is .Some(_)
+            if move seat is .Some(s) { doors.leave(m, move s) }
+            let stopped = m.stop()
+            expiring.join_ok()
+            right = shut is .Ok(_) && is_kept && opened is .Ok(_) && is_ended && had_seat && state_of(m).sessions.len() == 1
+            stopped
+        }
+    }
+    m.close(move stopped)
+    right
+}
+
+priv fn identity_of_nobody() -> Identity { Identity { digest: "", trust_id: "" } }
+
+test "a sign-in whose time is over is ended by itself, with its page" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true) } {
+        let doors = Doors.new<TestPage>()
+        let gone = std.sync.Shared.new(std.sync.WaitFlag.new())
+        let right: Result<bool, Broken> = try ends_by_itself(doors, gone)
+        doors.close()
+        gone.release()
+        assert right is .Ok(true)
+    }
+}
+
+/// Answers whether steps for a device run while it is trusted, and whether revoking it waits for
+/// the one under way.
+priv fn guards_a_device() -> (bool, bool)
+    needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { Broken } {
+    let (m, folder) = with_devices(["a", "b"])?
+    defer drop_folder(folder)
+    defer end_manager(move m)
+    let is_in = std.sync.WaitFlag.new()
+    let is_done = std.sync.Atomic.new(0u64)
+    let waited = false
+    // A device is trusted also without a sign-in.
+    let signed_out: Result<(), No> = try sign_out(m, m.authenticate(token_of("a")) ?? return (false, false))
+    scope {
+        let step = fork {
+            m.guard_device(id_of("a")) {
+                is_in.notify_all()
+                std.sys.Clock.sleep(std.time.millis(50))
+                is_done.store(1, .SeqCst)
+            }
+        }
+        is_in.wait_timeout(20_000_000_000)
+        let revoked: Result<Revoked, No> = try revoke(m, .None, id_of("a"))
+        waited = revoked is .Ok(_) && is_done.load(.SeqCst) == 1
+        waited = step.join_ok() && waited
+    }
+    is_in.close()
+    let _ = std.sync.Atomic.into_inner(move is_done)
+    (signed_out is .Ok(_) && waited, !m.guard_device(id_of("a")) { nothing() } && m.guard_device(id_of("b")) { nothing() })
+}
+
+test "a step for a device runs only while it is trusted, and revoking waits for it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true), NoNotices(), NoPages() } { assert guards_a_device()? == (true, true) }
+}
+
+/// The file has the address on every later start, too.
+priv fn address_after_restart() -> str needs { core.owner.Owner, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let folder = new_folder([])?
+    defer drop_folder(folder)
+    provide { NoPages() } {
+        let path = "$folder/access.json"
+        let (first, _) = Manager.open(Settings { path: path.clone(), public_origin: "https://shepherdr.example:8443", lifetime: .None })?
+        end_manager(move first)
+        let (m, _) = Manager.open(Settings { path, public_origin: "", lifetime: .None })?
+        defer end_manager(move m)
+        m.origin().text()
+    }
+}
+
+test "a later start has the address from the file" {
+    provide { std.sys.Host, Owners(true) } { assert address_after_restart()? == "https://shepherdr.example:8443" }
+}
+
+/// The third of three is signed in.
+priv fn refusals() -> (Vec<Answer>, bool) needs { core.owner.Owner, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let (m, folder) = with_devices(["a"])?
+    defer drop_folder(folder)
+    defer { provide { NoPages() } { end_manager(move m) } }
+    let sent: Vec<Answer> = []
+    let entered: u64 = 0
+    for cookies in ["other=1", "$SESSION_COOKIE=${token_of("x")}", "$SESSION_COOKIE=${token_of("a")}"] {
+        let caller = m.enter([std.bytes.of_str(cookies)]) { a => sent.push(a.clone()) }
+        if caller is .Some(_) { entered += 1 }
+    }
+    (sent, entered == 1)
+}
+
+test "a request without a sign-in that counts is refused, and its cookie stays" {
+    provide { std.sys.Host, Owners(true) } {
+        let (sent, one_entered) = refusals()?
+        assert one_entered && sent.len() == 2
+        for a in sent { assert a.status == 401 && a.cookies.len() == 0 }
+    }
+}
+
+/// Whether the answer to a sign-out takes the cookie away: of the sign-in itself, and of one that ended
+/// while the request was on its way.
+priv fn signs_out() -> Vec<(u16, bool)> needs { core.owner.Owner, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let (m, folder) = with_devices(["a"])?
+    defer drop_folder(folder)
+    provide { NoPages(), NoNotices() } {
+        defer end_manager(move m)
+        let out: Vec<(u16, bool)> = []
+        let a = Caller { who: m.authenticate(token_of("a")) }
+        for _ in 0..2 {
+            let got = m.answer(.SignOut, a, [], .Some(std.bytes.of_str("{}")))
+            out.push((got.status, got.cookies == [no_cookie(SESSION_COOKIE)]))
+        }
+        out
+    }
+}
+
+test "a sign-out takes the cookie away only if it was for that very sign-in" {
+    provide { std.sys.Host, Owners(true) } { assert signs_out()? == [(200, true), (401, false)] }
+}

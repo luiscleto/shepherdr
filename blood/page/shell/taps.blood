@@ -1,0 +1,48 @@
+/// Presses that were meant for something else: the rest of a double tap, or a key still held,
+/// after a sheet, a menu or a page went away or came.
+namespace page.shell
+
+/// The second half of a double tap comes this long after the first at most.
+pub const DOUBLE_TAP: f64 = 600.0
+priv const NEVER: f64 = -1.0e15
+
+@derive(Copy)
+pub struct Taps {
+    /// When a sheet last closed, and when something over the page last came or went.
+    closed: f64
+    changed: f64
+    /// The rest of the press that did it is ignored: a key until it is pressed again, and taps.
+    drop_keys: bool
+    drop_taps: bool
+}
+
+pub fn Taps.new() -> Taps { Taps { closed: NEVER, changed: NEVER, drop_keys: false, drop_taps: false } }
+
+pub fn Taps.sheet_closed(mut t: Taps, clock: f64) {
+    t.closed = clock
+    t.changed = clock
+}
+
+/// A tap now may be meant for what was there before.
+pub fn Taps.ignored(t: Taps, clock: f64) -> bool { clock - t.changed < DOUBLE_TAP }
+
+/// The same, but only after a sheet.
+pub fn Taps.after_sheet(t: Taps, clock: f64) -> bool { clock - t.closed < DOUBLE_TAP }
+
+/// Something came under the finger just now.
+pub fn Taps.ignore_rest(mut t: Taps, clock: f64) {
+    t.changed = clock
+    t.drop_keys = true
+    t.drop_taps = true
+}
+
+/// Whether to drop this key press. The first one that is new ends it.
+pub fn Taps.drops_key(mut t: Taps, again: bool) -> bool {
+    if t.drop_keys && !again { t.drop_keys = false }
+    t.drop_keys
+}
+
+pub fn Taps.drops_tap(mut t: Taps, clock: f64) -> bool {
+    if t.drop_taps && !t.ignored(clock) { t.drop_taps = false }
+    t.drop_taps
+}

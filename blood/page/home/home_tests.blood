@@ -1,0 +1,229 @@
+namespace page.home
+
+priv fn term(pane: str, title: str, agent: str) -> str {
+    let a = if agent == "" { "" } else { "\"agent\":$agent," }
+    "{\"actions\":[],$a\"pane_id\":\"$pane\",\"terminal_id\":\"id-$pane\",\"title\":\"$title\"}"
+}
+
+priv fn agent(name: str, status: str) -> str { "{\"kind\":\"$name\",\"name\":\"$name\",\"status\":\"$status\"}" }
+
+priv fn tab_of(id: str, label: str, terminals: str) -> str {
+    "{\"current\":false,\"id\":\"$id\",\"label\":\"$label\",\"number\":1,\"terminals\":[$terminals]}"
+}
+
+priv fn place(id: str, label: str, tabs: str, more: str) -> str { "{\"actions\":[],\"id\":\"$id\",\"label\":\"$label\",\"number\":1,\"tabs\":[$tabs]$more}" }
+
+priv fn side_text(connection: str, has_home: bool, blocked: u64, places: str) -> str {
+    let known = has_home && connection != "live"
+    "{\"can_open_terminals\":true,\"connection\":\"$connection\",\"gap\":0,\"has_home\":$has_home,\"herdr_version\":\"1.2\",\"last_known\":$known,\"home\":{\"blocked_count\":$blocked,\"error_count\":0,\"working_count\":1,\"workspaces\":[$places]}}"
+}
+
+priv fn state(tui: str, in_core: str) -> core.model.home.State {
+    core.model.home.read_state("{\"core\":$in_core,\"epoch\":\"0123456789abcdef0123456789abcdef\",\"tui\":$tui}") ?? core.model.home.State { epoch: "", tui: empty_side(), core: empty_side() }
+}
+
+priv fn with(places: str, blocked: u64) -> core.model.home.State { state(side_text("live", true, blocked, places), side_text("not_running", false, 0, "")) }
+
+priv fn at(h: core.model.home.Home, pane: str) -> Spot { find_terminal(h, pane) ?? Spot { space: Space { outer: 99, inner: .None }, tab: 0, terminal: 0 } }
+
+/// Helper & tools with Main (an agent that is blocked, a shell) and Logs (a shell).
+priv fn helper() -> str {
+    let gate = term("one", "Review 1", agent("Gate helper", "blocked"))
+    let shell = term("two", "Shell", "")
+    let main = tab_of("a", "Main", "$gate,$shell")
+    let logs = tab_of("b", "Logs", term("three", "tail", ""))
+    place("w", "Helper & tools", "$main,$logs", "")
+}
+
+test "every terminal is there once, and a view keeps only its own" {
+    let s = with(helper(), 1)
+    let h = s.tui.home
+    assert terminals(h).len() == 3 && terminal_count(h.workspaces[0]) == 3 && shows_tabs(h.workspaces[0])
+    assert terminal(h, at(h, "two")) is .Some(t) && t.title == "Shell"
+    let left = groups(h.workspaces[0], .Blocked)
+    assert left.len() == 1 && left[0].terminals == [0]
+    assert find_terminal(h, "nowhere").is_none()
+}
+
+priv fn read_out(h: core.model.home.Home, at: Spot, tabs: bool, herdr: Herdr) -> str {
+    let .Some(w) = space(h, at.space) else { return "" }
+    let .Some(t) = tab(h, at) else { return "" }
+    let .Some(one) = terminal(h, at) else { return "" }
+    spoken(w, t, one, tabs, herdr)
+}
+
+test "a row is read out with its title, place, agent and status, and no id" {
+    let s = with(helper(), 1)
+    let one = at(s.tui.home, "one")
+    assert read_out(s.tui.home, one, true, .Tui) == "Open Review 1, workspace Helper & tools, tab Main, Gate helper, blocked"
+    assert read_out(s.tui.home, one, false, .Core) == "Open Review 1, space Helper & tools, Gate helper, blocked"
+}
+
+test "a Herdr is settled after its first attempt, and present once it had a Home or can't be used" {
+    let cases = [
+        ("reconnecting", false, false, false), ("reconnecting", true, true, true), ("not_running", false, true, false), ("not_running", true, true, true),
+        ("incompatible", false, true, true), ("live", true, true, true),
+    ]
+    for c in cases {
+        let s = state(side_text(c.0, c.1, 0, ""), side_text("live", true, 0, ""))
+        assert is_settled(s.tui) == c.2 && is_present(s.tui) == c.3
+    }
+}
+
+test "Home waits for both Herdrs, then shows the remembered, the only, or Herdr Core" {
+    let live = side_text("live", true, 0, "")
+    let stopped = side_text("not_running", true, 0, "")
+    let absent = side_text("not_running", false, 0, "")
+    let early = side_text("reconnecting", false, 0, "")
+    let wrong = side_text("incompatible", false, 0, "")
+    let none: Option<Herdr> = .None
+    assert choose(state(early, early), none) == none
+    assert choose(state(live, early), .Some(.Tui)) == none
+    assert choose(state(live, live), none) == .Some(.Core)
+    assert choose(state(live, live), .Some(.Tui)) == .Some(.Tui)
+    assert choose(state(live, live), .Some(.Core)) == .Some(.Core)
+    assert choose(state(live, absent), .Some(.Core)) == .Some(.Tui)
+    assert choose(state(absent, live), .Some(.Tui)) == .Some(.Core)
+    assert choose(state(absent, absent), .Some(.Core)) == .Some(.Tui)
+    assert choose(state(live, stopped), none) == .Some(.Core)
+    assert choose(state(live, wrong), .Some(.Core)) == .Some(.Core)
+}
+
+test "the row of a terminal follows Herdr Core's tab rows" {
+    let one = tab_of("a", "a", term("t1", "t1", ""))
+    let both = "${term("t2", "t2", "")},${term("t3", "t3", "")}"
+    let two = tab_of("b", "b", both)
+    let s = with(place("w", "w", "$one,$two", ""), 0)
+    let h = s.tui.home
+    assert row_of(h, at(h, "t1"), .Core) == .Some(.Pane("t1")) && row_of(h, at(h, "t2"), .Core) == .Some(.Picker(tab_key("w", "b")))
+    assert row_of(h, at(h, "t1"), .Tui) == .Some(.Picker("w"))
+    let single = with(place("w", "w", one, ""), 0)
+    assert row_of(single.tui.home, Spot { space: Space { outer: 0, inner: .None }, tab: 0, terminal: 0 }, .Core) == .Some(.Pane("t1"))
+    assert tab_key("a\",\"b", "c") != tab_key("a", "b\",\"c") && tab_key("w\n", "b") == "[\"w\\n\",\"b\"]"
+}
+
+priv fn how(herdr: Herdr, mode: Mode, usable: bool) -> How { How { herdr, both: false, mode, reach: .Current, sign_in_off: true, usable, restore: .None } }
+
+/// Every text on the page, in order.
+priv fn read(d: page.dom.Tree, n: page.dom.Node) -> str {
+    if d.has(n, .Hidden) { return "" }
+    let s = d.item(n).text.clone()
+    for k in d.item(n).kids {
+        let more = read(d, k)
+        if more != "" { s = if s == "" { more } else { "$s|$more" } }
+    }
+    s
+}
+
+priv fn page() -> (page.dom.Tree, View) {
+    let d = page.dom.Tree.new()
+    let v = View.new(mut d, page.dom.key_of(1, 2), every_item())
+    (move d, move v)
+}
+
+test "a new Home keeps the rows that are still there, and one like the last changes nothing" {
+    let (d, v) = page()
+    let a = tab_of("a", "", term("t1", "one", ""))
+    let b = tab_of("b", "", term("t2", "two", agent("claude", "working")))
+    let s = with("${place("w1", "first", a, "")},${place("w2", "second", b, "")}", 0)
+    v.draw(mut d, s.tui, how(.Tui, .All, true))
+    let rows = (v.pane_row("t1"), v.pane_row("t2"))
+    assert d.connected(rows.0) && d.connected(rows.1)
+    d.out.bytes.clear()
+    v.draw(mut d, s.tui, how(.Tui, .All, true))
+    // Only where the page is scrolled is kept and put back.
+    assert d.out.bytes.byte(0) == 36 && d.out.bytes.byte(9) == 37 && d.out.bytes.len() == 18
+    let turned = with("${place("w2", "second", b, "")},${place("w1", "first", a, "")}", 0)
+    v.draw(mut d, turned.tui, how(.Tui, .All, true))
+    assert v.pane_row("t1") == rows.0 && v.pane_row("t2") == rows.1
+    let fewer = with(place("w2", "second", b, ""), 0)
+    v.draw(mut d, fewer.tui, how(.Tui, .All, true))
+    assert !d.connected(rows.0) && d.connected(rows.1)
+}
+
+test "names stay text, and rows of a Home that isn't current can't be pressed" {
+    let (d, v) = page()
+    let s = with(place("w1", "<img src=x>", tab_of("a", "", term("t1", "<b>one</b>", "")), ""), 0)
+    v.draw(mut d, s.tui, how(.Tui, .All, true))
+    let row = v.pane_row("t1")
+    assert d.item(row).tag == .Button && read(d, row).contains("<b>one</b>|<img src=x>")
+    v.press(mut d, s.tui, row)
+    assert v.wants.len() == 1 && v.wants[0] is .Open(pane) && pane == "t1"
+    v.wants.clear()
+    v.draw(mut d, s.tui, how(.Tui, .All, false))
+    assert d.item(v.pane_row("t1")).tag != .Button && read(d, page.dom.ROOT).contains("<b>one</b>")
+    v.press(mut d, s.tui, v.pane_row("t1"))
+    assert v.wants.len() == 0
+}
+
+test "the filter asks the browser for lower case, then keeps what matches" {
+    let (d, v) = page()
+    let a = tab_of("a", "", term("t1", "ONE", ""))
+    let b = tab_of("b", "", term("t2", "two", ""))
+    let s = with("${place("w1", "First", a, "")},${place("w2", "Second", b, "")}", 0)
+    v.draw(mut d, s.tui, how(.Tui, .All, true))
+    v.typed(mut d, s.tui, " FIRST ")
+    assert d.connected(v.pane_row("t2"))
+    v.lower(mut d, s.tui, ["first", "first", "", "one", "second", "", "two"])
+    assert !read(d, page.dom.ROOT).contains("Second")
+    v.typed(mut d, s.tui, "")
+    assert read(d, page.dom.ROOT).contains("Second")
+}
+
+test "the page without actions offers none" {
+    let d = page.dom.Tree.new()
+    let v = View.new(mut d, page.dom.key_of(1, 2), [])
+    let w = "{\"actions\":[\"close_workspace\",\"create_worktree\"],\"id\":\"w\",\"label\":\"w\",\"number\":1,\"tabs\":[${tab_of("a", "", term("t1", "one", ""))}]}"
+    let s = with(w, 0)
+    v.draw(mut d, s.tui, how(.Tui, .All, true))
+    assert !read(d, page.dom.ROOT).contains("⋮") && !read(d, page.dom.ROOT).contains("New space")
+    let (d2, v2) = page()
+    v2.draw(mut d2, s.tui, how(.Tui, .All, true))
+    assert read(d2, page.dom.ROOT).contains("⋮") && read(d2, page.dom.ROOT).contains("New space")
+}
+
+test "a sheet that is open when the screen grows closes before another menu opens" {
+    let both = "${term("p", "one", "")},${term("q", "two", "")}"
+    let with_actions = both.replace("\"actions\":[]", "\"actions\":[\"split_terminal\"]")
+    let w = "{\"actions\":[\"close_workspace\"],\"id\":\"s1\",\"label\":\"first\",\"number\":1,\"tabs\":[${tab_of("a", "", with_actions)}]}"
+    for other in ["s1", "é€"] {
+        let (d, v) = page()
+        let s = with("$w,${w.replace("\"s1\"", "\"é€\"").replace("\"p\"", "\"r\"").replace("\"q\"", "\"t\"")}", 0)
+        v.draw(mut d, s.tui, how(.Tui, .All, true))
+        v.phone = true
+        v.press(mut d, s.tui, v.space_row("s1"))
+        v.press(mut d, s.tui, v.menus.get_cloned_str("terminal:p").map({ move m => m.trigger }) ?? NONE)
+        assert v.menu == .Sheet { pane: "p" } && !d.has(v.sheet.layer, .Hidden)
+        v.phone = false
+        v.press(mut d, s.tui, v.menus.get_cloned_str("space:$other").map({ move m => m.trigger }) ?? NONE)
+        assert v.menu == .Below(.Space(other.clone())) && d.has(v.sheet.layer, .Hidden) && d.item(v.sheet.body).kids.len() == 0
+        v.draw(mut d, s.tui, how(.Tui, .All, true))
+        assert v.menu == .Below(.Space(other.clone()))
+    }
+}
+
+test "a place that Home no longer has reads as nothing" {
+    let s = with(helper(), 1)
+    let h = s.tui.home
+    for at in [Space { outer: 1, inner: .None }, Space { outer: 0, inner: .Some(0) }] { assert space(h, at) is .None }
+    for spot in [Spot { space: Space { outer: 0, inner: .None }, tab: 2, terminal: 0 }, Spot { space: Space { outer: 0, inner: .None }, tab: 1, terminal: 1 }] {
+        assert terminal(h, spot) is .None && row_of(h, spot, .Core).is_none()
+        let (d, v) = page()
+        assert v.draw_row(mut d, h, spot, false, true, false) == NONE
+    }
+}
+
+test "the filter goes with the Herdr it was for, before the other one shows" {
+    let (d, v) = page()
+    let a = place("w1", "First", tab_of("a", "", term("t1", "one", "")), "")
+    let b = place("w2", "Second", tab_of("b", "", term("t2", "two", "")), "")
+    let s = state(side_text("live", true, 0, a), side_text("live", true, 0, b))
+    v.draw(mut d, s.tui, how(.Tui, .All, true))
+    v.typed(mut d, s.tui, "first")
+    v.lower(mut d, s.tui, ["first"])
+    assert read(d, page.dom.ROOT).contains("First")
+    v.draw(mut d, s.core, how(.Core, .All, true))
+    let names = [core.text.lower(x) for x in v.asked]
+    v.lower(mut d, s.core, names)
+    assert v.query == "" && read(d, page.dom.ROOT).contains("Second")
+}

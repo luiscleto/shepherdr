@@ -1,0 +1,561 @@
+/// Home's picker and menus, its keys, and where the focus goes.
+namespace page.home
+
+pub fn View.pane_row(v: View, pane: str) -> page.dom.Node { if v.rows.get_cloned_str(pane) is .Some(n) { n.row } else { NONE } }
+
+/// The row of a space, of a tab by its `tab_key`, or the header of a space that lists its tabs.
+pub fn View.space_row(v: View, key: str) -> page.dom.Node {
+    if v.picks.get_cloned_str(key) is .Some(n) { return n.row }
+    if v.tab_picks.get_cloned_str(key) is .Some(n) { return n.row }
+    if v.listed.get_cloned_str(key) is .Some(n) { n.press } else { NONE }
+}
+
+/// Gives an element the focus, and remembers which row has it.
+fn View.focus(mut v: View, mut d: page.dom.Tree, n: page.dom.Node) {
+    if n == NONE { return }
+    d.focus(n)
+    if d.active == n { v.focused(d, n) }
+}
+
+/// An element got the focus.
+pub fn View.focused(mut v: View, d: page.dom.Tree, n: page.dom.Node) {
+    if !d.knows(n) { return }
+    let x = d.item(n)
+    match x.act {
+        OPEN => v.wants.push(.OnPane(x.of.clone()))
+        PICK | PICK_TAB => v.wants.push(.OnSpace(d.value_of(n, .WorkspaceKey)))
+        _ => {}
+    }
+}
+
+/// The space, tab and terminal that the element with the focus belongs to.
+fn View.anchor(v: View, d: page.dom.Tree, h: core.model.home.Home) -> Option<Anchor> {
+    let node = d.active
+    if !d.connected(node) { return .None }
+    let a = Anchor { node, header: false, space: .None, tab: .None, pane: .None }
+    for at in spaces(h) {
+        let .Some(w) = space(h, at) else { continue }
+        if v.listed.get_cloned_str(w.id) is .Some(n) && d.is_in(node, n.section) {
+            a.header = d.is_in(node, n.header)
+        } else if v.spaces.get_cloned_str(w.id) is .Some(n) && d.is_in(node, n.section) {
+        } else {
+            continue
+        }
+        a.space = .Some(w.id.clone())
+        for t in w.tabs {
+            if v.tab_items.get_cloned_str(tab_key(w.id, t.id)) is .Some(n) && d.is_in(node, n) { a.tab = .Some(t.id.clone()) }
+            for one in t.terminals {
+                let own = v.pane_row(one.pane_id) == node
+                let menu = v.menus.get_view_str(Of.name(.Terminal(one.pane_id.clone()))) is .Some(m) && d.is_in(node, m.container)
+                if own || menu { a.pane = .Some(one.pane_id.clone()) }
+            }
+        }
+        break
+    }
+    .Some(a)
+}
+
+fn View.focus_anchor(mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, a: Anchor) {
+    let to = a.node
+    if !d.connected(to) || !d.shown(to) {
+        to = NONE
+        if a.space is .Some(id) {
+            let head = if a.header && v.listed.get_cloned_str(id) is .Some(n) { n.press } else { NONE }
+            to = if d.connected(head) { head } else { v.home_row(d, h, id, a.tab, a.pane) }
+        }
+    }
+    v.focus(mut d, to)
+}
+
+/// The row that stands now for a terminal, tab or space, or the header of a closed space that
+/// lists its tabs.
+fn View.home_row(v: View, d: page.dom.Tree, h: core.model.home.Home, id: str, tab: Option<str>, pane: Option<str>) -> page.dom.Node {
+    let at = find_space(h, id) ?? return NONE
+    let .Some(w) = space(h, at) else { return NONE }
+    let spot: Option<Spot> = .None
+    if pane is .Some(p) {
+        for i in 0..w.tabs.len() { for j in 0..w.tabs[i].terminals.len() {
+            if spot.is_none() && w.tabs[i].terminals[j].pane_id == p { spot = .Some(Spot { space: at, tab: i, terminal: j }) }
+        } }
+    }
+    if spot.is_none() && tab is .Some(t) {
+        for i in 0..w.tabs.len() { if spot.is_none() && w.tabs[i].id == t && w.tabs[i].terminals.len() > 0 { spot = .Some(Spot { space: at, tab: i, terminal: 0 }) } }
+    }
+    if spot.is_none() { spot = first_terminal(w, at) }
+    let .Some(s) = spot else { return NONE }
+    let row = match row_of(h, s, v.herdr()) { .Some(.Pane(p)) => v.pane_row(p), .Some(.Picker(key)) => v.space_row(key), .None => NONE }
+    let head = if v.listed.get_cloned_str(id) is .Some(n) { n.press } else { NONE }
+    for n in [row, head] { if d.connected(n) && d.item(n).tag == page.dom.Tag.Button && d.shown(n) { return n } }
+    NONE
+}
+
+/// Where the focus goes when something over Home closes.
+fn View.behind(v: View, d: page.dom.Tree, preferred: page.dom.Node, row: page.dom.Node) -> page.dom.Node {
+    if d.connected(preferred) && !d.is_in(preferred, v.picker.layer) && !d.is_in(preferred, v.asking.layer) { return preferred }
+    if row != NONE { return row }
+    if d.connected(v.input) { return v.input }
+    if d.connected(v.all) && !d.has(v.all, .Hidden) { return v.all }
+    for n in d.find(page.dom.ROOT, [.Button, .Input]) { if d.shown(n) && !d.is_in(n, v.picker.layer) && !d.is_in(n, v.asking.layer) { return n } }
+    NONE
+}
+
+/// Whether the picker has a choice to offer.
+fn View.can_pick(v: View, w: core.model.home.Workspace, tab: Option<str>) -> bool {
+    let .Some(id) = tab else { return terminal_count(w) > 1 && !lists_tabs(v.herdr(), w) }
+    for t in w.tabs { if t.id == id { return t.terminals.len() > 1 } }
+    false
+}
+
+fn View.open_picker(mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, id: str, tab: Option<str>, back: page.dom.Node) {
+    let at = find_space(h, id) ?? return
+    let .Some(w) = space(h, at) else { return }
+    if !v.can_pick(w, tab) { return }
+    v.close_menu(mut d, false)
+    v.picking = .Some(Picker { space: id.clone(), tab: tab.clone(), back })
+    d.out.keep_scroll(PICKER_SCROLL, page.dom.DOCUMENT)
+    d.out.scroll_to(v.picker.body, 0.0)
+    let u = Used.new(v.key)
+    let _ = v.draw_picker(mut d, h, mut u)
+    v.focus(mut d, v.picker.close)
+}
+
+/// Shows the terminals to pick from. Gives the picker back if there is no longer a choice.
+fn View.draw_picker(mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, mut u: Used) -> Option<Picker> {
+    let .Some(p) = v.picking else {
+        d.flag(v.picker.layer, .Hidden, true)
+        return .None
+    }
+    let (id, only) = (p.space.clone(), p.tab.clone())
+    let at = find_space(h, id) ?? Space { outer: h.workspaces.len(), inner: .None }
+    let choice = space(h, at) is .Some(w) && v.can_pick(w, only)
+    if !choice {
+        let closed = std.mem.replace(mut v.picking, .None)
+        d.fill(v.picker.body, [])
+        d.flag(v.picker.layer, .Hidden, true)
+        return closed
+    }
+    let .Some(w) = space(h, at) else { return .None }
+    let (usable, menus) = (v.usable(), v.managed())
+    let tabs = [g.clone() for g in groups(w, .All) if only.is_none() || only is .Some(id) && w.tabs.get_view(g.tab) is .Some(t) && t.id == id]
+    d.text(v.picker.title, w.label)
+    d.text(v.picker.count, "${group_count(tabs)} terminals")
+    let named = shows_tabs(w)
+    let list: Vec<page.dom.Node> = []
+    for g in tabs {
+        let .Some(t) = w.tabs.get_view(g.tab) else { continue }
+        let key = tab_key(id, t.id)
+        u.groups.insert(key.clone(), true)
+        let n = v.groups.get_cloned_str(key) ?? {
+            let n = GroupNodes {
+                group: d.make(.Div, "tab-group", ""), heading: d.make(.Div, "tab-heading", ""), title: d.make(.H3, "", "")
+                current: d.make(.Span, "current-tab", "current"), list: d.make(.Ul, "terminal-list", "")
+            }
+            v.groups.insert(key.clone(), n)
+            n
+        }
+        d.text(n.title, t.label)
+        if t.current { d.fill(n.heading, [n.title, n.current]) } else { d.fill(n.heading, [n.title]) }
+        let items: Vec<page.dom.Node> = []
+        for i in g.terminals {
+            let s = Spot { space: at, tab: g.tab, terminal: i }
+            let .Some(one) = t.terminals.get_view(i) else { continue }
+            let pane = one.pane_id.clone()
+            let item = v.items.get_cloned_str(pane) ?? d.make(.Li, "", "")
+            v.items.insert(move pane, item)
+            let row = v.draw_row(mut d, h, s, named, usable, false)
+            let whole = v.terminal_action_row(mut d, h, s, row, menus, false, false)
+            d.fill(item, [whole])
+            items.push(item)
+        }
+        d.fill(n.list, items.view_of())
+        if named { d.fill(n.group, [n.heading, n.list]) } else { d.fill(n.group, [n.list]) }
+        list.push(n.group)
+    }
+    d.fill(v.picker.body, list.view_of())
+    d.flag(v.picker.layer, .Hidden, false)
+    .None
+}
+
+fn View.close_picker(mut v: View, mut d: page.dom.Tree, h: core.model.home.Home) {
+    if v.picking.is_none() || v.asking.job.is_some() { return }
+    v.close_menu(mut d, false)
+    let .Some(p) = std.mem.replace(mut v.picking, .None) else { return }
+    let row = v.home_row(d, h, p.space, p.tab, .None)
+    d.flag(v.picker.layer, .Hidden, true)
+    d.fill(v.picker.body, [])
+    d.out.scroll_back(PICKER_SCROLL, page.dom.DOCUMENT)
+    let to = v.behind(d, p.back, row)
+    v.focus(mut d, to)
+}
+
+fn item_code(i: Item) -> u32 {
+    match i {
+        .Terminal(a) => match a { .PinAgent => 0, .UnpinAgent => 1, .SplitTerminal => 2, .RenameTerminal => 3, .CloseTerminal => 4 }
+        .Space(a) => match a {
+            .RenameTab => 5, .NewTab => 6, .RenameSpace => 7, .CreateWorktree => 8, .CloseWorkspace => 9, .CloseGroup => 10, .DeleteCheckout => 11
+        }
+        .NewSpace => 12, .NewTicket => 13, .NewProject => 14, .Assigned => 15, .Tickets => 16, .ProjectTickets => 17
+    }
+}
+
+fn item_of(code: u32) -> Option<Item> {
+    for i in every_item() { if item_code(i) == code { return .Some(i) } }
+    for i in [Item.NewTicket, .NewProject, .Assigned, .Tickets, .ProjectTickets] { if item_code(i) == code { return .Some(i) } }
+    .None
+}
+
+/// Every action that menus can offer, in their order.
+pub fn every_item() -> Vec<Item> {
+    [
+        .Terminal(.PinAgent), .Terminal(.UnpinAgent), .Terminal(.SplitTerminal), .Terminal(.RenameTerminal), .Terminal(.CloseTerminal), .Space(.RenameTab)
+        .Space(.NewTab), .Space(.RenameSpace), .Space(.CreateWorktree), .Space(.CloseWorkspace), .Space(.CloseGroup), .Space(.DeleteCheckout), .NewSpace
+    ]
+}
+
+fn item_label(i: Item, h: Herdr) -> str {
+    match i {
+        .Terminal(a) => match a {
+            .PinAgent => "Pin", .UnpinAgent => "Unpin", .SplitTerminal => "New terminal", .RenameTerminal => "Rename terminal", .CloseTerminal => "Close terminal"
+        }
+        .Space(a) => match a {
+            .RenameTab => "Rename tab", .NewTab => "New tab", .RenameSpace => "Rename space", .CreateWorktree => "New worktree"
+            .CloseWorkspace => "Close ${space_word(h)}", .CloseGroup => "Close workspace", .DeleteCheckout => "Delete checkout"
+        }
+        .NewSpace => "New space"
+        .NewTicket => "New ticket"
+        .NewProject => "New project"
+        .Tickets => "Tickets for this ${space_word(h)}"
+        // These depend on more, and are in `Line`.
+        .Assigned | .ProjectTickets => ""
+    }
+}
+
+/// What this build offers of a terminal's or a space's own actions, in the menus' order.
+fn View.terminal_lines(v: View, t: core.model.home.Terminal) -> Vec<Line> {
+    [line(i, v.herdr()) for i in v.offers if i is .Terminal(a) && t.actions.contains(a)]
+}
+
+/// `alone` as in `ticket_lines`.
+fn View.space_lines(v: View, w: core.model.home.Workspace, alone: Option<bool>) -> Vec<Line> {
+    let (list, last): (Vec<Line>, Vec<Line>) = ([], [])
+    for i in v.offers {
+        let .Space(a) = i else { continue }
+        if a is .RenameTab || !w.actions.contains(a) { continue }
+        if a is .CloseWorkspace | .CloseGroup | .DeleteCheckout { last.push(line(i, v.herdr())) } else { list.push(line(i, v.herdr())) }
+    }
+    v.ticket_lines(w.id, alone, mut list)
+    for l in move last { list.push(l) }
+    list
+}
+
+fn View.renames_tab(v: View, w: core.model.home.Workspace) -> bool {
+    v.offers.contains(Item.Space(.RenameTab)) && w.actions.contains(core.model.home.WorkspaceAction.RenameTab)
+}
+
+fn View.has_menu(v: View, w: core.model.home.Workspace) -> bool { v.space_lines(w, .None).len() > 0 }
+
+fn View.space_action_row(mut v: View, mut d: page.dom.Tree, w: core.model.home.Workspace, primary: page.dom.Node, menus: bool) -> page.dom.Node {
+    if !menus || !v.has_menu(w) { return primary }
+    let m = v.space_menu(mut d, w)
+    d.class(m.root, "workspace-menu")
+    d.fill(m.container, [primary, m.root])
+    m.container
+}
+
+fn View.space_menu(mut v: View, mut d: page.dom.Tree, w: core.model.home.Workspace) -> MenuNodes {
+    v.menu_with(mut d, .Space(w.id.clone()), "Actions for ${w.label}", v.space_lines(w, .None))
+}
+
+/// `with_space` puts the space's own actions there too: the terminal's row stands for the space.
+fn View.terminal_action_row(
+    mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, s: Spot, primary: page.dom.Node, menus: bool, with_space: bool, as_tab: bool
+) -> page.dom.Node {
+    if !menus { return primary }
+    let .Some(w) = space(h, s.space) else { return primary }
+    let .Some(t) = terminal(h, s) else { return primary }
+    let items = v.terminal_lines(t)
+    if as_tab && v.renames_tab(w) { items.push(line(.Space(.RenameTab), v.herdr())) }
+    if with_space {
+        for i in move v.space_lines(w, .Some(t.agent.is_some())) { items.push(i) }
+    } else if v.ticket_space(w.id).is_some() {
+        if t.agent.is_some() { items.push(line(.NewTicket, v.herdr())) }
+        items.push(v.assigned_line(t.agent.is_some()))
+    }
+    if items.len() == 0 { return primary }
+    // Other terminals isn't a space: its lone terminal's menu is the terminal's.
+    let for_space = with_space && (v.herdr() == Herdr.Tui || v.has_menu(w))
+    let name = if as_tab && tab(h, s) is .Some(own) { own.label.clone() } else if for_space { w.label.clone() } else { t.title.clone() }
+    let m = v.menu_with(mut d, .Terminal(t.pane_id.clone()), "Actions for $name", items)
+    d.attr(m.trigger, .AriaHaspopup, if v.uses_sheet() { "dialog" } else { "menu" })
+    if v.menu is .Sheet { pane } && pane == t.pane_id { d.text(v.sheet.title, "Actions for ${t.title}") }
+    d.class(m.root, "workspace-menu terminal-menu")
+    d.fill(m.container, [primary, m.root])
+    m.container
+}
+
+/// A split tab's row.
+fn View.tab_action_row(
+    mut v: View, mut d: page.dom.Tree, w: core.model.home.Workspace, t: core.model.home.Tab, key: str, primary: page.dom.Node, menus: bool
+) -> page.dom.Node {
+    if !menus || !v.renames_tab(w) {
+        // Its only item went, so the menu doesn't come back open by itself.
+        if v.is_menu(.Tab(key.clone())) { v.menu = .Closed }
+        return primary
+    }
+    let m = v.menu_with(mut d, .Tab(key.clone()), "Actions for ${t.label}", [line(.Space(.RenameTab), v.herdr())])
+    d.class(m.root, "workspace-menu")
+    d.fill(m.container, [primary, m.root])
+    m.container
+}
+
+fn View.is_menu(v: View, of: Of) -> bool { v.menu.of() == .Some(of.clone()) }
+
+fn View.menu_with(mut v: View, mut d: page.dom.Tree, of: Of, label: str, items: Vec<Line>) -> MenuNodes {
+    let key = of.name()
+    let m = v.menus.get_cloned_str(key) ?? make_menu(mut d, of)
+    d.attr(m.trigger, .AriaLabel, label)
+    let list: Vec<page.dom.Node> = []
+    for i in items {
+        let n = NONE
+        let name = NONE
+        for one in m.items {
+            if one.item != i.item || one.id != i.id { continue }
+            n = one.button
+            name = one.name
+        }
+        if n == NONE {
+            n = d.button("", i.text, ITEM + item_code(i.item))
+            d.on(n, ITEM + item_code(i.item), key, i.id)
+            d.attr(n, .Role, "menuitem")
+            if i.item is .ProjectTickets {
+                name = d.make(.Bdi, "menu-project", "")
+                d.put(name, n, NONE)
+            }
+            m.items.push(LineNodes { item: i.item, id: i.id.clone(), button: n, name })
+        }
+        d.text(n, i.text)
+        if name != NONE { d.text(name, i.name) }
+        list.push(n)
+    }
+    d.fill(m.menu, list.view_of())
+    let open = v.is_menu(of)
+    d.flag(m.menu, .Hidden, !open)
+    d.attr(m.trigger, .AriaExpanded, if open { "true" } else { "false" })
+    v.menus.insert(move key, m.clone())
+    m
+}
+
+priv fn make_menu(mut d: page.dom.Tree, of: Of) -> MenuNodes {
+    let container = d.make(.Div, "workspace-action-row", "")
+    let root = d.make(.Div, "workspace-menu", "")
+    let trigger = d.button("workspace-menu-trigger", "⋮", MENU)
+    d.on(trigger, MENU, of.name(), "")
+    d.attr(trigger, .AriaHaspopup, "menu")
+    d.attr(trigger, .AriaExpanded, "false")
+    let menu = d.make(.Div, "workspace-menu-popover", "")
+    d.attr(menu, .Role, "menu")
+    d.flag(menu, .Hidden, true)
+    d.add(root, [trigger, menu])
+    MenuNodes { of: of.clone(), container, root, trigger, menu, items: [] }
+}
+
+fn View.drop_menu(mut v: View, mut d: page.dom.Tree, of: Of) {
+    if v.is_menu(of) { v.close_menu(mut d, false) }
+    let _ = v.menus.remove(of.name())
+}
+
+/// On a phone, a terminal's menu in the picker opens as a sheet.
+fn View.uses_sheet(v: View) -> bool { v.phone && v.picking.is_some() }
+
+fn View.toggle_menu(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, of: Of) {
+    if of is .Terminal(pane) && v.uses_sheet() {
+        v.open_sheet(mut d, side, pane)
+        return
+    }
+    let open = !v.is_menu(of)
+    // The screen may have grown while the sheet was open.
+    if v.menu is .Sheet { .. } { v.close_menu(mut d, false) }
+    v.menu = if open { .Below(of.clone()) } else { .Closed }
+    v.again(mut d, side)
+    if !open { return }
+    let .Some(m) = v.menus.get_cloned_str(of.name()) else { return }
+    if d.find(m.menu, [.Button]).get_view(0) is .Some(first) { v.focus(mut d, first) }
+}
+
+fn View.close_menu(mut v: View, mut d: page.dom.Tree, give_back: bool) {
+    let was = std.mem.replace(mut v.menu, .Closed)
+    let .Some(of) = was.of() else { return }
+    let known = v.menus.get_cloned_str(of.name())
+    if was is .Sheet { .. } {
+        d.flag(v.sheet.layer, .Hidden, true)
+        d.out.scroll_back(SHEET_SCROLL, v.picker.body)
+        if known is .Some(m) { d.put(m.menu, m.root, NONE) }
+        d.fill(v.sheet.body, [])
+    }
+    let .Some(m) = known else { return }
+    d.flag(m.menu, .Hidden, true)
+    d.attr(m.trigger, .AriaExpanded, "false")
+    if !give_back { return }
+    let to = if d.connected(m.trigger) { m.trigger } else if !d.has(v.picker.layer, .Hidden) { v.picker.close } else { v.behind(d, NONE, NONE) }
+    v.focus(mut d, to)
+}
+
+fn View.open_sheet(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, pane: str) {
+    let of: Of = .Terminal(pane.clone())
+    if find_terminal(side.home, pane).is_none() || !v.menus.contains_str(of.name()) { return }
+    v.close_menu(mut d, false)
+    v.menu = .Sheet { pane: pane.clone() }
+    d.out.keep_scroll(SHEET_SCROLL, v.picker.body)
+    v.again(mut d, side)
+    // Drawing closes it again if there is nothing left to do for this terminal.
+    if !(v.menu is .Sheet { .. }) { return }
+    let .Some(m) = v.menus.get_cloned_str(of.name()) else { return }
+    d.fill(v.sheet.body, [m.menu])
+    v.name_sheet(mut d, side.home, pane)
+    d.flag(m.menu, .Hidden, false)
+    d.flag(v.sheet.layer, .Hidden, false)
+    v.focus(mut d, v.sheet.close)
+    v.wants.push(.IgnoreDoubleTap)
+}
+
+fn View.name_sheet(v: View, mut d: page.dom.Tree, h: core.model.home.Home, pane: str) {
+    if find_terminal(h, pane) is .Some(s) && terminal(h, s) is .Some(t) { d.text(v.sheet.title, "Actions for ${t.title}") }
+}
+
+/// Closes the sheet when what it is for is gone.
+fn View.check_sheet(mut v: View, mut d: page.dom.Tree, h: core.model.home.Home) {
+    let .Sheet { pane } = v.menu.clone() else { return }
+    if v.picking.is_some() && v.managed() && find_terminal(h, pane) is .Some(s) && terminal(h, s) is .Some(t) && (v.terminal_lines(t).len() > 0 || space(h, s.space) is .Some(w) && v.ticket_space(w.id).is_some()) {
+        v.name_sheet(mut d, h, pane)
+        return
+    }
+    v.close_menu(mut d, true)
+}
+
+/// A press on something of Home. `target` is what was pressed.
+pub fn View.press(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, target: page.dom.Node) {
+    // Looked up first: the press may take the menu out of the page.
+    let in_menu = d.is_in(target, v.sheet.panel)
+    for m in v.menus.values_view() { if d.is_in(target, m.root) { in_menu = true } }
+    let n = d.actor(target)
+    if n != NONE { v.act(mut d, side, n, target) }
+    if !in_menu { v.close_menu(mut d, false) }
+}
+
+fn View.act(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, n: page.dom.Node, target: page.dom.Node) {
+    let x = d.item(n)
+    let (act, of, within) = (x.act, x.of.clone(), x.within.clone())
+    if v.asking_press(mut d, side, act, of) { return }
+    match act {
+        SHOW_TUI => v.wants.push(.ShowHerdr(.Tui))
+        SHOW_CORE => v.wants.push(.ShowHerdr(.Core))
+        SHOW_BLOCKED => v.wants.push(.Show(.Blocked))
+        SHOW_ERROR => v.wants.push(.Show(.Error))
+        SHOW_PINNED => v.wants.push(.Show(.Pinned))
+        SHOW_ALL => v.wants.push(.Show(.All))
+        OPEN => v.wants.push(.Open(of))
+        PICK => v.open_picker(mut d, side.home, of, .None, n)
+        PICK_TAB => v.open_picker(mut d, side.home, of, .Some(within), n)
+        CLOSE_PICKER => v.close_picker(mut d, side.home)
+        PICKER_LAYER => if target == n { v.close_picker(mut d, side.home) }
+        CLOSE_SHEET => v.close_menu(mut d, true)
+        SHEET_LAYER => if target == n { v.close_menu(mut d, true) }
+        MENU => if v.menus.get_cloned_str(of) is .Some(m) { v.toggle_menu(mut d, side, m.of) }
+        TOGGLE => {
+            v.opened.insert(of.clone(), !v.is_open(of))
+            v.again(mut d, side)
+        }
+        EXPAND => {
+            let folds: Vec<str> = []
+            for one in everything(side.home) {
+                if space(side.home, one.at) is .Some(w) && v.folds(w, one) { folds.push(w.id.clone()) }
+            }
+            let open = v.any_closed(folds)
+            for id in move folds { v.opened.insert(id, open) }
+            v.again(mut d, side)
+        }
+        GO_TICKETS => v.wants.push(.Go(.Tickets))
+        GO_SHARED => v.wants.push(.Go(.Shared))
+        _ => if act >= ITEM && item_of(act - ITEM) is .Some(i) {
+            let what: Of = if v.menus.get_cloned_str(of) is .Some(m) { m.of.clone() } else { .Home }
+            if !v.go(mut d, side.home, i, what, within) { v.choose(mut d, side, i, what) }
+        }
+    }
+}
+
+/// The person changed the filter.
+pub fn View.typed(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, text: str) {
+    v.query = text.clone()
+    v.again(mut d, side)
+}
+
+/// A key press in Home. The innermost thing that is open takes it.
+pub fn View.key(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, e: page.dom.Heard) {
+    if v.menu.of() is .Some(of) && v.menus.get_cloned_str(of.name()) is .Some(m) && d.is_in(e.target, m.menu) && v.menu_key(mut d, side.home, m, e.key) { return }
+    if v.asking.open {
+        if !d.is_in(e.target, v.asking.layer) { return }
+        if e.key == "Escape" && v.asking.job.is_none() {
+            d.out.prevent()
+            v.close_asking(mut d)
+        } else if e.key == "Tab" {
+            v.walk(mut d, v.asking.panel, e.held.shift)
+        }
+    } else if d.is_in(e.target, v.sheet.layer) {
+        if e.key == "Escape" {
+            d.out.prevent()
+            v.close_menu(mut d, true)
+        } else if e.key == "Tab" {
+            v.walk(mut d, v.sheet.panel, e.held.shift)
+        }
+    } else if d.is_in(e.target, v.picker.layer) {
+        if e.key == "Escape" {
+            d.out.prevent()
+            v.close_picker(mut d, side.home)
+        } else if e.key == "Tab" {
+            v.walk(mut d, v.picker.panel, e.held.shift)
+        }
+    }
+}
+
+/// Whether the menu took the key.
+fn View.menu_key(mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, m: MenuNodes, key: str) -> bool {
+    if key == "Escape" {
+        d.out.prevent()
+        v.close_menu(mut d, true)
+        return true
+    }
+    let items = d.find(m.menu, [.Button])
+    let n = items.len()
+    if n == 0 { return false }
+    let at = place_of(items, d.active)
+    let next = match key {
+        "ArrowDown" => if at is .Some(i) { (i + 1) % n } else { 0 }
+        "ArrowUp" => if at is .Some(i) { (i + n - 1) % n } else { n - 1 }
+        "Home" => 0
+        "End" => n - 1
+        _ => return false
+    }
+    d.out.prevent()
+    if items.get_view(next) is .Some(item) { v.focus(mut d, item) }
+    true
+}
+
+priv fn place_of(list: Vec<page.dom.Node>, n: page.dom.Node) -> Option<u64> {
+    for i in 0..list.len() { if list[i] == n { return .Some(i) } }
+    .None
+}
+
+/// Tab goes round inside a panel.
+fn View.walk(mut v: View, mut d: page.dom.Tree, panel: page.dom.Node, back: bool) {
+    let list = [n for n in d.find(panel, [.Button, .Input]) if !d.has(n, .Disabled) && d.shown(n)]
+    d.out.prevent()
+    let n = list.len()
+    if n == 0 { return }
+    let at = place_of(list, d.active)
+    let next = if back {
+        if at is .Some(i) && i > 0 { i - 1 } else { n - 1 }
+    } else {
+        if at is .Some(i) { (i + 1) % n } else { 0 }
+    }
+    if list.get_view(next) is .Some(item) { v.focus(mut d, item) }
+}

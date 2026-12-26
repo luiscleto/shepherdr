@@ -1,0 +1,53 @@
+/// Sizes of files, shown and read.
+namespace core.text
+
+/// Two digits, or one after the point below ten.
+priv fn short(value: f64) -> str {
+    if value >= 10.0 { return std.text.fmt_f64_fixed_ties_even(value, 0) }
+    let s = std.text.fmt_f64_fixed_ties_even(value, 1)
+    s.strip_suffix(".0") ?? s
+}
+
+/// A size as the Shared files page shows it, such as 96 KB. Just under the next unit it can
+/// read 1000 KB, as it always has.
+pub fn size(bytes: i64) -> str {
+    let v = bytes.to_f64()
+    if bytes < 1_000 {
+        "$bytes B"
+    } else if bytes < 1_000_000 {
+        "${short(v / 1e3)} KB"
+    } else if bytes < 1_000_000_000 {
+        "${short(v / 1e6)} MB"
+    } else {
+        "${short(v / 1e9)} GB"
+    }
+}
+
+/// A limit in the units limits are given in, such as 1 GiB.
+pub fn limit(bytes: i64) -> str {
+    let value = bytes.to_f64()
+    if value < 1024.0 { return "$bytes B" }
+    let unit: u64 = 0
+    value = value / 1024.0
+    while value >= 1024.0 && unit < 3 {
+        value = value / 1024.0
+        unit += 1
+    }
+    "${short(value)} ${"KMGT"[unit..unit + 1]}iB"
+}
+
+/// A positive count of bytes, perhaps with KiB, MiB or GiB after it. The limits people set
+/// are written like this.
+pub fn parse_size(text: str) -> Option<i64> {
+    let digits: view str = text
+    let unit: i64 = 1
+    for (name, each) in [("KiB", 1i64 << 10), ("MiB", 1i64 << 20), ("GiB", 1i64 << 30)] {
+        if text.ends_with(name) {
+            digits = text[0..text.len() - 3]
+            unit = each
+        }
+    }
+    let n = digits.parse_i64() ?? return .None
+    if n < 1 { return .None }
+    .Some(n.checked_mul(unit) ?? return .None)
+}

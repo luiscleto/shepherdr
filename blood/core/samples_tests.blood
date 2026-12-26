@@ -1,0 +1,94 @@
+/// Reads what today's Shepherdr was recorded to do, from `blood/oracle/`, for the other tests.
+/// `BLOODHOUND_ORACLE` names another folder. A test without its recording fails.
+namespace core.samples
+
+/// What a file's rows gave that differs from the recording.
+pub struct Check { file: str, rows: u64 = 0, wrong: Vec<str> = [] }
+
+/// Undoes the recording's escapes: `\\` and `\xNN`.
+pub fn plain(cell: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < cell.len() {
+        if cell.byte(at) != '\\' {
+            out.push(cell.byte(at))
+            at += 1
+        } else if cell.byte(at + 1) == '\\' {
+            out.push('\\')
+            at += 2
+        } else {
+            let from = at + 2
+            let bytes: [u8] = cell
+            out.push((bytes[0..at + 4].parse_u64(16, mut from) ?? 0).to_u8())
+            at += 4
+        }
+    }
+    out
+}
+
+/// A recorded file as it is.
+pub fn read(file: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let path = "${std.sys.Env.var("BLOODHOUND_ORACLE") ?? "oracle"}/$file"
+    std.sys.Fs.read(path) catch {
+        _ => {
+            std.sys.Stdio.eprintln("there is no recording at $path")
+            assert false
+            []
+        }
+    }
+}
+
+/// The rows of a file without the names of its columns.
+pub fn rows(file: str) -> Vec<Vec<Vec<u8>>> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let data = read(file)
+    let out: Vec<Vec<Vec<u8>>> = []
+    let head = true
+    for line in (data.to_str() ?? "").lines() {
+        if !head { out.push([plain(cell) for cell in line.split("\t")]) }
+        head = false
+    }
+    out
+}
+
+/// One line of a recording of what the page, Shepherdr and Herdr Core said.
+pub struct Row { line: u64, step: str, between: str, connection: str, from: str, form: str, channel: str, kind: str, payload: Vec<u8> }
+
+/// The recording of a scene, with the long payloads that it has only once put back where they were.
+pub fn messages(file: str) -> Vec<Row> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let out: Vec<Row> = []
+    let line: u64 = 1
+    for c in rows("messages/$file") {
+        line += 1
+        let payload = c[7].clone()
+        let kind = core.text.owned(c[6])
+        if kind.starts_with("same as line ") {
+            let same: view Row = out[(kind[13..kind.len()].parse_u64() ?? 2) - 2]
+            // Only the id differs.
+            let old = core.text.owned(same.payload)
+            let new = core.text.owned(payload)
+            let from = old.find("\"id\":") ?? 0
+            let end = from + 5
+            while std.text.is_ascii_digit(old.byte(end)) { end += 1 }
+            payload = std.bytes.of_str("${old[0..from]}$new${old[end..old.len()]}")
+            kind = same.kind.clone()
+        }
+        out.push(Row { line, step: core.text.owned(c[0]), between: core.text.owned(c[1]), connection: core.text.owned(c[2]), from: core.text.owned(c[3]), form: core.text.owned(c[4]), channel: core.text.owned(c[5]), kind, payload: move payload })
+    }
+    out
+}
+
+/// Notes a difference between what we got and the recording.
+pub fn Check.same(mut c: Check, about: [u8], got: [u8], want: [u8]) {
+    c.rows += 1
+    if !got.eq(want) {
+        c.wrong.push("${core.text.quote(about)}\n   got ${core.text.quote(got)}\n  want ${core.text.quote(want)}")
+    }
+}
+
+/// Fails the test if anything differed or nothing was compared, and shows the first few.
+pub fn Check.done(c: Check) -> bool needs { std.sys.Stdio } {
+    for i in 0..std.num.min(c.wrong.len(), 12) { std.sys.Stdio.eprintln("${c.file}: ${c.wrong[i]}") }
+    if c.wrong.len() > 0 { std.sys.Stdio.eprintln("${c.file}: ${c.wrong.len()} of ${c.rows} differ") }
+    if c.rows == 0 { std.sys.Stdio.eprintln("${c.file}: nothing was compared") }
+    c.wrong.len() == 0 && c.rows > 0
+}

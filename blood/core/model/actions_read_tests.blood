@@ -1,0 +1,76 @@
+namespace core.model.actions
+
+priv fn target() -> Target { Target { workspace_id: "w1", tab_id: "t1", pane_id: "p1", terminal_id: "x1" } }
+
+priv fn facts(checkout: Option<str>) -> SpaceFacts {
+    SpaceFacts { workspace_label: "A \"b\" é", scope_workspace_ids: ["w1", "w2"], agent_total: 3, interruption_counts: Interrupted { working: 1, blocked: 0, error: 0, unknown: 2 }, checkout_path: checkout.clone() }
+}
+
+priv fn terminal(more: bool) -> TerminalFacts {
+    TerminalFacts {
+        target: target(), workspace_label: "A", tab_label: "", terminal_title: "sh"
+        agent: if more { .Some(core.model.home.Agent { kind: "claude", name: "", status: .Blocked, pinned: .None }) } else { .None }
+        closes_tab: !more, closes_workers: if more { .Some(2) } else { .None }
+        workspace_action: if more { .Some(.CloseGroup) } else { .None }, workspace_expected: if more { .Some(facts(.None)) } else { .None }
+    }
+}
+
+test "reads back every request that the page writes" {
+    let both: Vec<(Herdr, Action)> = [
+        (.Tui, .CreateSpace { folder: "~/x", label: .Some(""), in_core: false }), (.Tui, .CreateSpace { folder: "/x", label: .None, in_core: false })
+        (.Core, .CreateSpace { folder: "/x", label: .Some("n"), in_core: false }), (.Core, .CreateSpace { folder: "/x", label: .None, in_core: true })
+        (.Tui, .CreateWorktree { space: "w1", branch: .None }), (.Tui, .CreateWorktree { space: "w1", branch: .Some("b") })
+        (.Core, .RenameSpace { space: "w1", name: "" }), (.Core, .RenameTab { space: "w1", tab: "t1", name: " n " })
+        (.Core, .NewTab { space: "w1", in_core: false }), (.Core, .NewTab { space: "w1", in_core: true })
+        (.Tui, .CloseSpace { how: .CloseWorkspace, space: "w1", expected: facts(.None) }), (.Tui, .CloseSpace { how: .CloseGroup, space: "w1", expected: facts(.None) })
+        (.Tui, .CloseSpace { how: .DeleteCheckout, space: "w1", expected: facts(.Some("/c")) }), (.Core, .CloseSpace { how: .CloseWorkspace, space: "w1", expected: facts(.None) })
+        (.Tui, .Split { target: target(), direction: .Some(.Right) }), (.Core, .Split { target: target(), direction: .Some(.Down) }), (.Core, .Split { target: target(), direction: .None })
+        (.Tui, .RenameTerminal { target: target(), name: "" }), (.Tui, .CloseTerminal { expected: terminal(false) }), (.Core, .CloseTerminal { expected: terminal(true) })
+        (.Core, .Pin { target: target(), pinned: true }), (.Core, .Pin { target: target(), pinned: false })
+    ]
+    let wrong: Vec<str> = []
+    for (h, a) in both {
+        let body = a.write(h)
+        if !(read_action(std.bytes.of_str(body), a.is_for_terminal()) == .Some((h, a.clone()))) { wrong.push(body.clone()) }
+        // The other address has other actions.
+        if !(read_action(std.bytes.of_str(body), !a.is_for_terminal()) is .None) { wrong.push(body.clone()) }
+    }
+    assert wrong == []
+    for q in [Question.CloseSpace { how: .CloseGroup, space: "w1" }, Question.CloseTerminal { target: target() }] {
+        let body = std.bytes.of_str(q.write(.Tui))
+        assert read_question(body, q is .CloseTerminal { .. }) == .Some((.Tui, q.clone()))
+    }
+}
+
+test "takes nothing that isn't exactly a request" {
+    let wrong: Vec<str> = []
+    for body in [
+        "", "null", "[]", "{}", "{} {}", "{\"herdr\":\"tui\"}", "{\"action\":\"create_space\",\"working_directory\":\"/x\"}"
+        "{\"herdr\":\"x\",\"action\":\"create_space\",\"working_directory\":\"/x\"}", "{\"herdr\":null,\"action\":\"create_space\",\"working_directory\":\"/x\"}"
+        "{\"herdr\":\"tui\",\"action\":\"create_space\",\"working_directory\":\"\"}", "{\"herdr\":\"tui\",\"action\":\"create_space\",\"working_directory\":7}"
+        "{\"herdr\":\"tui\",\"action\":\"create_space\",\"working_directory\":\"/x\",\"label\":null}", "{\"herdr\":\"tui\",\"action\":\"create_space\",\"working_directory\":\"/x\",\"force\":true}"
+        "{\"herdr\":\"tui\",\"action\":\"create_space\",\"working_directory\":\"/x\",\"best_effort\":true}", "{\"herdr\":\"tui\",\"action\":\"create_space\",\"working_directory\":\"/x\"} x"
+        "{\"herdr\":\"core\",\"action\":\"create_space\",\"working_directory\":\"/x\",\"best_effort\":false}", "{\"herdr\":\"core\",\"action\":\"create_space\",\"working_directory\":\"/x\",\"label\":\"a\",\"best_effort\":true}"
+        "{\"herdr\":\"core\",\"action\":\"create_worktree\",\"workspace_id\":\"w\"}", "{\"herdr\":\"tui\",\"action\":\"new_tab\",\"workspace_id\":\"w\"}", "{\"herdr\":\"tui\",\"action\":\"rename_space\",\"workspace_id\":\"w\",\"name\":\"n\"}"
+        "{\"herdr\":\"tui\",\"action\":\"close_workspace\",\"workspace_id\":\"w\",\"expected\":null}", "{\"herdr\":\"tui\",\"Action\":\"new_tab\"}"
+    ] {
+        if !(read_action(std.bytes.of_str(body), false) is .None) { wrong.push(body.clone()) }
+        if !(read_question(std.bytes.of_str(body), false) is .None) { wrong.push(body.clone()) }
+    }
+    // This is only a question.
+    let short = std.bytes.of_str("{\"herdr\":\"tui\",\"action\":\"close_workspace\",\"workspace_id\":\"w\"}")
+    assert read_action(short, false) is .None && read_question(short, false) is .Some(_)
+    assert read_question(std.bytes.of_str("{\"herdr\":\"core\",\"action\":\"close_group\",\"workspace_id\":\"w\"}"), false) is .None
+    assert read_question(std.bytes.of_str("{\"herdr\":\"tui\",\"action\":\"split_terminal\",\"workspace_id\":\"w\",\"tab_id\":\"t\",\"pane_id\":\"p\",\"terminal_id\":\"x\"}"), true) is .None
+
+    // What the person confirmed has to be whole too.
+    let whole = Action.CloseTerminal { expected: terminal(true) }.write(.Core)
+    for (from, to) in [
+        ("\"agent_total\":3", "\"agent_total\":-1"), ("\"agent_total\":3", "\"agent_total\":3.5"), ("\"working\":1", "\"working\":\"1\""), ("\"working\":1,", ""), ("\"w2\"]", "\"\"]")
+        ("\"close_group\"", "\"delete_checkout\""), ("\"blocked\"}", "\"asleep\"}"), ("\"closes_workers\":2", "\"closes_workers\":0"), ("\"closes_tab\":false", "\"closes_tab\":true"), ("\"closes_tab\":false", "\"closes_tab\":null"), ("\"tab_id\":\"t1\"", "\"tab_id\":\"\"")
+    ] {
+        let body = whole.replace(from, to)
+        if body == whole || read_action(std.bytes.of_str(body), true) is .Some(_) { wrong.push(body) }
+    }
+    assert wrong == []
+}

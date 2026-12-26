@@ -1,0 +1,258 @@
+/// What a browser gets from sign-in: a status, headers and a body, for whatever server sends
+/// them. Nothing here reads or writes a connection.
+namespace access
+
+pub const SESSION_COOKIE: str = "__Host-shepherdr_session"
+
+/// The most a request to `answer` may bring.
+pub const MOST_BODY: u64 = 128 << 10
+
+/// `headers` has all that it is sent with.
+@derive(Eq, Show)
+pub struct Answer { pub status: u16, pub cookies: Vec<str>, pub body: str }
+
+/// Its headers. Several can have the name `Set-Cookie`, and each has to be sent.
+pub fn Answer.headers(a: Answer) -> Vec<(str, str)> {
+    let all = [("Cache-Control", "no-store"), ("Content-Type", "application/json")]
+    for c in a.cookies { all.push(("Set-Cookie", c.clone())) }
+    all
+}
+
+priv fn refusal(status: u16, text: str) -> Answer {
+    Answer { status, cookies: [], body: written(core.model.sign_in.Refusal { error: text.clone() }) }
+}
+
+priv fn said<T: core.json.Data>(x: T, cookies: Vec<str>) -> Answer { Answer { status: 200, cookies: cookies.clone(), body: written(x) } }
+
+priv fn written<T: core.json.Data>(x: T) -> str { core.text.owned((core.json.write(x, .Line) ?? std.bytes.Bytes.new()).view_of()) }
+
+priv fn sign_in_again() -> Answer { refusal(401, "Sign in again.") }
+
+/// For a request whose body couldn't be read, was too long, or isn't what was asked for.
+priv fn not_completed() -> Answer { refusal(400, "This request could not be completed.") }
+
+priv fn invitation_refusal() -> Answer {
+    refusal(400, "This invitation can't be used. Create a new invitation on the machine running Shepherdr or from a trusted device.")
+}
+
+// Cookies
+
+/// How many cookies a request may bring. One with more is read as having none.
+priv const MOST_COOKIES: u64 = 3000
+
+/// The first cookie with this name that is well formed. `headers` are the values of all `Cookie`
+/// headers.
+pub fn cookie(headers: Vec<Vec<u8>>, name: str) -> Option<str> {
+    let count: u64 = 0
+    for h in headers {
+        count += 1
+        for b in h { if b == ';' { count += 1 } }
+    }
+    if count > MOST_COOKIES { return .None }
+    for h in headers {
+        let from: u64 = 0
+        while from <= h.len() {
+            let end = from
+            while end < h.len() && h[end] != ';' { end += 1 }
+            let part = trimmed(h[from..end])
+            from = end + 1
+            let equals: u64 = 0
+            while equals < part.len && part[equals] != '=' { equals += 1 }
+            if !trimmed(part[0..equals]).eq(name) { continue }
+            let value = if equals < part.len { part[equals + 1..part.len] } else { part[part.len..part.len] }
+            if value.len > 1 && value[0] == '"' && value[value.len - 1] == '"' { value = value[1..value.len - 1] }
+            let good = true
+            for b in value { if b < 0x20 || b >= 0x7F || b == '"' || b == '\\' { good = false } }
+            if good { return .Some(core.text.owned(value)) }
+        }
+    }
+    .None
+}
+
+priv fn trimmed(x: [u8]) -> [u8] from { x } {
+    let from: u64 = 0
+    let to = x.len
+    while from < to && is_gap(x[from]) { from += 1 }
+    while to > from && is_gap(x[to - 1]) { to -= 1 }
+    x[from..to]
+}
+
+priv fn is_gap(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+priv const LOCKED: str = "; HttpOnly; Secure; SameSite=Strict"
+
+/// A cookie that a browser gives only to this address, over HTTPS, and to no script or other site.
+priv fn new_cookie(name: str, value: str, ends: Option<(core.text.Time, i64)>) -> str {
+    let out = "$name=$value; Path=/"
+    if ends is .Some((at, lasts)) {
+        out.push("; Expires=${at.http()}")
+        if lasts > 0 { out.push("; Max-Age=$lasts") }
+    }
+    out.push(LOCKED)
+    out
+}
+
+priv fn no_cookie(name: str) -> str { "$name=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT; Max-Age=0$LOCKED" }
+
+priv fn cookie_name(k: Kind) -> str {
+    match k {
+        .SignIn => "__Host-shepherdr_ceremony_signin"
+        .Trust => "__Host-shepherdr_ceremony_trust"
+        .Again => "__Host-shepherdr_ceremony_reauth"
+    }
+}
+
+// The addresses
+
+/// What anyone may ask: to sign in, and to trust a device with an invitation.
+@derive(Copy, Eq, Show)
+pub enum OpenAct { SignInBegin, SignInFinish, TrustBegin, TrustFinish }
+
+/// What only somebody who is signed in may ask.
+@derive(Copy, Eq, Show)
+pub enum Act { AgainBegin, AgainFinish, SignOut, Devices, Invite, Revoke }
+
+/// The addresses that a program with sign-in has. Each takes a POST with JSON.
+pub fn open_addresses() -> Vec<(str, OpenAct)> {
+    [
+        ("/api/auth/sign-in/begin", .SignInBegin)
+        ("/api/auth/sign-in/finish", .SignInFinish)
+        ("/api/auth/trust/begin", .TrustBegin)
+        ("/api/auth/trust/finish", .TrustFinish)
+    ]
+}
+
+/// Those behind sign-in. Each takes a POST with JSON, except `.Devices`, which takes a GET.
+pub fn addresses() -> Vec<(str, Act)> {
+    [
+        ("/api/auth/reauthenticate/begin", .AgainBegin)
+        ("/api/auth/reauthenticate/finish", .AgainFinish)
+        ("/api/auth/sign-out", .SignOut)
+        ("/api/devices", .Devices)
+        ("/api/devices/invitations", .Invite)
+        ("/api/devices/revoke", .Revoke)
+    ]
+}
+
+/// Answers a request that anyone may make. `body` is `.None` if it couldn't be read or has more
+/// than `MOST_BODY`. `cookies` are the values of all its `Cookie` headers.
+pub fn Manager.answer_open(m: Manager, act: OpenAct, cookies: Vec<Vec<u8>>, body: Option<Vec<u8>>) -> Answer
+    needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let sent = body ?? return not_completed()
+    match act {
+        .SignInBegin => {
+            if core.model.sign_in.read_body<core.model.sign_in.Nothing>(sent) is .None { return not_completed() }
+            let b = begin_use(m, cookie(cookies, cookie_name(Kind.SignIn)) ?? "", .None) catch { No.SignIn | No.Stale | No.LastDevice | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => return refusal(503, "Sign in is not available. Try again.") }
+            begun(.SignIn, b)
+        }
+        .SignInFinish => {
+            let old = m.signed_in(cookies)
+            let made: Result<SignedIn, NotTaken> = try finish_use(m, cookie(cookies, cookie_name(Kind.SignIn)) ?? "", sent, old, false)
+            if made is .Ok(_) { m.end_old(cookies) }
+            finished(.SignIn, made)
+        }
+        .TrustBegin => {
+            let t = core.model.sign_in.read_body<core.model.sign_in.Trust>(sent) ?? return not_completed()
+            let b = begin_trust(m, cookie(cookies, cookie_name(Kind.Trust)) ?? "", t.token, t.label) catch { No.SignIn | No.Stale | No.LastDevice | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => return invitation_refusal() }
+            begun(.Trust, b)
+        }
+        .TrustFinish => {
+            let old = m.signed_in(cookies)
+            let made: Result<SignedIn, NotTaken> = try finish_trust(m, cookie(cookies, cookie_name(Kind.Trust)) ?? "", sent, old)
+            if made is .Ok(_) { m.end_old(cookies) }
+            finished(.Trust, made)
+        }
+    }
+}
+
+/// Answers a request of `caller`.
+///
+/// When a sign-out, or anything else that ends a sign-in, is answered, nothing of that sign-in
+/// goes on any more.
+pub fn Manager.answer(m: Manager, act: Act, caller: Caller, cookies: Vec<Vec<u8>>, body: Option<Vec<u8>>) -> Answer
+    needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let sent = body ?? (if act == .Devices { [] } else { return not_completed() })
+    let who = caller.identity() ?? return sign_in_again()
+    match act {
+        .AgainBegin => {
+            if core.model.sign_in.read_body<core.model.sign_in.Nothing>(sent) is .None { return not_completed() }
+            let b = begin_use(m, cookie(cookies, cookie_name(Kind.Again)) ?? "", .Some(who.clone())) catch { No.SignIn | No.Stale | No.LastDevice | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => return m.check_failed(who, false) }
+            begun(.Again, b)
+        }
+        .AgainFinish => {
+            let made: Result<SignedIn, NotTaken> = try finish_use(m, cookie(cookies, cookie_name(Kind.Again)) ?? "", sent, .Some(who.clone()), true)
+            if made is .Err(n) { over(.Again, n, m.check_failed(who, n.unsaved)) } else { finished(.Again, made) }
+        }
+        .SignOut => {
+            if core.model.sign_in.read_body<core.model.sign_in.Nothing>(sent) is .None { return not_completed() }
+            sign_out(m, who) catch {
+                // It ended meanwhile, so the browser may have another one by now.
+                No.SignIn => return sign_in_again()
+                // It couldn't be saved, so it goes on, and the browser needs its cookie to try again.
+                No.Stale | No.LastDevice | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => return refusal(503, "Could not sign out. Try again.")
+            }
+            said(core.model.sign_in.Done { signed_out: true }, [no_cookie(SESSION_COOKIE)])
+        }
+        .Devices => {
+            let devices = devices_for(m, who) catch { No.SignIn | No.Stale | No.LastDevice | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => return sign_in_again() }
+            said(core.model.sign_in.Devices { can_revoke: devices.len() > 1, current_trust_id: who.trust_id.clone(), devices }, [])
+        }
+        .Invite => {
+            if core.model.sign_in.read_body<core.model.sign_in.Nothing>(sent) is .None { return not_completed() }
+            let (link, expires_at) = invite(m, .Some(who)) catch {
+                No.Stale => return refusal(428, "Use a passkey before creating an invitation.")
+                No.SignIn | No.LastDevice | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => return refusal(409, "An invitation could not be created.")
+            }
+            let code = access.qr.Code.of(link) ?? return refusal(409, "An invitation could not be created.")
+            said(core.model.sign_in.Invitation { expires_at, link, qr: "data:image/png;base64,${core.text.Base64.write(.Standard, code.png())}" }, [])
+        }
+        .Revoke => {
+            let r = core.model.sign_in.read_body<core.model.sign_in.Revoke>(sent) ?? return not_completed()
+            let _ = revoke(m, .Some(who.clone()), r.trust_id) catch {
+                No.Stale => return refusal(428, "Use a passkey before revoking this trusted sign-in.")
+                No.LastDevice => return refusal(409, "The final trusted sign-in cannot be revoked. Stop Shepherdr and reset access on the machine.")
+                No.SignIn | No.Invitation | No.Full | No.Unknown | No.Broken { .. } => return refusal(409, "This trusted sign-in could not be revoked.")
+            }
+            said(core.model.sign_in.Done { revoked: true }, if r.trust_id == who.trust_id { [no_cookie(SESSION_COOKIE)] } else { [] })
+        }
+    }
+}
+
+/// The sign-in that a browser has already, which ends when it gets another.
+priv fn Manager.signed_in(m: Manager, cookies: Vec<Vec<u8>>) -> Option<Identity> needs { std.sys.Clock } {
+    m.authenticate(cookie(cookies, SESSION_COOKIE) ?? return .None)
+}
+
+/// A browser that has another sign-in now has left the one in its cookies. That one may have been
+/// over before the browser asked, and something of it still goes on.
+priv fn Manager.end_old(m: Manager, cookies: Vec<Vec<u8>>) needs { Pages } {
+    let old = digest(cookie(cookies, SESSION_COOKIE) ?? return)
+    let e = new_ending()
+    defer finish_ending(move e)
+    end_again(m, mut e) { w => same(w.digest, old) }
+}
+
+priv fn begun<T: core.json.Data>(kind: Kind, b: Begun<T>) -> Answer {
+    said(b.options, [new_cookie(cookie_name(kind), b.browser, .Some((b.ends, std.num.max(1, b.lasts))))])
+}
+
+priv fn finished(kind: Kind, made: Result<SignedIn, NotTaken>) -> Answer {
+    match made {
+        .Ok(s) => {
+            let ends: Option<(core.text.Time, i64)> = if s.expires_at is .Some(at) { .Some((at, whole_seconds(s.created_at, at))) } else { .None }
+            let done = core.model.sign_in.Done { signed_in: kind == .SignIn, trusted: kind == .Trust, verified: kind == .Again }
+            said(done, [no_cookie(cookie_name(kind)), new_cookie(SESSION_COOKIE, s.token, ends)])
+        }
+        .Err(n) => over(kind, n, if kind == .Trust { invitation_refusal() } else { sign_in_again() })
+    }
+}
+
+/// The answer when a passkey wasn't taken, which ends the question unless the browser may try again.
+priv fn over(kind: Kind, n: NotTaken, a: Answer) -> Answer { if n.retry { a.clone() } else { Answer { cookies: [no_cookie(cookie_name(kind))], ..a.clone() } } }
+
+/// The answer when somebody signed in didn't pass the passkey check. 401 leads the page to its sign-in
+/// screen, so it is only for a sign-in that has ended.
+priv fn Manager.check_failed(m: Manager, who: Identity, unsaved: bool) -> Answer needs { std.sys.Clock } {
+    if !is_valid(m, who) { return sign_in_again() }
+    if unsaved { refusal(503, "Could not save the passkey check. Try again.") } else { refusal(409, "The passkey check failed. Try again.") }
+}

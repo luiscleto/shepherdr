@@ -1,0 +1,7 @@
+/// `core.open_files`: raises this program's limit on open files. That one system call is the only
+/// one that the product declares itself; Blood's library keeps its own for itself.
+Package {
+    name: "core.open_files"
+    caps: []
+    ffi: .Some { value: Ffi { symbols: ["setrlimit"] } }
+}

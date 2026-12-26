@@ -1,0 +1,88 @@
+/// Changes tickets until it is killed, as `churn_test.go` beside the recorder does with today's
+/// Shepherdr. The two take turns on one folder.
+namespace tickets.check
+
+layer Said(): tickets.Listener needs { std.sys.Stdio } {
+    fn changed() {}
+    fn saved(t: tickets.Ticket, from: u64) { std.sys.Stdio.eprintln("saved ${t.number} ${t.trail.len()}") }
+    fn stopped(id: u64) {}
+}
+
+layer Told(): tickets.Log needs { std.sys.Stdio } {
+    fn write(level: tickets.Level, text: str, facts: [(str, str)]) {
+        let line = "note $text"
+        for (name, value) in facts { line.push(" $name=$value") }
+        std.sys.Stdio.eprintln(line)
+    }
+}
+
+@derive(core.json.Data)
+priv struct Body {
+    @core.json.Data(omit) number: Option<i64> = .None
+    @core.json.Data(omit) title: Option<str> = .None
+    @core.json.Data(omit) text: Option<str> = .None
+    @core.json.Data(omit) to: Option<str> = .None
+    @core.json.Data(omit) key: Option<str> = .None
+    @core.json.Data(omit) ticket: Option<i64> = .None
+    @core.json.Data(omit) name: Option<str> = .None
+    @core.json.Data(omit) spaces: Option<Vec<str>> = .None
+    @core.json.Data(omit) on: Option<bool> = .None
+}
+
+pub fn churn(folder: str, seed: u64) -> u8 needs { std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let world = std.sync.Shared.new_mutex<World>(World {})
+    let d = Dice { state: seed * 0x9E37_79B9 + 7 }
+    provide { Said(), Told(), Herdrs(world), Files(world) } {
+        let store = tickets.open(folder) catch {
+            tickets.NotOpened { text } => {
+                std.sys.Stdio.eprintln(text)
+                world.release_mutex()
+                return 1
+            }
+        }
+        for step in 0..1_000_000 {
+            let number = (1 + d.below(30)).to_i64()
+            let long = "word ".repeat(d.below(1500))
+            let key = std.text.fmt_hex_u64(d.next(), 32)
+            let names: [str; 11] = ["new", "new", "comment", "comment", "comment", "comment", "edit", "waits-on/add", "delete", "projects/save", "waking"]
+            let name = names[d.below(11)]
+            let body = match name {
+                "new" => Body { title: .Some("Blood $step"), text: .Some(long), to: .Some("nobody"), key: .Some(key) }
+                "comment" => Body { number: .Some(number), text: .Some("Blood: $long"), key: .Some(key) }
+                "edit" => Body { number: .Some(number), title: .Some("Blood again $step") }
+                "waits-on/add" => Body { number: .Some(number), ticket: .Some((1 + d.below(30)).to_i64()) }
+                "projects/save" => Body { name: .Some("Blood $step"), spaces: .Some([]) }
+                "waking" => Body { on: .Some(d.below(2) == 0) }
+                _ => Body { number: .Some(number) }
+            }
+            let raw = core.json.write(body, .Compact) ?? std.bytes.Bytes.new()
+            let change = tickets.read_change(store, name, raw.view_of()) catch { _ => { std.sys.Stdio.eprintln("note $name wasn't read"); continue } }
+            if change.make(store).status == 200 && name == "delete" { std.sys.Stdio.eprintln("deleted $number") }
+        }
+        tickets.close(move store)
+    }
+    world.release_mutex()
+    0
+}
+
+/// Says what is in the folder.
+pub fn state(folder: str) -> u8 needs { std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Stdio } {
+    let world = std.sync.Shared.new_mutex<World>(World {})
+    provide { Said(), Told(), Herdrs(world), Files(world) } {
+        let store = tickets.open(folder) catch {
+            tickets.NotOpened { text } => {
+                std.sys.Stdio.eprintln(text)
+                world.release_mutex()
+                return 1
+            }
+        }
+        let list = core.json.write(tickets.page_tickets(store, "epoch"), .Compact) ?? std.bytes.Bytes.new()
+        std.sys.Stdio.eprintln("list ${list.to_str() ?? "?"}")
+        let lines = store.with_mutex { mut x => ["ticket ${t.number} ${t.trail.len()}" for t in x.all()] }
+        for line in lines { std.sys.Stdio.eprintln(line) }
+        std.sys.Stdio.eprintln(look_at(folder))
+        tickets.close(move store)
+    }
+    world.release_mutex()
+    0
+}

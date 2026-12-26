@@ -1,0 +1,298 @@
+/// What Home asks to have done in a Herdr, and the answers.
+namespace core.model.actions
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum Herdr { Tui, Core }
+
+/// One exact terminal. All four must still be right when something is done to it.
+@derive(core.json.Data, Eq, Show)
+pub struct Target { workspace_id: str, tab_id: str, pane_id: str, terminal_id: str }
+
+/// What a person confirms before it is done.
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum Closing { CloseWorkspace, CloseGroup, DeleteCheckout }
+
+/// Agents that may be interrupted. Only Herdr Core has `error`, and only the TUI `unknown`.
+@derive(core.json.Data, Copy, Eq, Show)
+pub struct Interrupted { working: u64, blocked: u64, error: u64, unknown: u64 }
+
+/// What a person confirms about closing a space.
+@derive(core.json.Data, Eq, Show)
+pub struct SpaceFacts {
+    workspace_label: str
+    /// Every workspace that closes, in order.
+    scope_workspace_ids: Vec<str>
+    agent_total: u64
+    interruption_counts: Interrupted
+    /// Only for Delete checkout.
+    @core.json.Data(omit) checkout_path: Option<str> = .None
+}
+
+/// What a person confirms about closing a terminal.
+@derive(core.json.Data, Eq, Show)
+pub struct TerminalFacts {
+    target: Target
+    workspace_label: str
+    tab_label: str
+    terminal_title: str
+    @core.json.Data(omit) agent: Option<core.model.home.Agent> = .None
+    closes_tab: bool
+    /// How many terminals that it started end with it. Only in Herdr Core.
+    @core.json.Data(omit) closes_workers: Option<u64> = .None
+    /// Both are there if it is the last one of its space, which then closes too.
+    @core.json.Data(omit) workspace_action: Option<Closing> = .None
+    @core.json.Data(omit) workspace_expected: Option<SpaceFacts> = .None
+}
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum Direction { Right, Down }
+
+/// What to do. `in_core` is for while the Herdr app's window is closed: the person has confirmed
+/// that it starts in Herdr Core. A blank `name` gives back the automatic one.
+@derive(Eq, Show)
+pub enum Action {
+    CreateSpace { folder: str, label: Option<str>, in_core: bool }
+    CreateWorktree { space: str, branch: Option<str> }
+    RenameSpace { space: str, name: str }
+    RenameTab { space: str, tab: str, name: str }
+    NewTab { space: str, in_core: bool }
+    CloseSpace { how: Closing, space: str, expected: SpaceFacts }
+    /// Without a direction it starts in Herdr Core, as with `in_core`.
+    Split { target: Target, direction: Option<Direction> }
+    RenameTerminal { target: Target, name: str }
+    CloseTerminal { expected: TerminalFacts }
+    Pin { target: Target, pinned: bool }
+}
+
+/// What to find out before the person confirms.
+@derive(Eq, Show)
+pub enum Question {
+    CloseSpace { how: Closing, space: str }
+    CloseTerminal { target: Target }
+}
+
+/// All the names a request can have.
+@derive(core.json.Data)
+priv struct Sent {
+    herdr: Herdr
+    action: str
+    @core.json.Data(omit) working_directory: Option<str> = .None
+    @core.json.Data(omit) workspace_id: Option<str> = .None
+    @core.json.Data(omit) tab_id: Option<str> = .None
+    @core.json.Data(omit) pane_id: Option<str> = .None
+    @core.json.Data(omit) terminal_id: Option<str> = .None
+    @core.json.Data(omit) label: Option<str> = .None
+    @core.json.Data(omit) branch: Option<str> = .None
+    @core.json.Data(omit) name: Option<str> = .None
+    @core.json.Data(omit) direction: Option<Direction> = .None
+    @core.json.Data(omit) best_effort: Option<bool> = .None
+    @core.json.Data(omit) expected: Option<core.json.Raw> = .None
+}
+
+priv fn sent(h: Herdr, action: str) -> Sent { Sent { herdr: h, action: action.clone() } }
+
+priv fn sent_to(h: Herdr, action: str, t: Target) -> Sent {
+    Sent {
+        herdr: h, action: action.clone(), workspace_id: .Some(t.workspace_id.clone()), tab_id: .Some(t.tab_id.clone())
+        pane_id: .Some(t.pane_id.clone()), terminal_id: .Some(t.terminal_id.clone())
+    }
+}
+
+/// Texts read from JSON can always be written again, so there is nothing to lose here.
+priv fn json<T: core.json.Data>(x: T) -> Vec<u8> { std.bytes.Bytes.into_vec(core.json.write(x, .Compact) ?? std.bytes.Bytes.new()) }
+
+priv fn raw<T: core.json.Data>(x: T) -> Option<core.json.Raw> { .Some(core.json.Raw { doc: json(x) }) }
+
+priv fn if_so(yes: bool) -> Option<bool> { if yes { .Some(true) } else { .None } }
+
+pub fn Closing.word(c: Closing) -> str { match c { .CloseWorkspace => "close_workspace", .CloseGroup => "close_group", .DeleteCheckout => "delete_checkout" } }
+
+pub fn Action.write(a: Action, h: Herdr) -> str {
+    let s = match a {
+        .CreateSpace { folder, label, in_core } => {
+            let s = sent(h, "create_space")
+            s.working_directory = .Some(folder.clone())
+            s.label = label.clone()
+            s.best_effort = if_so(in_core)
+            s
+        }
+        .CreateWorktree { space, branch } => {
+            let s = sent(h, "create_worktree")
+            s.workspace_id = .Some(space.clone())
+            s.branch = branch.clone()
+            s
+        }
+        .RenameSpace { space, name } => {
+            let s = sent(h, "rename_space")
+            s.workspace_id = .Some(space.clone())
+            s.name = .Some(name.clone())
+            s
+        }
+        .RenameTab { space, tab, name } => {
+            let s = sent(h, "rename_tab")
+            s.workspace_id = .Some(space.clone())
+            s.tab_id = .Some(tab.clone())
+            s.name = .Some(name.clone())
+            s
+        }
+        .NewTab { space, in_core } => {
+            let s = sent(h, "new_tab")
+            s.workspace_id = .Some(space.clone())
+            s.best_effort = if_so(in_core)
+            s
+        }
+        .CloseSpace { how, space, expected } => {
+            let s = sent(h, how.word())
+            s.workspace_id = .Some(space.clone())
+            s.expected = raw(expected)
+            s
+        }
+        .Split { target, direction } => {
+            let s = sent_to(h, "split_terminal", target)
+            s.direction = direction
+            s.best_effort = if_so(direction.is_none())
+            s
+        }
+        .RenameTerminal { target, name } => {
+            let s = sent_to(h, "rename_terminal", target)
+            s.name = .Some(name.clone())
+            s
+        }
+        .CloseTerminal { expected } => {
+            let s = sent(h, "close_terminal")
+            s.expected = raw(expected)
+            s
+        }
+        .Pin { target, pinned } => sent_to(h, if pinned { "pin_agent" } else { "unpin_agent" }, target)
+    }
+    core.text.owned(json(s))
+}
+
+pub fn Question.write(q: Question, h: Herdr) -> str {
+    let s = match q {
+        .CloseSpace { how, space } => {
+            let s = sent(h, how.word())
+            s.workspace_id = .Some(space.clone())
+            s
+        }
+        .CloseTerminal { target } => sent_to(h, "close_terminal", target)
+    }
+    core.text.owned(json(s))
+}
+
+/// Whether it goes to the addresses for terminals.
+pub fn Action.is_for_terminal(a: Action) -> bool { a is .Split { .. } | .RenameTerminal { .. } | .CloseTerminal { .. } | .Pin { .. } }
+
+pub fn Action.address(a: Action) -> str { if a.is_for_terminal() { "/api/terminal-actions" } else { "/api/workspace-actions" } }
+
+pub fn Question.address(q: Question) -> str { "${if q is .CloseTerminal { .. } { "/api/terminal-actions" } else { "/api/workspace-actions" }}/prepare" }
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum Reason {
+    InvalidRequest, NotFound, NotApplicable, Busy, Stale, HerdrUnavailable, CheckoutHasChanges, HerdrRefused, AppClosed, FolderMissing
+}
+
+@derive(Eq, Show)
+pub enum Answer {
+    /// What to confirm. Nothing has been done.
+    SpaceFacts { how: Closing, space: str, facts: SpaceFacts }
+    TerminalFacts { facts: TerminalFacts }
+    /// With the new terminal, if there is one to open.
+    Done { terminal: Option<Target> }
+    /// It wasn't done. `detail` has Herdr's own words, or nothing.
+    Refused { reason: Reason, detail: str }
+    /// Herdr may have done it. `late` if it didn't answer in time.
+    Unknown { late: bool }
+}
+
+@derive(core.json.Data)
+priv struct Outcome { outcome: str }
+
+@derive(core.json.Data)
+priv struct Prepared<T> { outcome: str, action: Closing, workspace_id: str, expected: T }
+
+@derive(core.json.Data)
+priv struct PreparedTerminal { outcome: str, action: str, expected: TerminalFacts }
+
+@derive(core.json.Data)
+priv struct Succeeded { outcome: str, @core.json.Data(omit) terminal: Option<Target> }
+
+@derive(core.json.Data)
+priv struct Refusal { outcome: str, reason: Reason, @core.json.Data(omit) detail: str }
+
+/// The status that an answer comes with.
+pub fn Answer.status(a: Answer) -> u32 {
+    match a {
+        .SpaceFacts { .. } | .TerminalFacts { .. } | .Done { .. } => 200
+        .Unknown { late } => if late { 504 } else { 502 }
+        .Refused { reason, .. } => match reason {
+            .InvalidRequest => 400
+            .NotFound => 404
+            .NotApplicable | .Busy | .Stale => 409
+            .CheckoutHasChanges | .HerdrRefused | .FolderMissing => 422
+            .HerdrUnavailable | .AppClosed => 503
+        }
+    }
+}
+
+/// The body of an answer, as `application/json`.
+pub fn Answer.write(a: Answer) -> Vec<u8> {
+    let out = match a {
+        .SpaceFacts { how, space, facts } => json(Prepared { outcome: "prepared", action: how, workspace_id: space.clone(), expected: facts.clone() })
+        .TerminalFacts { facts } => json(PreparedTerminal { outcome: "prepared", action: "close_terminal", expected: facts.clone() })
+        .Done { terminal } => json(Succeeded { outcome: "succeeded", terminal: terminal.clone() })
+        .Refused { reason, detail } => json(Refusal { outcome: "refused", reason, detail: detail.clone() })
+        .Unknown { .. } => json(Outcome { outcome: "unknown" })
+    }
+    out.push('\n')
+    out
+}
+
+/// Reads an answer on the page. Anything that isn't exactly one, with its own status, is none.
+pub fn read_answer(status: u32, body: str) -> Option<Answer> {
+    let probe: Outcome = core.json.read(body, .Whole) ?? return .None
+    let a: Answer = match probe.outcome {
+        "prepared" => read_facts(body)?
+        "succeeded" => {
+            let s: Succeeded = core.json.read(body, .Exact) ?? return .None
+            if s.terminal is .Some(t) && !t.is_whole() { return .None }
+            .Done { terminal: s.terminal.clone() }
+        }
+        "refused" => {
+            let r: Refusal = core.json.read(body, .Exact) ?? return .None
+            .Refused { reason: r.reason, detail: r.detail.clone() }
+        }
+        "unknown" => {
+            let _: Outcome = core.json.read(body, .Exact) ?? return .None
+            .Unknown { late: status == 504 }
+        }
+        _ => return .None
+    }
+    if a.status() == status { .Some(a) } else { .None }
+}
+
+priv fn read_facts(body: str) -> Option<Answer> {
+    if (try core.json.read<PreparedTerminal>(body, .Exact)) is .Ok(p) {
+        return if p.action == "close_terminal" && p.expected.is_right() { .Some(.TerminalFacts { facts: p.expected.clone() }) } else { .None }
+    }
+    let p: Prepared<SpaceFacts> = core.json.read(body, .Exact) ?? return .None
+    if !p.expected.is_right() || p.expected.checkout_path.is_some() != (p.action == Closing.DeleteCheckout) { return .None }
+    .Some(.SpaceFacts { how: p.action, space: p.workspace_id.clone(), facts: p.expected.clone() })
+}
+
+pub fn Target.is_whole(t: Target) -> bool { t.workspace_id != "" && t.tab_id != "" && t.pane_id != "" && t.terminal_id != "" }
+
+priv fn SpaceFacts.is_right(f: SpaceFacts) -> bool {
+    if f.scope_workspace_ids.len() == 0 { return false }
+    for i in 1..f.scope_workspace_ids.len() { if !(f.scope_workspace_ids[i - 1] < f.scope_workspace_ids[i]) { return false } }
+    // Each number is small enough for JavaScript, so their sum fits.
+    let c = f.interruption_counts
+    c.working + c.blocked + c.error + c.unknown <= f.agent_total
+}
+
+priv fn TerminalFacts.is_right(f: TerminalFacts) -> bool {
+    if !f.target.is_whole() || f.closes_workers == .Some(0) || (f.agent is .Some(a) && a.pinned.is_some()) { return false }
+    let .Some(how) = f.workspace_action else { return f.workspace_expected.is_none() }
+    let .Some(space) = f.workspace_expected else { return false }
+    !f.closes_tab && how != Closing.DeleteCheckout && space.checkout_path.is_none() && space.is_right() && !space.scope_workspace_ids.contains("")
+}

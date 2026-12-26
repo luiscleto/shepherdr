@@ -1,0 +1,118 @@
+/// The rules for typing a text through a page, without a socket.
+namespace terminal.core
+
+/// A desk with somebody who waits for a turn.
+priv fn waiting(mut slot: std.sync.IoSlot) -> (std.sync.Shared<std.sync.Mutex<Desk>>, u64) fails { herdr.core.Failure } {
+    let (page, sender) = (slot.inbox(), slot.inbox())
+    let .Some(signal) = move slot.inbox_signal(page) else { fail herdr.core.Failure.Wrong { text: "no signal" } }
+    let desk = Desk.new(move signal)
+    let id = match move slot.inbox_signal(sender) { .Some(s) => desk.with_mutex { mut d => d.ask(move s) }, .None => 0 }
+    (move desk, id)
+}
+
+priv fn tend(desk: std.sync.Shared<std.sync.Mutex<Desk>>, mut s: Session, facts: Facts) { desk.with_mutex { mut d => d.tend(mut s, facts) } }
+
+priv fn typed(desk: std.sync.Shared<std.sync.Mutex<Desk>>, id: u64) -> Option<Typed> { if desk.with_mutex({ mut d => d.step_of(id) }) is .Done { typed } { .Some(typed) } else { .None } }
+
+priv fn has_turn(desk: std.sync.Shared<std.sync.Mutex<Desk>>, id: u64) -> bool { desk.with_mutex({ mut d => d.step_of(id) }) is .Turn }
+
+test "a text goes out whole, after the page's command and before the next one" {
+    provide { std.sys.Host } {
+        let sizes = std.sync.Shared.new_mutex(Sizes.new())
+        defer sizes.release_mutex()
+        let slot = std.sync.IoSlot.new()
+        defer { let _ = try std.sync.IoSlot.close(move slot) }
+        let (desk, id) = waiting(mut slot)?
+        defer Desk.release(move desk)
+        let s = opened(true, sizes)?
+        let _ = read_all(mut s, sizes, WELL)
+        say(mut s, "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"before\"}")
+        s.turn(sizes, WELL)
+        tend(desk, mut s, WELL)
+        assert !has_turn(desk, id)
+        s.core_took(s.stream.out.len())
+        assert read_all(mut s, sizes, WELL).len() == 1
+        tend(desk, mut s, WELL)
+        assert has_turn(desk, id) && !s.hears_page()
+        desk.with_mutex { mut d => d.checked(id, ["one", "two"]) }
+        tend(desk, mut s, WELL)
+        let out = core.text.owned(s.stream.out.view_of())
+        assert out.contains("one") && out.find("one")? < out.find("two")?
+        s.core_took(s.stream.out.len() - 1)
+        s.turn(sizes, WELL)
+        tend(desk, mut s, WELL)
+        assert typed(desk, id) is .None && !s.hears_page()
+        s.core_took(1)
+        tend(desk, mut s, WELL)
+        assert typed(desk, id) == .Some(.Forwarded) && s.hears_page()
+    }
+}
+
+test "what became of a text when the page ends says whether any of it went out" {
+    provide { std.sys.Host } {
+        let sizes = std.sync.Shared.new_mutex(Sizes.new())
+        defer sizes.release_mutex()
+        for took in [0u64, 3] {
+            let slot = std.sync.IoSlot.new()
+            defer { let _ = try std.sync.IoSlot.close(move slot) }
+            let (desk, id) = waiting(mut slot)?
+            defer Desk.release(move desk)
+            let s = opened(true, sizes)?
+            let _ = read_all(mut s, sizes, WELL)
+            tend(desk, mut s, WELL)
+            desk.with_mutex { mut d => d.checked(id, ["one"]) }
+            tend(desk, mut s, WELL)
+            s.core_took(took)
+            // Whose text is on its way has to wait for it.
+            assert !desk.with_mutex { mut d => d.leave(id) }
+            s.signed_out()
+            assert s.stream.out.len() == 0
+            desk.with_mutex { mut d => d.close(s) }
+            assert typed(desk, id) == .Some(if took == 0 { .NotSent { why: ENDED } } else { .Unknown { why: ENDED } })
+        }
+    }
+}
+
+test "nobody can hold the page up, and an observer, a stranger and an ended page type nothing" {
+    provide { std.sys.Host } {
+        let sizes = std.sync.Shared.new_mutex(Sizes.new())
+        defer sizes.release_mutex()
+        let slot = std.sync.IoSlot.new()
+        defer { let _ = try std.sync.IoSlot.close(move slot) }
+        let (desk, id) = waiting(mut slot)?
+        defer Desk.release(move desk)
+        let watches = opened(false, sizes)?
+        let _ = read_all(mut watches, sizes, WELL)
+        tend(desk, mut watches, WELL)
+        assert !has_turn(desk, id)
+        let s = opened(true, sizes)?
+        let _ = read_all(mut s, sizes, WELL)
+        tend(desk, mut s, Facts { now: 1, current: false, signed_in: true })
+        tend(desk, mut s, Facts { now: 1, current: true, signed_in: false })
+        assert !has_turn(desk, id)
+        tend(desk, mut s, WELL)
+        assert has_turn(desk, id)
+        // Its check takes too long.
+        s.turn(sizes, at(PATIENCE_NS + 2))
+        tend(desk, mut s, at(PATIENCE_NS + 2))
+        assert typed(desk, id) == .Some(.NotSent { why: "the check took too long" })
+        desk.with_mutex { mut d => d.checked(id, ["late"]) }
+        tend(desk, mut s, at(PATIENCE_NS + 3))
+        assert !core.text.owned(s.stream.out.view_of()).contains("late") && !s.is_lent()
+
+        let all = std.sync.Shared.new_mutex(Controllers.new())
+        let target = Target { address: "t1", terminal_id: "c:t1", connection: 1 }
+        all.with_mutex { mut c => c.add("H", target, "me", desk.share()) }
+        for (handle, address, terminal, who) in [("X", "t1", "c:t1", "me"), ("H", "t2", "c:t1", "me"), ("H", "t1", "c:t2", "me"), ("H", "t1", "c:t1", "you"), ("H", "t1", "c:t1", "")] {
+            assert all.with_mutex { mut c => match move c.find(handle, address, terminal, who) { .Ok(d) => { Desk.release(move d); false }, .Err(_) => true } }
+        }
+        all.with_mutex { mut c => c.remove("H") }
+        all.release_mutex_with { move c => c.release() }
+        desk.with_mutex { mut d => d.close(s) }
+        let more = slot.inbox()
+        if slot.inbox_signal(more) is .Some(signal) {
+            let next = desk.with_mutex { mut d => d.ask(move signal) }
+            assert typed(desk, next) == .Some(.NotSent { why: ENDED })
+        }
+    }
+}

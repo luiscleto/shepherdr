@@ -1,0 +1,494 @@
+/// The person's changes, as the page sends them. Reading Herdr can take seconds and the sign-in may
+/// end meanwhile, so a change has two steps: `read_change` reads the request and what it needs of
+/// Herdr, and `Change.make` makes it, once the caller has checked that the person is still signed in.
+namespace tickets
+
+/// The most bytes that a request may have. A note is at most 8 KiB, which JSON can write as up to
+/// six times as many, and an answer to send has it again in its text.
+pub const MOST_REQUEST: u64 = 128 << 10
+/// How many tickets one move takes
+const MOST_MOVED: u64 = 1000
+
+@core.json.Data(go: "server.pickedTerminal")
+@derive(core.json.Data)
+priv struct Picked { herdr: str = "", pane_id: str = "", terminal_id: str = "" }
+
+@core.json.Data(go: "server.ticketSend")
+@derive(core.json.Data)
+priv struct Tapped {
+    /// The handle of the terminal that asked. A new task has its terminal as the picked one.
+    source: str = ""
+    text: str = ""
+}
+
+/// One change of a ticket. Each route uses only its own fields.
+@core.json.Data(go: "server.ticketRequest")
+@derive(core.json.Data)
+priv struct TicketChange {
+    /// The page's own for a new ticket, an answer or a comment. Sent again with it, because no reply
+    /// came, the change is still made only once.
+    key: str = ""
+    number: i64 = 0
+    /// The question as the person saw it when they answered
+    revision: i64 = 0
+    answer: str = ""
+    option: str = ""
+    /// The note with an answer, a comment, or a new ticket's details
+    text: str = ""
+    title: str = ""
+    /// The key of the space whose menu a new ticket was opened from
+    space: str = ""
+    /// Who to assign: person, nobody or terminal
+    to: str = ""
+    terminal: Option<Picked> = .None
+    /// The handle of the watcher to remove
+    watcher: str = ""
+    project: str = ""
+    /// The other ticket, that this one waits on
+    ticket: i64 = 0
+    /// Set when the person tapped to send too
+    send: Option<Tapped> = .None
+    /// Whether the page offered Send when the person saved an answer without it. A page from an
+    /// older Shepherdr leaves it out.
+    send_offered: Option<bool> = .None
+}
+
+@core.json.Data(go: "server.ticketEditRequest")
+@derive(core.json.Data)
+priv struct EditChange { number: i64 = 0, title: Option<str> = .None, text: Option<str> = .None }
+
+@core.json.Data(go: "server.projectRequest")
+@derive(core.json.Data)
+priv struct ProjectChange { id: str = "", revision: i64 = 0, name: str = "", spaces: Vec<str> = [] }
+
+@core.json.Data(go: "server.settingRequest")
+@derive(core.json.Data)
+priv struct SettingChange { on: Option<bool> = .None }
+
+@core.json.Data(go: "server.movedTo")
+@derive(core.json.Data)
+priv struct MovedTo { herdr: str = "", pane_id: str = "", terminal_id: str = "", agent: str = "" }
+
+@core.json.Data(go: "server.ticketMoveRequest")
+@derive(core.json.Data)
+priv struct MoveChange { gone: str = "", to: Option<MovedTo> = .None, numbers: Vec<i64> = [], key: str = "" }
+
+priv fn is_hex(text: str, count: u64) -> bool {
+    if text.len() != count { return false }
+    for b in std.bytes.of_str(text) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    true
+}
+
+/// The changes that a person can make: the addresses after `/api/tickets/` of a POST.
+pub const PERSON_CHANGES: [str; 18] = [
+    "answer", "new", "assign", "watchers/add", "watchers/remove", "move", "waits-on/add", "waits-on/remove", "comment", "finish", "drop", "delete"
+    "edit", "move-tickets", "projects/save", "projects/delete", "waking", "assigning"
+]
+
+pub fn is_change(name: str) -> bool {
+    for known in PERSON_CHANGES { if known == name { return true } }
+    false
+}
+
+/// The number in a ticket's address after `/api/tickets/`, written exactly one way
+pub fn address_number(text: str) -> Option<i64> {
+    let number = std.num.parse_i64(text) ?? return .None
+    if number > 0 && "$number" == text { .Some(number) } else { .None }
+}
+
+priv fn TicketChange.is_valid(r: TicketChange, name: str) -> bool {
+    let is_new = name == "new"
+    let picks = name == "watchers/add" || (r.to == "terminal" && (name == "assign" || is_new))
+    let sends = name == "answer" || (is_new && r.to == "terminal")
+    if (r.ticket >= 1) != name.starts_with("waits-on/") || r.ticket < 0 { return false }
+    if (r.number >= 1) == is_new || r.number < 0 { return false }
+    if r.send is .Some(_) && !sends { return false }
+    if r.send_offered is .Some(_) && (name != "answer" || r.send is .Some(_)) { return false }
+    if (r.terminal is .Some(_)) != picks || (r.key != "" && !is_hex(r.key, 32)) { return false }
+    !is_new || r.to == "person" || r.to == "nobody" || r.to == "terminal"
+}
+
+priv fn MoveChange.is_valid(r: MoveChange) -> bool {
+    let .Some(to) = r.to else { return false }
+    if !is_hex(r.gone, 24) || !is_hex(r.key, 32) || to.agent == "" || to.pane_id == "" || to.terminal_id == "" { return false }
+    if (to.herdr != "core" && to.herdr != "tui") || r.numbers.len() == 0 || r.numbers.len() > MOST_MOVED { return false }
+    let seen: std.BTreeMap<i64, bool> = std.BTreeMap.new()
+    for n in r.numbers {
+        if n < 1 || seen.contains(n) { return false }
+        seen.insert(n, true)
+    }
+    true
+}
+
+/// The request isn't one that a page sends.
+pub struct NotValid {}
+
+/// Why no ticket was moved, for the page, which says each in its own words
+priv struct NotMoved { reason: str, text: str }
+
+/// A request that was read, with what it needs of Herdr
+pub struct Change { priv what: What }
+
+priv enum What {
+    Ticket(TicketStep)
+    Edit(EditChange)
+    SaveProject(ProjectChange)
+    DeleteProject(ProjectChange)
+    Waking(bool)
+    Assigning(bool)
+    Move(MoveChange, Option<Terminal>, Option<NotMoved>)
+}
+
+priv struct TicketStep {
+    name: str
+    request: TicketChange
+    /// The ticket that this key made before
+    made: Option<i64> = .None
+    refusal: Option<Refusal> = .None
+    terminal: Option<Terminal> = .None
+    space: Option<Seen> = .None
+    /// Why the picked terminal of a new ticket to send is gone
+    unsent: str = ""
+    /// What may be typed into the terminal that asked, by a fresh read
+    now: Form = .Nothing
+}
+
+/// What a change answers: an HTTP status, one line of JSON, and maybe a text to type
+pub struct Outcome { status: u16, body: std.bytes.Bytes, send: Option<Delivering> = .None }
+
+/// A text that a tap sends. Type it once, in the background: `Store.start_send`, one `fresh_reply`,
+/// the text, and `Store.end_send`.
+pub struct Delivering {
+    number: i64
+    of: u64
+    to: Terminal
+    text: str
+    form: Form
+}
+
+priv fn read_body<T: core.json.Data>(body: [u8]) -> T fails { NotValid } {
+    if body.len() > MOST_REQUEST { fail NotValid {} }
+    let out = T.blank()
+    let end = core.json.fill(mut out, body, .Strict) catch { _ => fail NotValid {} }
+    if !core.json.ends(body, end) { fail NotValid {} }
+    out
+}
+
+/// Reads the request of the change with this name, and Herdr where it has to. Not while the store is
+/// locked.
+pub fn read_change(store: std.sync.Shared<std.sync.Mutex<Store>>, name: str, body: [u8]) -> Change needs { Herdrs } fails { NotValid } {
+    match name {
+        "edit" => {
+            let r = read_body<EditChange>(body)?
+            if r.number < 1 || (r.title is .None && r.text is .None) { fail NotValid {} }
+            Change { what: .Edit(r) }
+        }
+        "projects/save" | "projects/delete" => {
+            let r = read_body<ProjectChange>(body)?
+            if r.id == "" && r.name == "" { fail NotValid {} }
+            Change { what: if name == "projects/save" { .SaveProject(r) } else { .DeleteProject(r) } }
+        }
+        "waking" | "assigning" => {
+            let .Some(on) = read_body<SettingChange>(body)?.on else { fail NotValid {} }
+            Change { what: if name == "waking" { .Waking(on) } else { .Assigning(on) } }
+        }
+        "move-tickets" => {
+            let r = read_body<MoveChange>(body)?
+            if !r.is_valid() { fail NotValid {} }
+            read_move(store, r)
+        }
+        _ => {
+            if !is_change(name) { fail NotValid {} }
+            let r = read_body<TicketChange>(body)?
+            if !r.is_valid(name) { fail NotValid {} }
+            Change { what: .Ticket(read_ticket_change(store, name, r)) }
+        }
+    }
+}
+
+priv fn read_ticket_change(store: std.sync.Shared<std.sync.Mutex<Store>>, name: str, r: TicketChange) -> TicketStep needs { Herdrs } {
+    let out = TicketStep { name: name.clone(), request: r.clone() }
+    if name == "new" {
+        // One that was made already stays made when its agent has closed since.
+        let (made, is_told): (Option<i64>, bool) = store.with_mutex { mut s =>
+            let made = s.made_with(r.key)
+            let told = false
+            if made is .Some(n) && s.lookup(n) is .Some(t) { told = t.is_told_to_send() }
+            (made, told)
+        }
+        if made is .Some(n) {
+            if r.send is .Some(_) && !is_told {
+                out.refusal = .Some(refused(.WrongState, "this was already created as #$n without sending it, and nothing was sent now; find it in Tickets"))
+            }
+            out.made = .Some(n)
+            return out
+        }
+    }
+    if r.terminal is .Some(picked) {
+        // Another terminal that took its place isn't the one that the person picked.
+        let gone = UNSENT_CLOSED
+        let found: Option<Live> = try { .Some(Herdrs.terminal(picked.herdr, picked.pane_id)?) } catch {
+            why => {
+                gone = why.unsent()
+                .None
+            }
+        }
+        let live: Option<Live> = .None
+        if found is .Some(l) && l.terminal.terminal_id == picked.terminal_id { live = .Some(l.clone()) }
+        if live is .Some(l) {
+            out.terminal = .Some(l.terminal.clone())
+            out.space = l.space.clone()
+        } else if r.send is .Some(_) {
+            // The task is made all the same, for nobody yet.
+            out.unsent = gone
+        } else {
+            out.refusal = .Some(refused(.NotFound, "that agent isn't there now; pick another one"))
+        }
+    }
+    // Save only types nothing and wakes nobody, so it needs no read of Herdr, which can be slow.
+    if name == "answer" && (r.send is .Some(_) || r.send_offered == .Some(false)) {
+        let asker: Option<Who> = store.with_mutex { mut s => if s.lookup(r.number) is .Some(t) { .Some(t.answers_to()) } else { .None } }
+        if asker is .Some(who) { out.now = fresh_reply(who).0.form }
+    }
+    out
+}
+
+priv fn read_move(store: std.sync.Shared<std.sync.Mutex<Store>>, r: MoveChange) -> Change needs { Herdrs } {
+    let holder = store.with_mutex { mut s => s.holder(r.gone, r.numbers) }
+    let to: Option<Terminal> = .None
+    let problem: Option<NotMoved> = .None
+    // When it holds none of them, nothing moves, and the store says why.
+    if holder is .Some(gone) && r.to is .Some(picked) {
+        try {
+            confirm_gone(gone)?
+            to = .Some(move_target(picked)?)
+        } catch { NotMoved { reason, text } => problem = .Some(NotMoved { reason: reason.clone(), text: text.clone() }) }
+    }
+    Change { what: .Move(r.clone(), to, problem) }
+}
+
+/// Checks again that the terminal closed for good: one of Herdr Core by a fresh read that doesn't
+/// have it and a live Home of its own Core without it, and one of the Herdr TUI by its process.
+priv fn confirm_gone(gone: Terminal) needs { Herdrs } fails { NotMoved } {
+    if gone.herdr != "core" {
+        if Herdrs.has_ended(gone) { return }
+        fail NotMoved { reason: "not_gone", text: "that terminal is still running, so nothing moved" }
+    }
+    let read: Option<NoAgent> = try {
+        let _ = Herdrs.terminal(gone.herdr, gone.pane_id)?
+        .None
+    } catch { why => .Some(why) }
+    if read == .Some(.NoTerminal) && Herdrs.home().has_removed(gone) { return }
+    if read is .None || read == .Some(.Empty) { fail NotMoved { reason: "not_gone", text: "that terminal is still in Herdr Core, so nothing moved" } }
+    // Core didn't answer, as while it hangs, or Home isn't live.
+    if read != .Some(.NoTerminal) || !Herdrs.home().core.is_live {
+        fail NotMoved { reason: "unreachable", text: "Shepherdr can't reach Herdr Core now, so nothing moved. Try again once it's running" }
+    }
+    // Another Core, or one whose state was wiped, says nothing about it.
+    fail NotMoved { reason: "not_gone", text: "Shepherdr can't tell that this terminal closed, so nothing moved" }
+}
+
+/// The picked terminal, read fresh, if the agent that the page showed is in it
+priv fn move_target(picked: MovedTo) -> Terminal needs { Herdrs } fails { NotMoved } {
+    let gone = "that agent isn't there now, so nothing moved. Pick another agent"
+    let live = Herdrs.terminal(picked.herdr, picked.pane_id) catch {
+        NoAgent.Unread => fail NotMoved { reason: "unreachable", text: "Shepherdr couldn't read that terminal from Herdr, so nothing moved. Try again" }
+        _ => fail NotMoved { reason: "target_gone", text: gone }
+    }
+    if live.terminal.terminal_id != picked.terminal_id { fail NotMoved { reason: "target_gone", text: gone } }
+    if live.terminal.agent != picked.agent { fail NotMoved { reason: "other_agent", text: "a different agent is in that terminal now, so nothing moved" } }
+    live.terminal
+}
+
+@core.json.Data(go: "server.ticketResponse")
+@derive(core.json.Data)
+priv struct TicketOutcome {
+    @core.json.Data(omit) ticket: Option<PageTicket> = .None
+    @core.json.Data(omit) reason: str = ""
+    @core.json.Data(omit) text: str = ""
+}
+
+@core.json.Data(go: "server.ticketSkipped")
+@derive(core.json.Data)
+priv struct SkippedView { number: i64, why: str }
+
+@core.json.Data(go: "server.ticketMoveResponse")
+@derive(core.json.Data)
+priv struct MoveOutcome { moved: Vec<i64>, skipped: Vec<SkippedView>, @core.json.Data(omit) reason: str = "", @core.json.Data(omit) text: str = "" }
+
+priv fn told<T: core.json.Data>(status: u16, x: T) -> Outcome {
+    // Only a time after the year 9999 can't be written, and the page gets none as text.
+    Outcome { status, body: core.json.write(x, .Line) catch { core.json.Unwritable { .. } => std.bytes.Bytes.new() } }
+}
+
+priv fn status_of(r: Refusal) -> u16 { if r.reason is .Some(_) { 409 } else { 500 } }
+
+/// The answer to a change that has no ticket to show
+priv fn plain_outcome(why: Option<Refusal>) -> Outcome {
+    let .Some(r) = why else { return told(200, TicketOutcome {}) }
+    told(status_of(r), TicketOutcome { reason: if r.reason is .Some(x) { x.word() } else { "" }, text: r.text.clone() })
+}
+
+/// The ticket as it is now, with why a change was refused if it was
+priv fn ticket_outcome(store: std.sync.Shared<std.sync.Mutex<Store>>, number: i64, why: Option<Refusal>) -> Outcome needs { Files, Herdrs } {
+    let out = TicketOutcome {}
+    let refusal = why.clone()
+    let found: Result<PageTicket, Refusal> = store.with_mutex { mut s =>
+        try { .Ok(s.page_detail(s.get(number)?)) } catch { missing => .Err(missing) }
+    }
+    match found {
+        .Ok(t) => {
+            let whole = t.clone()
+            whole.dress()
+            out.ticket = .Some(whole)
+        }
+        .Err(missing) => if refusal is .None { refusal = .Some(missing.clone()) }
+    }
+    let status: u16 = 200
+    if refusal is .Some(r) {
+        status = status_of(r)
+        if status == 409 && out.ticket is .None { status = 404 }
+        out.text = r.text.clone()
+        if r.reason is .Some(x) { out.reason = x.word() }
+    }
+    told(status, out)
+}
+
+/// One ticket with its body and trail, for a page that opens it
+pub fn page_ticket(store: std.sync.Shared<std.sync.Mutex<Store>>, number: i64) -> Outcome needs { Files, Herdrs } { ticket_outcome(store, number, .None) }
+
+/// Makes the change, and answers what the page gets.
+pub fn Change.make(c: Change, store: std.sync.Shared<std.sync.Mutex<Store>>) -> Outcome
+    needs { Files, Herdrs, Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    match c.what {
+        .Ticket(step) => step.make(store)
+        .Move(r, to, problem) => make_move(store, r, to, problem)
+        _ => {
+            let why: Option<Refusal> = try {
+                store.with_mutex { mut s => c.what.run(mut s)? }
+                .None
+            } catch { refusal => .Some(refusal) }
+            if c.what is .Edit(r) { ticket_outcome(store, r.number, why) } else { plain_outcome(why) }
+        }
+    }
+}
+
+/// Makes a change that is neither a ticket's own nor a move.
+priv fn What.run(w: What, mut s: Store) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    match w {
+        .Edit(r) => s.edit_by_person(r.number, r.title, r.text)?
+        .SaveProject(r) => s.save_project(r.id, r.revision, r.name, r.spaces)?
+        .DeleteProject(r) => s.delete_project(r.id, r.revision)?
+        .Waking(on) => s.set_waking(on)?
+        .Assigning(on) => s.set_assigning(on)?
+        _ => {}
+    }
+}
+
+priv fn TicketStep.make(step: TicketStep, store: std.sync.Shared<std.sync.Mutex<Store>>) -> Outcome
+    needs { Files, Herdrs, Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    let r: view TicketChange = step.request
+    let is_new = step.name == "new"
+    let number = step.made ?? r.number
+    let why = step.refusal.clone()
+    let send: Option<Delivering> = .None
+    if why is .None && step.made is .None {
+        try {
+            let (n, tapped) = store.with_mutex { mut s => step.run(mut s)? }
+            number = n
+            send = tapped
+        } catch { refusal => why = .Some(refusal) }
+    }
+    let out = if (step.name == "delete" && why is .None) || (is_new && why is .Some(_)) { plain_outcome(why) } else { ticket_outcome(store, number, why) }
+    out.send = send
+    out
+}
+
+/// Makes the change of a ticket. Answers its number, and what is to be typed if the person tapped to
+/// send.
+priv fn TicketStep.run(step: TicketStep, mut s: Store) -> (i64, Option<Delivering>)
+    needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let r: view TicketChange = step.request
+    let n = r.number
+    match step.name {
+        "answer" => return (n, step.answer(mut s)?)
+        "new" => return step.create(mut s)?
+        "assign" => {
+            let to: Option<Who> = if step.terminal is .Some(t) {
+                .Some(terminal_who(t))
+            } else if r.to == "person" {
+                .Some(the_person())
+            } else if r.to == "nobody" {
+                .None
+            } else {
+                fail refused(.Invalid, "pick who to assign")
+            }
+            s.assign_by_person(n, to)?
+        }
+        "watchers/add" => if step.terminal is .Some(t) { s.add_watcher(n, t)? }
+        "watchers/remove" => s.remove_watcher(n, r.watcher)?
+        "move" => s.move_to_project(n, r.project)?
+        "waits-on/add" => s.change_wait_by_person(n, r.ticket, false)?
+        "waits-on/remove" => s.change_wait_by_person(n, r.ticket, true)?
+        "comment" => s.comment_by_person(n, r.text, r.key)?
+        "finish" => s.finish_by_person(n)?
+        "drop" => s.drop_by_person(n)?
+        _ => s.delete(n)?
+    }
+    (n, .None)
+}
+
+priv fn TicketStep.answer(step: TicketStep, mut s: Store) -> Option<Delivering> needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let r: view TicketChange = step.request
+    let tap: Tap = if r.send is .Some(x) {
+        .Send { source: x.source.clone(), text: x.text.clone(), now: step.now }
+    } else if r.send_offered is .Some(offered) {
+        .Save { offered, now: step.now }
+    } else {
+        .OldSave
+    }
+    let of = s.answer(r.number, r.revision, r.answer, r.option, r.text, r.key, tap)?
+    let .Some(line) = of else { return .None }
+    let .Some(sent) = r.send else { return .None }
+    let t = s.get(r.number)?
+    let .Some(a) = t.answer else { return .None }
+    let .Some(to) = t.answers_to().terminal else { return .None }
+    .Some(Delivering { number: r.number, of: line, to: to.clone(), text: sent.text.clone(), form: form_of(r.number, a, sent.text) ?? .Nothing })
+}
+
+priv fn TicketStep.create(step: TicketStep, mut s: Store) -> (i64, Option<Delivering>) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let r: view TicketChange = step.request
+    if r.send is .Some(x) && x.text != assigned_preview() { fail refused(.Differs, "what will be sent has changed; look at it again") }
+    let task = NewTask {
+        title: r.title.clone(), body: r.text.clone(), terminal: step.terminal.clone(), space: step.space.clone(), mine: r.to == "person", from: r.space.clone()
+        project: r.project.clone(), key: r.key.clone(), send: r.send is .Some(_), unsent: step.unsent.clone()
+    }
+    let (n, of) = s.new_task_by_person(task)?
+    let send: Option<Delivering> = .None
+    if of is .Some(line) && step.terminal is .Some(to) { send = .Some(Delivering { number: n, of: line, to: to.clone(), text: assigned_line(n), form: .Notice }) }
+    (n, send)
+}
+
+priv fn make_move(store: std.sync.Shared<std.sync.Mutex<Store>>, r: MoveChange, to: Option<Terminal>, problem: Option<NotMoved>) -> Outcome
+    needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let out = MoveOutcome { moved: [], skipped: [] }
+    let status: u16 = 200
+    if problem is .Some(p) {
+        out.reason = p.reason.clone()
+        out.text = p.text.clone()
+    } else {
+        let result = store.with_mutex { mut s => s.move_terminal(r.gone, to, r.numbers, r.key) }
+        out.moved = result.moved.clone()
+        out.skipped = [SkippedView { number: x.0, why: x.1.word() } for x in result.skipped]
+        if result.problem is .Some(why) {
+            // The log says why. The tickets that moved before it stay moved.
+            status = 500
+            out.text = why.text.clone()
+        } else if result.is_already {
+            out.reason = "already_moved"
+            out.text = "these tickets were already moved"
+        }
+    }
+    if out.reason != "" { status = 409 }
+    told(status, out)
+}

@@ -1,0 +1,99 @@
+/// Notifications to browsers. It knows nothing about HTTP requests to Shepherdr or about sign-in.
+namespace push
+
+/// What a browser can ask to be told about, in the order of the file.
+@derive(Copy, Eq, Show, core.json.Data)
+pub enum Choice {
+    Working, Blocked, Error, Idle, Done, Unknown
+    WorkspaceOpened, WorkspaceClosed
+    TrustedSignInAdded, TrustedSignInRemoved
+    /// An agent shared files.
+    FileShared
+    TicketForYou, TicketAssigned, TicketCommented, TicketCreated, TicketOpen, TicketStarted, TicketFinished, TicketDropped, TicketStopped, TicketPaused
+}
+
+priv const NAMES: [(Choice, str); 21] = [
+    (.Working, "working"), (.Blocked, "blocked"), (.Error, "error"), (.Idle, "idle"), (.Done, "done"), (.Unknown, "unknown")
+    (.WorkspaceOpened, "workspace_opened"), (.WorkspaceClosed, "workspace_closed")
+    (.TrustedSignInAdded, "trusted_sign_in_added"), (.TrustedSignInRemoved, "trusted_sign_in_removed")
+    (.FileShared, "file_shared")
+    (.TicketForYou, "ticket_for_you"), (.TicketAssigned, "ticket_assigned"), (.TicketCommented, "ticket_commented")
+    (.TicketCreated, "ticket_created"), (.TicketOpen, "ticket_open"), (.TicketStarted, "ticket_started")
+    (.TicketFinished, "ticket_finished"), (.TicketDropped, "ticket_dropped"), (.TicketStopped, "ticket_stopped")
+    (.TicketPaused, "ticket_paused")
+]
+
+/// What one browser asked for: a bit for each of `NAMES`.
+@derive(Copy, Eq, Show)
+pub struct Choices { priv bits: u32 }
+
+pub fn Choices.none() -> Choices { Choices { bits: 0 } }
+
+pub fn Choices.of(all: [Choice]) -> Choices {
+    let c = Choices.none()
+    for each in all { c.set(each, true) }
+    c
+}
+
+/// For a browser that has none yet.
+pub fn Choices.usual() -> Choices { Choices.of([.Blocked, .Error, .Done, .TrustedSignInAdded, .TrustedSignInRemoved, .TicketForYou, .TicketAssigned, .TicketStopped]) }
+
+/// What is on where a file or a page from before these existed doesn't say.
+priv fn unsaid() -> Choices { Choices.of([.Error, .TrustedSignInAdded, .TrustedSignInRemoved, .TicketForYou, .TicketAssigned, .TicketStopped]) }
+
+priv fn bit(of: Choice) -> u32 {
+    for i: u32 in 0..21 { if NAMES[i.to_u64()].0 == of { return 1 << i } }
+    0
+}
+
+pub fn Choices.has(c: Choices, which: Choice) -> bool { c.bits & bit(which) != 0 }
+
+pub fn Choices.set(mut c: Choices, which: Choice, on: bool) { c.bits = if on { c.bits | bit(which) } else { c.bits & ~bit(which) } }
+
+impl core.json.Data for Choices {
+    fn write(x: Choices, mut w: core.json.Writer) {
+        w.open('{')
+        for (which, name) in NAMES {
+            w.name(name)
+            x.has(which).write(mut w)
+        }
+        w.close('}')
+    }
+    /// All of them are new, whatever `x` was. Unknown names are always refused.
+    fn read(mut x: Choices, doc: [u8], mut r: core.json.Reader) -> bool {
+        r.peek(doc)
+        let start = r.at
+        r.skip(doc)
+        let part = doc[start..r.at]
+        let inner = core.json.Reader { how: .Strict }
+        let found = unsaid()
+        if inner.open(part, '{', "notifications.EventSettings") {
+            while inner.next_name(part) {
+                let known = false
+                for (which, name) in NAMES {
+                    if known || !inner.is(name) { continue }
+                    known = true
+                    let on: Option<bool> = .None
+                    core.json.Data.read(mut on, part, mut inner)
+                    // `null` is like not saying it, or for the others like saying nothing more.
+                    found.set(which, on ?? (unsaid().has(which) || found.has(which)))
+                }
+                if !known { inner.unknown(part) }
+            }
+        }
+        if inner.fault is .Some(f) {
+            r.note(.Own { text: f.text(part, .Strict, "") })
+        } else {
+            x = found
+        }
+        true
+    }
+    fn is_blank(x: Choices) -> bool { x.bits == 0 }
+    fn blank() -> Choices { Choices.none() }
+    fn go() -> str { "notifications.EventSettings" }
+}
+
+priv fn word_of(c: Choice) -> str {
+    for (each, name) in NAMES { if each == c { return name.clone() } }
+    ""
+}

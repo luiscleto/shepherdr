@@ -1,0 +1,382 @@
+/// Keeps Home current: it subscribes, reads everything once, and reads everything again after each
+/// event that can change Home. After a break it starts over; nothing is replayed.
+namespace herdr.core
+
+/// Who wants to know what happened. It is called on the thread that follows Herdr Core and must
+/// not wait. The order for one read is `heard`, `changed`, `published`.
+pub shareable service Listener {
+    /// A complete read, before the page gets it. `first` for the first one of a connection: what
+    /// differs from before then isn't something that just happened.
+    fn heard(s: Snapshot, first: bool);
+    /// The state that the page has is another one now.
+    fn changed();
+    /// The same read, once the page can have it.
+    fn published(s: Snapshot, first: bool);
+    /// Asks whether the app's window is open. The answer goes to `Board.window_is`.
+    fn ask_window();
+}
+
+/// What is known now.
+priv struct Known { side: core.model.home.Side, snapshot: Snapshot }
+
+priv linear struct Watcher { id: u64, signal: std.sync.InboxSignal }
+
+/// The state and who watches it, for every thread as `Shared<Mutex<Board>>`. `follow` changes it.
+/// The functions below are all there is to do with it.
+pub linear struct Board {
+    priv known: Known
+    priv last_id: u64
+    priv watchers: Vec<Watcher>
+    priv repositories: Repositories
+    priv window: Option<bool>
+    /// What wakes the thread that follows Herdr Core, by the numbers below, once there is one.
+    priv wakes: Vec<std.sync.InboxSignal>
+}
+
+const REFRESH: u64 = 0
+const RESOLVED: u64 = 1
+const ANSWERED: u64 = 2
+
+/// The one thread that follows Herdr Core.
+linear struct Runner {
+    priv slot: std.sync.IoSlot
+    priv refresh: std.sync.WaitSource
+    priv resolved: std.sync.WaitSource
+    priv answered: std.sync.WaitSource
+    priv window: Window
+    /// Something happened that the last read doesn't have.
+    priv dirty: bool
+    priv lost: bool
+    /// A failed wait was written down, and none for news went well since.
+    priv told: bool
+    /// When Herdr Core last said something whole. A connection on which bytes only trickle in is as
+    /// good as a silent one.
+    priv heard: u64
+}
+
+/// `opens_terminals` tells the page whether it can open terminals here.
+pub fn Board.new(opens_terminals: bool) -> std.sync.Shared<std.sync.Mutex<Board>> {
+    let side = core.model.home.Side {
+        connection: .Reconnecting, detail: "", gap: 0, has_home: false, herdr_version: "", last_known: false, can_open_terminals: opens_terminals
+        home: core.model.home.Home { actions: .None, app_window: .None, blocked_count: 0, error_count: 0, working_count: 0, workspaces: [] }
+    }
+    std.sync.Shared.new_mutex(Board {
+        known: Known { side, snapshot: Snapshot {} }, last_id: 0, watchers: Vec.new_linear<Watcher>(), repositories: Repositories.new(), window: .None
+        wakes: Vec.new_linear<std.sync.InboxSignal>()
+    })
+}
+
+/// Gives a handle back.
+pub fn Board.release(move b: std.sync.Shared<std.sync.Mutex<Board>>) {
+    b.release_mutex_with { move gone =>
+        let Board { known: _, last_id: _, watchers, repositories: _, window: _, wakes } = move gone
+        watchers.drain_with { move w => release(move w) }
+        wakes.drain_with { move w => w.release() }
+    }
+}
+
+priv fn release(move w: Watcher) {
+    let Watcher { id: _, signal } = move w
+    signal.release()
+}
+
+/// What the page is told about Herdr Core now.
+pub fn Board.side(b: std.sync.Shared<std.sync.Mutex<Board>>) -> core.model.home.Side { b.with_mutex { mut s => s.known.side.clone() } }
+
+pub fn Board.snapshot(b: std.sync.Shared<std.sync.Mutex<Board>>) -> Snapshot { b.with_mutex { mut s => s.known.snapshot.clone() } }
+
+/// If this terminal is there now, the number of the connection it is known from. The page may use
+/// it while that stays the same: each break in following Herdr Core starts another one. It stays
+/// the same when the app moves the terminal to another tab or space.
+pub fn Board.has(b: std.sync.Shared<std.sync.Mutex<Board>>, address: str, terminal_id: str) -> Option<u64> {
+    b.with_mutex { mut s =>
+        let gap: Option<u64> = if s.known.side.connection is .Live && !s.known.side.last_known { .Some(s.known.side.gap) } else { .None }
+        let there = false
+        for p in s.known.snapshot.panes { if p.address == address && p.terminal_id == terminal_id { there = true } }
+        if there { gap } else { .None }
+    }
+}
+
+priv fn Board.wake(b: Board, which: u64) { if which < b.wakes.len() { let _ = b.wakes[which].signal() } }
+
+/// Reads again soon, as after everything that Shepherdr itself changed.
+pub fn Board.refresh(b: std.sync.Shared<std.sync.Mutex<Board>>) { b.with_mutex { mut s => s.wake(REFRESH) } }
+
+/// Whether the app's window is open.
+pub fn Board.window_is(b: std.sync.Shared<std.sync.Mutex<Board>>, open: bool) {
+    b.with_mutex { mut s =>
+        s.window = .Some(open)
+        s.wake(ANSWERED)
+    }
+}
+
+/// Signals an inbox each time the state changes, until `leave` with the answered number.
+pub fn Board.join(b: std.sync.Shared<std.sync.Mutex<Board>>, move signal: std.sync.InboxSignal) -> u64 {
+    b.with_mutex { mut s =>
+        s.last_id += 1
+        let id = s.last_id
+        s.watchers.push_linear(Watcher { id, signal })
+        id
+    }
+}
+
+pub fn Board.leave(b: std.sync.Shared<std.sync.Mutex<Board>>, id: u64) {
+    let gone: Option<Watcher> = b.with_mutex { mut s =>
+        let at: Option<u64> = .None
+        for i in 0..s.watchers.len() { if s.watchers[i].id == id { at = .Some(i) } }
+        match at {
+            .Some(i) => s.watchers.try_remove(i)
+            .None => .None
+        }
+    }
+    match move gone {
+        .Some(w) => release(move w)
+        .None => {}
+    }
+}
+
+/// Changes what is known, and tells if the page has to know. An agent's own status counts too, though
+/// Home may show another one: what an answer to its ticket types follows it.
+priv fn Board.publish(b: std.sync.Shared<std.sync.Mutex<Board>>, change: |mut Known| -> ()) needs { Listener } {
+    let differs = b.with_mutex { mut s =>
+        let (side, agents) = (s.known.side.clone(), s.known.snapshot.agents.clone())
+        change(mut s.known)
+        let differs = side != s.known.side || agents != s.known.snapshot.agents
+        if differs { for i in 0..s.watchers.len() { let _ = s.watchers[i].signal.signal() } }
+        differs
+    }
+    if differs { Listener.changed() }
+}
+
+/// The stream of events ended. The last Home stays while it reconnects.
+priv fn Board.lost(b: std.sync.Shared<std.sync.Mutex<Board>>) needs { Listener } {
+    Board.publish(b) { mut c =>
+        c.side.connection = .Reconnecting
+        c.side.detail = ""
+        c.side.gap += 1
+        c.side.last_known = c.side.has_home
+    }
+}
+
+priv fn Board.failed(b: std.sync.Shared<std.sync.Mutex<Board>>, why: Failure) needs { Listener } {
+    Board.publish(b) { mut c =>
+        if c.side.connection is .Live { c.side.gap += 1 }
+        c.side.last_known = c.side.has_home
+        let away = why is .Away { .. }
+        c.side.connection = if away { .NotRunning } else { .Incompatible }
+        c.side.detail = if away { "" } else { why.text() }
+    }
+}
+
+fn Board.live(b: std.sync.Shared<std.sync.Mutex<Board>>, move p: Projection, first: bool) needs { Listener } {
+    let Projection { snapshot, home } = move p
+    Listener.heard(snapshot, first)
+    Board.publish(b) { mut c =>
+        c.side.connection = .Live
+        c.side.detail = ""
+        c.side.has_home = true
+        c.side.herdr_version = snapshot.version.clone()
+        c.side.home = home.clone()
+        c.side.last_known = false
+        c.snapshot = snapshot.clone()
+    }
+    Listener.published(snapshot, first)
+}
+
+/// How long until it tries again.
+const RETRY_NS: u64 = 1_000_000_000
+
+priv enum End { Stopped, Lost, Failed { why: Failure } }
+
+priv fn Runner.ended(mut r: Runner, why: Failure) -> End needs { Log } { if is_stop(why, "core", mut r.told) { .Stopped } else { .Lost } }
+
+/// Whether a wait ended because Shepherdr is ending. If it failed, that is written down unless it was
+/// `told` already, and whoever follows a Herdr goes on as after a lost connection.
+pub fn is_stop(why: Failure, herdr: str, mut told: bool) -> bool needs { Log } {
+    if why is .Stopped { return true }
+    if told { return false }
+    told = true
+    Log.write(.Error, "Waiting for Herdr failed", [fact("herdr", herdr), fact("error", why.text())])
+    false
+}
+
+/// Waits a second before the next try. Answers whether to go on. Without the sleep a wait that keeps
+/// failing would try, and write that down, as often as the machine can.
+pub fn pause(mut slot: std.sync.IoSlot) -> bool needs { std.sys.Poll, std.tasks.Tasks } {
+    match try wait(mut slot, [], .Some(std.sync.wait_clock_ns() + RETRY_NS)) {
+        .Ok(_) => true
+        .Err(.Stopped) => false
+        .Err(_) => (try std.tasks.sleep(std.time.nanos(RETRY_NS))) is .Ok(_)
+    }
+}
+
+/// Follows Herdr Core until its scope is cancelled. One thread does this for a board.
+/// `person_folder` is shown as `~`.
+pub fn follow(b: std.sync.Shared<std.sync.Mutex<Board>>, c: Client, person_folder: str) needs { Listener, Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    let slot = std.sync.IoSlot.new()
+    let inboxes: Vec<std.sync.WaitSource> = []
+    for _ in 0..3 {
+        let inbox = slot.inbox()
+        inboxes.push(inbox)
+        if slot.inbox_signal(inbox) is .Some(signal) { b.with_mutex { mut s => s.wakes.push_linear(signal) } }
+    }
+    let r = Runner { slot, refresh: inboxes[REFRESH], resolved: inboxes[RESOLVED], answered: inboxes[ANSWERED], window: .Unpaired, dirty: false, lost: false, told: false, heard: 0 }
+    r.run(b, c, person_folder)
+    let wakes = b.with_mutex { mut s => std.mem.replace(mut s.wakes, Vec.new_linear<std.sync.InboxSignal>()) }
+    wakes.drain_with { move w => w.release() }
+    let Runner { slot, refresh: _, resolved: _, answered: _, window: _, dirty: _, lost: _, told: _, heard: _ } = move r
+    let _ = try std.sync.IoSlot.close(move slot)
+}
+
+priv fn Runner.run(mut r: Runner, b: std.sync.Shared<std.sync.Mutex<Board>>, c: Client, person_folder: str) needs { Listener, Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    let told = ""
+    scope {
+        let checks = Vec.new_linear<Check>()
+        loop {
+            let subscribed: Result<Link, Failure> = try c.subscribe(mut r.slot)
+            let end = match move subscribed {
+                .Ok(l) => {
+                    Listener.ask_window()
+                    r.lost = false
+                    r.heard = std.sync.wait_clock_ns()
+                    let first = true
+                    let end = loop {
+                        let folders = r.read(b, c, mut l, person_folder, first) catch { end => break end }
+                        first = false
+                        let done = b.with_mutex { mut s =>
+                            let _ = s.repositories.settle(folders)
+                            std.mem.replace(mut s.repositories.done, [])
+                        }
+                        for number in done { join(mut checks, number) }
+                        while b.with_mutex({ mut s => s.repositories.one_more() }) is .Some(number) {
+                            checks.push_linear(Check { number, task: fork { check(b.share(), number) } })
+                        }
+                        r.wait_for_news(b, mut l) catch { end => break end }
+                    }
+                    l.close(mut r.slot)
+                    end
+                }
+                .Err(why) => End.Failed { why }
+            }
+            match end {
+                .Stopped | .Failed { why: .Stopped } => break
+                .Lost => {
+                    Board.lost(b)
+                    told = ""
+                }
+                .Failed { why } => {
+                    Board.failed(b, why)
+                    let detail = Board.side(b).detail.clone()
+                    if detail != "" && detail != told { Log.write(.Error, "Cannot use this Herdr", [fact("herdr_core_socket", c.path), fact("detail", detail)]) }
+                    told = detail
+                }
+            }
+            if !pause(mut r.slot) { break }
+        }
+        checks.drain_with { move c =>
+            let Check { number: _, task } = move c
+            task.cancel()
+        }
+    }
+}
+
+/// Reads everything once and makes it known. Answers the folders of the spaces that Home shows.
+priv fn Runner.read(mut r: Runner, b: std.sync.Shared<std.sync.Mutex<Board>>, c: Client, mut l: Link, person_folder: str, first: bool) -> Vec<str> needs { Listener, Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { End } {
+    // What was already told is in the read that comes now. A Herdr Core that never stops telling
+    // doesn't keep Home waiting.
+    for _ in 0..100 { if !(r.wait_once(b, mut l, .Some(0)) catch { why => fail r.ended(why) }) { break } }
+    r.dirty = false
+    let read = c.read(mut r.slot) catch { why => fail .Failed { why } }
+    read.window = r.window.clone()
+    let folders: Vec<str> = []
+    let known = b.with_mutex { mut s => s.repositories.known.clone() }
+    let p = project(read, person_folder, { folder =>
+        folders.push(folder.clone())
+        known.get_cloned(folder) ?? ""
+    }) catch { why => fail .Failed { why } }
+    Board.live(b, move p, first)
+    folders
+}
+
+/// Waits until something happened that can change Home.
+priv fn Runner.wait_for_news(mut r: Runner, b: std.sync.Shared<std.sync.Mutex<Board>>, mut l: Link) needs { Listener, Log, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { End } {
+    while !r.dirty {
+        if r.lost { fail .Lost }
+        let _ = r.wait_once(b, mut l, .None) catch { why => fail r.ended(why) }
+        r.told = false
+    }
+}
+
+/// Waits for one thing to happen and notes it. Answers whether anything did.
+priv fn Runner.wait_once(mut r: Runner, b: std.sync.Shared<std.sync.Mutex<Board>>, mut l: Link, until: Option<u64>) -> bool needs { Listener, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Failure } {
+    let sources: Vec<std.sync.WaitSource> = [r.refresh, r.resolved, r.answered]
+    if !r.lost { sources.push(l.ready) }
+    match wait(mut r.slot, sources, .Some(until ?? r.heard + SILENCE_NS))? {
+        .Some(0) => {
+            Listener.ask_window()
+            r.dirty = true
+        }
+        .Some(1) => r.dirty = true
+        .Some(2) => {
+            let open = b.with_mutex { mut s => s.window }
+            if r.is_window(open ?? false) { r.dirty = true }
+        }
+        .Some(_) => {
+            match try r.hear(mut l) {
+                .Ok(_) => {}
+                .Err(_) => r.lost = true
+            }
+        }
+        .None => {
+            if until is .None { r.lost = true }
+            return false
+        }
+    }
+    true
+}
+
+/// Takes events. Any that can change Home makes it read again.
+priv fn Runner.hear(mut r: Runner, mut l: Link) needs { std.sys.Net } fails { Failure } {
+    l.receive()?
+    while l.next()? is .Some(value) {
+        r.heard = std.sync.wait_clock_ns()
+        let n: Note = read(value, .Whole)?
+        if n.changes_home() { r.dirty = true }
+    }
+}
+
+/// Whether the answer about the window is news.
+priv fn Runner.is_window(mut r: Runner, open: bool) -> bool needs { std.sys.Clock } {
+    let was_open = r.window is .Open { .. }
+    if open == was_open && !(r.window is .Unpaired) { return false }
+    r.window = if open { .Open { since: (std.sys.Clock.wall().ns / 1_000_000).to_u64() } } else { .Closed }
+    true
+}
+
+/// A thread that checks folders.
+priv linear struct Check { number: u64, task: std.tasks.Task<(), std.tasks.NoError> }
+
+/// Lets go of a thread that is done.
+priv fn join(mut checks: Vec<Check>, number: u64) needs { std.tasks.Tasks } {
+    let at: Option<u64> = .None
+    for i in 0..checks.len() { if checks[i].number == number { at = .Some(i) } }
+    let .Some(i) = at else { return }
+    if checks.try_remove(i) is .Some(c) {
+        let Check { number: _, task } = move c
+        task.join_ok()
+    }
+}
+
+/// Looks whether new folders are in a repository, on a thread of its own: a disk that hangs then
+/// holds up nothing else.
+priv fn check(move b: std.sync.Shared<std.sync.Mutex<Board>>, number: u64) needs { std.sys.Fs } {
+    let next = b.with_mutex { mut s => s.repositories.take(number, true) }
+    while next is .Some(folder) {
+        let repository = repository_of(folder)
+        next = b.with_mutex { mut s =>
+            if s.repositories.found(folder, repository) { s.wake(RESOLVED) }
+            s.repositories.take(number, false)
+        }
+    }
+    Board.release(move b)
+}

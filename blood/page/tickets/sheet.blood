@@ -1,0 +1,85 @@
+/// A sheet over the page, and the agents in one to pick from.
+namespace page.tickets
+
+/// A dialog that is in the page only while it is open. A press on `layer` itself is beside it.
+pub struct Sheet { layer: page.dom.Node, panel: page.dom.Node, back: page.dom.Node }
+
+pub fn Sheet.new(mut d: page.dom.Tree) -> Sheet {
+    let layer = d.make(.Div, "home-action-layer shared-sheet", "")
+    let panel = d.make(.Section, "home-action-panel", "")
+    d.attr(panel, .Role, "dialog")
+    d.attr(panel, .AriaModal, "true")
+    d.attr(panel, .Tabindex, "-1")
+    d.attr(panel, .AriaLabelledby, "shared-sheet-title")
+    d.add(layer, [panel])
+    Sheet { layer, panel, back: page.dom.NONE }
+}
+
+pub fn Sheet.is_open(s: Sheet, d: page.dom.Tree) -> bool { d.parent(s.layer) != page.dom.NONE }
+
+/// Puts the sheet over what is in `host`. The focus returns to where it is now. Whoever opens it
+/// paints it and gives something in it the focus.
+pub fn Sheet.open(mut s: Sheet, mut d: page.dom.Tree, host: page.dom.Node) {
+    s.back = d.active
+    d.put(s.layer, host, page.dom.NONE)
+}
+
+/// Takes the sheet away with what was typed in it. The shell notes when: see `Taps.sheet_closed`.
+pub fn Sheet.close(mut s: Sheet, mut d: page.dom.Tree, mut p: Painter) {
+    if !s.is_open(d) { return }
+    d.lift(s.layer)
+    p.paint(mut d, s.panel, [])
+    if d.connected(s.back) { d.focus(s.back) }
+    s.back = page.dom.NONE
+}
+
+/// Keeps the focus in the sheet: on `n`, or on the sheet itself, if it is on nothing there that can
+/// be used.
+pub fn Sheet.keep_focus(s: Sheet, mut d: page.dom.Tree, n: page.dom.Node) {
+    if d.active != s.panel && d.is_in(d.active, s.panel) && !d.has(d.active, .Disabled) { return }
+    d.focus(if n == page.dom.NONE { s.panel } else { n })
+}
+
+pub fn Sheet.paint(s: Sheet, mut d: page.dom.Tree, mut p: Painter, title: str, move content: Vec<El>) {
+    let all: Vec<El> = [el(.H2, "home-action-title", title).with(.Id, "shared-sheet-title").keyed("title")]
+    all.append_move(move content)
+    p.paint(mut d, s.panel, move all)
+}
+
+/// The terminals with an agent, except those already taken. Another kind of agent that was in a
+/// taken terminal before isn't the one that is there now.
+pub fn agents(terminals: Vec<Live>, taken: Vec<From>) -> Vec<Live> {
+    [l.clone() for l in terminals if l.status.is_some() && !taken.any(|f| {
+        if live_from(f, terminals).other { return false }
+        f.herdr == l.herdr && f.current is .Some(c) && c.pane_id == l.pane && c.terminal_id == l.id
+    })]
+}
+
+/// A terminal in a list: its space and tab, and its agent.
+fn place_and_agent(f: From) -> Vec<El> { [bold(place_text(f)), words(" · "), el(.Bdi, "", or(f.agent, "terminal"))] }
+
+fn status_el(s: core.model.home.Status) -> El { el(.Span, "status status-${page.home.word(s)}", page.home.word(s)) }
+
+/// A row of a list to pick an agent from: its name, what tells it from others with the same one, and
+/// its status.
+pub fn agent_els(l: Live) -> Vec<El> {
+    let name = place_and_agent(l.from)
+    if l.hint != "" { name.push(el(.Small, "", l.hint)) }
+    let row: Vec<El> = [el(.Span, "", "").holds(name)]
+    if l.status is .Some(s) { row.push(status_el(s)) }
+    row
+}
+
+/// Names an exact terminal in `El.of`, and as the server wants it.
+pub fn live_key(l: Live) -> str { "${match l.herdr { .Core => "core", .Tui => "tui" }}\n${l.pane}\n${l.id}" }
+
+@derive(core.json.Data, Eq)
+pub struct Picked { herdr: Herdr, pane_id: str, terminal_id: str }
+
+pub fn picked(l: Live) -> Picked { Picked { herdr: l.herdr, pane_id: l.pane.clone(), terminal_id: l.id.clone() } }
+
+/// The terminal with this key while it is there.
+pub fn live_at(terminals: Vec<Live>, key: str) -> Option<Live> {
+    for l in terminals { if live_key(l) == key { return .Some(l.clone()) } }
+    .None
+}

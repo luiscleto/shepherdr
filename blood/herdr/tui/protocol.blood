@@ -1,0 +1,302 @@
+/// What the Herdr TUI sends and is asked, in its protocol 22. All of it is checked here, and
+/// nothing it sends is trusted: what can't be used becomes a `Failure`.
+namespace herdr.tui
+
+pub const PROTOCOL: u32 = 22
+pub const OLDEST: str = "0.9.0"
+pub const NEWEST: str = "0.9.5"
+/// The stable versions that can split, rename and close terminals.
+const MANAGING: [str; 8] = ["0.8.0", "0.8.2", "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"]
+
+/// A number that Go calls `uint`.
+@derive(Copy, Eq, Show)
+pub struct Count { n: u64 }
+
+impl core.json.Data for Count {
+    fn write(x: Count, mut w: core.json.Writer) { w.out.push_u64(x.n) }
+    fn read(mut x: Count, doc: [u8], mut r: core.json.Reader) -> bool {
+        if r.whole(doc, "uint", 0, 0xFFFF_FFFF_FFFF_FFFF) is .Some((_, v)) { x = Count { n: v } }
+        true
+    }
+    fn is_blank(x: Count) -> bool { x.n == 0 }
+    fn blank() -> Count { Count { n: 0 } }
+    fn go() -> str { "uint" }
+}
+
+/// An agent's status as the Herdr TUI spells it.
+@derive(Eq, Show)
+pub struct Word { text: str }
+
+impl core.json.Data for Word {
+    fn write(x: Word, mut w: core.json.Writer) { w.string(x.text) }
+    fn read(mut x: Word, doc: [u8], mut r: core.json.Reader) -> bool {
+        if r.string(doc, "herdr.Status") is .Some(v) { x = Word { text: v.clone() } }
+        true
+    }
+    fn is_blank(x: Word) -> bool { x.text.is_empty() }
+    fn blank() -> Word { Word { text: "" } }
+    fn go() -> str { "herdr.Status" }
+}
+
+/// Never `error`: only the Herdr app has that.
+pub fn read_status(word: str) -> Option<core.model.home.Status> {
+    match word {
+        "working" => .Some(.Working)
+        "blocked" => .Some(.Blocked)
+        "idle" => .Some(.Idle)
+        "done" => .Some(.Done)
+        "unknown" => .Some(.Unknown)
+        _ => .None
+    }
+}
+
+@core.json.Data(go: "herdr.AgentSession")
+@derive(core.json.Data, Eq, Show)
+pub struct AgentSession { agent: str, kind: str, source: str, value: str }
+
+@core.json.Data(go: "herdr.AgentInfo")
+@derive(core.json.Data, Eq, Show)
+pub struct Agent {
+    agent: Option<str>
+    agent_session: Option<AgentSession>
+    agent_status: Word
+    display_agent: Option<str>
+    name: Option<str>
+    pane_id: str
+    revision: u64
+    state_change_seq: u64
+    tab_id: str
+    terminal_id: str
+    title: Option<str>
+    workspace_id: str
+}
+
+@core.json.Data(go: "herdr.PaneInfo")
+@derive(core.json.Data, Eq, Show)
+pub struct Pane {
+    cwd: str
+    focused: bool
+    label: Option<str>
+    pane_id: str
+    tab_id: str
+    terminal_id: str
+    terminal_title: str
+    terminal_title_stripped: str
+    workspace_id: str
+}
+
+@core.json.Data(go: "herdr.TabInfo")
+@derive(core.json.Data, Eq, Show)
+pub struct Tab { focused: bool, label: str, number: Count, pane_count: Count, tab_id: str, workspace_id: str }
+
+@core.json.Data(go: "herdr.WorkspaceInfo")
+@derive(core.json.Data, Eq, Show)
+pub struct Workspace {
+    active_tab_id: str
+    focused: bool
+    label: str
+    number: Count
+    workspace_id: str
+    /// As it came. `Workspace.checkout` reads it.
+    worktree: Option<core.json.Raw>
+}
+
+/// The place of a workspace's folder in a Git repository.
+@derive(Eq, Show)
+pub struct Checkout { linked: bool, repository: str, path: str }
+
+@derive(Eq, Show)
+pub enum Worktree {
+    /// It isn't in a repository.
+    None
+    /// What the Herdr TUI says about it can't be used. Home shows the workspace by itself, without
+    /// any action.
+    Unusable
+    In { checkout: Checkout }
+}
+
+/// Only a repository with a name counts, and only if it is known whether this is a linked checkout.
+pub fn Workspace.checkout(w: Workspace) -> Worktree {
+    let .Some(raw) = w.worktree else { return .None }
+    let fields: core.json.Object<core.json.Raw> = core.json.read(raw.doc, .Whole) ?? return .Unusable
+    let .Some(linked) = fields.entries.get_view("is_linked_worktree") else { return .Unusable }
+    let .Some(name) = fields.entries.get_view("repo_key") else { return .Unusable }
+    let linked: bool = core.json.read(linked.doc, .Whole) ?? return .Unusable
+    let repository: str = core.json.read(name.doc, .Whole) ?? return .Unusable
+    if repository == "" { return .Unusable }
+    let path = ""
+    if fields.entries.get_view("checkout_path") is .Some(p) { path = core.json.read(p.doc, .Whole) ?? "" }
+    .In { checkout: Checkout { linked, repository, path } }
+}
+
+@core.json.Data(go: "herdr.Rectangle")
+@derive(core.json.Data, Copy, Eq, Show)
+pub struct Rectangle { height: i64, width: i64, x: i64, y: i64 }
+
+@core.json.Data(go: "herdr.LayoutPane")
+@derive(core.json.Data, Eq, Show)
+pub struct LayoutPane { focused: bool, pane_id: str, rect: Rectangle }
+
+@core.json.Data(go: "herdr.LayoutInfo")
+@derive(core.json.Data, Eq, Show)
+pub struct Layout { focused_pane_id: str, panes: Vec<LayoutPane>, tab_id: str, workspace_id: str, zoomed: bool }
+
+/// One complete read.
+@core.json.Data(go: "herdr.Snapshot")
+@derive(core.json.Data, Eq, Show)
+pub struct Snapshot {
+    agents: Vec<Agent>
+    focused_pane_id: str
+    focused_tab_id: str
+    focused_workspace_id: str
+    layouts: Vec<Layout>
+    panes: Vec<Pane>
+    protocol: u32
+    tabs: Vec<Tab>
+    version: str
+    workspaces: Vec<Workspace>
+}
+
+pub fn Snapshot.new() -> Snapshot { core.json.Data.blank() }
+
+/// Where a terminal is, and how big.
+@derive(Eq, Show)
+pub struct Place { workspace: str, tab: str, cols: u64, rows: u64 }
+
+/// The place of a terminal that the Herdr TUI shows in a pane of at least two columns.
+pub fn Snapshot.place(s: Snapshot, pane: str, terminal: str) -> Option<Place> {
+    for p in s.panes {
+        if p.pane_id != pane || p.terminal_id != terminal { continue }
+        for layout in s.layouts {
+            for shown in layout.panes {
+                if shown.pane_id == pane && shown.rect.width >= 2 && shown.rect.height >= 1 {
+                    return .Some(Place { workspace: p.workspace_id.clone(), tab: p.tab_id.clone(), cols: shown.rect.width.to_u64(), rows: shown.rect.height.to_u64() })
+                }
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+@derive(core.json.Data)
+pub struct Request<P> { id: str, method: str, params: P }
+
+/// The parameters of requests, in the order today's Shepherdr writes them.
+@derive(core.json.Data)
+pub struct Nothing {}
+@derive(core.json.Data)
+pub struct Wanted { @core.json.Data(omit) pane_id: str, @core.json.Data(name: "type") kind: str }
+@derive(core.json.Data)
+pub struct SubscribeParams { subscriptions: Vec<Wanted> }
+@derive(core.json.Data)
+pub struct WorkspaceParams { cwd: str, @core.json.Data(omit) label: Option<str>, focus: bool }
+@derive(core.json.Data)
+pub struct WorktreeParams { @core.json.Data(omit) workspace_id: str, @core.json.Data(omit) cwd: str, @core.json.Data(omit) branch: Option<str>, focus: bool }
+@derive(core.json.Data)
+pub struct CloseParams { workspace_id: str, @core.json.Data(omit) close_group: bool }
+@derive(core.json.Data)
+pub struct RemoveParams { workspace_id: str, force: bool }
+@derive(core.json.Data)
+pub struct SplitParams { target_pane_id: str, direction: Direction, @core.json.Data(omit) cwd: str, focus: bool }
+@derive(core.json.Data)
+pub struct RenameParams { pane_id: str, @core.json.Data(omit) label: Option<str> }
+@derive(core.json.Data)
+pub struct PaneParams { pane_id: str }
+@derive(core.json.Data)
+pub struct KeysParams { pane_id: str, keys: Vec<str> }
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum Direction { Right, Down }
+
+@core.json.Data(go: "struct { Code string \"json:\\\"code\\\"\"; Message string \"json:\\\"message\\\"\" }")
+@derive(core.json.Data)
+pub struct Problem { code: str, message: str }
+
+@core.json.Data(go: "herdr.responseEnvelope")
+@derive(core.json.Data)
+pub struct Response { id: str, result: core.json.Raw, error: Option<Problem> }
+
+@core.json.Data(go: "herdr.snapshotResult")
+@derive(core.json.Data)
+pub struct SnapshotResult { snapshot: Snapshot, @core.json.Data(name: "type") kind: str }
+
+@core.json.Data(go: "struct { Type string \"json:\\\"type\\\"\" }")
+@derive(core.json.Data)
+pub struct Started { @core.json.Data(name: "type") kind: str }
+
+@core.json.Data(go: "struct { Pane herdr.PaneInfo \"json:\\\"pane\\\"\"; Type string \"json:\\\"type\\\"\" }")
+@derive(core.json.Data)
+pub struct PaneResult { pane: Pane, @core.json.Data(name: "type") kind: str }
+
+@core.json.Data(go: "struct { WorkspaceID string \"json:\\\"workspace_id\\\"\"; Forced bool \"json:\\\"forced\\\"\" }")
+@derive(core.json.Data)
+pub struct Removed { workspace_id: str, forced: bool }
+
+@core.json.Data(go: "struct { PaneID string \"json:\\\"pane_id\\\"\"; ShellPID *uint32 \"json:\\\"shell_pid\\\"\" }")
+@derive(core.json.Data)
+pub struct ProcessInfo { pane_id: str, shell_pid: Option<u32> }
+
+@core.json.Data(go: "struct { ProcessInfo struct { PaneID string \"json:\\\"pane_id\\\"\"; ShellPID *uint32 \"json:\\\"shell_pid\\\"\" } \"json:\\\"process_info\\\"\" }")
+@derive(core.json.Data)
+pub struct ProcessResult { process_info: ProcessInfo }
+
+/// Something that happened, on a subscription.
+@core.json.Data(go: "herdr.Event")
+@derive(core.json.Data)
+pub struct Event { data: core.json.Raw, event: str }
+
+/// What a subscription asks for, besides each pane's agent status.
+const SUBSCRIPTIONS: [str; 24] = [
+    "workspace.created", "workspace.updated", "workspace.metadata_updated", "workspace.renamed", "workspace.moved", "workspace.reordered"
+    "workspace.closed", "workspace.focused", "worktree.created", "worktree.opened", "worktree.removed", "tab.created", "tab.closed"
+    "tab.renamed", "tab.moved", "tab.focused", "pane.created", "pane.closed", "pane.updated", "pane.moved", "pane.exited"
+    "pane.agent_detected", "pane.focused", "layout.updated"
+]
+const AGENT_STATUS: str = "pane.agent_status_changed"
+
+/// All that Home needs to hear of, with the agent status of each pane in `s`.
+pub fn subscriptions(s: Snapshot) -> Vec<Wanted> {
+    let all: Vec<Wanted> = [Wanted { pane_id: "", kind: kind.clone() } for kind in SUBSCRIPTIONS]
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for p in s.panes {
+        if seen.contains(p.pane_id) { continue }
+        seen.insert(p.pane_id.clone(), true)
+        all.push(Wanted { pane_id: p.pane_id.clone(), kind: AGENT_STATUS.clone() })
+    }
+    all
+}
+
+/// Whether that is an event of a subscription. They are spelled with `_`, all but one.
+pub fn is_event(name: str) -> bool {
+    if name == AGENT_STATUS { return true }
+    if name.contains(".") { return false }
+    for kind in SUBSCRIPTIONS { if kind.replace(".", "_") == name { return true } }
+    false
+}
+
+/// What a value is, or a failure with Go's words for what is wrong with it.
+pub fn read<T: core.json.Data>(doc: [u8]) -> T fails { herdr.core.Failure } {
+    core.json.read<T>(doc, .Whole) catch { f => fail .Wrong { text: f.text(doc, .Whole, T.go()) } }
+}
+
+/// Checks a version, and gives a warning for the log if it isn't one that was tried.
+pub fn check_version(version: str, protocol: u32) -> Option<str> fails { herdr.core.Failure } {
+    let .Some(v) = herdr.core.Version.read(version) else {
+        return .Some("Herdr reported version ${core.text.quote(version)}, which Shepherdr could not verify; Shepherdr supports stable Herdr $OLDEST through $NEWEST; continuing best-effort")
+    }
+    if v.is_before(OLDEST) { fail .Unfit { text: "Herdr $version is older than the supported Herdr range; Shepherdr supports Herdr $OLDEST through $NEWEST" } }
+    let newest = v.is_before(NEWEST) || std.text.join(v.parts, ".") == NEWEST
+    if !newest { return .Some("Herdr $version is newer than Shepherdr's supported stable Herdr range $OLDEST through $NEWEST; continuing best-effort") }
+    if v.early != "" { return .Some("Herdr $version is outside Shepherdr's supported stable Herdr range $OLDEST through $NEWEST; continuing best-effort") }
+    if protocol != PROTOCOL { fail .Unfit { text: "Herdr $version reported inconsistent connection details; Shepherdr supports Herdr $OLDEST through $NEWEST" } }
+    .None
+}
+
+/// Whether terminals can be split, renamed and closed. On a version that nobody tried they can't.
+pub fn manages_terminals(version: str) -> bool {
+    let .Some(v) = herdr.core.Version.read(version) else { return false }
+    let stable = std.text.join(v.parts, ".")
+    for each in MANAGING { if v.early == "" && each == stable { return true } }
+    false
+}

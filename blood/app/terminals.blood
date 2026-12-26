@@ -1,0 +1,135 @@
+/// A terminal's connection, and Reader's older output.
+namespace app
+
+/// How many of Reader's questions the Herdrs get at once; more wait for their turn. Each has files
+/// open meanwhile, which `OWN_FILES` counts.
+priv const MOST_READS: u64 = 12
+
+/// A terminal of one of the two Herdrs.
+priv enum Target { Core { at: terminal.core.Target }, Tui { at: terminal.tui.Target } }
+
+/// The Herdr that the request names, if its terminals can open. Otherwise this has answered.
+priv fn App.names_herdr(a: App, mut x: serve.Exchange) -> Option<str> needs { Handler } {
+    match core.text.owned(x.query("herdr") ?? []) {
+        "core" => if a.core.followed { return .Some("core") }
+        "tui" => if a.tui.opens_terminals() { return .Some("tui") }
+        _ => { x.error(400, "herdr must be tui or core"); return .None }
+    }
+    x.error(404, "Terminal unavailable")
+    .None
+}
+
+/// The terminal that the request names, if Home has it now. Otherwise this has answered.
+priv fn App.target(a: App, mut x: serve.Exchange, herdr_name: str, pane: str) -> Option<Target> needs { Handler } {
+    let id = core.text.owned(x.query("terminal") ?? [])
+    if herdr_name == "core" {
+        if terminal.core.find(a.core.board, pane, id) is .Some(at) { return .Some(.Core { at }) }
+    } else if terminal.tui.find(a.tui.board, pane, id) is .Some(at) { return .Some(.Tui { at }) }
+    x.error(404, "Terminal unavailable")
+    .None
+}
+
+fn App.read_terminal(a: App, mut x: serve.Exchange, move who: access.Caller) needs { Handler } {
+    let .Some(herdr_name) = a.names_herdr(mut x) else { return }
+    let asked = core.model.terminal.read_reading(serve.copy(x.query_text())) catch { r => { x.error(400, r.text); return } }
+    let .Some(target) = a.target(mut x, herdr_name, asked.pane) else { return }
+    let visit = Visit { who, seat: .None }
+    defer a.leave(move visit)
+    let got: Result<core.model.terminal.Output, terminal.core.Unread> = provide { HerdrLog(), Session(a, visit), std.sys.Unix.Live } {
+        a.reads.with_permit(1) { => match target {
+            .Core { at } => a.core.client.with { c => try terminal.core.read(c, a.core.board, at, asked.lines) }
+            .Tui { at } => try terminal.tui.read(a.tui.bridge[0], a.tui.board, at, asked)
+        } }
+    }
+    match got {
+        .Ok(o) => x.reply_json(200, message(o))
+        .Err(.Gone { text }) => x.error(404, text)
+        .Err(.Failed { text }) => x.error(502, text)
+        .Err(.Stopped) => sign_in_again(mut x)
+    }
+}
+
+fn App.terminal(a: App, mut x: serve.Exchange, move who: access.Caller, move permit: serve.Permit) needs { Handler } {
+    let .Some((target, asked)) = a.opening(mut x) else { permit.release(); return }
+    let files: u64 = if target is .Core { .. } { 8 } else { 9 }
+    let options = serve.socket.Options { most_bytes: core.model.terminal.MOST_INPUT, pong_within: .Some(7_000_000_000), threads: 2, files }
+    if !serve.socket.open(mut x, move permit, options) { return }
+    let .Some(visit) = a.sit(mut x, move who) else { return }
+    defer a.leave(move visit)
+    let .Some(post) = serve.socket.post(x) else { return }
+    let w = Ways { from_page: std.sync.Channel.new<Vec<u8>>(terminal.core.PAGE_ROOM), wrote: std.sync.Channel.new<()>(1), to_page: std.sync.Channel.new<terminal.core.ToPage>(1) }
+    scope {
+        let running = fork { a.run_terminal(visit, post, target, asked, w) }
+        a.pass(visit, mut x, post, w)
+        w.wrote.close()
+        running.join_ok()
+    }
+    let Ways { from_page, wrote, to_page } = move w
+    from_page.release()
+    wrote.release()
+    to_page.release()
+    post.release()
+}
+
+/// What passes between a page's connection and the task that has Herdr Core's.
+struct Ways {
+    from_page: std.sync.Channel<Vec<u8>>
+    /// Says that the page has the last message.
+    wrote: std.sync.Channel<()>
+    to_page: std.sync.Channel<terminal.core.ToPage>
+}
+
+priv fn App.run_terminal(a: App, visit: Visit, post: serve.Post, target: Target, asked: core.model.terminal.Opening, w: Ways) needs { Handler } {
+    let size = terminal.core.Size { cols: asked.cols, rows: asked.rows }
+    provide { HerdrLog(), Session(a, visit), std.sys.Unix.Live } {
+        match target {
+            .Core { at } => a.core.client.with { c =>
+                terminal.core.run(c, a.core.board, a.core.sizes, a.core.controllers, at, visit.who.name(), asked.mode is .Control, size, w.from_page, w.wrote, w.to_page, { || post.wake() }, { || post.hang_up() })
+            }
+            .Tui { at } => terminal.tui.run(a.tui.bridge[0], a.tui.board, at, asked.mode, size, visit.who.name(), w.from_page, w.wrote, w.to_page, { || post.wake() }, { || post.hang_up() })
+        }
+    }
+}
+
+/// The terminal that a page may open, or the answer why not.
+priv fn App.opening(a: App, mut x: serve.Exchange) -> Option<(Target, core.model.terminal.Opening)> needs { Handler } {
+    let herdr_name = a.names_herdr(mut x)?
+    let asked = core.model.terminal.read_opening(serve.copy(x.query_text())) catch { r => { x.error(400, r.text); return .None } }
+    // Herdr Core lets several type, so there is nobody to take over from.
+    if herdr_name == "core" && asked.mode is .Takeover { x.error(400, "mode must be observe or control"); return .None }
+    .Some((a.target(mut x, herdr_name, asked.pane)?, asked))
+}
+
+/// The page's side of a terminal, until either side ends. It never waits for room in `from_page`:
+/// meanwhile it writes on, and leaves the browser's next message unread.
+priv fn App.pass(a: App, visit: Visit, mut x: serve.Exchange, post: serve.Post, w: Ways) needs { Handler } {
+    let held: Option<Vec<u8>> = .None
+    // A message has been queued. `.Woken` says that it is written.
+    let queued = false
+    loop {
+        if held is .Some(text) { if !(w.from_page.try_send(text.clone()) is .Err(.Full { .. })) { held = .None } }
+        match (if held is .Some(_) { serve.socket.wait(mut x, .None) } else { serve.socket.next(mut x, .None) }) {
+            .Text(text) => held = .Some(text.into_vec())
+            .Woken => {
+                if queued {
+                    queued = false
+                    let _ = w.wrote.try_send(())
+                }
+                match w.to_page.try_recv() {
+                    .Ok(m) => {
+                        if m.ping { let _ = serve.socket.ping(mut x) }
+                        // The one thing that somebody who was signed out still gets.
+                        let sent = if m.signed_out { serve.socket.send(mut x, m.text) } else { a.send(visit, mut x, m.text) }
+                        if !sent { return }
+                        queued = true
+                        post.wake()
+                    }
+                    .Err(.Closed) => { return }
+                    .Err(_) => {}
+                }
+            }
+            .Binary(_) | .TimedOut => {}
+            .Closed => { return }
+        }
+    }
+}

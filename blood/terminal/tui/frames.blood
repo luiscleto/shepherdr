@@ -1,0 +1,103 @@
+/// What `herdr` writes: one line of JSON for each piece of a terminal's output. The page gets the
+/// lines unchanged, so each of them is checked.
+namespace terminal.tui
+
+@core.json.Data(go: "server.terminalFrameEnvelope")
+@derive(core.json.Data)
+priv struct Envelope {
+    bytes: Option<str>
+    encoding: Option<str>
+    full: Option<bool>
+    height: Option<i64>
+    seq: Option<u64>
+    @core.json.Data(name: "type") kind: str
+    width: Option<i64>
+}
+
+@derive(core.json.Data)
+priv struct Closed { reason: str, @core.json.Data(name: "type") kind: str }
+
+@derive(Eq, Show)
+pub enum Line {
+    Frame
+    /// The terminal's stream ended, and this is why.
+    Closed { reason: str }
+}
+
+/// What is wrong with something.
+@derive(Eq, Show)
+pub struct Bad { why: str }
+
+fn bad(why: str) -> Bad { Bad { why: why.clone() } }
+
+/// Checks the lines of one stream.
+pub struct Lines { last: u64 = 0 }
+
+/// Whether the line says that the stream ended. No key goes out from then on.
+fn says_closed(line: [u8]) -> bool {
+    let k: core.model.terminal.Kind = core.json.read(line, .Whole) ?? return false
+    k.kind == "terminal.closed"
+}
+
+priv fn strict<T: core.json.Data>(line: [u8]) -> T fails { Bad } {
+    let x: T = core.json.Data.blank()
+    let end = core.json.fill(mut x, line, .Strict) catch { f => fail bad(f.text(line, .Strict, T.go())) }
+    if !core.json.ends(line, end) { fail bad("JSON has trailing content") }
+    x
+}
+
+/// Reads the next line, or says what is wrong with it.
+pub fn Lines.read(mut s: Lines, line: [u8]) -> Line fails { Bad } {
+    let k: core.model.terminal.Kind = core.json.read(line, .Whole) catch { f => fail bad("decode frame kind: ${f.text(line, .Whole, "")}") }
+    if k.kind == "terminal.closed" {
+        let c: Closed = strict(line)?
+        if c.kind != "terminal.closed" || c.reason == "" || c.reason.len() > 8192 { fail bad("terminal closure fields are invalid") }
+        return .Closed { reason: c.reason }
+    }
+    let f: Envelope = strict(line)?
+    let seq = f.seq ?? 0
+    let (width, height) = (f.width ?? 0, f.height ?? 0)
+    if f.kind != "terminal.frame" || f.encoding != .Some("ansi") || width < 1 || width > 1000 || height < 1 || height > 1000 || seq == 0 {
+        fail bad("frame fields are missing or outside protocol bounds")
+    }
+    let .Some(full) = f.full else { fail bad("frame fields are missing or outside protocol bounds") }
+    let .Some(bytes) = f.bytes else { fail bad("frame fields are missing or outside protocol bounds") }
+    if s.last == 0 && !full { fail bad("first frame is not full") }
+    if s.last > 0 && seq <= s.last { fail bad("sequence $seq does not follow ${s.last}") }
+    if s.last > 0 && !full && seq != s.last + 1 { fail bad("delta sequence $seq has a gap after ${s.last}") }
+    let data = core.text.Base64.read(.Standard, bytes) catch { _ => fail bad("frame bytes are not valid base64 within the size limit") }
+    if data.len() > MOST_LINE { fail bad("frame bytes are not valid base64 within the size limit") }
+    s.last = seq
+    .Frame
+}
+
+@derive(core.json.Data)
+priv struct TextInput { text: str, @core.json.Data(name: "type") kind: str }
+@derive(core.json.Data)
+priv struct BytesInput { bytes: str, @core.json.Data(name: "type") kind: str }
+@derive(core.json.Data)
+priv struct Resize { cols: u64, rows: u64, @core.json.Data(name: "type") kind: str }
+@derive(core.json.Data)
+priv struct Scrolled { column: u64, direction: str, lines: u64, modifiers: u64, row: u64, source: str, @core.json.Data(name: "type") kind: str }
+
+/// None of these can fail to be written.
+priv fn line_of<T: core.json.Data>(x: T) -> Vec<u8> { (core.json.write(x, .Line) ?? std.bytes.Bytes.new()).view_of().to_vec() }
+
+pub fn text_line(text: str) -> Vec<u8> { line_of(TextInput { text: text.clone(), kind: "terminal.input" }) }
+
+pub fn release_line() -> Vec<u8> { line_of(core.model.terminal.Kind { kind: "terminal.release" }) }
+
+/// The lines for `herdr` that do what a page asks. A key has none, it goes to the socket.
+pub fn lines_of(c: core.model.commands.Command) -> Vec<Vec<u8>> {
+    match c {
+        .Input { text } => [text_line(text)]
+        .Bytes { encoded } => [line_of(BytesInput { bytes: encoded.clone(), kind: "terminal.input" })]
+        .Batch { chunks } => [text_line(chunk) for chunk in chunks]
+        .Resize { cols, rows, .. } => [line_of(Resize { cols, rows, kind: "terminal.resize" })]
+        .Scroll { scroll: s } => [line_of(Scrolled {
+            column: s.column, direction: if s.up { "up" } else { "down" }, lines: s.lines, modifiers: s.modifiers, row: s.row, source: "wheel", kind: "terminal.scroll"
+        })]
+        .Release => [release_line()]
+        .Key { .. } => []
+    }
+}

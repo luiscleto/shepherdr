@@ -1,0 +1,209 @@
+/// Signs out at random moments, while everything goes on that can go on in a terminal.
+namespace terminal.core.check
+
+layer Quiet(): herdr.core.Log { fn write(level: herdr.core.Level, text: str, facts: [herdr.core.Fact]) {} }
+
+layer Nobody(): herdr.core.Listener {
+    fn heard(s: herdr.core.Snapshot, first: bool) {}
+    fn changed() {}
+    fn published(s: herdr.core.Snapshot, first: bool) {}
+    fn ask_window() {}
+}
+
+/// One page, as `serve` has it: a thread that writes, and somebody who says something.
+struct Visit {
+    from_page: std.sync.Channel<Vec<u8>>
+    wrote: std.sync.Channel<()>
+    to_page: std.sync.Channel<terminal.core.ToPage>
+    hung_up: std.sync.Atomic<bool>
+    /// How long the page takes for a message.
+    takes_ns: u64
+    messages: std.sync.Atomic<u64>
+    /// What others need to type through the page.
+    handle: std.sync.Mutex<str>
+    typed: std.sync.Atomic<u64>
+}
+
+priv fn Visit.new(takes_ns: u64) -> Visit {
+    Visit {
+        from_page: std.sync.Channel.new<Vec<u8>>(terminal.core.PAGE_ROOM), wrote: std.sync.Channel.new<()>(1), to_page: std.sync.Channel.new<terminal.core.ToPage>(1)
+        hung_up: std.sync.Atomic.new(false), takes_ns, messages: std.sync.Atomic.new(0), handle: std.sync.Mutex.new(""), typed: std.sync.Atomic.new(0)
+    }
+}
+
+priv fn Visit.write(v: Visit, door: std.sync.Shared<std.sync.Mutex<Door>>) needs { std.tasks.Tasks } {
+    while (try v.to_page.recv()) is .Ok(m) {
+        if m.text.starts_with("{\"handle\":\"") { v.handle.with { mut h => h = m.text[11..75].clone() } }
+        if v.takes_ns > 0 { std.tasks.sleep(std.time.nanos(v.takes_ns)) ?? break }
+        if v.hung_up.load(.Acquire) || !Door.guard(door, { || { let _ = v.messages.fetch_add(1, .Relaxed) } }) { break }
+        let _ = v.wrote.try_send(())
+    }
+    v.wrote.close()
+}
+
+/// Types texts through the page, as a file does.
+priv fn Visit.type_through(v: Visit, controllers: std.sync.Shared<std.sync.Mutex<terminal.core.Controllers>>) needs { access.session.SignIn, std.sys.Poll, std.tasks.Tasks } {
+    while !v.hung_up.load(.Acquire) {
+        let handle = v.handle.with { mut h => h.clone() }
+        if handle != "" && terminal.core.send_through(controllers, handle, "t1", "c:t1", "me", ["a file ".repeat(3000), "\r"], { || .None }) is .Forwarded { let _ = v.typed.fetch_add(1, .Relaxed) }
+        std.tasks.sleep(std.time.nanos(300_000)) ?? break
+    }
+}
+
+priv fn Visit.hang_up(v: Visit) { v.hung_up.store(true, .Release) }
+
+priv fn Visit.say(v: Visit, text: str) { let _ = v.from_page.try_send(std.bytes.of_str(text)) }
+
+const KEY: str = "{\"type\":\"terminal.send-key\",\"request_id\":4,\"key\":{\"base\":\"enter\",\"ctrl\":false,\"alt\":false,\"shift\":false,\"super\":false}}"
+
+/// Something that a page says.
+priv fn anything(mut d: terminal.core.check.fuzz.Dice) -> str {
+    match d.below(6) {
+        0 => "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"${"paste ".repeat(d.below(100_000))}\"}"
+        1 => "{\"type\":\"terminal.input\",\"request_id\":2,\"text\":\"x\"}"
+        2 => "{\"type\":\"terminal.resize\",\"cols\":${d.below(100) + 20},\"rows\":24,\"keep\":true}"
+        3 => KEY
+        4 => "{\"type\":\"terminal.view\",\"visible\":${d.below(4) != 0}}"
+        _ => "{\"type\":\"terminal.input-batch\",\"request_id\":3,\"chunks\":[\"one\",\"two\",\"three\"]}"
+    }
+}
+
+/// What a sign-out has to leave behind.
+priv struct Outcome { late: Vec<str>, took_ns: u64, open: u64, owed: u64, hung_up: bool, messages: u64, typed: u64 }
+
+/// One page, which is signed out after `for_ns`.
+priv fn visit(wires: std.sync.Shared<Wires>, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, socket: str, mut d: terminal.core.check.fuzz.Dice, takes_ns: u64, slow: bool, for_ns: u64) -> Option<Outcome> needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let target = terminal.core.find(board, "t1", "c:t1")?
+    let client = std.sync.Shared.new(herdr.core.Client.new(socket, herdr.core.REPLY_LIMIT))
+    let sizes = std.sync.Shared.new_mutex(terminal.core.Sizes.new())
+    let controllers = std.sync.Shared.new_mutex(terminal.core.Controllers.new())
+    let door = Door.new()
+    let v = std.sync.Shared.new(Visit.new(takes_ns))
+    let outcome = Outcome { late: [], took_ns: 0, open: 0, owed: 0, hung_up: false, messages: 0, typed: 0 }
+    let reads = d.below(4) == 0
+    provide { Quiet(), SignedIn(door) } {
+        scope {
+            let stream = fork {
+                v.with { v => client.with { c => terminal.core.run(c, board, sizes, controllers, target, "me", true, terminal.core.Size { cols: 90, rows: 24 }, v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
+            }
+            let page = fork { v.with { v => v.write(door) } }
+            let reader = fork { if reads { client.with { c => { let _ = try terminal.core.read(c, board, target, 100) } } } }
+            let file = fork { v.with { v => v.type_through(controllers) } }
+            let end = std.sync.wait_clock_ns() + for_ns
+            while std.sync.wait_clock_ns() < end {
+                v.with { v => v.say(anything(mut d)) }
+                wires.with { w => w.slow.store(slow && d.below(2) == 0, .Release) }
+                std.tasks.sleep(std.time.nanos(d.below(1_000_000))) ?? break
+            }
+            // Sometimes all that was said is done, and nothing but the signal can wake the stream.
+            if d.below(8) == 0 { std.tasks.sleep(std.time.millis(100)) ?? () }
+            outcome.took_ns = Door.sign_out(door, { || wires.with { w => w.draw_line() } })
+            outcome.owed = wires.with { w => w.owed.load(.Acquire) }
+            // Once more, so that the fake has seen every end.
+            wires.with { w => w.draw_line() }
+            outcome.open = wires.with { w => w.open.load(.Acquire) }
+            stream.join_ok()
+            // Not before: a sign-out that comes before the stream waits for nobody.
+            outcome.hung_up = v.with { v => v.hung_up.load(.Acquire) }
+            page.join_ok()
+            file.join_ok()
+            reader.join_ok()
+        }
+    }
+    outcome.messages = v.with { v => v.messages.load(.Acquire) }
+    outcome.typed = v.with { v => v.typed.load(.Acquire) }
+    outcome.late = wires.with { w => w.late.with { mut all => std.mem.replace(mut all, []) } }
+    v.release_with { move v =>
+        let Visit { from_page, wrote, to_page, hung_up: _, takes_ns: _, messages: _, handle, typed: _ } = move v
+        let _ = handle.into_inner()
+        from_page.release()
+        wrote.release()
+        to_page.release()
+    }
+    Door.release(move door)
+    sizes.release_mutex()
+    controllers.release_mutex_with { move c => c.release() }
+    client.release()
+    .Some(outcome)
+}
+
+/// What came of many visits.
+priv struct Report { wrong: Vec<str>, longest_ns: u64 }
+
+/// Lets pages come and be signed out at random moments, beside a fake Herdr Core that Home knows.
+/// If that is `mute`, it stops at the first one who had to wait for a key.
+priv fn sign_out_often(rounds: u64, seed: u64, mute: bool) -> Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let here = std.sys.Env.var("TMPDIR") ?? ""
+    assert here != ""
+    let folder = "$here/out-${std.sys.Clock.wall().ns % 1_000_000_000}"
+    std.sys.Fs.make_dir_all(folder) ?? ()
+    let (home, pages) = ("$folder/h", "$folder/p")
+    let wires = std.sync.Shared.new(Wires.new())
+    let board = herdr.core.Board.new(true)
+    let r = Report { wrong: [], longest_ns: 0 }
+    let typed: u64 = 0
+    provide { Quiet(), Nobody() } {
+        scope {
+            let fake = fork { wires.with { w => w.serve(home, pages, seed) } }
+            let follower = fork { herdr.core.follow(board, herdr.core.Client.new(home, herdr.core.REPLY_LIMIT), "/") }
+            for _ in 0..500 { if terminal.core.find(board, "t1", "c:t1") is .None { std.tasks.sleep(std.time.millis(10)) ?? break } }
+            let w = wires.share()
+            w.with { w => w.mute.store(mute, .Release) }
+            let d = terminal.core.check.fuzz.Dice.of(seed + 7)
+            for round in 0..rounds {
+                let takes_ns: u64 = if d.below(3) == 0 { 5_000_000 } else { 0 }
+                let slow = d.below(3) == 0
+                let for_ns = d.below(25_000_000)
+                let quiet = d.below(4) == 0
+                w.with { w => w.quiet.store(quiet, .Release) }
+                let .Some(o) = visit(w, board, pages, mut d, takes_ns, slow, for_ns) else {
+                    r.wrong.push("$round: no terminal")
+                    break
+                }
+                r.longest_ns = std.num.max<u64>(r.longest_ns, o.took_ns)
+                typed += o.typed
+                for l in o.late { r.wrong.push("$round: late $l") }
+                if o.open != 0 { r.wrong.push("$round: ${o.open} connections are still open") }
+                if o.owed != 0 && !mute { r.wrong.push("$round: ${o.owed} questions are not answered") }
+                if !o.hung_up { r.wrong.push("$round: the page's connection wasn't ended") }
+                if o.took_ns > 1_000_000_000 { break }
+            }
+            if !mute {
+                if typed == 0 { r.wrong.push("no text was ever typed through the page") }
+                w.with { w =>
+                    let got: [(str, u64); 4] = [("input", w.inputs.load(.Relaxed)), ("sizes", w.sizes.load(.Relaxed)), ("keys", w.keys.load(.Relaxed)), ("marks", w.marks.load(.Relaxed))]
+                    for (what, n) in got { if n == 0 { r.wrong.push("no $what ever came") } }
+                }
+            }
+            w.with { w => w.stop.store(true, .Release) }
+            w.release_with { move w => w.release() }
+            follower.cancel()
+            fake.join_ok()
+        }
+    }
+    herdr.core.Board.release(move board)
+    wires.release_with { move w => w.release() }
+    std.sys.Fs.remove_tree(folder) ?? ()
+    r
+}
+
+test "after a sign-out nothing reaches Herdr Core or the page, whenever it comes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let rounds = (std.sys.Env.var("SIGN_OUTS") ?? "300").parse_u64() ?? 300
+        let seed = (std.sys.Env.var("SEED") ?? "1").parse_u64() ?? 1
+        let r = sign_out_often(rounds, seed, false)
+        std.sys.Stdio.eprintln("$rounds sign-outs, the longest took ${r.longest_ns / 1_000_000} ms")
+        for l in r.wrong { std.sys.Stdio.eprintln(l) }
+        assert r.wrong == []
+        assert r.longest_ns < 1_000_000_000
+    }
+}
+
+test "a key that Herdr Core never answers holds a sign-out up for five seconds at most" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = sign_out_often(100, 3, true)
+        std.sys.Stdio.eprintln("it took ${r.longest_ns / 1_000_000} ms")
+        assert r.wrong == []
+        assert r.longest_ns > 4_000_000_000 && r.longest_ns < 5_500_000_000
+    }
+}

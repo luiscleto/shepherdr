@@ -1,0 +1,40 @@
+/// The Herdr TUI in the program.
+namespace app
+
+struct Tui {
+    client: herdr.tui.Client
+    board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>
+    /// One, or none without `herdr` on `PATH`: then Home works, but no terminal opens.
+    bridge: Vec<terminal.tui.Bridge>
+}
+
+fn Tui.new(socket: str, most: i64) -> Tui needs { std.sys.Env, std.sys.Fs } {
+    let bridge = Vec.new_linear<terminal.tui.Bridge>()
+    if terminal.tui.Program.find(socket) is .Some(program) { bridge.push_linear(terminal.tui.Bridge.new(program, socket, most.to_u64())) }
+    Tui { client: herdr.tui.Client.new(socket, most.to_u64()), board: herdr.tui.Board.new(bridge.len() > 0), bridge }
+}
+
+fn Tui.close(move t: Tui) needs { terminal.tui.child.Children } {
+    let Tui { client: _, board, bridge } = move t
+    bridge.drain_with { move b => b.release() }
+    herdr.tui.Board.release(move board)
+}
+
+fn Tui.opens_terminals(t: Tui) -> bool { t.bridge.len() > 0 }
+
+/// What a change in the Herdr TUI sets off, as `CoreListener` does for Herdr Core.
+layer TuiListener(app: std.sync.Shared<App>): herdr.tui.Listener needs { std.Log, tickets.Listener, tickets.Log, core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn heard(s: herdr.tui.Snapshot, first: bool) { app.with { a => a.push.heard_tui(s, first) } }
+    fn changed() { app.with { a => a.home_changed.ring() } }
+    fn published(s: herdr.tui.Snapshot, first: bool) {
+        app.with { a =>
+            a.files.tui_has(s, first)
+            if a.has_tickets() { tickets.wake.tell_spaces(a.agents.tickets[0], a.agents.herdrs, .Tui) }
+        }
+    }
+}
+
+/// Follows the Herdr TUI until its task is cancelled.
+fn follow_tui(app: std.sync.Shared<App>) needs { Handler, std.sys.Unix } {
+    provide { HerdrLog(), TuiListener(app) } { app.with { a => herdr.tui.follow(a.tui.board, a.tui.client) } }
+}

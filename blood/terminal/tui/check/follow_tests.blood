@@ -1,0 +1,120 @@
+/// What those hear that want to know what the Herdr TUI does.
+namespace terminal.tui.check
+
+struct Notes { all: std.sync.Mutex<Vec<str>> }
+
+priv fn Notes.add(n: Notes, text: str) { n.all.with { mut all => all.push(text.clone()) } }
+
+/// What came since the last time, once there are that many or after three seconds. A little later
+/// nothing more may have come.
+priv fn Notes.next(n: Notes, count: u64) -> Vec<str> needs { std.tasks.Tasks } {
+    for _ in 0..1500 {
+        if n.all.with({ mut all => all.len() }) >= count { break }
+        std.tasks.sleep(std.time.millis(2)) ?? break
+    }
+    std.tasks.sleep(std.time.millis(50)) ?? ()
+    n.all.with { mut all => std.mem.replace(mut all, []) }
+}
+
+layer Noting(n: std.sync.Shared<Notes>): herdr.tui.Listener {
+    fn heard(s: herdr.tui.Snapshot, first: bool) { n.with { n => n.add("heard ${s.panes.len()} $first") } }
+    fn changed() { n.with { n => n.add("changed") } }
+    fn published(s: herdr.tui.Snapshot, first: bool) { n.with { n => n.add("published ${s.panes.len()} $first") } }
+}
+
+priv fn tell(f: Fake) { f.change(80, false) }
+
+test "what is new is told apart from what was there before the subscription" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let here = std.sys.Env.var("TMPDIR") ?? ""
+        assert here != ""
+        let folder = "$here/t-${(terminal.core.new_handle() ?? "x")[0..8]}"
+        std.sys.Fs.make_dir_all(folder) ?? ()
+        let fake = std.sync.Shared.new(Fake.new())
+        let notes = std.sync.Shared.new(Notes { all: std.sync.Mutex.new([]) })
+        let board = herdr.tui.Board.new(true)
+        let got: Vec<Vec<str>> = []
+        provide { Quiet(), Noting(notes) } {
+            scope {
+                let server = fork { fake.with { f => f.serve("$folder/h") } }
+                // It may listen a little later than it is asked, which is told as a change.
+                for _ in 0..1000 {
+                    if std.sys.Fs.exists("$folder/h") ?? false { break }
+                    std.tasks.sleep(std.time.millis(1)) ?? break
+                }
+                let follower = fork { herdr.tui.follow(board, herdr.tui.Client.new("$folder/h", herdr.core.REPLY_LIMIT)) }
+                got.push(notes.with { n => n.next(3) })
+                // Its revision is another one, which Home doesn't show.
+                fake.with { f => tell(f) }
+                got.push(notes.with { n => n.next(2) })
+                // A terminal that the subscription doesn't have yet.
+                fake.with { f =>
+                    f.more.store(true, .Release)
+                    tell(f)
+                }
+                got.push(notes.with { n => n.next(4) })
+                // One that is gone needs no other subscription.
+                fake.with { f =>
+                    f.more.store(false, .Release)
+                    tell(f)
+                }
+                got.push(notes.with { n => n.next(3) })
+                fake.with { f => f.stop.store(true, .Release) }
+                follower.cancel()
+                server.join_ok()
+            }
+        }
+        let follows = fake.with { f => f.follows.load(.Acquire) }
+        herdr.tui.Board.release(move board)
+        fake.release_with { move f => f.release() }
+        notes.release_with { move n =>
+            let Notes { all } = move n
+            let _ = all.into_inner()
+        }
+        std.sys.Fs.remove_tree(folder) ?? ()
+        assert got[0] == ["heard 1 true", "changed", "published 1 true"]
+        assert got[1] == ["heard 1 false", "published 1 false"]
+        assert got[2] == ["heard 2 false", "heard 2 true", "changed", "published 2 true"]
+        assert got[3] == ["heard 1 false", "changed", "published 1 false"]
+        assert follows == 2
+    }
+}
+
+/// How often the connection was lost, once Home is live after at least `gap` times.
+priv fn live_after(board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, gap: u64) -> Option<u64> needs { std.tasks.Tasks } {
+    for _ in 0..2500 {
+        let side = herdr.tui.Board.side(board)
+        if side.connection is .Live && side.gap >= gap { return .Some(side.gap) }
+        std.tasks.sleep(std.time.millis(2)) ?? break
+    }
+    .None
+}
+
+test "a wait that fails is a lost connection to the Herdr TUI, and is written down once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        beside_a_fake() { folder, _, _ =>
+            // Its own follower, whose waits can fail.
+            let board = herdr.tui.Board.new(true)
+            let breaks = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+            let told = std.sync.Shared.new_mutex<Vec<str>>([])
+            let (before, after): (Option<u64>, Option<u64>) = (.None, .None)
+            let again: Option<u64> = .None
+            scope {
+                let follower = fork { provide { terminal.core.check.Breaks(breaks), terminal.core.check.WritesDown(told), Nobody() } { herdr.tui.follow(board, herdr.tui.Client.new("$folder/h", herdr.core.REPLY_LIMIT)) } }
+                before = live_after(board, 0)
+                breaks.with { b => b.store(1, .Release) }
+                herdr.tui.Board.refresh(board)
+                after = live_after(board, (before ?? 0) + 1)
+                breaks.with { b => b.store(1, .Release) }
+                herdr.tui.Board.refresh(board)
+                again = live_after(board, (before ?? 0) + 2)
+                follower.cancel()
+            }
+            assert before is .Some(_) && after == .Some((before ?? 0) + 1) && again == .Some((before ?? 0) + 2)
+            assert told.with_mutex({ mut t => t.clone() }) == ["Waiting for Herdr failed"]
+            told.release_mutex()
+            breaks.release()
+            herdr.tui.Board.release(move board)
+        }
+    }
+}

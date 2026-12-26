@@ -1,0 +1,344 @@
+/// Tickets, projects and spaces as the page gets them. Names in them are text from people and
+/// agents.
+namespace tickets
+
+/// Where a terminal is now
+@core.json.Data(go: "server.sharedTarget")
+@derive(core.json.Data)
+pub struct PageTarget { workspace_id: str, pane_id: str, terminal_id: str }
+
+/// A terminal by its names from that moment
+@core.json.Data(go: "server.sharedFrom")
+@derive(core.json.Data)
+pub struct PageFrom {
+    herdr: str
+    @core.json.Data(name: "source") handle: str
+    place: str
+    @core.json.Data(omit) tab: str = ""
+    @core.json.Data(omit) agent: str = ""
+    /// The terminal, while it is still the same one
+    @core.json.Data(omit) current: Option<PageTarget> = .None
+}
+
+@core.json.Data(go: "server.ticketWho")
+@derive(core.json.Data)
+pub struct PageWho { kind: str, @core.json.Data(omit) from: Option<PageFrom> = .None }
+
+@core.json.Data(go: "server.ticketAssignee")
+@derive(core.json.Data)
+pub struct PageAssignee { who: PageWho, by: PageWho, at: i64 }
+
+@core.json.Data(go: "server.ticketWatcher")
+@derive(core.json.Data)
+pub struct PageWatcher {
+    from: PageFrom
+    why: str
+    since: i64
+    /// A change that wakes watchers would wake this one now.
+    @core.json.Data(omit) wakes: bool = false
+    /// A wake is on its way to it.
+    @core.json.Data(omit) waiting: bool = false
+}
+
+@core.json.Data(go: "server.ticketFile")
+@derive(core.json.Data)
+pub struct PageFile {
+    id: str
+    name: str
+    size: i64
+    kind: str
+    tag: str
+    /// Who linked it. Who shared it is in the list of shared files.
+    by: PageWho
+    /// How many answers and comments the person had made before it was linked, so that the list and
+    /// the ticket show the newest files first alike
+    @core.json.Data(omit) round: i64 = 0
+}
+
+@core.json.Data(go: "server.ticketAnswer")
+@derive(core.json.Data)
+pub struct PageAnswer {
+    kind: str
+    @core.json.Data(omit) option: str = ""
+    @core.json.Data(omit) note: str = ""
+    at: i64
+}
+
+@core.json.Data(go: "server.ticketReview")
+@derive(core.json.Data)
+pub struct PageReview {
+    by: PageWho
+    /// Who wrote the latest request for it. After the person moved the ticket, `by` is another
+    /// terminal.
+    written_by: PageWho
+    at: i64
+    @core.json.Data(omit) text: str = ""
+}
+
+@core.json.Data(go: "server.ticketReply")
+@derive(core.json.Data)
+pub struct PageReply { form: str, @core.json.Data(omit) why: str = "" }
+
+@core.json.Data(go: "server.ticketDelivery")
+@derive(core.json.Data)
+pub struct PageDelivery {
+    /// `SENT`, `NOT_SENT` or `UNCONFIRMED`, or sending until it is known
+    result: str
+    @core.json.Data(omit) to: Option<PageFrom> = .None
+    @core.json.Data(omit) why: str = ""
+}
+
+@core.json.Data(go: "server.ticketEntry")
+@derive(core.json.Data)
+pub struct PageEntry {
+    at: i64
+    who: PageWho
+    what: str
+    @core.json.Data(omit) whom: Option<PageWho> = .None
+    @core.json.Data(omit) was: Option<PageWho> = .None
+    @core.json.Data(omit) text: str = ""
+    @core.json.Data(omit) answer: Option<PageAnswer> = .None
+    @core.json.Data(omit) ticket: i64 = 0
+}
+
+/// A ticket. In the list it has no body, no trail and no `full`.
+@core.json.Data(go: "server.ticketDetail")
+@derive(core.json.Data)
+pub struct PageTicket {
+    number: i64
+    kind: str
+    state: str
+    title: str
+    /// The key of its space
+    @core.json.Data(omit) space: str = ""
+    /// The IDs of the projects it is in
+    projects: Vec<str> = []
+    /// Who put it in its project, or missing when it follows its space
+    @core.json.Data(omit) put_by: Option<PageWho> = .None
+    asked_by: PageWho
+    /// Who wrote its title and details. After the person moved the ticket, `asked_by` is another
+    /// terminal.
+    written_by: PageWho
+    /// When it last became For you, or a task was made
+    asked_at: i64 = 0
+    /// When someone last did anything to it. What Shepherdr does by itself doesn't count.
+    changed_at: i64 = 0
+    @core.json.Data(omit) assignee: Option<PageAssignee> = .None
+    watchers: Vec<PageWatcher> = []
+    /// The terminals that the person removed from its watchers. Moving the ticket to one of them lets
+    /// it watch again.
+    @core.json.Data(omit) removed: Vec<PageFrom> = []
+    /// It woke agents too often, so it wakes nobody until the person answers or comments.
+    @core.json.Data(omit) waking_stopped: bool = false
+    @core.json.Data(omit) options: Vec<str> = []
+    @core.json.Data(omit) review: Option<PageReview> = .None
+    @core.json.Data(omit) answer: Option<PageAnswer> = .None
+    files: Vec<PageFile> = []
+    /// The tickets that a task waits on that still exist
+    waits_on: Vec<i64> = []
+    revision: i64
+    /// What may be typed into the terminal that asked, while the ticket waits for the person
+    @core.json.Data(omit) reply: Option<PageReply> = .None
+    /// How sending the answer, or the new task, is going
+    @core.json.Data(omit) delivery: Option<PageDelivery> = .None
+    /// How long the trail is, so that a page that shows an older one knows to load it again
+    changes: i64
+    @core.json.Data(omit) body: str = ""
+    @core.json.Data(omit) trail: Option<Vec<PageEntry>> = .None
+    /// Agents may have no room left to ask on this ticket again.
+    @core.json.Data(omit) full: bool = false
+}
+
+@core.json.Data(go: "server.ticketProject")
+@derive(core.json.Data)
+pub struct PageProject { id: str, name: str, spaces: Vec<str>, by: PageWho, revision: i64 }
+
+/// An open space, or a closed one that a ticket or project uses
+@core.json.Data(go: "server.ticketSpace")
+@derive(core.json.Data)
+pub struct PageSpace {
+    key: str
+    herdr: str
+    /// The space that Home lists. A closed one has none, because a Herdr TUI can give its ID to
+    /// another.
+    @core.json.Data(omit) id: str = ""
+    name: str
+    @core.json.Data(omit) closed: bool = false
+    /// The key of the workspace that this worktree is grouped under
+    @core.json.Data(omit) parent: str = ""
+}
+
+/// The project that a new ticket for this exact terminal starts with
+@core.json.Data(go: "server.ticketLatest")
+@derive(core.json.Data)
+pub struct PageLatest { herdr: str, pane_id: str, terminal_id: str, project: str }
+
+/// The complete list. The page gets it when it connects, and again whenever a ticket, a project, a
+/// space, or whether one of the tickets' terminals is there, changes.
+@core.json.Data(go: "server.ticketsMessage")
+@derive(core.json.Data)
+pub struct PageTickets {
+    @core.json.Data(name: "type") type_: str = "tickets"
+    epoch: str
+    tickets: Vec<PageTicket> = []
+    projects: Vec<PageProject> = []
+    spaces: Vec<PageSpace> = []
+    latest: Vec<PageLatest> = []
+    /// The handles of the terminals that have a role in an unfinished ticket and that closed for good
+    gone: Vec<str> = []
+    /// Projects can't be shown or changed.
+    @core.json.Data(omit) projects_unreadable: bool = false
+    waking: bool
+    assigning: bool
+    /// Herdr Core is too old for Shepherdr to type into its terminals.
+    @core.json.Data(omit) old_core: bool = false
+}
+
+/// Builds what the page sees, and looks for each terminal once.
+priv struct Looker { home: Home, places: std.BTreeMap<str, Option<PageTarget>> }
+
+/// A terminal by its names from then
+priv fn recorded(t: Terminal) -> PageFrom {
+    PageFrom { herdr: t.herdr.clone(), handle: t.handle(), place: t.place.clone(), tab: t.tab.clone(), agent: t.agent.clone() }
+}
+
+priv fn recorded_who(w: Who) -> PageWho { PageWho { kind: w.kind.clone(), from: if w.terminal is .Some(t) { .Some(recorded(t)) } else { .None } } }
+
+priv fn Looker.from_(mut l: Looker, t: Terminal) -> PageFrom needs { Herdrs } {
+    let out = recorded(t)
+    let key = t.key()
+    if l.places.get_cloned(key) is .Some(known) {
+        out.current = known.clone()
+        return out
+    }
+    out.current = if l.home.target(t) is .Some(p) { .Some(PageTarget { workspace_id: p.space.clone(), pane_id: p.pane_id.clone(), terminal_id: p.terminal_id.clone() }) } else { .None }
+    l.places.insert(key, out.current.clone())
+    out
+}
+
+priv fn Looker.who(mut l: Looker, w: Who) -> PageWho needs { Herdrs } { PageWho { kind: w.kind.clone(), from: if w.terminal is .Some(t) { .Some(l.from_(t)) } else { .None } } }
+
+priv fn Answer.page(a: Answer) -> PageAnswer { PageAnswer { kind: a.kind.clone(), option: a.option.clone(), note: a.note.clone(), at: millis(a.at) } }
+
+priv fn Store.page_ticket(s: Store, mut l: Looker, g: Groups, t: Ticket) -> PageTicket needs { Herdrs } {
+    let out = PageTicket {
+        number: t.number, kind: t.kind.clone(), state: t.state.clone(), title: t.title.clone(), space: t.space.clone()
+        projects: [p.id.clone() for p in g.of_ticket(t)], asked_by: l.who(t.asked_by), written_by: l.who(t.written_by()), options: t.options.clone()
+        answer: if t.answer is .Some(a) { .Some(a.page()) } else { .None }
+        waking_stopped: t.is_waking_stopped(), waits_on: s.waits_of(t), revision: t.revision, changes: t.trail.len().to_i64()
+    }
+    if t.review is .Some(r) {
+        let writer = r.by.clone()
+        for e in t.trail { if e.what == REVIEW_ASKED { writer = e.who.clone() } }
+        out.review = .Some(PageReview { by: l.who(r.by), written_by: l.who(writer), at: millis(r.at), text: r.text.clone() })
+    }
+    if t.state == FOR_YOU {
+        let reply = l.home.shown_reply(t.answers_to())
+        out.reply = .Some(PageReply { form: reply.form.word(), why: reply.why.clone() })
+    }
+    if t.delivery() is .Some(d) {
+        let to: Option<PageFrom> = if d.to is .Some(x) { .Some(l.from_(x)) } else { .None }
+        out.delivery = .Some(PageDelivery { result: if d.result == "" { "sending" } else { d.result.clone() }, to, why: d.why.clone() })
+    }
+    if g.put(t.project) is .Some(_) { out.put_by = .Some(recorded_who(t.put_by())) }
+    for e in t.trail {
+        if e.to == FOR_YOU || e.what == CREATED { out.asked_at = millis(e.at) }
+        if e.who.kind != SHEPHERDR { out.changed_at = millis(e.at) }
+    }
+    if t.assignee is .Some(a) { out.assignee = .Some(PageAssignee { who: l.who(a.who), by: recorded_who(a.by), at: millis(a.at) }) }
+    for w in t.watchers {
+        out.watchers.push(PageWatcher {
+            from: l.from_(w.terminal), why: w.why.clone(), since: millis(w.since), wakes: s.is_waking && l.home.can_wake(w.terminal)
+            waiting: s.waits_to_wake(l.home, t, w.terminal)
+        })
+    }
+    for x in t.removed { out.removed.push(l.from_(x)) }
+    let rounds = t.rounds()
+    for i in 0..t.files.len() {
+        let f: view File = t.files[i]
+        out.files.push(PageFile {
+            id: f.share_id.clone(), name: f.name.clone(), size: f.size, kind: f.kind.clone(), tag: core.text.file_tag(f.name), by: l.who(f.by), round: rounds[i]
+        })
+    }
+    out
+}
+
+/// Shared files name the process that shared a file, and tickets the terminal. When the terminal that
+/// linked it shared it too, it gets the name that Shared files use, so that the page can say so. Not
+/// while the store is locked.
+fn PageTicket.dress(mut t: PageTicket) needs { Files } {
+    for f in mut t.files {
+        let from = f.by.from.clone()
+        let .Some(linker) = from else { continue }
+        let kept = Files.shared(f.id)
+        let .Some(shared) = kept else { continue }
+        let .Some(terminal) = shared.from else { continue }
+        if terminal.handle() == linker.handle { f.by.from = .Some(PageFrom { handle: terminal.source_handle(), ..linker.clone() }) }
+    }
+}
+
+fn Store.page_detail(s: Store, t: Ticket) -> PageTicket needs { Herdrs } {
+    let l = Looker { home: Herdrs.home(), places: std.BTreeMap.new() }
+    let out = s.page_ticket(mut l, s.groups(), t)
+    out.body = t.body.clone()
+    out.full = t.is_full()
+    out.trail = .Some([
+        PageEntry {
+            at: millis(e.at), who: recorded_who(e.who), what: e.what.clone(), text: e.text.clone(), ticket: e.ticket
+            whom: if e.whom is .Some(w) { .Some(recorded_who(w)) } else { .None }
+            was: if e.was is .Some(w) { .Some(recorded_who(w)) } else { .None }
+            answer: if e.answer is .Some(a) { .Some(a.page()) } else { .None }
+        } for e in t.trail
+    ])
+    out
+}
+
+/// The latest active projects of the terminals that are there now. Records of earlier agents of a
+/// terminal give way to the latest one.
+priv fn Store.page_latest(s: Store, mut l: Looker, g: Groups) -> Vec<PageLatest> needs { Herdrs } {
+    let out: Vec<PageLatest> = []
+    let times: Vec<core.text.Time> = []
+    for latest in g.latest(s.all()) {
+        let from = l.from_(latest.terminal)
+        let .Some(target) = from.current else { continue }
+        let same: Option<u64> = .None
+        for i in 0..out.len() { if out[i].herdr == from.herdr && out[i].pane_id == target.pane_id && out[i].terminal_id == target.terminal_id { same = .Some(i) } }
+        if same is .Some(i) {
+            if is_before(latest.at, times[i]) { continue }
+            let _ = try out.remove(i)
+            let _ = try times.remove(i)
+        }
+        out.push(PageLatest { herdr: from.herdr.clone(), pane_id: target.pane_id.clone(), terminal_id: target.terminal_id.clone(), project: latest.project.clone() })
+        times.push(latest.at)
+    }
+    out
+}
+
+/// The complete list for the page. `epoch` is the program's own for this run.
+pub fn page_tickets(store: std.sync.Shared<std.sync.Mutex<Store>>, epoch: str) -> PageTickets needs { Files, Herdrs } {
+    let out = store.with_mutex { mut s => s.page(epoch) }
+    for t in mut out.tickets { t.dress() }
+    out
+}
+
+priv fn Store.page(s: Store, epoch: str) -> PageTickets needs { Herdrs } {
+    let home = Herdrs.home()
+    let g = s.groups()
+    let l = Looker { home: home.clone(), places: std.BTreeMap.new() }
+    let gone: Vec<str> = []
+    for t in s.holders() { if home.is_closed(t) { gone.push(t.handle()) } }
+    gone.sort()
+    let tickets: Vec<PageTicket> = []
+    for t in s.all() { tickets.push(s.page_ticket(mut l, g, t)) }
+    PageTickets {
+        epoch: epoch.clone(), tickets
+        projects: [PageProject { id: p.id.clone(), name: p.name.clone(), spaces: p.spaces.clone(), by: recorded_who(p.by), revision: p.revision } for p in g.projects]
+        spaces: [
+            PageSpace {
+                key: x.key.clone(), herdr: x.herdr.clone(), id: if x.is_closed() { "" } else { x.id.clone() }, name: x.shown_name(), closed: x.is_closed(), parent: x.parent.clone()
+            } for x in g.spaces
+        ]
+        latest: s.page_latest(mut l, g), gone, projects_unreadable: g.is_unreadable, waking: s.is_waking, assigning: s.is_assigning
+        old_core: home.can_type && home.core.is_live && home.core.is_old
+    }
+}

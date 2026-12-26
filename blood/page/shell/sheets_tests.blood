@@ -1,0 +1,269 @@
+namespace page.shell
+
+priv const SPACE: str = "00000000000000a1"
+priv const PROJECT: str = "00000000000000b1"
+priv const PERSON: str = "{\"kind\":\"person\"}"
+
+/// Two agents in one space of Herdr Core.
+priv fn two_agents(status: str) -> str {
+    let list = ""
+    for (id, word) in [("t1", status.clone()), ("t2", "idle")] {
+        if list != "" { list.push(",") }
+        list.push("{\"actions\":[],\"agent\":{\"kind\":\"x\",\"name\":\"Codex $id\",\"status\":\"$word\"},\"pane_id\":\"$id\",\"terminal_id\":\"e:$id\",\"title\":\"work $id\"}")
+    }
+    let w = "{\"actions\":[],\"id\":\"w\",\"label\":\"a space\",\"number\":1,\"tabs\":[{\"current\":true,\"id\":\"a\",\"label\":\"\",\"number\":1,\"terminals\":[$list]}]}"
+    let live = "{\"can_open_terminals\":true,\"connection\":\"live\",\"gap\":0,\"has_home\":true,\"herdr_version\":\"0.1.23\",\"last_known\":false,\"home\":{\"blocked_count\":0,\"error_count\":0,\"working_count\":0,\"workspaces\":[$w]}}"
+    "{\"core\":$live,\"epoch\":\"0123456789abcdef0123456789abcdef\",\"tui\":$NOTHING}"
+}
+
+priv fn ticket(number: u64, more: str) -> str {
+    "{\"asked_at\":1,\"asked_by\":$PERSON,\"changed_at\":1,\"changes\":1,\"files\":[],\"kind\":\"task\",\"number\":$number,\"projects\":[],\"revision\":1,\"state\":\"open\",\"title\":\"T\",\"watchers\":[],\"written_by\":$PERSON$more}"
+}
+
+priv fn list_of(tickets: str, more: str) -> str {
+    let latest = "{\"herdr\":\"core\",\"pane_id\":\"t2\",\"project\":\"$PROJECT\",\"terminal_id\":\"e:t2\"}"
+    let project = "{\"by\":$PERSON,\"id\":\"$PROJECT\",\"name\":\"one\",\"revision\":1,\"spaces\":[\"$SPACE\"]}"
+    let space = "{\"herdr\":\"core\",\"id\":\"w\",\"key\":\"$SPACE\",\"name\":\"a space\"}"
+    "{\"epoch\":\"0123456789abcdef0123456789abcdef\",\"gone\":[],\"latest\":[$latest],\"projects\":[$project],\"spaces\":[$space],\"tickets\":[$tickets],\"type\":\"tickets\"$more}"
+}
+
+priv fn Browser.over(b: Browser) -> str { whole(b.p.d, page.dom.OVER) }
+
+/// The server's answer to the ticket that was sent last, or none with a status of 0.
+priv fn Browser.answers_ticket(mut b: Browser, status: u64, text: str) {
+    let r = b.head(132)
+    put32(mut r, (page.sheets.ASKS + b.p.sheets.asks).to_u64())
+    put32(mut r, status)
+    r.push(0)
+    put_str(mut r, text)
+    b.p.event(r)
+}
+
+priv fn Browser.writes(mut b: Browser, title: str) {
+    if b.p.sheets.open is .Some(f) {
+        let input = f.title
+        b.heard(10, input, 0, "", title, b.p.hash.clone())
+    }
+}
+
+/// The browser sends the form, after a while.
+priv fn Browser.creates(mut b: Browser) {
+    b.now += 1000.0
+    if b.p.sheets.open is .Some(f) {
+        let form = b.p.d.parent(b.p.d.parent(f.create))
+        b.heard(19, form, 0, "", "", b.p.hash.clone())
+    }
+}
+
+/// Home or another page, with both agents and one project.
+priv fn working(hash: str) -> Browser {
+    let b = started(hash)
+    b.fetched(404)
+    b.said(1, two_agents("working"))
+    b.said(1, list_of("", ""))
+    b
+}
+
+priv fn open_new(mut b: Browser, pane: str) {
+    b.now += 1000.0
+    let agent: Option<(page.home.Herdr, str, str)> = if pane == "" { .None } else { .Some((.Core, pane.clone(), "e:$pane")) }
+    b.p.new_ticket(SPACE, agent, "")
+    b.p.listen()
+}
+
+test "a new ticket goes to its agent, and the notice says how telling it went" {
+    let b = working("")
+    open_new(mut b, "t2")
+    assert b.p.d.has(page.dom.ROOT, .Inert) && b.over().contains("New ticket") && b.over().contains("Create and send") && b.over().contains("Create only")
+    // An agent brings its latest project.
+    assert b.p.sheets.open is .Some(f) && f.project == PROJECT && b.p.d.active == f.title
+    b.taps("Create and send")
+    assert b.over().contains("Give it a title.") && !b.told_to("\"to\":\"")
+    b.writes("  Do it ")
+    b.taps("Create and send")
+    let sent = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())
+    b.p.d.out.bytes.clear()
+    assert sent.contains("\"project\":\"$PROJECT\",\"send\":{\"text\":\"Shepherdr: ticket N is assigned to you. Read it with: shepherdr ticket show N\"},\"space\":\"$SPACE\",\"terminal\":{\"herdr\":\"core\",\"pane_id\":\"t2\",\"terminal_id\":\"e:t2\"},\"text\":\"\",\"title\":\"  Do it \",\"to\":\"terminal\"}")
+    b.taps("Create and send")
+    assert !b.told_to("\"to\":\"")
+    b.answers_ticket(200, "{\"ticket\":${ticket(7, ",\"trail\":[]")}}")
+    assert !b.p.d.has(page.dom.ROOT, .Inert) && b.over().contains("Ticket #7 created") && b.p.board.list.tickets.len() == 1
+    let to = "{\"herdr\":\"core\",\"place\":\"a space\",\"agent\":\"Codex t2\",\"source\":\"0123456789abcdef01234567\"}"
+    b.said(1, list_of(ticket(7, ",\"delivery\":{\"result\":\"sending\",\"to\":$to}"), ""))
+    b.p.sheets.waited(mut b.p.d)
+    assert b.over().contains("Ticket #7 created")
+    b.said(1, list_of(ticket(7, ",\"delivery\":{\"result\":\"sent\",\"to\":$to}"), ""))
+    assert b.over().contains("Ticket #7 created and sent to ")
+    b.now += 1000.0
+    b.taps("Open")
+    let c = Chance { state: 3 }
+    b.answer(mut c, "")
+    assert !b.over().contains("Ticket #7") && b.told_to("ticket=7")
+}
+
+test "a ticket without an answer keeps its key, and any other gets a new one" {
+    let b = working("")
+    open_new(mut b, "")
+    b.writes("one")
+    let keys: Vec<str> = []
+    for (title, status, text) in [("one", 0u64, ""), ("one", 0, ""), ("two", 0, ""), ("two", 409, "{\"text\":\"too many tickets\"}"), ("two", 0, "")] {
+        b.writes(title)
+        b.creates()
+        keys.push(if b.p.sheets.open is .Some(f) && f.sent is .Some(u) { u.key.clone() } else { "none" })
+        b.answers_ticket(status, text)
+        assert b.over().contains(if status == 0 { "Shepherdr couldn't be reached. Try again." } else { "Too many tickets." })
+    }
+    assert keys[0].len() == 32 && keys[0] == keys[1] && keys[1] != keys[2] && keys[2] == keys[3] && keys[3] != keys[4]
+}
+
+test "a sheet closed while it is saving comes back if that fails" {
+    let b = working("")
+    open_new(mut b, "")
+    b.writes("mine")
+    b.creates()
+    b.taps("Cancel")
+    assert !b.p.d.has(page.dom.ROOT, .Inert) && !b.over().contains("New ticket")
+    b.now += 1000.0
+    b.answers_ticket(503, "{\"text\":\"no room\"}")
+    b.p.listen()
+    assert b.p.d.has(page.dom.ROOT, .Inert) && b.over().contains("No room.") && b.p.sheets.open is .Some(f) && f.title_text == "mine"
+    // One that worked says nothing, and signing out forgets all of it.
+    b.creates()
+    b.taps("Cancel")
+    b.answers_ticket(200, "{\"ticket\":${ticket(8, ",\"trail\":[]")}}")
+    assert !b.over().contains("Ticket #8")
+    open_new(mut b, "t1")
+    b.writes("secret")
+    b.creates()
+    b.p.signed_out()
+    b.answers_ticket(503, "{\"text\":\"no room\"}")
+    b.p.listen()
+    assert !b.p.sheets.is_open() && b.p.sheets.failed.len() == 0 && !b.p.d.has(page.dom.ROOT, .Inert) && !b.over().contains("No room")
+}
+
+test "a button that turned by itself does nothing yet" {
+    let b = working("")
+    open_new(mut b, "t1")
+    b.writes("x")
+    b.now += 1000.0
+    b.said(1, two_agents("blocked"))
+    b.said(1, list_of("", ""))
+    assert b.over().contains("This agent is blocked. It sees it when it checks its tickets.") && b.over().contains("Create ticket")
+    b.now -= 700.0
+    b.creates()
+    assert !b.told_to("\"to\":\"")
+    b.creates()
+    assert b.told_to("\"to\":\"")
+}
+
+test "one press of Escape closes one thing" {
+    let b = working("")
+    open_new(mut b, "t1")
+    let who = if b.p.sheets.open is .Some(f) { f.who } else { return }
+    b.now += 1000.0
+    b.heard(0, who.button, 0, "", "", "")
+    assert !b.p.d.has(who.list, .Hidden) && b.p.d.item(who.list).kids.len() == 4
+    let on = b.p.d.active
+    b.heard(1, on, 0, "Escape", "", "")
+    assert b.p.d.has(who.list, .Hidden) && b.p.sheets.is_open()
+    b.heard(1, on, 0, "Escape", "", "")
+    assert !b.p.sheets.is_open()
+}
+
+test "a terminal's menu has its tickets, and Home its count" {
+    let b = working("#terminal=t1&herdr=core")
+    b.now += 1000.0
+    let words = if b.p.term is .Some(t) { whole(b.p.d, t.tickets.popover) } else { "" }
+    assert words == "|New ticket|Assigned to this agent|Tickets for this space|Tickets in |one"
+    b.taps("Tickets")
+    b.now += 1000.0
+    b.taps("New ticket")
+    assert b.p.sheets.open is .Some(f) && f.filled().contains("core\nt1\ne:t1") && f.from_space == SPACE
+    // Its notice is with the terminal's own.
+    b.writes("x")
+    b.creates()
+    b.answers_ticket(200, "{\"ticket\":${ticket(7, ",\"trail\":[]")}}")
+    assert b.p.term is .Some(t) && whole(b.p.d, t.notices).contains("Ticket #7 created") && !b.over().contains("Ticket #7")
+    b.p.put_terminal_away()
+    assert b.over().contains("Dismiss") == false && b.p.d.parent(b.p.sheets.notice.node) == page.dom.OVER
+    let c = working("")
+    c.said(1, list_of(ticket(3, ",\"assignee\":{\"at\":1,\"by\":$PERSON,\"who\":$PERSON}"), ""))
+    assert c.p.home.pages.tickets == .Some(1)
+    c.taps("Tickets, 1 for you")
+    let _ = c.told_to("")
+    let chance = Chance { state: 3 }
+    c.answer(mut chance, "")
+    assert c.told_to("tickets")
+}
+
+/// What may happen to the sheets and the notice.
+priv fn Browser.sheet_step(mut b: Browser, mut c: Chance) {
+    b.now += if c.below(3) == 0 { 10.0 } else { 700.0 }
+    let hash = b.p.hash.clone()
+    match c.below(14) {
+        0 => if b.p.may_enter() && !b.p.sheets.is_open() { open_new(mut b, ["", "t1", "t2", "p1"][c.below(4)]) }
+        1 | 2 => b.writes(FILTERS[c.below(5)])
+        3 => b.creates()
+        4 | 5 => {
+            let made = "{\"ticket\":${ticket(1 + c.below(9), ",\"trail\":[]")}}"
+            b.answers_ticket([200u64, 200, 409, 0][c.below(4)], if c.below(5) == 0 { "{" } else { made })
+        }
+        6 => if c.below(3) > 0 { b.p.sheets.waited(mut b.p.d) } else {
+            b.heard(12, page.dom.WINDOW, 0, "", "", ["#terminal=t1&herdr=core", "#tickets", ""][c.below(3)])
+        }
+        7 => if b.p.live.active { b.said(1, two_agents(["idle", "blocked", "gone"][c.below(3)])) }
+        8 => if b.p.live.active {
+            let sent = "{\"result\":\"${["sending", "sent", "not_sent", "unconfirmed"][c.below(4)]}\"}"
+            b.said(1, list_of(if c.below(3) == 0 { "" } else { ticket(1 + c.below(9), ",\"delivery\":$sent") }, if c.below(4) == 0 { ",\"projects_unreadable\":true" } else { "" }))
+        }
+        9 => {
+            let on = b.p.d.active
+            b.heard(1, on, c.below(2).to_u8(), "Escape", "", hash)
+        }
+        _ => {
+            let all = b.p.d.find(page.dom.OVER, [.Button])
+            if b.p.term is .Some(t) && c.below(3) == 0 { all = b.p.d.find(t.tickets.root, [.Button]) }
+            if all.len() > 0 { b.heard(0, all[c.below(all.len())], 0, "", "", hash) }
+        }
+    }
+    b.p.listen()
+}
+
+test "no order of what happens to a new ticket stops the page" {
+    let (open, saving, notices, back, menus, lists) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    for seed in 1..=10u64 {
+        let c = Chance { state: seed * 6007 }
+        let b = working("")
+        for _ in 0..1500 {
+            if c.below(4) == 0 { b.step(mut c) } else { b.sheet_step(mut c) }
+            if c.below(400) == 0 { b.p.signed_out() }
+            if !b.p.may_enter() { b = working(["", "#terminal=t1&herdr=core", "#tickets"][c.below(3)]) }
+            let covers = b.p.sheets.open is .Some(f) && b.p.d.parent(f.layer) == page.dom.OVER
+            assert covers == b.p.sheets.is_open() && b.p.d.has(page.dom.ROOT, .Inert) == (covers || b.p.projects.is_open() || b.p.settings.shows(b.p.d))
+            if covers { open += 1 }
+            if b.p.sheets.open is .Some(f) && f.saving != 0 { saving += 1 }
+            if b.p.sheets.open is .Some(f) && !b.p.d.has(f.who.list, .Hidden) { lists += 1 }
+            if b.p.sheets.failed.len() > 0 { back += 1 }
+            if b.p.sheets.notice.waits() { notices += 1 }
+            if b.p.term is .Some(t) && t.tickets.is_open(b.p.d) { menus += 1 }
+            b.p.d.out.bytes.clear()
+        }
+        assert b.p.d.items.len() < 4000
+    }
+    assert open > 500 && saving > 100 && notices > 50 && back > 50 && menus > 100 && lists > 50
+}
+
+test "a broken answer about a ticket changes nothing but its text" {
+    let c = Chance { state: 5 }
+    let good = "{\"ticket\":${ticket(7, ",\"trail\":[]")}}"
+    for _ in 0..600 {
+        let b = working("")
+        open_new(mut b, "t1")
+        b.writes("x")
+        b.creates()
+        let bytes: Vec<u8> = std.bytes.of_str(good)
+        for _ in 0..1 + c.below(3) { bytes[c.below(bytes.len())] = c.below(256).to_u8() }
+        b.answers_ticket(200, std.text.from_utf8_lossy(bytes[0..c.below(bytes.len()) + 1]))
+        assert b.p.sheets.is_open() || b.p.board.list.tickets.len() == 1
+    }
+}

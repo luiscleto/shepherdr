@@ -1,0 +1,71 @@
+/// What makes a request of a message: RFC 8291 and RFC 8188 for its body, RFC 8292 for who sends it.
+namespace push
+
+/// Every body has this size, so that its length says nothing about the message.
+priv const BODY: u32 = 4096
+/// What comes before the message: the salt, the size of a record, and our key with its length.
+priv const HEAD: u64 = 16 + 4 + 1 + 65
+/// How many bytes a message and its padding have.
+priv const PADDED: u64 = 4096 - HEAD - 16
+
+/// Encrypts for one browser. `secret` and `salt` must be new for each message.
+priv fn seal(message: [u8], to: BrowserKeys, secret: [u8; 32], salt: [u8], padded: u64) -> Vec<u8> fails { Broken } {
+    if message.len() >= padded { fail broken("the message is too long") }
+    let theirs = browser_key(to.p256dh)
+    let ours = std.bytes.Bytes.new()
+    tls.p256_public(secret, mut ours)
+    let shared = tls.p256_shared(secret, theirs) catch { _ => fail broken("p256dh key is not on P-256") }
+    defer shared.wipe()
+
+    let info = std.bytes.Bytes.new()
+    info.push_bytes("WebPush: info\0")
+    info.push_bytes(theirs)
+    info.push_bytes(ours.view_of())
+    let input = derive(browser_key(to.auth), shared.expose(), info.view_of(), 32)?
+    let key = derive(salt, input, "Content-Encoding: aes128gcm\0", 16)?
+    let nonce = derive(salt, input, "Content-Encoding: nonce\0", 12)?
+
+    let out = std.bytes.Bytes.with_capacity(BODY.to_u64())
+    out.push_bytes(salt)
+    for shift in [24u32, 16, 8, 0] { out.push_byte((BODY >> shift & 255).to_u8()) }
+    out.push_byte(65)
+    out.push_bytes(ours.view_of())
+    // A 2 ends the message in the last record. Zeros follow.
+    let plain = message.to_vec()
+    plain.push(2)
+    while plain.len() < padded { plain.push(0) }
+    std.crypto.aes_gcm_seal(key, nonce, "", plain, mut out) catch { _ => fail broken("encrypt the message") }
+    out.into_vec()
+}
+
+priv fn derive(salt: [u8], input: [u8], info: [u8], size: u64) -> Vec<u8> fails { Broken } {
+    std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract(salt, input), info, size) catch { _ => fail broken("derive a key") }
+}
+
+@derive(core.json.Data)
+priv struct Claims { aud: str, exp: i64, sub: str }
+
+/// The header that says which Shepherdr sends this, and only to `host`, until `until` in seconds.
+priv fn authorization(k: Keys, contact: str, host: str, until: i64) -> str fails { Broken } {
+    let secret = scalar(core.text.Base64.read(.RawUrl, k.secret) ?? []) ?? fail broken("notification state has an invalid VAPID private key")
+    let claims = core.json.write(Claims { aud: "https://$host", exp: until, sub: contact.clone() }, .Compact) catch { _ => fail broken("write the claims") }
+    let signed = "${core.text.Base64.write(.RawUrl, "{\"alg\":\"ES256\",\"typ\":\"JWT\"}")}.${core.text.Base64.write(.RawUrl, claims.view_of())}"
+    let signature = raw_signature(tls.ecdsa_p256_sign(secret, std.crypto.sha256(signed))) ?? fail broken("sign the claims")
+    "vapid t=$signed.${core.text.Base64.write(.RawUrl, signature)}, k=${k.open}"
+}
+
+/// The two numbers of a signature with 32 bytes each. In DER they have a type, a length and maybe a
+/// zero before them.
+priv fn raw_signature(der: [u8]) -> Option<[u8; 64]> {
+    let out: [u8; 64] = [0; 64]
+    let at: u64 = 2
+    for end in [32u64, 64] {
+        if at + 2 > der.len() { return .None }
+        let size = der[at + 1].to_u64()
+        let next = at + 2 + size
+        if next > der.len() || size > 33 { return .None }
+        for i in 0..std.num.min<u64>(size, 32) { out[end - 1 - i] = der[next - 1 - i] }
+        at = next
+    }
+    .Some(out)
+}

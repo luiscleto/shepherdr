@@ -1,0 +1,14 @@
+/// `access.check`: sign-in on standard input and output, to compare with today's Shepherdr, and a
+/// program that feeds broken data to its readers. The product doesn't have it.
+Package {
+    name: "access.check"
+    entry: "access.check.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Scheduler, .Stdio]
+    // Asks whose a file is, which only a program with this may (blood/core/owner).
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "access", caps: [.Clock, .Env, .Fs, .Random] }
+        Dep { name: "core", caps: [] }
+        Dep { name: "core.owner", caps: [], allow_ffi: true }
+    ]
+}

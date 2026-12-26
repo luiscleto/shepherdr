@@ -1,0 +1,349 @@
+/// The whole program over its own connection, in a folder of its own and without any Herdr: what
+/// every answer says to a browser, and that nothing goes on once a sign-in has ended.
+namespace app
+
+/// The environment of a program that has only this folder.
+priv layer In(folder: str): std.sys.Env {
+    fn var(name: str) -> Option<str> {
+        match name {
+            "HOME" => .Some("$folder/home")
+            "XDG_CONFIG_HOME" => .Some("$folder/config")
+            "XDG_DATA_HOME" => .Some("$folder/data")
+            "XDG_RUNTIME_DIR" => .Some("$folder/run")
+            "TMPDIR" => .Some("$folder/tmp")
+            _ => .None
+        }
+    }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> { .None }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(i: u64) -> Option<str> { .None }
+    fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "" }
+}
+
+priv fn hash(text: str, bytes: u64) -> str { core.text.Base64.write(.RawUrl, std.crypto.sha256(text)[0..bytes]) }
+
+priv fn time(at: i64) -> str { core.text.Time { seconds: at, nanos: 0, offset: 0 }.rfc3339() }
+
+/// The state of these devices. Each has a sign-in with the token of its name, for a day from `began`.
+priv fn devices(all: Vec<(str, i64)>) -> str {
+    let (trusted, sessions): (Vec<str>, Vec<str>) = ([], [])
+    for (name, began) in all {
+        let (id, from) = (hash(name, 16), time(began))
+        trusted.push("{\"trust_id\":\"$id\",\"label\":\"$name\",\"created_at\":\"$from\",\"last_used_at\":\"$from\",\"backup_observed_at\":\"$from\",\"credential\":{\"id\":\"${core.text.Base64.write(.Standard, name)}\",\"publicKey\":\"a2V5\"}}")
+        sessions.push("{\"digest\":\"${hash(hash("token of $name", 32), 32)}\",\"trust_id\":\"$id\",\"created_at\":\"$from\",\"lifetime\":\"1d\",\"expires_at\":\"${time(began + 86_400)}\",\"fresh_trust_id\":\"$id\",\"fresh_at\":\"$from\"}")
+    }
+    let handle = core.text.Base64.write(.RawUrl, [7u8 for _ in 0..64])
+    "{\"version\":1,\"public_origin\":\"https://a.example\",\"rp_id\":\"a.example\",\"session_lifetime\":\"1d\",\"user_handle\":\"$handle\",\"credentials\":[${std.text.join(trusted, ",")}],\"sessions\":[${std.text.join(sessions, ",")}],\"invitations\":[]}"
+}
+
+/// Without one of its parts there is nothing to test, and Blood wants the other parts given back.
+priv fn give_up<T: ?Discard>(stop: Stop) -> T needs { std.sys.Process, std.sys.Stdio } {
+    print_error("${stop.text}\n")
+    std.sys.Process.exit(1)
+    // It never gets here, which Blood doesn't know of `exit`.
+    give_up(stop)
+}
+
+/// Runs the program with these devices while `body` uses it at a port.
+priv fn on_program(state: str, body: |App, u16| -> ()) needs { std.Log, Machine, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+    let folder = "${std.sys.Env.var("TMPDIR") ?? "."}/program-${std.sync.wait_clock_ns()}"
+    std.sys.Fs.create_dir_mode(folder, 0o700)?
+    defer { let _ = try std.sys.Fs.remove_tree(folder) }
+    for name in ["home", "config", "config/shepherdr", "data", "run", "tmp"] { std.sys.Fs.create_dir_mode("$folder/$name", 0o700)? }
+    {
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$folder/config/shepherdr/access.json"), .Truncate, 0o600)?
+        defer std.sys.close_quiet(move file)
+        std.sys.Fs.write_all(file, state)?
+    }
+    provide { In(folder) } {
+        let .Serve { settings: s } = read_command(["-listen", "127.0.0.1:0", "-herdr-core-socket", "$folder/none"])? else { fail Stop { text: "no settings" } }
+        let list = serve.RouteList.new<Public, Private>()
+        add_routes(mut list, true)
+        let routes = list.done() catch { _ => fail Stop { text: "two equal addresses" } }
+        let (manager, lock) = open_access(s)?
+        let files: Files = open_files(s) catch { stop => give_up(stop) }
+        let notices = open_notices(s, manager)
+        let followed = Core.new("", 1 << 20, .None)
+        let tui = Tui.new("$folder/none", 1 << 20)
+        let agents: Agents = Agents.open(s, followed, tui) catch { stop => give_up(stop) }
+        let boundary = serve.Boundary.protected(manager[0].origin())
+        let listening: Listening = listen_on(s.listen) catch { stop => give_up(stop) }
+        let Listening { listener, port, local: _ } = move listening
+        defer std.sys.Net.close_quiet(move listener)
+        let app = std.sync.Shared.new(App {
+            actions: open_actions(s, followed, folder), routes, boundary, access: move manager, lock, doors: access.Doors.new<Door>(), pages: Pages.load(),
+            body_time: s.body_time.to_u64(), epoch: "epoch", home_changed: serve.Bell.new(), reads: std.sync.Semaphore.new(MOST_READS),
+            core: move followed, tui: move tui, agents: move agents, files, push: notices,
+        })
+        let room = std.sync.Shared.new(serve.Room.new(serve.Allowance { threads: 24, own_threads: 0, files: 200, own_files: 0 }))
+        let herdrs = app.with { a => a.agents.herdrs.share() }
+        provide { FileLog(), TicketLog(), HerdrLog(), TicketsHeard(app), FilesHeard(app), Linked(app), tickets.wake.ForShares(herdrs) } { provide { tickets.wake.ForTickets(herdrs) } { provide { Site(app.share()) } {
+            scope {
+                let serving = fork { let _ = try serve.run(listener, room) }
+                app.with { a => body(a, port) }
+                room.with { r => r.stop() }
+                serving.join_ok()
+            }
+        } } }
+        tickets.wake.Herdrs.release(move herdrs)
+        release_app(move app)
+        serve.release_room(move room)
+    }
+}
+
+/// Sends a request as the page would, signed in as `name` unless that is empty.
+priv fn ask(port: u16, line: str, name: str, more: str) -> std.os.Fd needs { std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) catch { e => give_up(Stop { text: "connect: ${e.kind.message()}" }) }
+    let cookie = if name == "" { "" } else { "Cookie: ${access.SESSION_COOKIE}=${hash("token of $name", 32)}\r\n" }
+    // When this fails the answer is missing, which is told.
+    let _ = try std.sys.Net.send(fd, std.bytes.of_str("$line HTTP/1.1\r\nHost: a.example\r\nOrigin: https://a.example\r\n$cookie$more"))
+    fd
+}
+
+/// How long something may take that takes no time, on a busy machine.
+priv const PATIENCE: u64 = 5_000_000_000
+
+/// What came over a connection, and whether that was its end.
+priv struct Came { text: str, ended: bool }
+
+/// Reads until `enough` says so, the connection ends, or it has taken too long.
+priv fn read_until(fd: std.os.Fd, enough: |str| -> bool) -> Came needs { std.sys.Clock, std.sys.Net } {
+    let (got, limit) = (std.bytes.Bytes.new(), std.sys.Clock.now() + PATIENCE)
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    loop {
+        match try std.sys.Net.recv_upto(fd, mut got, 65_536) {
+            .Ok(0) => { return Came { text: core.text.owned(got), ended: true } }
+            .Ok(_) => {}
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { return Came { text: core.text.owned(got), ended: true } }
+                let text = core.text.owned(got)
+                if enough(text) || std.sys.Clock.now() > limit { return Came { text, ended: false } }
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+        }
+    }
+}
+
+/// Everything that comes until the connection ends.
+priv fn rest_of(move fd: std.os.Fd) -> Came needs { std.sys.Clock, std.sys.Net } {
+    let all = read_until(fd, { _ => false })
+    std.sys.Net.close_quiet(move fd)
+    all
+}
+
+priv const LAST: str = "Connection: close\r\n\r\n"
+
+priv fn get(port: u16, path: str, name: str) -> str needs { std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Stdio } { rest_of(ask(port, "GET $path", name, LAST)).text }
+
+/// Sends JSON and doesn't wait for the answer.
+priv fn post(port: u16, path: str, name: str, body: str) -> std.os.Fd needs { std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    ask(port, "POST $path", name, "Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n$LAST$body")
+}
+
+/// What each answer says to a browser. Another rule here is a change of what a page may do.
+priv const EVERY_ANSWER: str = "Content-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'
+Cross-Origin-Opener-Policy: same-origin
+Permissions-Policy: accelerometer=(), browsing-topics=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), midi=(), payment=(), serial=(), usb=()
+Referrer-Policy: no-referrer
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY"
+
+/// What is wrong, in words. A test's own `assert` can't be used beside the program's threads.
+priv struct Wrong { all: Vec<str> }
+
+priv fn Wrong.check(mut w: Wrong, what: str, good: bool) { if !good { w.all.push(what.clone()) } }
+
+/// Runs `body` beside the program and answers what is wrong.
+priv fn try_program(state: str, body: |App, u16, mut Wrong| -> ()) -> str needs { std.Log, Machine, std.tasks.Tasks } {
+    let w = Wrong { all: [] }
+    on_program(state) { a, port => body(a, port, mut w) } catch { Stop { text } => w.all.push(text), std.sys.IoError { kind, .. } => w.all.push(kind.message()) }
+    std.text.join(w.all, ", ")
+}
+
+test "every answer carries the content policy and the other rules" {
+    provide { std.sys.Host, std.os.Libc, core.folder.System, core.mac.System, core.open_files.System, core.owner.System, terminal.tui.child.System, std.tasks.PoolTasks, std.Log.Null } {
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        assert try_program(devices([("a", now - 1)])) { a, port, mut w =>
+            let asked: Vec<(str, str, str)> = [("/healthz", "", "200"), ("/", "", "503"), ("/api/nothing", "a", "404"), ("/api/devices", "", "401"), ("/api/devices", "a", "200"), ("/api/home", "a", "400")]
+            for (path, name, status) in asked {
+                let answer = get(port, path, name)
+                w.check("$path isn't $status", answer.starts_with("HTTP/1.1 $status "))
+                for line in EVERY_ANSWER.split("\n") { w.check("$path has no $line", answer.contains("\r\n$line\r\n")) }
+            }
+        } == ""
+    }
+}
+
+test "no request of the page names a mode" {
+    provide { std.sys.Host } {
+        for name in ["page.js", "start.js"] {
+            // In Firefox, "same-origin" takes the page's address out of a POST, because the page has
+            // "no-referrer". The server then refuses it.
+            let script = core.text.owned(std.sys.Fs.read("js/$name")?)
+            assert script.contains("fetch(") && !script.contains("mode:")
+        }
+    }
+}
+
+/// Opens Home and reads all that it sends at once: the state, and then the shared files.
+priv fn open_home(port: u16, name: str, mut w: Wrong) -> std.os.Fd needs { std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let fd = ask(port, "GET /api/home", name, "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\n\r\n")
+    w.check("Home opens for $name", read_until(fd, { text => text.contains("\"shared\"") }).text.contains("\"shared\""))
+    fd
+}
+
+/// What has come and wasn't read yet, without waiting for more.
+priv fn come(fd: std.os.Fd) -> str needs { std.sys.Clock, std.sys.Net } { read_until(fd, { _ => true }).text }
+
+/// Whether something would still be typed. It asks as the terminals do.
+priv fn types(a: App, v: Visit) -> bool needs { std.sys.Clock } {
+    let typed = false
+    let _ = provide { Session(a, v) } { access.session.SignIn.guard({ => typed = true }) }
+    typed
+}
+
+/// A page's connection that isn't there.
+priv struct NoPage {}
+
+impl access.Page for NoPage {
+    fn hang_up(p: NoPage) {}
+    fn release(move p: NoPage) {}
+}
+
+/// Who has this name's sign-in, as an address behind sign-in learns it.
+priv fn caller(a: App, name: str) -> Option<access.Caller> needs { std.sys.Clock } {
+    let cookie = std.bytes.Bytes.new()
+    cookie.push_str("${access.SESSION_COOKIE}=${hash("token of $name", 32)}")
+    a.access[0].enter([cookie.into_vec()], { _ => () })
+}
+
+/// Asks every address behind sign-in, without the body that some want: nobody may wait for that first.
+priv fn check_closed(a: App, port: u16, name: str, mut w: Wrong) needs { std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    for (method, path, sends) in a.routes.behind_sign_in() {
+        // A number and an id that a ticket and a shared file can have.
+        let path = path.replace("{number}", "1").replace("{id}", "0123456789abcdef0123456789abcdef")
+        let more = if sends == "" { LAST.clone() } else { "Content-Type: $sends\r\nContent-Length: 2\r\n$LAST" }
+        w.check("$method $path is closed to '$name'", rest_of(ask(port, "$method $path", name, more)).text.starts_with("HTTP/1.1 401 "))
+    }
+}
+
+/// Ends the sign-in of `name` in its own way, with its Home open, and looks at what still goes on.
+/// `doors` has a page beside Home, for a look at the step that every send and every key goes through.
+priv fn end_one(a: App, port: u16, name: str, doors: access.Doors<NoPage>, mut w: Wrong) needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let .Some(who) = caller(a, name) else { w.all.push("$name isn't signed in"); return }
+    let .Some(identity) = who.identity() else { w.all.push("$name has no sign-in"); return }
+    let .Some(seat) = doors.enter(a.access[0], identity, NoPage {}) else { w.all.push("$name can't open a page"); return }
+    let (request, open) = (Visit { who: who.clone(), seat: .None }, Visit { who, seat: .Some(move seat) })
+    defer a.leave(move request)
+    let (page, other) = (open_home(port, name, mut w), open_home(port, "stays", mut w))
+    w.check("$name can type", types(a, request) && types(a, open))
+    let _ = come(other)
+    let ending: Option<std.os.Fd> = if name == "out" { .Some(post(port, "/api/auth/sign-out", name, "{}")) }
+        else if name == "revoked" { .Some(post(port, "/api/devices/revoke", "stays", "{\"trust_id\":\"${hash(name, 16)}\"}")) }
+        else { .None }
+    // Nothing has swept up "late" yet when its time is over: the page itself has to know.
+    let limit = std.sys.Clock.now() + PATIENCE
+    while types(a, open) && std.sys.Clock.now() < limit { std.sys.Clock.sleep(std.time.millis(5)) }
+    w.check("nothing is typed in a page of $name", !types(a, open))
+    w.check("nothing is typed for a request of $name", !types(a, request))
+    // Whatever ends a sign-in answers only after its pages have left.
+    a.leave(move open)
+    match move ending {
+        .Some(fd) => w.check("the end of $name is answered", rest_of(move fd).text.starts_with("HTTP/1.1 200 "))
+        .None => { let _ = come(other); let _ = provide { OpenPages(a.doors) } { try a.access[0].expire() } }
+    }
+    // By now the page has got all that it ever gets. A change after that must not reach it.
+    let _ = come(page)
+    a.home_changed.ring()
+    let rest = rest_of(move page)
+    w.check("nothing is sent to $name", rest.text == "" && rest.ended)
+    check_closed(a, port, name, mut w)
+    // Somebody else's page goes on, with a heartbeat at the latest.
+    w.check("another page goes on after $name", read_until(other, { text => text != "" }).text != "")
+    std.sys.Net.close_quiet(move other)
+}
+
+test "after a sign-out, a revoke or the end of its time, nothing is sent or typed for a sign-in" {
+    provide { std.sys.Host, std.os.Libc, core.folder.System, core.mac.System, core.open_files.System, core.owner.System, terminal.tui.child.System, std.tasks.PoolTasks, std.Log.Null } {
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        // The time of "late" is over in two or three seconds, so it comes first.
+        assert try_program(devices([("out", now - 1), ("revoked", now - 1), ("late", now - 86_397), ("stays", now - 1)])) { a, port, mut w =>
+            let doors = access.Doors.new<NoPage>()
+            for name in ["late", "out", "revoked"] { end_one(a, port, name, doors, mut w) }
+            doors.close()
+            check_closed(a, port, "", mut w)
+            w.check("the last one stays signed in", get(port, "/api/devices", "stays").starts_with("HTTP/1.1 200 "))
+        } == ""
+    }
+}
+
+/// What an address may answer when the sign-in that asked has ended: these end it themselves, or
+/// say what was done with a Herdr.
+priv const TOLD_ANYWAY: [str; 5] = ["/api/auth/sign-out", "/api/auth/reauthenticate/finish", "/api/devices/revoke", "/api/workspace-actions", "/api/terminal-actions"]
+
+/// Waits until the time of `name` is over, and ends it as `keep_expiring` does.
+priv fn run_out(a: App, port: u16, name: str) -> bool needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let limit = std.sys.Clock.now() + PATIENCE
+    while get(port, "/api/devices", name).starts_with("HTTP/1.1 200 ") && std.sys.Clock.now() < limit { std.sys.Clock.sleep(std.time.millis(20)) }
+    let done = provide { OpenPages(a.doors) } { try a.access[0].expire() }
+    done is .Ok(_)
+}
+
+/// Asks the same again and again and takes no answer, until one is stuck on its way. Then the sign-in of
+/// `name` ends, with `end`, which waits for no browser and leaves nothing of that answer on its way.
+priv fn end_stuck(a: App, port: u16, name: str, line: str, sends: str, mut w: Wrong, end: || -> bool) needs { std.sys.Clock, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let .Some(caller) = caller(a, name) else { w.all.push("$name isn't signed in"); return }
+    let .Some(who) = caller.identity() else { w.all.push("$name has no sign-in"); return }
+    let body = if sends == "" { "" } else { "Content-Type: $sends\r\nContent-Length: 2\r\n" }
+    let fd = ask(port, line, name, if body == "" { "\r\n" } else { "$body\r\n{}" })
+    let again = "$line HTTP/1.1\r\nHost: a.example\r\nOrigin: https://a.example\r\nCookie: ${access.SESSION_COOKIE}=${hash("token of $name", 32)}\r\n$body\r\n${if body == "" { "" } else { "{}" }}"
+    let many = serve.copy(std.bytes.of_str(std.text.join([again.clone() for _ in 0..50], "")))
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    // Each answer goes out in a step of the sign-in, which takes no time until one is stuck. That nothing
+    // more can be sent says little: a slow program has megabytes of requests to answer by then.
+    let (sent, steady, limit, open) = (0u64, std.sys.Clock.now(), std.sys.Clock.now() + 6 * PATIENCE, true)
+    while open && std.sys.Clock.now() < std.num.min(limit, steady + 300_000_000) {
+        match try std.sys.Net.send_from(fd, many, sent % many.len()) {
+            .Ok(n) => { sent += n; steady = std.sys.Clock.now() }
+            .Err(e) => if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(1)) } else { open = false }
+        }
+        if !a.access[0].is_in_step(who) { steady = std.sys.Clock.now() }
+    }
+    w.check("$line gets stuck", open && std.sys.Clock.now() < limit)
+    w.check("the end is answered while $line is stuck", end())
+    let until = std.sys.Clock.now() + PATIENCE
+    while a.access[0].is_in_step(who) && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(1)) }
+    w.check("nothing of $line is on its way", !a.access[0].is_in_step(who))
+    std.sys.Net.close_quiet(move fd)
+}
+
+test "the end of a sign-in breaks off an answer that the browser does not take" {
+    provide { std.sys.Host, std.os.Libc, core.folder.System, core.mac.System, core.open_files.System, core.owner.System, terminal.tui.child.System, std.tasks.PoolTasks, std.Log.Null } {
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        // After an hour an invitation wants the passkey again. Making one takes so long that it would look stuck.
+        assert try_program(devices([(if i == 31 { "stays" } else if i == 30 { "late" } else { "d$i" }, now - (if i == 30 { 86_396 } else { 3600 })) for i in 0..32])) { a, port, mut w =>
+            // The time of "late" is over in a few seconds, so it comes first. Then nobody waits for an answer.
+            end_stuck(a, port, "late", "GET /api/devices", "", mut w) { => run_out(a, port, "late") }
+            let done: u64 = 0
+            for (method, path, sends) in a.routes.behind_sign_in() {
+                // One of the changes to a ticket is enough: they have one handler.
+                let is_other_change = path.starts_with(TICKETS) && path != "$TICKETS{number}" && path != "$TICKETS${tickets.PERSON_CHANGES[0]}"
+                let is_told_anyway = false
+                for p in TOLD_ANYWAY { if path == p { is_told_anyway = true } }
+                if path == "/api/home" || path == "/api/terminal" || is_told_anyway || is_other_change { continue }
+                let name = "d$done"
+                end_stuck(a, port, name, "$method ${path.replace("{number}", "1").replace("{id}", "0123456789abcdef0123456789abcdef")}", sends, mut w) { => rest_of(post(port, "/api/auth/sign-out", name, "{}")).text.starts_with("HTTP/1.1 200 ") }
+                done += 1
+            }
+            w.check("$done addresses were asked", done > 10)
+            // This one is asked before the sign-out, and can be answered only after it.
+            let late = ask(port, "POST /api/notifications/config", "stays", "Content-Type: application/json\r\nContent-Length: 2\r\n$LAST{")
+            w.check("a sign-out waits for no request", rest_of(post(port, "/api/auth/sign-out", "stays", "{}")).text.starts_with("HTTP/1.1 200 "))
+            let _ = try std.sys.Net.send(late, std.bytes.of_str("}"))
+            let answer = rest_of(move late).text
+            w.check("an answer that is ready too late isn't sent", answer.starts_with("HTTP/1.1 401 ") && answer.ends_with("{\"error\":\"Sign in again.\"}\n"))
+            for line in EVERY_ANSWER.split("\n") { w.check("what is said instead has no $line", answer.contains("\r\n$line\r\n")) }
+        } == ""
+    }
+}

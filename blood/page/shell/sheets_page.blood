@@ -1,0 +1,169 @@
+/// The sheets about tickets among the pages: where they open from and what they are told. Also the
+/// ways to Tickets from Home and from a terminal.
+namespace page.shell
+
+fn Page.moment(p: Page) -> page.sheets.Moment { page.sheets.Moment { clock: p.a.clock, early: p.a.taps.after_sheet(p.a.clock) } }
+
+/// Gives the sheets, the notice and the list the spaces and terminals there are now. This comes
+/// with the tickets, so a sheet over Home doesn't hear that only an agent changed.
+fn Page.know_places(mut p: Page) {
+    let (tui, core) = (page.home.is_present(p.sides.tui), page.home.is_present(p.sides.core))
+    p.board.word = if tui && !core { "workspace" } else { "space" }
+    p.board.herdrs = page.tickets.live_herdrs(p.sides)
+    p.board.terminals = page.tickets.live_terminals(p.sides)
+    let at = p.moment()
+    p.sheets.update(mut p.d, p.board, at)
+    p.projects.update(mut p.d, p.board)
+}
+
+/// Shows the tickets wherever they appear: Home's count and menus, a terminal's button, the sheets
+/// and the Tickets page.
+fn Page.tickets_changed(mut p: Page) {
+    p.home.pages.tickets = .Some(page.tickets.for_you_count(p.board.list))
+    p.home.pages.makes_projects = true
+    p.home.pages.spaces = page.tickets.home_spaces(p.board.list)
+    p.know_places()
+    if p.on_tickets() || p.shown.is_none() { p.draw() } else { p.tell_terminal() }
+}
+
+fn ticket_herdr(h: page.home.Herdr) -> page.tickets.Herdr { match h { .Tui => .Tui, .Core => .Core } }
+
+/// The space of a terminal among those of tickets, with the terminal's ID and whether it has an agent.
+priv struct Spot { space: Option<page.tickets.Space>, id: str, agent: bool }
+
+priv fn Page.spot(p: Page, h: page.home.Herdr, pane: str) -> Option<Spot> {
+    let home = page.home.side(p.sides, h).home
+    let at = page.home.find_terminal(home, pane)?
+    let t = page.home.terminal(home, at)?
+    let w = page.home.space(home, at.space)?
+    .Some(Spot {
+        space: page.sheets.open_space(p.board.list, ticket_herdr(h), w.id), id: t.terminal_id.clone()
+        agent: t.agent.is_some()
+    })
+}
+
+/// Gives the open terminal its own and its space's tickets.
+fn Page.tell_terminal(mut p: Page) {
+    let .Some(t) = p.term else { return }
+    let (h, pane) = (t.at.herdr, t.at.pane.clone())
+    let items: Option<Vec<TicketsItem>> = .None
+    if p.spot(h, pane) is .Some(s) && s.space is .Some(space) && page.tickets.assigned_filter(p.sides, h, pane) is .Some(assigned) {
+        let own = if s.agent { "Assigned to this agent" } else { "Assigned to this terminal" }
+        let list: Vec<TicketsItem> = [TicketsItem { own, name: "", filter: assigned.clone() }]
+        if !p.board.list.projects_unreadable {
+            list.push(TicketsItem { own: "Tickets for this ${page.home.space_word(h)}", name: "", filter: .Space(space.key.clone()) })
+            for i in page.tickets.projects_with(p.board.list, space) {
+                let x = p.board.list.projects[i]
+                list.push(TicketsItem { own: "Tickets in", name: x.name.clone(), filter: .Project(x.id.clone()) })
+            }
+        }
+        items = .Some(move list)
+    }
+    p.with_term { t, d, a => t.tickets.set(mut d, items.clone(), a.clock) }
+}
+
+/// Does what was chosen in the terminal's Tickets menu.
+fn Page.leave_by_menu(mut p: Page) {
+    let chosen: Option<MenuChoice> = .None
+    let (h, pane): (page.home.Herdr, str) = (.Tui, "")
+    p.with_term { t, _, _ =>
+        chosen = std.mem.replace(mut t.tickets.chosen, .None)
+        h = t.at.herdr
+        pane = t.at.pane.clone()
+    }
+    match chosen {
+        .None => {}
+        .Some(.Tickets(filter)) => p.open_tickets(.Some(filter.clone()))
+        .Some(.NewTicket) => if p.spot(h, pane) is .Some(s) && s.space is .Some(space) { p.new_ticket(space.key, .Some((h, pane, s.id.clone())), "") }
+    }
+}
+
+/// `agent` is a terminal that may have one.
+fn Page.new_ticket(mut p: Page, space: str, agent: Option<(page.home.Herdr, str, str)>, project: str) {
+    let live: Option<page.tickets.Live> = .None
+    if agent is .Some(a) && page.tickets.find_live(p.board.terminals, ticket_herdr(a.0), a.1, a.2) is .Some(i) { live = .Some(p.board.terminals[i].clone()) }
+    let at = p.moment()
+    p.sheets.new_ticket(mut p.d, p.board, page.sheets.From { agent: move live, project: project.clone(), space: space.clone() }, at)
+}
+
+/// Shows the list this browser chose. What an agent has to do is mostly not for the person, so for
+/// a terminal it is All tickets, and the address keeps that.
+fn Page.open_tickets(mut p: Page, filter: Option<page.tickets.Filter>) {
+    let list: Option<page.tickets.Which> = if filter is .Some(.Terminal(_)) { .Some(.All) } else { .None }
+    let hash = tickets_address(page.tickets.Route { file: "", filter: filter.clone(), list, number: .None })
+    p.ask(.Open { hash, pane: .None }, page.dom.NONE)
+}
+
+/// Home's ways to other pages.
+fn Page.go_through(mut p: Page, door: page.home.Door) {
+    let h = p.side ?? return
+    match door {
+        .Tickets => p.open_tickets(.None)
+        .TicketsOf { space } => p.open_tickets(.Some(.Space(space.clone())))
+        .TicketsIn { project } => p.open_tickets(.Some(.Project(project.clone())))
+        .AssignedTo { pane } => if page.tickets.assigned_filter(p.sides, h, pane) is .Some(f) { p.open_tickets(.Some(f)) }
+        .NewTicket { space, pane } => {
+            let agent: Option<(page.home.Herdr, str, str)> = if pane is .Some(id) && p.spot(h, id) is .Some(s) { .Some((h, id.clone(), s.id.clone())) } else { .None }
+            p.new_ticket(space, agent, "")
+        }
+        .Shared => p.ask(.Open { hash: "shared", pane: .None }, page.dom.NONE)
+        .NewProject { space } => p.projects.open_new(mut p.d, p.board, space)
+    }
+}
+
+priv fn Page.dialog_open(p: Page) -> bool { p.links.href != "" || p.term is .Some(t) && t.links.href != "" }
+
+/// Does what the sheets want, and lets one that failed come back.
+fn Page.serve_sheets(mut p: Page) {
+    while p.sheets.wants.len() > 0 {
+        for want in std.mem.take(mut p.sheets.wants) {
+            match want {
+                .Closed => p.a.taps.sheet_closed(p.a.clock)
+                .Changed => p.a.taps.changed = p.a.clock
+                .IgnoreRest => p.a.taps.ignore_rest(p.a.clock)
+                .Created(t) => {
+                    // The live list can come after the answer.
+                    if page.tickets.find(p.board.list.tickets, t.number) is .None {
+                        let known = t.clone()
+                        known.body = .None
+                        known.trail = .None
+                        known.full = .None
+                        p.board.list.tickets.push(known)
+                    }
+                    p.sheets.created(mut p.d, t.number)
+                    p.tickets_changed()
+                }
+                .OpenTicket(number) => {
+                    let route = if is_tickets(p.hash) { tickets_route(p.hash) } else { page.tickets.nowhere() }
+                    route.number = .Some(number)
+                    route.file = ""
+                    p.ask(.Open { hash: tickets_address(route), pane: .None }, page.dom.NONE)
+                }
+            }
+        }
+    }
+    if std.mem.replace(mut p.projects.closed, false) { p.a.taps.sheet_closed(p.a.clock) }
+    // Only now it is known whether another one closed just before.
+    if !p.dialog_open() && p.projects.may_return(p.d.has(page.dom.ROOT, .Inert)) {
+        let early = p.a.taps.after_sheet(p.a.clock)
+        p.projects.bring_back(mut p.d, p.board, early)
+    }
+    if !p.d.has(page.dom.ROOT, .Inert) && !p.dialog_open() && p.sheets.failed.len() > 0 {
+        let at = p.moment()
+        p.sheets.bring_back(mut p.d, p.board, at)
+    }
+    p.d.flag(page.dom.ROOT, .Inert, p.settings.shows(p.d) || p.sheets.is_open() || p.projects.is_open())
+}
+
+/// Gives whether a tap on a sheet or the notice was meant for something else.
+fn Page.sheets_drop(mut p: Page, e: page.dom.Heard) -> bool {
+    let at = p.moment()
+    if !p.sheets.drops(p.d, e.target, at, p.a.taps.ignored(p.a.clock)) && !p.projects.drops(p.d, e.target, at.early) { return false }
+    p.d.out.ignore()
+    true
+}
+
+fn Page.sheets_key(mut p: Page, e: page.dom.Heard) -> bool {
+    let (at, dialog) = (p.moment(), p.dialog_open())
+    p.sheets.key(mut p.d, e, at, dialog) || p.projects.key(mut p.d, e, at.early, dialog)
+}

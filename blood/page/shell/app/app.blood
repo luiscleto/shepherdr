@@ -1,0 +1,24 @@
+namespace page.shell.app
+
+@export("page_open")
+pub fn page_open(a: u64, b: u64) -> u64 { std.hot.box_new<page.shell.Page>(page.shell.Page.new(page.dom.key_of(a, b), page.home.every_item())) }
+
+/// Handles one event and returns how many bytes of commands wait.
+@export("page_event")
+pub fn page_event(handle: u64, event: [u8]) -> u32 {
+    let .Some(p) = std.hot.try_box_take<page.shell.Page>(handle) else { return 0 }
+    p.event(event)
+    let n = p.d.out.bytes.len().to_u32()
+    std.hot.box_put<page.shell.Page>(handle, move p)
+    n
+}
+
+/// Hands over the waiting commands.
+@export("page_take")
+pub fn page_take(handle: u64, mut into: [u8]) {
+    let .Some(p) = std.hot.try_box_take<page.shell.Page>(handle) else { return }
+    let b = p.d.out.bytes.view_of()
+    for i in 0..std.num.min(b.len(), into.len()) { into[i] = b[i] }
+    p.d.out.bytes.clear()
+    std.hot.box_put<page.shell.Page>(handle, move p)
+}

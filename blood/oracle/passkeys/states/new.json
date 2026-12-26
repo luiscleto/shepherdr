@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "public_origin": "https://shepherdr.example",
+  "rp_id": "shepherdr.example",
+  "session_lifetime": "30d",
+  "user_handle": "oij43iyNFJBdOnSPtKFSc-d3UAQeMJHbtSd3Y5hIlll7ghP9VIbO2GX11ModvR2EEZtSIrwcsPOn0xNefiKPIQ",
+  "credentials": [],
+  "sessions": [],
+  "invitations": [
+    {
+      "digest": "L-RwdY_6Yr006oiGxgO7hsRafZ_1yN1TXNV2o6x88w8",
+      "issued_at": "2026-12-25T10:00:00Z",
+      "expires_at": "2026-12-25T10:10:00Z"
+    }
+  ]
+}

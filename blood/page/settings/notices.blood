@@ -1,0 +1,478 @@
+/// Notifications in this browser: the invitation on the page, turning them on and off, and which
+/// events count.
+///
+/// The browser is asked for permission only after a tap. What it says and what the server answers
+/// comes back under the number it was asked with, so an answer that nobody waits for does nothing.
+namespace page.settings
+
+const TURN_ON: u32 = 128
+const NOT_NOW: u32 = 129
+const SAVE: u32 = 130
+const TURN_OFF: u32 = 131
+
+/// The server's answers for notifications and tickets have keys above this one. They go to
+/// `View.replied`.
+pub const ASKS: u32 = 3_000_000
+
+/// Where the browser remembers `Not now`.
+pub const NOT_NOW_NAME: str = "shepherdr.notifications.not-now"
+
+priv const CONFIG: str = "/api/notifications/config"
+priv const CHOSEN: str = "/api/notifications/settings"
+priv const NOT_ON: str = "Notifications could not be turned on. Try again."
+
+/// The server's name for each event, and what it is called here. Tickets come last.
+priv const EVENTS: [(str, str); 21] = [
+    ("working", "working"), ("blocked", "blocked"), ("error", "error"), ("idle", "idle"), ("done", "done"), ("unknown", "unknown")
+    ("workspace_opened", "opened"), ("workspace_closed", "closed")
+    ("trusted_sign_in_added", "Trusted sign-in added"), ("trusted_sign_in_removed", "Trusted sign-in removed"), ("file_shared", "File shared")
+    ("ticket_for_you", "For you"), ("ticket_assigned", "Assigned to you"), ("ticket_commented", "Commented on"), ("ticket_created", "Created")
+    ("ticket_open", "Open"), ("ticket_started", "Started"), ("ticket_paused", "Paused"), ("ticket_finished", "Finished"), ("ticket_dropped", "Dropped")
+    ("ticket_stopped", "Waking agents too often")
+]
+priv const ERROR: u32 = 2
+priv const OPENED: u32 = 6
+priv const CLOSED: u32 = 7
+priv const TICKETS: u32 = 11
+/// What a browser starts with, a bit for each of `EVENTS`: blocked, error, done, both of sign-in,
+/// and tickets for you, assigned to you and waking agents too often.
+priv const USUAL: u32 = 0x101B16
+
+@derive(core.json.Data)
+priv struct Config {
+    @core.json.Data(omit) public_key: Option<core.json.UrlBytes>
+    setup: bool
+    @core.json.Data(omit) unavailable: bool
+}
+
+/// What the browser gives to reach it with.
+@derive(core.json.Data)
+priv struct Subscription {
+    endpoint: str
+    @core.json.Data(name: "expirationTime") expires: Option<f64>
+    keys: SubscriptionKeys
+}
+
+@derive(core.json.Data)
+priv struct SubscriptionKeys { auth: str, p256dh: str }
+
+@derive(core.json.Data)
+priv struct Chosen { enabled: bool, events: core.json.Object<core.json.Raw> }
+
+@derive(core.json.Data)
+priv struct Save { events: core.json.Object<bool>, subscription: Subscription }
+
+@derive(core.json.Data)
+priv struct Endpoint { endpoint: str }
+
+/// What it waits for while it changes something.
+@derive(Copy, Eq)
+priv enum Step {
+    Idle
+    /// Turning them on: the person's permission, what the server knows of an earlier subscription,
+    /// the end of one that it doesn't know, a new one, and saving it.
+    Permission, Earlier, Stale, New, Keep
+    /// It wasn't saved, so the browser's subscription goes again.
+    GiveUp
+    /// Saving other choices.
+    Choices
+    /// Turning them off, first in Shepherdr, then in the browser.
+    Off, Leave
+}
+
+struct Notices {
+    config: Option<Config>, config_key: u32
+    /// What the browser last said, once it has said something.
+    said: Option<page.dom.Push>
+    not_now: bool
+    subscription: Option<Subscription>
+    /// One that isn't saved yet.
+    trying: Option<Subscription>
+    /// A bit for each of `EVENTS`: as saved, as ticked since it was drawn, and being saved.
+    events: u32, ticked: u32, next: u32
+    boxes: Vec<(page.dom.Node, u32)>
+    step: Step, key: u32
+    /// Reading the choices after opening Settings, or 0.
+    load: u32
+    keys: u32
+    /// The Herdrs that there are.
+    tui: bool, core: bool
+    /// Shows until something is drawn again.
+    message: str
+}
+
+fn Notices.new() -> Notices {
+    Notices {
+        config: .None, config_key: 0, said: .None, not_now: false, subscription: .None, trying: .None, events: USUAL, ticked: USUAL, next: USUAL, boxes: []
+        step: .Idle, key: 0, load: 0, keys: 0, tui: false, core: false, message: ""
+    }
+}
+
+fn Notices.next_key(mut n: Notices) -> u32 {
+    n.keys = if n.keys > 900_000 { 1 } else { n.keys + 1 }
+    n.keys
+}
+
+/// The Herdr TUI says workspace and Herdr Core says space.
+priv fn Notices.place(n: Notices) -> str { if !n.core { "workspace" } else if n.tui { "workspace or space" } else { "space" } }
+
+priv fn is_apple_tab(b: page.dom.Push) -> bool {
+    let apple = b.agent.contains("iPad") || b.agent.contains("iPhone") || b.agent.contains("iPod") || (b.platform == "MacIntel" && b.touches > 1.0)
+    apple && !b.installed
+}
+
+/// Set up, and in a browser that can do it.
+priv fn Notices.possible(n: Notices) -> bool {
+    n.config is .Some(c) && c.setup && !c.unavailable && n.said is .Some(b) && b.able && !is_apple_tab(b)
+}
+
+priv fn Notices.permission(n: Notices) -> str { if n.said is .Some(b) { b.permission.clone() } else { "" } }
+
+/// Someone may use Shepherdr in this browser now, so it finds out about notifications here. That
+/// asks the person nothing.
+pub fn View.begin(mut v: View, mut d: page.dom.Tree) {
+    v.notices.config_key = v.notices.next_key()
+    d.out.push(0, .Look, [])
+    d.out.push(0, .Update, [])
+    d.out.post(ASKS + v.notices.config_key, CONFIG, "{}")
+}
+
+/// Whether the person said `Not now` in this browser before.
+pub fn View.dismiss(mut v: View, yes: bool) { v.notices.not_now = yes }
+
+/// Which Herdrs there are, for the words.
+pub fn View.meet(mut v: View, mut d: page.dom.Tree, tui: bool, core: bool) {
+    if v.notices.tui == tui && v.notices.core == core { return }
+    v.notices.tui = tui
+    v.notices.core = core
+    if v.notices.step == Step.Idle { v.draw(mut d, .None) }
+}
+
+// What shows
+
+/// The invitation, while Settings is closed.
+fn View.draw_invitation(v: View, mut d: page.dom.Tree) {
+    if !v.notices.possible() || v.notices.not_now || v.notices.permission() != "default" {
+        d.fill(page.dom.SHEETS, [])
+        return
+    }
+    let copy = d.make(.Div, "", "")
+    let head = d.make(.Strong, "", "Stay close to the work")
+    let text = d.make(.P, "", "Get an alert when a ${v.notices.place()} needs attention or finishes.")
+    d.add(copy, [head, text])
+    let actions = d.make(.Div, "notification-invitation-actions", "")
+    let on = d.button("", "Turn on notifications", TURN_ON)
+    let later = d.button("", "Not now", NOT_NOW)
+    d.add(actions, [on, later])
+    let invitation = d.make(.Aside, "notification-invitation", "")
+    d.attr(invitation, .AriaLabel, "Notifications invitation")
+    d.add(invitation, [copy, actions])
+    d.fill(page.dom.SHEETS, [invitation])
+}
+
+fn View.fill_notifications(mut v: View, mut d: page.dom.Tree, content: page.dom.Node) {
+    d.put(d.make(.P, "notification-scope", "These settings apply only to this browser or installed app."), content, page.dom.NONE)
+    let message = v.notices.message.clone()
+    let busy = v.notices.step != Step.Idle
+    let text = if v.notices.config is .Some(c) && v.notices.said is .Some(b) {
+        if c.unavailable {
+            "Notifications unavailable. Check Shepherdr on the machine where it is running."
+        } else if !c.setup {
+            let line = d.make(.P, "", "")
+            let before = d.make(.Text, "", "Notifications aren't set up. On the machine running Shepherdr, start it with ")
+            let flag = d.make(.Code, "", "-vapid-contact")
+            let after = d.make(.Text, "", " and a contact email or website.")
+            d.add(line, [before, flag, after])
+            d.put(line, content, page.dom.NONE)
+            return
+        } else if is_apple_tab(b) {
+            "Add Shepherdr to your Home Screen, then open it there."
+        } else if !b.able {
+            "Notifications aren't available in this browser."
+        } else if b.permission == "denied" {
+            "Notifications are blocked in this browser. Allow them in browser settings."
+        } else if v.notices.subscription.is_some() {
+            v.fill_choices(mut d, content, busy)
+            if message == "" { return }
+            d.put(d.make(.P, "notification-feedback", message), content, page.dom.NONE)
+            return
+        } else {
+            let line = d.make(.P, "", if message == "" { "Choose which events matter after notifications are on." } else { message })
+            let on = d.button("notification-primary", "Turn on notifications", TURN_ON)
+            d.flag(on, .Disabled, busy)
+            d.add(content, [line, on])
+            return
+        }
+    } else if message == "" { "Loading notification settings…" } else { message }
+    d.put(d.make(.P, "", text), content, page.dom.NONE)
+}
+
+priv fn View.fill_choices(mut v: View, mut d: page.dom.Tree, content: page.dom.Node, busy: bool) {
+    let form = d.make(.Form, "notification-form", "")
+    for tickets in [false, true] {
+        let fields = d.make(.Fieldset, if tickets { "ticket-events" } else { "" }, "")
+        d.put(d.make(.Legend, "", if tickets { "Notify me when a ticket is" } else { "Notify me when" }), fields, page.dom.NONE)
+        for i: u32 in 0..21 {
+            // The Herdr TUI never reports an error.
+            if (i >= TICKETS) != tickets || (i == ERROR && !v.notices.core) { continue }
+            let (name, label) = EVENTS[i.to_u64()]
+            let field = d.make(.Label, "notification-choice", "")
+            let input = d.make(.Input, "", "")
+            d.attr(input, .Type, "checkbox")
+            d.attr(input, .Name, name)
+            d.flag(input, .Disabled, busy)
+            d.out.check(input, v.notices.events & (1 << i) != 0)
+            v.notices.boxes.push((input, i))
+            let text = if i == OPENED || i == CLOSED { "${capital(v.notices.place())} $label" } else { label }
+            let said = d.make(.Span, if i < OPENED { "notification-status" } else { "" }, text)
+            d.add(field, [input, said])
+            d.put(field, fields, page.dom.NONE)
+        }
+        d.put(fields, form, page.dom.NONE)
+    }
+    let buttons = d.make(.Div, "notification-form-actions", "")
+    let save = d.button("notification-primary", "Save", SAVE)
+    d.attr(save, .Type, "submit")
+    d.flag(save, .Disabled, busy)
+    let off = d.button("", "Turn off notifications", TURN_OFF)
+    d.flag(off, .Disabled, busy)
+    d.add(buttons, [save, off])
+    d.put(buttons, form, page.dom.NONE)
+    d.put(form, content, page.dom.NONE)
+}
+
+/// Draws Settings with a message that stays until the next change.
+priv fn View.note(mut v: View, mut d: page.dom.Tree, message: str) {
+    v.notices.message = message.clone()
+    v.draw(mut d, .None)
+}
+
+// What the person does
+
+fn View.press_notices(mut v: View, mut d: page.dom.Tree, act: u32) {
+    let busy = v.notices.step != Step.Idle
+    match act {
+        NOT_NOW => {
+            v.notices.not_now = true
+            d.out.save(NOT_NOW_NAME, "1")
+            v.draw(mut d, .None)
+        }
+        TURN_ON => if !busy {
+            if !v.has(.Notifications) { v.sections.push(.Notifications) }
+            v.ask_browser(mut d, .Permission, .Ask)
+        }
+        SAVE => {
+            // The browser would send the form itself.
+            d.out.prevent()
+            if busy { return }
+            let .Some(s) = v.notices.subscription.clone() else { return }
+            v.notices.next = v.notices.ticked
+            v.ask_server(mut d, .Choices, CHOSEN, saved(s, v.notices.next))
+            v.note(mut d, "Saving notification settings…")
+        }
+        TURN_OFF => if !busy && v.notices.subscription is .Some(s) {
+            let body = written(Endpoint { endpoint: s.endpoint.clone() })
+            v.notices.step = .Off
+            v.notices.key = v.notices.next_key()
+            d.out.remove(ASKS + v.notices.key, CHOSEN, body)
+            v.note(mut d, "Turning off notifications…")
+        }
+        _ => {}
+    }
+}
+
+/// Gives whether the box was one of the events.
+fn Notices.tick(mut n: Notices, target: page.dom.Node, on: bool) -> bool {
+    for (box, i) in n.boxes {
+        if box != target { continue }
+        n.ticked = if on { n.ticked | (1 << i) } else { n.ticked & ~(1 << i) }
+        return true
+    }
+    false
+}
+
+// Turning them on and off
+
+priv fn View.ask_browser(mut v: View, mut d: page.dom.Tree, step: Step, what: page.dom.PushAct) {
+    v.notices.step = step
+    v.notices.key = v.notices.next_key()
+    let key = if step == Step.New && v.notices.config is .Some(c) && c.public_key is .Some(k) { k.bytes.clone() } else { [] }
+    d.out.push(v.notices.key, what, key.view_of())
+}
+
+priv fn View.ask_server(mut v: View, mut d: page.dom.Tree, step: Step, path: str, body: str) {
+    v.notices.step = step
+    v.notices.key = v.notices.next_key()
+    d.out.post(ASKS + v.notices.key, path, body)
+}
+
+priv fn View.finish(mut v: View, mut d: page.dom.Tree, message: str) {
+    v.notices.step = .Idle
+    v.notices.key = 0
+    v.notices.trying = .None
+    v.note(mut d, message)
+}
+
+/// Reads what this browser has chosen, after Settings opened.
+fn View.load_choices(mut v: View, mut d: page.dom.Tree) {
+    if v.notices.config.is_none() { return }
+    v.notices.load = v.notices.next_key()
+    d.out.push(v.notices.load, .Look, [])
+}
+
+/// The browser has done what `Out.push` asked for, or not.
+pub fn View.browser_said(mut v: View, mut d: page.dom.Tree, b: page.dom.Push) {
+    v.notices.said = .Some(b.clone())
+    let has: Option<Subscription> = core.json.read(b.subscription, .Whole) ?? .None
+    if has is .Some(s) && s.endpoint == "" { has = .None }
+    if b.key == 0 {
+        if !v.open { v.draw(mut d, .None) }
+    } else if b.key == v.notices.load {
+        if !v.notices.possible() || b.permission != "granted" || (b.done && b.subscription == "") {
+            v.notices.load = 0
+            if b.permission == "granted" { v.notices.subscription = .None }
+            v.draw(mut d, .None)
+        } else if has is .Some(s) {
+            v.notices.subscription = .Some(s.clone())
+            d.out.post(ASKS + b.key, "$CHOSEN/read", written(Endpoint { endpoint: s.endpoint.clone() }))
+        } else {
+            v.not_loaded(mut d)
+        }
+    } else if b.key == v.notices.key {
+        match v.notices.step {
+            .Permission => v.permitted(mut d, b, has)
+            .Stale => if b.done { v.ask_browser(mut d, .New, .Subscribe) } else { v.finish(mut d, NOT_ON) }
+            .New => if b.done && has is .Some(s) { v.keep(mut d, s) } else { v.give_up(mut d, b.subscription != "") }
+            .GiveUp => v.finish(mut d, NOT_ON)
+            .Leave => v.finish(
+                mut d
+                if b.done { "Notifications are off for this browser." } else { "Notifications are off in Shepherdr, but this browser could not finish unsubscribing." }
+            )
+            _ => {}
+        }
+    }
+}
+
+/// The person has answered the browser's question, which may have been asked from the invitation.
+priv fn View.permitted(mut v: View, mut d: page.dom.Tree, b: page.dom.Push, has: Option<Subscription>) {
+    v.raise(mut d)
+    if b.permission != "granted" {
+        v.finish(mut d, if b.done { "" } else { NOT_ON })
+        return
+    }
+    if !(v.notices.config is .Some(c) && c.public_key.is_some()) {
+        v.finish(mut d, "Notifications are not ready. Try again after Shepherdr restarts.")
+        return
+    }
+    v.note(mut d, "Turning on notifications…")
+    if has is .Some(s) {
+        v.notices.trying = .Some(s.clone())
+        v.ask_server(mut d, .Earlier, "$CHOSEN/read", written(Endpoint { endpoint: s.endpoint.clone() }))
+    } else if b.done && b.subscription == "" {
+        v.ask_browser(mut d, .New, .Subscribe)
+    } else {
+        v.finish(mut d, NOT_ON)
+    }
+}
+
+priv fn View.keep(mut v: View, mut d: page.dom.Tree, s: Subscription) {
+    v.notices.trying = .Some(s.clone())
+    v.ask_server(mut d, .Keep, CHOSEN, saved(s, v.notices.events))
+}
+
+priv fn View.give_up(mut v: View, mut d: page.dom.Tree, subscribed: bool) {
+    if subscribed { v.ask_browser(mut d, .GiveUp, .Unsubscribe) } else { v.finish(mut d, NOT_ON) }
+}
+
+priv fn View.not_loaded(mut v: View, mut d: page.dom.Tree) {
+    v.notices.load = 0
+    v.notices.subscription = .None
+    v.note(mut d, "Could not load notification settings. Try again.")
+}
+
+/// The server's answer to what was asked with `ASKS + key`. Status 0 is no answer.
+pub fn View.replied(mut v: View, mut d: page.dom.Tree, key: u32, status: u32, text: str) {
+    let good = status >= 200 && status < 300
+    if key == 0 || v.switch_replied(mut d, key, status, text) { return }
+    if key == v.notices.config_key {
+        v.notices.config_key = 0
+        let config: Option<Config> = if good { core.json.read(text, .Whole) ?? .None } else { .None }
+        v.notices.config = .Some(config ?? Config { public_key: .None, setup: false, unavailable: true })
+        v.draw(mut d, .None)
+        if v.open { v.load_choices(mut d) }
+        return
+    }
+    if key == v.notices.load {
+        let .Some((on, events)) = read_chosen(good, text) else {
+            v.not_loaded(mut d)
+            return
+        }
+        v.notices.load = 0
+        if on { v.notices.events = events } else { v.notices.subscription = .None }
+        v.draw(mut d, .None)
+        return
+    }
+    if key != v.notices.key { return }
+    match v.notices.step {
+        .Earlier => {
+            let .Some((on, events)) = read_chosen(good, text) else {
+                v.finish(mut d, NOT_ON)
+                return
+            }
+            if on && v.notices.trying is .Some(s) {
+                v.notices.events = events
+                v.keep(mut d, s.clone())
+            } else {
+                v.ask_browser(mut d, .Stale, .Unsubscribe)
+            }
+        }
+        .Keep => if good {
+            v.notices.subscription = v.notices.trying.clone()
+            v.finish(mut d, "")
+        } else { v.give_up(mut d, true) }
+        .Choices => {
+            if good { v.notices.events = v.notices.next }
+            v.finish(mut d, if good { "Notification settings saved." } else { "Settings were not saved. Your previous choices are still active." })
+        }
+        .Off => if good {
+            v.notices.subscription = .None
+            v.ask_browser(mut d, .Leave, .Unsubscribe)
+        } else { v.finish(mut d, "Notifications were not turned off. Try again.") }
+        _ => {}
+    }
+}
+
+/// Whether the server knows the subscription, and its events.
+priv fn read_chosen(good: bool, text: str) -> Option<(bool, u32)> {
+    if !good { return .None }
+    let c: Chosen = core.json.read(text, .Whole) ?? return .None
+    let events: u32 = 0
+    for i: u32 in 0..21 {
+        let word = if c.events.entries.get_view(EVENTS[i.to_u64()].0) is .Some(raw) { core.text.owned(raw.doc) } else { "null" }
+        // A Shepherdr from before tickets says nothing about them.
+        let on = match word { "true" => true, "false" => false, "null" => if i >= TICKETS { USUAL & (1 << i) != 0 } else { return .None }, _ => return .None }
+        if on { events |= 1 << i }
+    }
+    .Some((c.enabled, events))
+}
+
+priv fn saved(s: Subscription, events: u32) -> str {
+    let named: core.json.Object<bool> = core.json.Data.blank()
+    for i: u32 in 0..21 { let _ = named.entries.insert(EVENTS[i.to_u64()].0.clone(), events & (1 << i) != 0) }
+    written(Save { events: move named, subscription: s.clone() })
+}
+
+fn written<T: core.json.Data>(x: T) -> str {
+    let out = core.json.write(x, .Compact) ?? return "{}"
+    core.text.owned(out.view_of())
+}
+
+/// With its first letter in upper case, if that is one of a to z.
+fn capital(s: str) -> str {
+    let c = if s.len() > 0 { s.byte(0) } else { 0 }
+    if c < 'a' || c > 'z' { return s.clone() }
+    let out = ""
+    out.push_byte(c - 32)
+    out.push(s[1..s.len()])
+    out
+}

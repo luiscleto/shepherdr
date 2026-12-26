@@ -1,0 +1,289 @@
+/// Connects a page, a process of `herdr` and a clock to a `Session`. All of it happens on one
+/// thread.
+namespace terminal.tui
+
+/// What the pages of one Herdr TUI have in common.
+pub struct Bridge { program: Program, keys: herdr.tui.Client, controllers: std.sync.Shared<std.sync.Mutex<Controllers>> }
+
+/// `limit` is the most bytes that one answer of the Herdr TUI may have.
+pub fn Bridge.new(move program: Program, socket: str, limit: u64) -> Bridge { Bridge { program, keys: herdr.tui.Client.new(socket, limit), controllers: Controllers.new() } }
+
+pub fn Bridge.release(move b: Bridge) needs { terminal.tui.child.Children } {
+    let Bridge { program: _, keys: _, controllers } = move b
+    Controllers.release(move controllers)
+}
+
+/// A terminal as Home has it.
+pub struct Target {
+    pane: str
+    terminal_id: str
+    place: herdr.tui.Place
+    /// The number that `Board.place` answers.
+    connection: u64
+}
+
+/// The terminal that a page asks for, if Home has it now and it has a place on the screen.
+pub fn find(board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, pane: str, terminal_id: str) -> Option<Target> {
+    if !core.model.terminal.is_name(pane) || !core.model.terminal.is_name(terminal_id) { return .None }
+    let (place, connection) = herdr.tui.Board.place(board, pane, terminal_id)?
+    .Some(Target { pane: pane.clone(), terminal_id: terminal_id.clone(), place, connection })
+}
+
+/// Whether it is still there. Its size may be another one.
+fn Target.is_current(t: Target, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>) -> bool {
+    if herdr.tui.Board.place(board, t.pane, t.terminal_id) is .Some((place, connection)) {
+        connection == t.connection && place.workspace == t.place.workspace && place.tab == t.place.tab
+    } else { false }
+}
+
+/// Hears when Home changes. The number is for `Board.leave`.
+fn watch_home(board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, mut slot: std.sync.IoSlot) -> (std.sync.WaitSource, Option<u64>) {
+    let changed = slot.inbox()
+    let watcher: Option<u64> = match slot.inbox_signal(changed) {
+        .Some(signal) => .Some(herdr.tui.Board.join(board, move signal))
+        .None => .None
+    }
+    (changed, watcher)
+}
+
+/// Serves one page at one terminal until either ends, or until the page's session is over.
+///
+/// `who` names the page's sign-in, and is empty without one: a file goes through this page only for
+/// the same one. All the rest is as for `terminal.core.run`, whose README says more.
+pub fn run(
+    b: Bridge
+    board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>
+    target: Target
+    mode: core.model.terminal.Mode
+    size: terminal.core.Size
+    who: str
+    from_page: std.sync.Channel<Vec<u8>>
+    wrote: std.sync.Channel<()>
+    to_page: std.sync.Channel<terminal.core.ToPage>
+    wake: || -> ()
+    hang_up: || -> ()
+) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, terminal.tui.child.Children, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let slot = std.sync.IoSlot.new()
+    let (over, joined) = access.session.join(mut slot)
+    // Without a secret that nobody can guess there is no controlling. That doesn't happen.
+    let handle = terminal.core.new_handle() catch { _ => "" }
+    let s = Session.new(!(mode is .Observe), handle, std.sync.wait_clock_ns())
+    let desk = Desk.new()
+    let called = slot.inbox()
+    if slot.inbox_signal(called) is .Some(signal) { desk.with_mutex { mut d => d.attend(move signal) } }
+
+    // If the page may not, the first look at its session ends it.
+    if (try Desk.start(desk, b.program, target, mode, size)) is .Err(e) { s.could_not_start(cannot_start(e), Facts { now: 0, current: true, signed_in: true }) }
+    if handle != "" && s.control() { b.controllers.with_mutex { mut c => c.add(handle, target, who, desk.share()) } }
+
+    let st = Stream { slot, over, called, ears: Ears {}, pressing: Vec.new_linear<Press>(), signed_out: false, stopped: false }
+    st.serve(b, board, target, desk, mut s, from_page, wrote, to_page, wake, hang_up)
+    if s.control() { b.controllers.with_mutex { mut c => c.remove(handle) } }
+    st.end(desk, board, target, s)
+    Desk.release(move desk)
+    let Stream { slot, over: _, called: _, ears: _, pressing, signed_out: _, stopped: _ } = move st
+    pressing.drain_with { move p => p.close(mut slot) }
+    // Only now does the page hear that it is over, so what it asks for next finds the terminal free.
+    from_page.close()
+    to_page.close()
+    wake()
+    let _ = try std.sync.IoSlot.close(move slot)
+    // The last thing: a sign-out may answer now.
+    if joined is .Some(id) { access.session.SignIn.leave(id) }
+}
+
+priv linear struct Stream {
+    slot: std.sync.IoSlot
+    /// The page's session is over.
+    over: std.sync.WaitSource
+    /// Somebody wants to send a file, or has done so.
+    called: std.sync.WaitSource
+    /// What `herdr` has to say.
+    ears: Ears
+    pressing: Vec<Press>
+    signed_out: bool
+    /// Shepherdr is ending.
+    stopped: bool
+}
+
+priv fn Stream.serve(
+    mut st: Stream
+    b: Bridge
+    board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>
+    target: Target
+    desk: std.sync.Shared<std.sync.Mutex<Desk>>
+    mut s: Session
+    from_page: std.sync.Channel<Vec<u8>>
+    wrote: std.sync.Channel<()>
+    to_page: std.sync.Channel<terminal.core.ToPage>
+    wake: || -> ()
+    hang_up: || -> ()
+) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, terminal.tui.child.Children, std.sys.Unix, std.tasks.Tasks } {
+    // Home changed: the terminal may be another one now.
+    let (changed, watcher) = watch_home(board, mut st.slot)
+    let page = from_page.with_receiver { r => st.slot.chan(r) }
+    let written = wrote.with_receiver { r => st.slot.chan(r) }
+    let ready: Option<std.sync.WaitSource> = .None
+    // The page is gone.
+    let left = false
+    let round: u64 = 0
+    loop {
+        round += 1
+        let facts = Facts { now: std.sync.wait_clock_ns(), current: target.is_current(board), signed_in: access.session.SignIn.guard({ || () }) }
+        if !st.signed_out && !facts.signed_in && (ready == .Some(st.over) || terminal.core.is_over(mut st.slot, st.over)) {
+            st.signed_out = true
+            hang_up()
+            to_page.close()
+            s.leave()
+            st.kill(desk)
+        }
+
+        s.turn(facts)
+        if s.log.clone() is .Some((text, error, complaint)) {
+            herdr.core.Log.write(.Info, text, [
+                herdr.core.fact("pane", target.pane), herdr.core.fact("terminal", target.terminal_id), herdr.core.fact("mode", if s.control() { "control" } else { "observe" })
+                herdr.core.fact("error", error), herdr.core.fact("stderr", complaint)
+            ])
+            s.log = .None
+        }
+        if s.key.clone() is .Some(name) {
+            s.key = .None
+            st.pressing.push_linear(Press.new(name, facts.now))
+        }
+        if st.pressing.len() > 0 {
+            // A key that the Herdr TUI has already is waited for, whatever happens. Any other isn't.
+            let outcome: Option<Outcome> = if s.is_over() && !st.pressing[0].submitted { .Some(.NotSent) } else { st.pressing[0].turn(b.keys, target, mut st.slot, ready, facts.now, s.presses(facts)) }
+            if outcome is .Some(o) {
+                while st.pressing.try_pop() is .Some(p) { p.close(mut st.slot) }
+                s.key_done(o, facts)
+            }
+        }
+        ready = .None
+        if s.next_for_page() is .Some(m) {
+            let _ = to_page.try_send(m)
+            wake()
+        }
+        if s.is_done() && st.pressing.len() == 0 { break }
+
+        let blocked = false
+        if s.input() is .Some(bytes) {
+            match Desk.write(desk, bytes) {
+                .None => s.input_failed(Facts { now: facts.now, current: facts.current, signed_in: false })
+                .Some(.Ok(n)) => s.input_took(n, facts)
+                .Some(.Err(e)) => if e.kind is .WouldBlock { blocked = true } else { s.input_failed(facts) }
+            }
+            // Each line is written only while everything is still as it was.
+            if !blocked { continue }
+        }
+        if left && !st.signed_out && !s.is_over() {
+            s.page_closed()
+            if s.is_idle() {
+                if s.hears_page() && st.slot.chan_recv(page) is .Ok(message) {
+                    s.page_said(message)
+                } else {
+                    s.leave()
+                }
+                continue
+            }
+        }
+        if s.is_lent() && !desk.with_mutex({ mut d => d.is_given() }) {
+            // What the page said meanwhile comes next.
+            s.returned()
+            continue
+        }
+        desk.with_mutex { mut d => if d.is_wanted() && !d.is_given() && (s.is_idle() || s.is_over()) { d.give(s.lend(facts)) } }
+        let looks_at = st.tune(desk, s.hears_herdr(), blocked, facts.now) catch {
+            _ => {
+                st.stopped = true
+                break
+            }
+        }
+
+        // Those that say that something ends come first. The others take turns at being first, so
+        // that one that is always ready can't keep the rest waiting.
+        let sources: Vec<std.sync.WaitSource> = [st.over, changed]
+        if !left { sources.push(written.source()) }
+        let rest: Vec<std.sync.WaitSource> = [st.called]
+        if s.hears_page() && !left { rest.push(page.source()) }
+        if st.pressing.len() > 0 { st.pressing[0].add_sources(mut rest) }
+        st.ears.add_to(mut rest)
+        for i in 0..rest.len() { sources.push(rest[(round + i) % rest.len()]) }
+
+        let wakes_at = std.num.min<u64>(s.wakes_at(), looks_at)
+        if st.pressing.len() > 0 { wakes_at = std.num.min<u64>(wakes_at, st.pressing[0].wakes_at()) }
+        match try herdr.core.wait(mut st.slot, sources, .Some(wakes_at)) {
+            .Ok(.Some(i)) => ready = .Some(sources[i.to_u64()])
+            .Ok(.None) => {}
+            .Err(_) => {
+                st.stopped = true
+                break
+            }
+        }
+        listen(desk, mut s, st.ears, ready)
+        let .Some(source) = ready else { continue }
+        if source == written.source() {
+            match st.slot.chan_recv(written) {
+                .Ok(_) => s.page_wrote()
+                .Err(.Closed) => left = true
+                .Err(.Empty) => {}
+            }
+        } else if source == page.source() {
+            if st.slot.chan_recv(page) is .Ok(message) {
+                s.page_said(message)
+                // The page's connection may hold a message for which there was no room.
+                wake()
+            }
+        }
+    }
+    let _ = st.slot.remove_chan(move page)
+    let _ = st.slot.remove_chan(move written)
+    if watcher is .Some(id) { herdr.tui.Board.leave(board, id) }
+}
+
+/// Hears what is wanted of `herdr`. Answers when to look at it again anyway.
+priv fn Stream.tune(mut st: Stream, desk: std.sync.Shared<std.sync.Mutex<Desk>>, output: bool, room: bool, now: u64) -> u64 needs { std.sys.Poll } fails { std.sys.IoError } {
+    let at: Result<u64, std.sys.IoError> = .Ok(std.u64.MAX)
+    desk.with_mutex { mut d =>
+        if d.child.len() > 0 {
+            at = try {
+                st.ears.tune(mut st.slot, d.child[0], output, true, room)?
+                d.child[0].wakes_at(now)
+            }
+        }
+    }
+    at?
+}
+
+/// Takes what `herdr` says.
+priv fn listen(desk: std.sync.Shared<std.sync.Mutex<Desk>>, mut s: Session, e: Ears, ready: Option<std.sync.WaitSource>) needs { terminal.tui.child.Children } {
+    desk.with_mutex { mut d =>
+        if d.child.len() > 0 {
+            d.child[0].listen(e, ready)
+            while s.hears_herdr() {
+                let line = d.child[0].output.next_line() ?? break
+                s.herdr_said(line)
+            }
+            if !d.child[0].output.is_heard() && d.child[0].output.is_taken() {
+                s.herdr_ended()
+                if d.child[0].is_gone() { s.herdr_left(d.child[0].failure(), d.child[0].complaint()) }
+            }
+        }
+    }
+}
+
+priv fn Stream.kill(mut st: Stream, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { terminal.tui.child.Children, std.sys.Poll } {
+    st.ears.close(mut st.slot)
+    let gone = desk.with_mutex { mut d => d.take() }
+    gone.drain_with { move c => c.kill() }
+}
+
+/// Ends the process. It is told that the page lets go of the terminal, if it still can be.
+priv fn Stream.end(mut st: Stream, desk: std.sync.Shared<std.sync.Mutex<Desk>>, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, target: Target, s: Session) needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Poll } {
+    if st.signed_out || st.stopped || !target.is_current(board) { return st.kill(desk) }
+    if s.says_goodbye(std.sync.wait_clock_ns()) {
+        if Desk.write(desk, release_line()) is .None { return st.kill(desk) }
+    }
+    st.ears.close(mut st.slot)
+    let gone = desk.with_mutex { mut d => d.take() }
+    gone.drain_with { move c => c.close(mut st.slot, [st.over], { || false }) }
+}

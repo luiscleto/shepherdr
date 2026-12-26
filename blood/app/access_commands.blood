@@ -1,0 +1,42 @@
+/// The commands that change who is trusted, and what they mean for notifications. Shepherdr is
+/// stopped then.
+namespace app
+
+/// `shepherdr access …`, with the words after `access`.
+fn run_access(words: Vec<str>, path: str, notices_path: str) -> u8 needs { Machine, std.tasks.Tasks } fails { Stop } {
+    let m = access.open_commands(words, path) catch { b => fail Stop { text: b.text } }
+    let revokes = words[0] == "revoke" && words.len() == 2
+    let store = if revokes || words[0] == "reset" && words.len() == 1 { push.Store.open(notices_path, .None) } else { push.Store.unavailable("not needed") }
+    // Only the browsers of trusted devices may hear of it.
+    if revokes { let _ = try store.keep_devices(m.trust_ids()) }
+    let p = push.Manager.new(move store)
+    let text = run_and_tell(m, p, words)
+    p.close()
+    access.end_commands(move m)
+    match text {
+        .Ok(text) => { print(text); 0 }
+        .Err(access.Broken { text }) => fail Stop { text }
+    }
+}
+
+/// Runs the command, and ends once the other devices' browsers were told of it.
+priv fn run_and_tell(m: access.Manager, p: push.Manager, words: Vec<str>) -> Result<str, access.Broken> needs { Machine, std.tasks.Tasks } {
+    provide { std.Log.Null, OnlyTrusted(m), Told(p) } {
+        scope {
+            let sending = fork { p.run() }
+            let text: Result<str, access.Broken> = try access.run_command(m, words)
+            p.finish()
+            sending.join_ok()
+            text
+        }
+    }
+}
+
+/// `-reset-notifications`.
+fn reset_notifications(path: str, notices_path: str) -> u8 needs { Machine } fails { Stop } {
+    let lock = access.hold_lock(path) catch { _ => fail Stop { text: "Stop Shepherdr first" } }
+    defer std.sys.close_quiet(move lock)
+    push.reset(notices_path) catch { push.Broken { text } => fail Stop { text } }
+    print("Notification state reset. Configure -vapid-contact and enable each browser again.\n")
+    0
+}

@@ -1,0 +1,27 @@
+input	bytes	error
+1	1	
+0	0	must be a positive byte count using optional KiB, MiB, or GiB
+-1	0	must be a positive byte count using optional KiB, MiB, or GiB
++1	1	
+01	1	
+1_000	0	must be a positive byte count using optional KiB, MiB, or GiB
+	0	must be a positive byte count using optional KiB, MiB, or GiB
+KiB	0	must be a positive byte count using optional KiB, MiB, or GiB
+1KiB	1024	
+1kib	0	must be a positive byte count using optional KiB, MiB, or GiB
+1 KiB	0	must be a positive byte count using optional KiB, MiB, or GiB
+1KB	0	must be a positive byte count using optional KiB, MiB, or GiB
+2MiB	2097152	
+3GiB	3221225472	
+1.5GiB	0	must be a positive byte count using optional KiB, MiB, or GiB
+0x10	0	must be a positive byte count using optional KiB, MiB, or GiB
+9223372036854775807	9223372036854775807	
+9223372036854775808	0	must be a positive byte count using optional KiB, MiB, or GiB
+9007199254740991KiB	9223372036854774784	
+9007199254740992KiB	0	must be a positive byte count using optional KiB, MiB, or GiB
+8589934591GiB	9223372035781033984	
+8589934592GiB	0	must be a positive byte count using optional KiB, MiB, or GiB
+1KiBKiB	0	must be a positive byte count using optional KiB, MiB, or GiB
+1TiB	0	must be a positive byte count using optional KiB, MiB, or GiB
+none	0	must be a positive byte count using optional KiB, MiB, or GiB
+\xef\xbc\x91	0	must be a positive byte count using optional KiB, MiB, or GiB

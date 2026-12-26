@@ -1,0 +1,159 @@
+/// Which changes wake which watchers, by one fixed line in their terminal. What waits is kept on
+/// the ticket, so that the change and the wait are saved together.
+namespace tickets
+
+/// How long changes are gathered before a terminal is woken, and how often it is woken at most
+pub const GATHER: i64 = 10 * SECOND
+pub const WAKE_EVERY: i64 = 60 * SECOND
+/// How many wakes one ticket gets since the person last answered or commented. Two agents that
+/// answer each other would go on forever.
+pub const MOST_WAKES: u64 = 10
+
+fn Wake.waits_for(w: Wake, t: Terminal) -> bool { !w.tried && same_agent(w.terminal, t) }
+
+/// Whether it waits and its changes were gathered long enough.
+fn Wake.is_gathered(w: Wake, at: core.text.Time) -> bool { !w.tried && since(at, w.since) >= GATHER }
+
+/// The notice. Only the numbers in it change, and a shell does nothing with it but fail.
+pub fn wake_line(numbers: Vec<i64>) -> str {
+    let list = ""
+    for n in numbers { list.push(" $n") }
+    let (what, read) = match numbers.len() {
+        1 => ("ticket$list", "it")
+        2 => ("tickets ${numbers[0]} and ${numbers[1]}", "them")
+        _ => ("${numbers.len()} tickets", "them")
+    }
+    "Shepherdr: automatic notice, $what changed. Read $read with: shepherdr ticket show$list"
+}
+
+/// Whether the line says how a wake went, which isn't a change to the ticket.
+fn Entry.is_about_waking(e: Entry) -> bool { e.what == WOKE || e.what == NOT_WOKEN || e.what == WAKE_UNCONFIRMED }
+
+/// Whether it is the result of a tapped Send that typed nothing. It wakes the terminal that asked,
+/// as an answer that couldn't be sent does. After `UNCONFIRMED` nothing more goes there, as the
+/// answer may be there already.
+fn Ticket.is_answer_not_sent(t: Ticket, e: Entry) -> bool {
+    e.what == NOT_SENT && e.who.kind == SHEPHERDR && e.of > 0 && e.of < t.trail.len().to_i64() && t.trail[e.of.to_u64()].what == ANSWERED && e.whom is .Some(_)
+}
+
+/// Whether the person made the change, or it is the result of their Send.
+fn Ticket.is_by_person(t: Ticket, e: Entry) -> bool { e.who.kind == PERSON || t.is_answer_not_sent(e) }
+
+/// Whether the change wakes a watcher. The terminal that made it is never woken, and a change from
+/// outside Herdr wakes nobody, as it may be a watcher's own.
+fn Ticket.wakes_for(t: Ticket, e: Entry, terminal: Terminal) -> bool {
+    let about = if e.whom is .Some(whom) { whom.is_terminal(terminal) } else { false }
+    if e.what == NOT_SENT { return about && t.is_answer_not_sent(e) }
+    if (e.who.kind != TERMINAL && e.who.kind != PERSON) || e.who.is_terminal(terminal) { return false }
+    match e.what {
+        // The terminal that asked gets the answer itself, or a wake once Send typed nothing. Save
+        // only types nothing anywhere, but an answer that couldn't be sent wakes every watcher.
+        "answered" => e.wakes || (e.send && !t.answers_to().is_terminal(terminal))
+        "assigned" | "terminal_moved" => about
+        "commented" | "question_changed" | "asked_again" | "review_asked" | "review_withdrawn" | "task_changed" => true
+        "started" | "paused" | "finished" | "dropped" => true
+        "unblocked" => t.is_assigned_to(terminal)
+        _ => false
+    }
+}
+
+/// Whether a change in this state wakes the assignee while it works too.
+fn wakes_working(state: str) -> bool { state == OPEN || state == STARTED }
+
+/// Makes the watchers wait that the lines from `from` on wake. Terminals of the Herdr TUI are never
+/// woken, nor is one that had no agent: it never has the same one.
+fn Ticket.queue_wakes(mut t: Ticket, from: u64) needs { std.sys.Clock } {
+    let terminals = [w.terminal.clone() for w in t.watchers if w.terminal.herdr == "core" && w.terminal.agent != ""]
+    for terminal in terminals {
+        let by_agent = false
+        let by_person = false
+        let was_started = false
+        let by_assigning = true
+        for i in from..t.trail.len() {
+            if !t.wakes_for(t.trail[i], terminal) { continue }
+            if t.is_by_person(t.trail[i]) { by_person = true } else { by_agent = true }
+            let e: view Entry = t.trail[i]
+            // Assigning a Started ticket makes it Open, which doesn't end it.
+            was_started = was_started || (wakes_working(e.from) && e.what != ASSIGNED && t.is_assigned_to(terminal))
+            by_assigning = by_assigning && e.what == ASSIGNED && e.who.kind == TERMINAL
+        }
+        if t.waiting_wake(terminal) is .Some(at) {
+            t.wakes[at].by_person = t.wakes[at].by_person || by_person
+            t.wakes[at].was_started = t.wakes[at].was_started || was_started
+            t.wakes[at].by_assigning = t.wakes[at].by_assigning && by_assigning
+        } else if by_person || (by_agent && !t.has_said_too_many(terminal)) {
+            t.wakes.push(Wake { terminal: terminal.clone(), since: now(), by_person, was_started, by_assigning })
+        }
+    }
+}
+
+/// Where the wake is that waits for this terminal and agent.
+fn Ticket.waiting_wake(t: Ticket, terminal: Terminal) -> Option<u64> {
+    for i in 0..t.wakes.len() { if t.wakes[i].waits_for(terminal) { return .Some(i) } }
+    .None
+}
+
+/// Whether the wake is typed while its agent works too: the ticket is Open or Started and assigned
+/// to it, or was until one of the changes. Another agent assigning it isn't enough to interrupt.
+fn Ticket.is_even_working(t: Ticket, w: Wake) -> bool { !w.by_assigning && t.is_assigned_to(w.terminal) && (wakes_working(t.state) || w.was_started) }
+
+/// Whether a wake for this watcher waits or is being typed.
+pub fn Ticket.is_waking(t: Ticket, terminal: Terminal) -> bool {
+    for w in t.wakes { if same_agent(w.terminal, terminal) { return true } }
+    false
+}
+
+/// Where the trail goes on after the person last answered or commented, in its first `until` lines.
+fn Ticket.after_the_person(t: Ticket, until: u64) -> u64 {
+    let i = until
+    while i > 0 {
+        i -= 1
+        let e: view Entry = t.trail[i]
+        if e.who.kind == PERSON && (e.what == ANSWERED || e.what == COMMENTED) { return i + 1 }
+    }
+    0
+}
+
+/// Whether it woke agents as often as it may, until the person answers or comments. A wake that
+/// couldn't be confirmed counts, and one for the person's own change doesn't.
+fn Ticket.has_too_many(t: Ticket) -> bool {
+    let count: u64 = 0
+    for i in t.after_the_person(t.trail.len())..t.trail.len() {
+        let e: view Entry = t.trail[i]
+        if (e.what == WOKE || e.what == WAKE_UNCONFIRMED) && !e.by_person { count += 1 }
+    }
+    for w in t.wakes { if w.tried && !w.by_person { count += 1 } }
+    count >= MOST_WAKES
+}
+
+/// Whether the trail says so for this watcher already.
+fn Ticket.has_said_too_many(t: Ticket, terminal: Terminal) -> bool {
+    for i in t.after_the_person(t.trail.len())..t.trail.len() {
+        let e: view Entry = t.trail[i]
+        if e.what == NOT_WOKEN && e.text == UNSENT_TOO_MANY {
+            if e.whom is .Some(whom) && whom.is_terminal(terminal) { return true }
+        }
+    }
+    false
+}
+
+fn Ticket.is_waking_stopped_at(t: Ticket, until: u64) -> bool {
+    for i in t.after_the_person(until)..until { if t.trail[i].what == NOT_WOKEN && t.trail[i].text == UNSENT_TOO_MANY { return true } }
+    false
+}
+
+/// Whether it wakes nobody until the person answers or comments.
+pub fn Ticket.is_waking_stopped(t: Ticket) -> bool { t.is_waking_stopped_at(t.trail.len()) }
+
+/// Whether it stopped waking agents with the lines from `from` on.
+pub fn Ticket.has_stopped_waking(t: Ticket, from: u64) -> bool { t.is_waking_stopped() && !t.is_waking_stopped_at(from) }
+
+/// Ends the wake of one terminal, waiting or tried, with how it went.
+fn Ticket.wake_result(mut t: Ticket, terminal: Terminal, tried: bool, what: str, why: str) needs { std.sys.Clock } {
+    let at: Option<u64> = .None
+    for i in 0..t.wakes.len() { if at is .None && t.wakes[i].tried == tried && same_agent(t.wakes[i].terminal, terminal) { at = .Some(i) } }
+    let .Some(i) = at else { return }
+    let by_person = t.wakes[i].by_person
+    let _ = try t.wakes.remove(i)
+    t.add(Entry { who: shepherdr(), what: what.clone(), whom: .Some(terminal_who(terminal)), text: why.clone(), by_person })
+}

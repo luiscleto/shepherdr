@@ -1,0 +1,184 @@
+/// The `herdr` program, which has the only way to a terminal of the Herdr TUI. Each open terminal
+/// is one process of it, that writes a line of JSON for each piece of output and reads one for
+/// each piece of input.
+namespace terminal.tui
+
+/// The longest line that is read, with its end.
+const MOST_LINE: u64 = 4 << 20
+/// How much of its complaints is kept.
+const MOST_COMPLAINT: u64 = 8192
+const SOON_NS: u64 = 2_000_000
+
+/// Where `herdr` is, and what it is started with.
+pub struct Program { path: str, env: Vec<str> }
+
+/// Looks for `herdr` on `PATH`. It gets this program's environment, and the socket of the Herdr TUI
+/// that Shepherdr follows. Without it no terminal opens, but Home still works.
+pub fn Program.find(socket: str) -> Option<Program> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.which("herdr", .BinaryOnly)?
+    let env = ["$name=$value" for (name, value) in std.sys.Env.vars() if name != "HERDR_SOCKET_PATH" && name != core.SERVER_MARK]
+    env.push("HERDR_SOCKET_PATH=$socket")
+    .Some(Program { path, env })
+}
+
+priv fn Program.start(p: Program, arguments: [str], reads: bool) -> Child needs { terminal.tui.child.Children } fails { std.sys.IoError } {
+    Child { process: terminal.tui.child.Children.start(p.path, arguments, p.env, reads)?, output: Output.new(), complaint: [], silent: false, exit: .None }
+}
+
+/// Starts a stream of a terminal's output, which takes input if it controls the terminal.
+fn Program.open(p: Program, terminal_id: str, mode: core.model.terminal.Mode, size: terminal.core.Size) -> Child needs { terminal.tui.child.Children } fails { std.sys.IoError } {
+    let arguments: Vec<str> = ["terminal", "session", if mode is .Observe { "observe" } else { "control" }, terminal_id.clone(), "--cols", "${size.cols}", "--rows", "${size.rows}"]
+    if mode is .Takeover { arguments.push("--takeover") }
+    p.start(arguments, true)?
+}
+
+/// Starts to print a terminal's output so far.
+fn Program.print(p: Program, r: core.model.terminal.Reading) -> Child needs { terminal.tui.child.Children } fails { std.sys.IoError } {
+    p.start(["pane", "read", r.pane.clone(), "--source", r.source.clone(), "--lines", "${r.lines}", "--format", "ansi", "--raw"], false)?
+}
+
+/// What a page is told when `herdr` can't be started.
+fn cannot_start(e: std.sys.IoError) -> str {
+    match e.path {
+        "stdin" => "Could not create the Herdr input stream"
+        "stdout" => "Could not create the Herdr output stream"
+        _ => "Could not start the Herdr terminal stream"
+    }
+}
+
+/// What it wrote and nobody took yet.
+pub struct Output {
+    bytes: std.bytes.Bytes
+    /// How much of that has no end of a line.
+    priv searched: u64
+    /// It writes nothing more.
+    ended: bool
+    /// It wrote a line that is too long. Nothing more of it is read, but it may go on.
+    priv too_long: bool
+}
+
+pub fn Output.new() -> Output { Output { bytes: std.bytes.Bytes.new(), searched: 0, ended: false, too_long: false } }
+
+/// Whether there can be more of it.
+pub fn Output.is_heard(o: Output) -> bool { !o.ended && !o.too_long }
+
+/// Whether every line of it was taken.
+pub fn Output.is_taken(o: Output) -> bool { o.too_long || o.bytes.len() == 0 }
+
+/// The next line of it, without its end. The last one needs no end.
+pub fn Output.next_line(mut o: Output) -> Option<Vec<u8>> {
+    if o.too_long { return .None }
+    let bytes = o.bytes.view_of()
+    let most = std.num.min<u64>(bytes.len(), MOST_LINE)
+    let end = o.searched
+    while end < most && bytes[end] != '\n' { end += 1 }
+    if end == most && !(o.ended && most == bytes.len() && most > 0) {
+        o.searched = end
+        o.too_long = end == MOST_LINE
+        return .None
+    }
+    let line = bytes[0..if end > 0 && bytes[end - 1] == '\r' { end - 1 } else { end }].to_vec()
+    o.bytes.consume(std.num.min<u64>(end + 1, bytes.len()))
+    o.searched = 0
+    .Some(line)
+}
+
+linear struct Child {
+    process: terminal.tui.child.Child
+    output: Output
+    priv complaint: Vec<u8>
+    priv silent: bool
+    exit: Option<std.sys.Exit>
+}
+
+/// What a thread hears of a process, in the thread's own slot. They have to be closed before the
+/// process is.
+struct Ears { output: Option<std.sync.WaitSource> = .None, errors: Option<std.sync.WaitSource> = .None, room: Option<std.sync.WaitSource> = .None }
+
+/// Hears only what is wanted. Anything else that is ready would keep the thread busy.
+fn Ears.tune(mut e: Ears, mut slot: std.sync.IoSlot, c: Child, output: bool, errors: bool, room: bool) needs { std.sys.Poll } fails { std.sys.IoError } {
+    watch(mut slot, mut e.output, .Some(c.process.output()), .Readable, output && c.output.is_heard())?
+    watch(mut slot, mut e.errors, .Some(c.process.errors()), .Readable, errors && !c.silent)?
+    watch(mut slot, mut e.room, c.process.input(), .Writable, room)?
+}
+
+priv fn watch(mut slot: std.sync.IoSlot, mut now: Option<std.sync.WaitSource>, fd: Option<std.os.BorrowedFd>, flag: std.sys.InterestFlag, wanted: bool) needs { std.sys.Poll } fails { std.sys.IoError } {
+    if now is .Some(source) && !wanted {
+        now = .None
+        let _ = slot.remove(source)?
+    }
+    if now is .None && wanted && fd is .Some(fd) { now = .Some(slot.io(fd, std.sys.Interest.of(flag))?) }
+}
+
+fn Ears.add_to(e: Ears, mut sources: Vec<std.sync.WaitSource>) { for each in [e.output, e.errors, e.room] { if each is .Some(source) { sources.push(source) } } }
+
+fn Ears.close(mut e: Ears, mut slot: std.sync.IoSlot) needs { std.sys.Poll } {
+    for each in [e.output, e.errors, e.room] { if each is .Some(source) { let _ = try slot.remove(source) } }
+    e = Ears {}
+}
+
+/// Takes what it wrote, if that is what was `ready`.
+fn Child.listen(mut c: Child, e: Ears, ready: Option<std.sync.WaitSource>) needs { terminal.tui.child.Children } {
+    if ready is .Some(_) && ready == e.output { c.output.ended = has_ended(try terminal.tui.child.Children.read_output(c.process, mut c.output.bytes)) }
+    if ready is .Some(_) && ready == e.errors {
+        let more = std.bytes.Bytes.new()
+        c.silent = has_ended(try terminal.tui.child.Children.read_errors(c.process, mut more))
+        c.complaint.push_bytes(more.view_of()[0..std.num.min<u64>(MOST_COMPLAINT - c.complaint.len(), more.len())])
+    }
+    if !c.output.is_heard() && c.silent && c.exit is .None { c.exit = terminal.tui.child.Children.exit(mut c.process) }
+}
+
+priv fn has_ended(read: Result<u64, std.sys.IoError>) -> bool {
+    match read {
+        .Ok(n) => n == 0
+        .Err(e) => !(e.kind is .WouldBlock) && !(e.kind is .Other { code } && code == std.os.EINTR)
+    }
+}
+
+/// When to look again whether it is gone. A process closes its pipes a moment before it is, and
+/// nothing tells of that.
+fn Child.wakes_at(c: Child, now: u64) -> u64 { if !c.output.is_heard() && c.silent && c.exit is .None { now + SOON_NS } else { std.u64.MAX } }
+
+/// Whether it is gone and everything that it said is known.
+fn Child.is_gone(c: Child) -> bool { c.exit is .Some(_) && c.silent }
+
+fn Child.complaint(c: Child) -> str { core.text.owned(core.text.trim(c.complaint.view_of())) }
+
+/// What went wrong, or `.None` if it ended well.
+fn Child.failure(c: Child) -> Option<str> {
+    if c.output.too_long { return .Some("bufio.Scanner: token too long") }
+    match c.exit {
+        .None | .Some(.Code { code: 0 }) => .None
+        .Some(.Code { code }) => .Some("exit status $code")
+        .Some(.Signal { number }) => .Some("signal $number")
+        .Some(.Unknown) => .Some("its end is unknown")
+    }
+}
+
+fn Child.kill(move c: Child) needs { terminal.tui.child.Children } {
+    let Child { process, output: _, complaint: _, silent: _, exit: _ } = move c
+    terminal.tui.child.Children.end(move process)
+}
+
+/// Lets it end by itself for a second, and then kills it. It can't wait once the first of `sources`
+/// comes, or once `hurry` says so, which is asked again after each of the others.
+fn Child.close(move c: Child, mut slot: std.sync.IoSlot, sources: [std.sync.WaitSource], hurry: || -> bool) needs { terminal.tui.child.Children, std.sys.Poll } {
+    terminal.tui.child.Children.close_input(mut c.process)
+    let e = Ears {}
+    let until = std.sync.wait_clock_ns() + 1_000_000_000
+    loop {
+        let now = std.sync.wait_clock_ns()
+        if c.exit is .None && c.silent { c.exit = terminal.tui.child.Children.exit(mut c.process) }
+        if c.exit is .Some(_) || now >= until || hurry() || (try e.tune(mut slot, c, false, true, false)) is .Err(_) { break }
+        let all = sources.to_vec()
+        e.add_to(mut all)
+        let ready: Option<std.sync.WaitSource> = match try herdr.core.wait(mut slot, all, .Some(if c.silent { now + SOON_NS } else { until })) {
+            .Ok(.Some(0)) | .Err(_) => break
+            .Ok(.Some(i)) => .Some(all[i.to_u64()])
+            .Ok(.None) => .None
+        }
+        c.listen(e, ready)
+    }
+    e.close(mut slot)
+    c.kill()
+}

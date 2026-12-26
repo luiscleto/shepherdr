@@ -1,0 +1,95 @@
+/// The page's files, which are inside the program, and the headers every answer carries.
+namespace app
+
+/// `gzip` is the shorter form that the build made, empty when it would save nothing.
+priv struct Page { name: str, kind: str, plain: std.bytes.Bytes, tag: str, gzip: std.bytes.Bytes, gzip_tag: str }
+
+pub struct Pages { priv all: Vec<Page> }
+
+/// Gathers the files that `tools/embed` wrote into `app/files`.
+fn Pages.load() -> Pages {
+    let all: Vec<Page> = []
+    for file in 0..app.files.COUNT {
+        let data = std.bytes.Bytes.new()
+        for piece in 0..app.files.parts(file) { app.files.push_part(mut data, file, piece) }
+        let name = app.files.name(file).to_owned()
+        // They have a folder of their own, because two are named like files of the page.
+        if name.starts_with("bloodterm-") { name = "bloodterm/${name[10..name.len()]}" }
+        // `app/gzip` made these. They follow their plain forms, because the names are sorted.
+        if name.ends_with(".gz") {
+            for i in 0..all.len() {
+                if "${all[i].name}.gz" == name { all[i].gzip_tag = tag_of(data); all[i].gzip = data; break }
+            }
+            continue
+        }
+        all.push(Page { kind: kind_of(name), name, tag: tag_of(data), plain: data, gzip: std.bytes.Bytes.new(), gzip_tag: "" })
+    }
+    Pages { all }
+}
+
+/// An ETag that changes with the content, and only with it.
+priv fn tag_of(data: [u8]) -> str {
+    let hash = std.crypto.sha256(data)
+    let out = std.bytes.Bytes.new()
+    for i in 0..16 { out.push_hex(hash[i].to_u64(), 2, .Lower) }
+    "\"${out.to_str() ?? ""}\""
+}
+
+/// By the ending. Empty for one that isn't known; such a file goes out as plain text.
+priv fn kind_of(name: str) -> str {
+    if name.ends_with(".html") { "text/html; charset=utf-8" }
+    else if name.ends_with(".js") { "text/javascript; charset=utf-8" }
+    else if name.ends_with(".css") { "text/css; charset=utf-8" }
+    else if name.ends_with(".wasm") { "application/wasm" }
+    else if name.ends_with(".webmanifest") { "application/manifest+json" }
+    else if name.ends_with(".svg") { "image/svg+xml" }
+    else if name.ends_with(".png") { "image/png" }
+    else if name.ends_with(".woff2") { "font/woff2" }
+    else if name.ends_with(".txt") { "text/plain; charset=utf-8" }
+    else { "" }
+}
+
+priv fn Pages.find(p: Pages, name: [u8]) -> Option<u64> {
+    for i in 0..p.all.len() { if serve.equal(p.all[i].name, name) { return .Some(i) } }
+    .None
+}
+
+/// Answers any address that no route has: with a file, or with the page itself. A browser that has
+/// the file already gets 304, and one that takes gzip gets that. Neither is for answers with data
+/// in them: how well a secret beside chosen text compresses can give it away. A `Range` gets the
+/// whole file, as today.
+fn Pages.answer(p: Pages, mut x: serve.Exchange) needs { serve.Wire } {
+    let name = serve.clean(x.path())
+    if name.len() > 0 && name.byte(0) == 47 { name.consume(1) }
+    if serve.starts(name, b"api/") { x.error(404, "404 page not found"); return }
+    let at = p.find(name) ?? (p.find(b"index.html") ?? p.all.len())
+    if at >= p.all.len() {
+        x.error(503, "Browser assets are not built. Run the production build first.")
+        return
+    }
+    x.set("Cache-Control", "no-cache")
+    if p.all[at].kind != "" { x.set("Content-Type", p.all[at].kind) }
+    let two = p.all[at].gzip.len() > 0
+    let gzip = two && x.takes_gzip()
+    if two { x.set("Vary", "Accept-Encoding") }
+    if !x.wants(if gzip { p.all[at].gzip_tag } else { p.all[at].tag }) { return }
+    if gzip { x.set("Content-Encoding", "gzip") }
+    x.reply(200, if gzip { p.all[at].gzip } else { p.all[at].plain })
+}
+
+/// The page may load only what Shepherdr itself serves. `wasm-unsafe-eval` lets it start its own
+/// WebAssembly and nothing else.
+priv const POLICY: str = "default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+
+/// Turns off what Shepherdr never uses. Passkeys, the clipboard, notifications and choosing files
+/// stay as they are, and so do camera and microphone, which a phone's file chooser offers.
+priv const PERMISSIONS: str = "accelerometer=(), browsing-topics=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), midi=(), payment=(), serial=(), usb=()"
+
+fn set_security_headers(mut x: serve.Exchange) {
+    x.set("Content-Security-Policy", POLICY)
+    x.set("Cross-Origin-Opener-Policy", "same-origin")
+    x.set("Permissions-Policy", PERMISSIONS)
+    x.set("Referrer-Policy", "no-referrer")
+    x.set("X-Content-Type-Options", "nosniff")
+    x.set("X-Frame-Options", "DENY")
+}

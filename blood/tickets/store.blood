@@ -1,0 +1,315 @@
+/// All tickets, projects and settings, and the one way to change them: take a copy of a ticket,
+/// change it, and `save` it. The file is written first, so what the program knows is never ahead of
+/// the disk.
+namespace tickets
+
+const VERSION: i64 = 1
+/// Holds the highest number that was given out.
+const LAST: str = "last.json"
+const PROJECTS: str = "projects.json"
+const WAKING: str = "waking.json"
+const ASSIGNING: str = "assigning.json"
+
+/// The folder and everything in it. Share it as `Shared<Mutex<Store>>`, which `open` answers.
+pub linear struct Store {
+    priv folder: core.folder.Folder
+    priv path: str
+    /// By number
+    priv tickets: Vec<Ticket>
+    /// The tickets whose files can't be read. They are left as they are.
+    priv unreadable: Vec<i64>
+    priv last: i64
+    /// Loading tells nobody anything.
+    priv is_loaded: bool
+    priv projects: Vec<Project>
+    priv spaces: Vec<Space>
+    /// What the projects' file holds, if there is one
+    priv projects_data: Option<std.bytes.Bytes>
+    priv are_projects_unreadable: bool
+    /// The last connection to each Herdr that `see_spaces` had
+    priv connections: Vec<(str, u64)>
+    priv is_waking: bool
+    priv is_assigning: bool
+    /// When each terminal was last woken, by its `spot`
+    priv woken: Vec<(str, core.text.Time)>
+    priv last_try: u64
+    priv wakers: Vec<Waker>
+    priv sends: Vec<Sending>
+}
+
+/// The folder can't be used, with why.
+pub struct NotOpened { text: str }
+
+/// Opens the folder, or makes it, and locks it: a second program gets a refusal. A ticket that can't
+/// be read is logged and left alone, and the rest still open. The folder is `tickets` in the one of
+/// the shared files.
+pub fn open(folder: str) -> std.sync.Shared<std.sync.Mutex<Store>> needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { NotOpened } {
+    let opened = open_folder(folder) catch { Broken { text, .. } => fail NotOpened { text } }
+    let s = Store {
+        folder: opened, path: folder.clone(), tickets: [], unreadable: [], last: 0, is_loaded: false, projects: [], spaces: [], projects_data: .None
+        are_projects_unreadable: false, connections: [], is_waking: false, is_assigning: false, woken: [], last_try: 0, wakers: [], sends: []
+    }
+    let loaded: Result<(), Broken> = try s.load()
+    if loaded is .Err(e) {
+        let text = e.text.clone()
+        close_store(move s)
+        fail NotOpened { text }
+    }
+    s.is_loaded = true
+    std.sync.Shared.new_mutex(move s)
+}
+
+priv fn close_store(move s: Store) needs { core.folder.Folders } {
+    let Store { folder, .. } = move s
+    core.folder.Folders.close(move folder)
+}
+
+/// Gives a handle back. The last one releases the folder.
+pub fn close(move s: std.sync.Shared<std.sync.Mutex<Store>>) needs { core.folder.Folders } { s.release_mutex_with { move gone => close_store(move gone) } }
+
+@core.json.Data(go: "tickets.lastNumber")
+@derive(core.json.Data)
+priv struct Last { version: i64, last: i64 }
+
+fn file_name(number: i64) -> str { "$number.json" }
+
+/// Reads a file that Shepherdr wrote. What follows the first value is ignored, as before.
+fn read_json<T: core.json.Data>(folder: core.folder.Folder, name: str, go: str) -> T needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+    let data = read_file(folder, name)?
+    core.json.read<T>(data.view_of(), .Strict) catch { f => fail broken(f.text(data.view_of(), .Strict, go)) }
+}
+
+fn Store.write_json<T: core.json.Data>(s: Store, name: str, x: T) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+    let data = core.json.write(x, .File) catch { core.json.Unwritable { text } => fail Broken { text } }
+    write_file(s.folder, s.path, name, data.view_of())?
+}
+
+fn log_error(text: str, facts: [(str, str)]) needs { Log } { Log.write(.Error, text, facts) }
+
+priv fn Store.load(mut s: Store) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+    let last: Last = read_json<Last>(s.folder, LAST, "tickets.lastNumber") catch {
+        Broken { text, is_missing } => {
+            if !is_missing { fail broken("read which ticket numbers were used: $text") }
+            Last { version: VERSION, last: 0 }
+        }
+    }
+    if last.version != VERSION || last.last < 0 { fail broken("read which ticket numbers were used: the file isn't one this Shepherdr can read") }
+    s.last = last.last
+    for name in tidy_names(s.folder)? {
+        let stem = if name.ends_with(".json") { name[0..name.len() - 5].clone() } else { name.clone() }
+        let number = std.num.parse_i64(stem) ?? continue
+        if number < 1 || name != file_name(number) { continue }
+        s.last = std.num.max(s.last, number)
+        let problem = ""
+        let t: Option<Ticket> = try {
+            let read = read_json<Ticket>(s.folder, name, "tickets.Ticket")?
+            if !read.is_sound(number) { fail broken("the file isn't a ticket this Shepherdr can read") }
+            .Some(read)
+        } catch {
+            Broken { text, .. } => {
+                problem = text.clone()
+                .None
+            }
+        }
+        match move t {
+            .Some(found) => {
+                // Before projects, this was any text that an agent typed.
+                if !is_id(found.project) { found.project = "" }
+                s.put(found)
+            }
+            .None => {
+                log_error("A ticket can't be read, so it isn't shown", [("ticket", "$number"), ("error", problem.clone())])
+                s.unreadable.push(number)
+            }
+        }
+    }
+    s.load_projects()
+    s.end_sends()
+    s.end_wakes()
+    s.is_waking = s.read_setting(WAKING, "Wake watching agents can't be read, so it is off")
+    s.is_assigning = s.read_setting(ASSIGNING, "Let agents assign tickets to each other can't be read, so it is off")
+}
+
+/// Whether a file holds a ticket that everything here can work with.
+priv fn Ticket.is_sound(t: Ticket, number: i64) -> bool {
+    if t.version != VERSION || t.number != number || state_label(t.state) == "" || t.trail.len() == 0 { return false }
+    if !t.asked_by.is_sound() { return false }
+    if t.assignee is .Some(a) && !(a.who.is_sound() && a.by.is_sound()) { return false }
+    if t.review is .Some(r) && !r.by.is_sound() { return false }
+    for f in t.files { if !f.by.is_sound() { return false } }
+    for e in t.trail {
+        if !e.who.is_sound() { return false }
+        if e.whom is .Some(whom) && !whom.is_sound() { return false }
+        if e.was is .Some(was) && !was.is_sound() { return false }
+    }
+    true
+}
+
+fn Who.is_sound(w: Who) -> bool { (w.kind == TERMINAL) == (w.terminal is .Some(_)) }
+
+/// Where the ticket is in the list, or where it belongs.
+priv fn Store.find(s: Store, number: i64) -> (bool, u64) {
+    let low: u64 = 0
+    let high = s.tickets.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if s.tickets[middle].number < number { low = middle + 1 } else { high = middle }
+    }
+    (low < s.tickets.len() && s.tickets[low].number == number, low)
+}
+
+fn Store.put(mut s: Store, move t: Ticket) {
+    let (found, at) = s.find(t.number)
+    if found { let _ = try s.tickets.replace(at, move t) } else { let _ = try s.tickets.insert(at, move t) }
+}
+
+/// The ticket, if there is one that can be read
+pub fn Store.lookup(s: Store, number: i64) -> Option<view Ticket> from { s } {
+    let (found, at) = s.find(number)
+    if found { .Some(s.tickets[at]) } else { .None }
+}
+
+/// The ticket, or why there is none
+pub fn Store.get(s: Store, number: i64) -> view Ticket from { s } fails { Refusal } {
+    if s.lookup(number) is .Some(t) { return t }
+    if s.unreadable.contains(number) { fail refused(.NotFound, "Shepherdr can't read #$number; its log says why") }
+    fail refused(.NotFound, "there's no ticket #$number")
+}
+
+/// A copy to change and `save`
+fn Store.draft(s: Store, number: i64) -> Ticket fails { Refusal } { s.get(number)?.to_owned() }
+
+/// All of them, lowest number first
+pub fn Store.all(s: Store) -> [Ticket] from { s } { s.tickets.view_of() }
+
+fn Store.announce(s: Store) needs { Listener } {
+    if s.is_loaded { Listener.changed() }
+}
+
+/// Hides an error of the disk from the caller. The log has it.
+fn cannot_save(number: i64, why: str) -> Refusal needs { Log } {
+    log_error("A ticket couldn't be saved", [("ticket", "$number"), ("error", why.clone())])
+    failed("Shepherdr couldn't save the ticket, so nothing changed")
+}
+
+/// Holds a ticket that was just saved and tells everyone about it.
+priv fn Store.keep(mut s: Store, move t: Ticket, from: u64) needs { Listener } {
+    let number = t.number
+    s.put(t)
+    s.announce()
+    if s.is_loaded && s.lookup(number) is .Some(kept) { Listener.saved(kept, from) }
+}
+
+/// Gives a new ticket the next number and keeps it. The number is spent before the ticket is
+/// written, so a stop in between skips it, and none is ever used twice. The record of its space is
+/// kept first too, so that no ticket refers to one that isn't there. Without the projects' file a
+/// key would lead nowhere, so it has none.
+fn Store.create(mut s: Store, move t: Ticket, space: Option<str>) -> i64 needs { Listener, Log, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let number = s.last.wrapping_add(1)
+    if space is .Some(key) && !s.are_projects_unreadable {
+        s.save_projects(key) catch { Broken { text, .. } => fail cannot_save(number, text) }
+        t.space = key.clone()
+    }
+    s.write_json(LAST, Last { version: VERSION, last: number }) catch { Broken { text, .. } => fail cannot_save(number, text) }
+    s.last = number
+    t.version = VERSION
+    t.number = number
+    s.write_json(file_name(number), t) catch { Broken { text, .. } => fail cannot_save(number, text) }
+    s.keep(t, 0)
+    number
+}
+
+/// Writes a ticket that was changed and keeps it, or on an error changes nothing. A change that adds
+/// nothing to the trail isn't one. With `limit`, one that leaves the ticket larger than agents may
+/// make it is refused.
+fn Store.save(mut s: Store, move next: Ticket, limit: bool) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let number = next.number
+    let current = s.get(number)?
+    let before = current.trail.len()
+    let was_over = is_over(current.state)
+    let had: Option<Who> = if current.assignee is .Some(a) { .Some(a.who.clone()) } else { .None }
+    if next.trail.len() == before { return }
+    if s.is_waking { next.queue_wakes(before) }
+    let data = core.json.write(next, .File) catch { core.json.Unwritable { text } => fail cannot_save(number, text) }
+    if limit && data.len() > MOST_BYTES {
+        fail refused(.Full, "#$number has no room for this: agents can fill a ticket and its trail up to ${MOST_BYTES >> 10} KiB; if you still need the person, open a new ticket")
+    }
+    write_file(s.folder, s.path, file_name(number), data.view_of()) catch { Broken { text, .. } => fail cannot_save(number, text) }
+    s.stop_wakes(had, next, before)
+    s.stop_sends(next, before)
+    let ended = is_over(next.state) && !was_over
+    s.keep(next, before)
+    if ended { s.unblock(number, before) }
+}
+
+/// The same for a change that nobody asked for. A failed save is logged, and what it would have
+/// said is missing.
+fn Store.save_quietly(mut s: Store, move next: Ticket) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } { s.save(next, false) catch { Refusal { .. } => {} } }
+
+/// The numbers of all tickets, lowest first, for changing them one after another
+fn Store.numbers(s: Store) -> Vec<i64> { [t.number for t in s.tickets] }
+
+/// Removes a ticket with its trail. Its number is never used again, and its shared files stay.
+fn Store.delete(mut s: Store, number: i64) needs { Listener, Log, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let _ = s.get(number)?
+    remove_file(s.folder, std.bytes.of_str(file_name(number))) catch { Broken { text, .. } => fail failed("delete ticket #$number: $text") }
+    let (_, at) = s.find(number)
+    let _ = try s.tickets.remove(at)
+    s.stop_tries(number)
+    s.tidy_spaces()
+    s.announce()
+    sync_folder(s.folder) catch { Broken { text, .. } => fail failed(text) }
+}
+
+/// Ends the watch of each terminal that closed. Call it every 3 seconds.
+pub fn Store.drop_closed(mut s: Store) needs { Herdrs, Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let home = Herdrs.home()
+    let known: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for number in s.numbers() {
+        let gone: Vec<Terminal> = []
+        if s.lookup(number) is .Some(t) {
+            for w in t.watchers {
+                let key = w.terminal.key()
+                let is_gone = known.get_cloned(key) ?? home.is_gone(w.terminal)
+                known.insert(key, is_gone)
+                if is_gone { gone.push(w.terminal.clone()) }
+            }
+            if gone.len() == 0 { continue }
+            let next = t.to_owned()
+            for terminal in gone { next.unwatch(terminal, shepherdr(), WATCHER_CLOSED) }
+            // One that can't be saved is tried again the next time.
+            s.save_quietly(next)
+        }
+    }
+}
+
+@core.json.Data(go: "tickets.wakingSetting")
+@derive(core.json.Data)
+struct Setting { version: i64, on: bool }
+
+/// A setting is on until the person turns it off, and off when anything else than what is written
+/// here is there, however it is spaced.
+priv fn Store.read_setting(s: Store, name: str, problem: str) -> bool needs { Log, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    if !is_there(s.folder, name) { return true }
+    try {
+        let data = read_file(s.folder, name)?
+        let doc = data.view_of()
+        let raw = core.json.read<core.json.Raw>(doc, .Whole) catch {
+            // Go looks at a setting with something that has its own word for this.
+            why => fail broken(std.text.replace(why.text(doc, .Whole, ""), "after array element", "after array value"))
+        }
+        let plain = core.json.write(raw, .Compact) catch { core.json.Unwritable { text } => fail Broken { text } }
+        if plain.view_of().eq("{\"version\":1,\"on\":true}") {
+            true
+        } else if plain.view_of().eq("{\"version\":1,\"on\":false}") {
+            false
+        } else {
+            fail broken("the file isn't a setting this Shepherdr can read")
+        }
+    } catch {
+        Broken { text, .. } => {
+            log_error(problem, [("error", text.clone())])
+            false
+        }
+    }
+}

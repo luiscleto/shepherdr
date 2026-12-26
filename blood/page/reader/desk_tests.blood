@@ -1,0 +1,553 @@
+namespace page.reader
+
+struct Seat { d: page.dom.Tree, k: Desk, saved: Saved, number: u64 }
+
+fn seat(owner: Owner) -> Seat { seat_on(owner, false) }
+
+priv fn seat_on(owner: Owner, core: bool) -> Seat {
+    let d = page.dom.Tree.new()
+    let surface = d.make(.Div, "", "")
+    let mount = d.make(.Div, "", "")
+    let control = d.button("", "Control", 1)
+    d.fill(page.dom.ROOT, [surface])
+    let k = Desk.new(mut d, true, Saved.new(), Subject { escaped_pane: "p", terminal: "t", rest: "", core }, surface, mount, surface, control, false)
+    k.show(mut d, owner)
+    Seat { d: move d, k: move k, saved: Saved.new(), number: 0 }
+}
+
+/// Does what the desk wants, as the page would with this owner. Gives what was sent.
+fn Seat.settle(mut s: Seat, owner: Owner, open: bool) -> str {
+    let out = ""
+    while s.k.wants.len() > 0 {
+        for want in move std.mem.take(mut s.k.wants) {
+            match want {
+                .Fit => {}
+                .Send(command) => {
+                    s.number += 1
+                    if command is .Batch { chunks } && open { for c in chunks { out.push("$c|") } }
+                    if command is .Key { key } && open { out.push("key ${label(key)}|") }
+                    s.k.sent(mut s.d, s.saved, if open { .Some(s.number) } else { .None })
+                }
+                .TakeOver => out.push("take over|")
+                .Type(text) => out.push("type $text|")
+                .Strike(key) => out.push("strike ${label(key)}|")
+                .Kept { text, typed } => out.push(if typed { "$text|" } else { "($text)|" })
+                .SheetClosed | .IgnoreTaps | .SwitchTouch => {}
+                .SendFiles { insert, text, files } => {
+                    out.push("${files.len()} files${if insert { " to the cursor" } else { "" }} and $text|")
+                    if open { s.k.files_out(mut s.d) }
+                }
+            }
+        }
+    }
+    s.k.show(mut s.d, owner)
+    out
+}
+
+fn Seat.writes(mut s: Seat, text: str) {
+    s.press(MESSAGE)
+    let .Some(v) = std.mem.replace(mut s.k.view, .None) else { return }
+    v.typed(mut s.d, text)
+    s.k.view = .Some(move v)
+}
+
+fn Seat.press(mut s: Seat, act: u32) { assert s.k.press(mut s.d, NONE, NONE, act, mut s.saved) }
+
+fn Seat.message(s: Seat) -> str { if s.k.view is .Some(v) { "${v.text}|${if v.open(s.d) { "open" } else { "closed" }}|${if s.d.has(v.input, .Disabled) { "locked" } else { "free" }}" } else { "" } }
+
+/// What the line below the message box says, with its buttons.
+fn Seat.says(s: Seat) -> str {
+    let .Some(v) = s.k.view else { return "" }
+    if s.d.has(v.feedback, .Hidden) { return "" }
+    let out = s.d.item(v.feedback_text).text.clone()
+    for b in [v.recover, v.take_over] { if !s.d.has(b, .Hidden) { out.push(" [${s.d.item(b).text}]") } }
+    out
+}
+
+test "a message goes out as one paste and Enter, is locked until it arrived, and then the box closes" {
+    let s = seat(.Controlling)
+    s.writes("a\nb\u{1b}c\r\nd")
+    assert s.message() == "a\nb\u{1b}c\r\nd|open|free"
+    s.press(SEND)
+    assert s.settle(.Controlling, true) == "\u{1b}[200~a\rbc\rd\u{1b}[201~|\r|"
+    assert s.message().starts_with("a") && s.message().ends_with("|open|locked") && s.says() == "Sending input…" && s.k.doing() == "Forwarding input"
+    assert !s.k.free() && !s.k.takes_typing()
+    s.press(SEND)
+    assert s.settle(.Controlling, true) == ""
+    s.k.arrived(mut s.d, 9)
+    assert s.k.state == .Forwarding
+    s.k.arrived(mut s.d, 1)
+    s.k.show(mut s.d, .Controlling)
+    assert s.message() == "|closed|free" && s.says() == "" && s.k.state == .Ready
+}
+
+test "what isn't confirmed is unknown, keeps the text, and is never sent again by itself" {
+    for lost in [false, true] {
+        let s = seat(.Controlling)
+        s.writes("hello")
+        s.press(SEND)
+        assert s.settle(.Controlling, true) != ""
+        if lost { s.k.lost(mut s.d, s.saved) } else { s.k.waited(mut s.d, s.saved, WAIT_INPUT) }
+        assert s.settle(if lost { .Waiting } else { .Controlling }, true) == "" && s.message() == "hello|open|free"
+        assert s.says() == "The input was handed to the connection, but delivery could not be confirmed. Check the terminal before sending it again. [Dismiss]"
+        s.k.arrived(mut s.d, 1)
+        assert s.k.state == .Uncertain
+        s.press(RECOVER)
+        assert s.settle(.Controlling, true) == "" && s.says() == "" && s.k.state == .Ready && s.message() == "hello|open|free"
+    }
+}
+
+test "a message for a terminal that another controls goes only after the person takes over" {
+    let s = seat(.Occupied)
+    s.writes("hello")
+    s.press(SEND)
+    assert s.settle(.Occupied, true) == "" && s.message() == "hello|open|locked"
+    assert s.says() == "Someone else is controlling this terminal, so your input was not sent. [Take over and send]"
+    s.press(TAKE_OVER)
+    s.k.answered(mut s.d, ASK_TEXT, false)
+    assert s.settle(.Occupied, true) == ""
+    s.k.answered(mut s.d, ASK_TEXT, true)
+    assert s.settle(.Requesting, true) == "take over|" && s.k.state == .Requesting
+    s.k.acquired(mut s.d, .Controlling, true)
+    assert s.settle(.Controlling, true) == "\u{1b}[200~hello\u{1b}[201~|\r|"
+    let refused = seat(.Occupied)
+    refused.writes("hello")
+    refused.press(SEND)
+    refused.k.answered(mut refused.d, ASK_TEXT, true)
+    refused.k.acquired(mut refused.d, .Waiting, false)
+    assert refused.says() == "The terminal input stream was not available, so your input was not sent. [Try again]"
+}
+
+test "a message that could not go out can be tried again" {
+    let s = seat(.Controlling)
+    s.writes("hello")
+    s.press(SEND)
+    assert s.settle(.Controlling, false) == "" && s.k.state == .Failed
+    s.press(RECOVER)
+    assert s.settle(.Controlling, true) == "\u{1b}[200~hello\u{1b}[201~|\r|" && s.k.state == .Forwarding
+}
+
+test "losing the connection leaves an open message free to edit, and only sending is off" {
+    let s = seat(.Controlling)
+    s.writes("hello")
+    s.k.lost(mut s.d, s.saved)
+    s.k.show(mut s.d, .Waiting)
+    assert s.message() == "hello|open|free" && s.d.has(s.k.message, .Disabled)
+    assert s.k.view is .Some(v) && s.d.has(v.send, .Disabled) && s.d.value_of(v.input, .Placeholder) == "Connect to send text"
+}
+
+test "text typed by touch that isn't confirmed stops more of it until the person has looked" {
+    let s = seat(.Controlling)
+    s.press(SWITCH)
+    assert !s.saved.reader && s.k.takes_typing()
+    s.k.typed_text(mut s.d, 1)
+    s.k.typed_text(mut s.d, 2)
+    s.k.arrived(mut s.d, 1)
+    assert s.k.takes_typing()
+    s.k.waited(mut s.d, s.saved, WAIT_TYPING)
+    assert !s.k.takes_typing() && s.says().ends_with("[Dismiss]")
+    s.press(RECOVER)
+    assert s.k.takes_typing()
+}
+
+test "a draft comes back as it was" {
+    let s = seat(.Controlling)
+    assert s.k.take_draft(s.d).is_none()
+    s.writes("hello")
+    s.press(CLOSE_COMPOSER)
+    let draft = s.k.take_draft(s.d) ?? Draft { text: "", open: true, files: [], panel: [], panel_open: false }
+    assert draft == Draft { text: "hello", open: false, files: [], panel: [], panel_open: false }
+    let next = seat(.Waiting)
+    next.k.restore(mut next.d, draft)
+    assert next.message() == "hello|closed|locked" && next.d.active == page.dom.NONE
+    let open = seat(.Waiting)
+    open.k.restore(mut open.d, Draft { text: "hello", open: true, files: [], panel: [], panel_open: false })
+    assert open.message() == "hello|open|free"
+}
+
+/// The bar's saved keys and the agent's row as they show, with those that are off in brackets.
+priv fn Seat.bar(s: Seat) -> str {
+    let out = ""
+    for bar in [s.k.saved_keys, s.k.agent_bar] {
+        for n in s.d.find(bar, [.Button]) {
+            let text = s.d.item(n).text
+            out.push(if s.d.has(n, .Disabled) { "($text) " } else { "$text " })
+        }
+        out.push("/ ")
+    }
+    out
+}
+
+priv fn Seat.taps(mut s: Seat, name: str) {
+    for n in s.d.find(page.dom.ROOT, [.Button]) {
+        if s.d.item(n).text == name { assert s.k.press(mut s.d, n, n, s.d.item(n).act, mut s.saved) }
+    }
+}
+
+/// Taps Ctrl + C, of which the terminal makes something else, so that Herdr presses it.
+priv fn Seat.taps_for_herdr(mut s: Seat) {
+    s.taps("Ctrl + c")
+    let before = s.k.wants.len()
+    s.k.wants.retain { w => !(w is .Strike(_)) }
+    if s.k.wants.len() < before { s.k.leave_to_herdr(held_key("c", 4)) }
+}
+
+test "a key waits for its answer, and one that may have arrived blocks the next" {
+    let s = seat(.Controlling)
+    assert s.bar() == "Esc Enter ↑ ↓ ⌫ Ctrl + c / / "
+    s.taps("Enter")
+    assert s.settle(.Controlling, true) == "key Enter|" && s.bar() == "(Esc) (Enter) (↑) (↓) (⌫) (Ctrl + c) / / "
+    // The answer to typed text with the same number isn't the key's.
+    s.k.arrived(mut s.d, s.number)
+    s.taps("Esc")
+    assert s.settle(.Controlling, true) == ""
+    s.k.key_done(mut s.d, s.saved, s.number, .Accepted)
+    s.taps("Esc")
+    assert s.settle(.Controlling, true) == "key Esc|"
+    s.k.waited(mut s.d, s.saved, WAIT_INPUT)
+    assert s.k.sheet.open && s.d.item(s.k.sheet.feedback).text == "Could not confirm the key. Check the terminal before sending again."
+    s.taps("Esc")
+    assert s.settle(.Controlling, true) == "" && s.d.item(s.k.sheet.why).text == "Check the terminal before sending again."
+    s.taps("Dismiss")
+    let _ = s.settle(.Controlling, true)
+    s.taps("Esc")
+    assert s.settle(.Controlling, false) == ""
+    s.taps("Esc")
+    assert s.settle(.Controlling, true) == "key Esc|"
+    s.k.show(mut s.d, .Observing)
+    assert s.bar().starts_with("(Esc) (Enter)")
+}
+
+test "an agent's commands are filled in and never sent" {
+    let s = seat(.Controlling)
+    s.k.set_agent(mut s.d, s.saved, "claude")
+    s.k.show(mut s.d, .Controlling)
+    assert s.bar().ends_with("/ Ctrl + J Shift + Tab Ctrl + Enter ← → Tab Ctrl + O Ctrl + B Alt + P /compact /context /usage /rewind /resume /clear / ")
+    s.taps("/compact")
+    assert s.settle(.Controlling, true) == "" && s.message() == "/compact|open|free"
+    s.taps("/clear")
+    let .Some(v) = s.k.view else { return }
+    assert s.message() == "/compact|open|free" && s.d.item(v.notice).text == "Send or clear your message first."
+    s.press(SWITCH)
+    s.taps("/clear")
+    assert s.settle(.Controlling, true) == "type \u{1b}[200~/clear\u{1b}[201~|" && s.message() == "/compact|open|free"
+    s.k.set_agent(mut s.d, s.saved, "")
+    assert s.d.has(s.k.agent_bar, .Hidden)
+}
+
+/// What the page is told to change to show how things stand.
+priv fn Seat.changes(mut s: Seat) -> u64 {
+    s.k.show(mut s.d, .Controlling)
+    let n = s.d.out.bytes.len()
+    s.d.out.bytes.clear()
+    n
+}
+
+test "typing changes nothing around the terminal, not even with a message and files in the box" {
+    let s = seat(.Controlling)
+    s.k.has_agent = true
+    s.k.set_agent(mut s.d, s.saved, "claude")
+    s.press(SWITCH)
+    s.writes("hello")
+    s.k.picked(mut s.d, NONE, [page.dom.File { id: 1, size: 5, name: "a.txt", preview: "" }])
+    let _ = s.settle(.Controlling, true)
+    s.press(OPEN_SHEET)
+    let bar = s.bar()
+    let _ = s.changes()
+    for i in 1..21 {
+        s.k.typed_text(mut s.d, i)
+        s.d.out.bytes.clear()
+        assert s.changes() == 0 && s.bar() == bar
+        // Every other letter arrives only after the next one was typed.
+        if i % 2 == 1 { continue }
+        for n in [i - 1, i] { s.k.arrived(mut s.d, n) }
+        s.d.out.bytes.clear()
+        assert s.changes() == 0
+    }
+    assert !bar.contains("(")
+}
+
+test "a key or a message tapped while letters are on their way goes after them, once" {
+    for (name, goes) in [("Enter", "key Enter|"), ("Send text", "\u{1b}[200~hello\u{1b}[201~|\r|")] {
+        let s = seat(.Controlling)
+        s.press(SWITCH)
+        s.writes("hello")
+        s.k.typed_text(mut s.d, 101)
+        s.k.typed_text(mut s.d, 102)
+        s.k.show(mut s.d, .Controlling)
+        for _ in 0..2 {
+            if name == "Enter" { s.taps(name) } else { s.press(SEND) }
+            assert s.settle(.Controlling, true) == "" && s.k.takes_typing() == (name == "Enter") && s.k.doing() == "Forwarding input"
+        }
+        s.k.arrived(mut s.d, 101)
+        assert s.settle(.Controlling, true) == ""
+        s.k.arrived(mut s.d, 102)
+        assert s.settle(.Controlling, true) == goes && s.settle(.Controlling, true) == ""
+        if name == "Enter" { s.k.key_done(mut s.d, s.saved, s.number, .Accepted) } else { s.k.arrived(mut s.d, s.number) }
+        assert s.settle(.Controlling, true) == "" && s.k.takes_typing()
+    }
+}
+
+test "after letters that aren't confirmed nothing goes out by itself, and the person looks first" {
+    for what in ["key", "message", "files"] {
+        for lost in [false, true] {
+            let s = seat(.Controlling)
+            s.k.has_agent = true
+            s.press(SWITCH)
+            s.writes("hello")
+            if what == "files" { s.k.picked(mut s.d, NONE, [page.dom.File { id: 1, size: 5, name: "a.txt", preview: "" }]) }
+            s.k.typed_text(mut s.d, 101)
+            s.k.show(mut s.d, .Controlling)
+            if what == "key" { s.taps("Enter") } else { s.press(SEND) }
+            assert s.settle(.Controlling, true) == ""
+            if lost { s.k.lost(mut s.d, s.saved) } else { s.k.waited(mut s.d, s.saved, WAIT_TYPING) }
+            // Its answer comes too late.
+            s.k.arrived(mut s.d, 101)
+            assert s.settle(.Controlling, true) == "" && !s.k.takes_typing() && s.says().ends_with("[Dismiss]") && s.message() == "hello|open|free"
+            s.taps("Enter")
+            s.press(SEND)
+            assert s.settle(.Controlling, true) == ""
+            s.press(RECOVER)
+            assert s.settle(.Controlling, true) == "" && s.k.takes_typing() && s.k.doing() == ""
+            s.press(SEND)
+            assert s.settle(.Controlling, true) == (if what == "files" { "1 files and hello|" } else { "\u{1b}[200~hello\u{1b}[201~|\r|" })
+        }
+    }
+}
+
+/// The terminal or its program said something while this page controls.
+priv fn Seat.gets(mut s: Seat, text: str, typed: bool) { if s.k.key_waits() { s.k.keep(text, typed) } }
+
+test "what is typed while a key waits goes after it, in order, and nothing does if the key fails" {
+    for (r, words) in [
+        (core.model.terminal.KeyResult.Accepted, ""), (.NotSent, "Key not sent. Check control and try again.")
+        (.Refused, "This program can't receive that key combination right now."), (.Unknown, "Could not confirm the key. Check the terminal before sending again.")
+    ] {
+        for typed in [true, false] {
+            let s = seat_on(.Controlling, true)
+            s.k.set_agent(mut s.d, s.saved, "claude")
+            s.press(SWITCH)
+            let _ = s.settle(.Controlling, true)
+            s.taps_for_herdr()
+            assert s.settle(.Controlling, true) == "key Ctrl + c|" && s.k.takes_typing() && s.k.key_waits()
+            if typed { s.gets("a", true) }
+            s.gets("\u{1b}[I", false)
+            if typed { s.gets("b", true) }
+            // The keys are off, and a command is typing like any other.
+            s.taps("Enter")
+            assert s.settle(.Controlling, true) == "" && s.bar().contains("(Enter)") && s.bar().contains(" /compact ")
+            s.k.key_done(mut s.d, s.saved, s.number, r)
+            assert s.settle(.Controlling, true) == (if r != .Accepted { "" } else if typed { "a|(\u{1b}[I)|b|" } else { "(\u{1b}[I)|" })
+            assert s.d.item(s.k.sheet.feedback).text == (if typed && r != .Accepted { "$words What you typed after it was not sent." } else { words })
+            // Nothing comes later.
+            assert s.settle(.Controlling, true) == "" && !s.k.key_waits()
+        }
+    }
+}
+
+test "what was typed after a key that waited for lost letters is dropped, and the warning says so" {
+    let s = seat_on(.Controlling, true)
+    s.press(SWITCH)
+    let _ = s.settle(.Controlling, true)
+    s.k.typed_text(mut s.d, 101)
+    s.taps_for_herdr()
+    assert s.settle(.Controlling, true) == "" && s.k.takes_typing()
+    s.gets("a", true)
+    s.k.waited(mut s.d, s.saved, WAIT_TYPING)
+    assert s.says().contains("sending it again. What you typed after it was not sent.") && !s.k.sheet.open
+    s.press(RECOVER)
+    assert s.settle(.Controlling, true) == "" && s.k.takes_typing()
+    // The letters arrive, but now the key can't go out. What was typed after it doesn't wait for the next key.
+    s.k.typed_text(mut s.d, 102)
+    s.taps_for_herdr()
+    s.gets("a", true)
+    s.k.arrived(mut s.d, 102)
+    assert s.settle(.Controlling, false) == "" && s.d.item(s.k.sheet.feedback).text == "Key not sent. Check control and try again. What you typed after it was not sent."
+    s.taps_for_herdr()
+    assert s.settle(.Controlling, true) == "key Ctrl + c|"
+    s.k.key_done(mut s.d, s.saved, s.number, .Accepted)
+    assert s.settle(.Controlling, true) == ""
+    // The same behind a plain key that isn't confirmed.
+    s.k.struck(mut s.d, .Some(103))
+    s.taps_for_herdr()
+    s.gets("a", true)
+    s.k.waited(mut s.d, s.saved, WAIT_TYPING)
+    assert s.settle(.Controlling, true) == "" && s.says() == "" && s.d.item(s.k.sheet.feedback).text.ends_with("sending again. What you typed after it was not sent.")
+}
+
+priv fn same(a: page.dom.Tree, b: page.dom.Tree) -> bool {
+    let (x, y) = (a.out.bytes.view_of(), b.out.bytes.view_of())
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { if x[i] != y[i] { return false } }
+    true
+}
+
+test "as long as letters arrive nothing is unconfirmed, however long somebody types" {
+    let s = seat(.Controlling)
+    s.press(SWITCH)
+    let waits = page.dom.Tree.new()
+    waits.out.bytes.clear()
+    waits.out.wait(WAIT_TYPING, CONFIRM)
+    for i in 1..60 {
+        s.k.typed_text(mut s.d, i)
+        if i < 4 { continue }
+        s.d.out.bytes.clear()
+        s.k.arrived(mut s.d, i - 3)
+        assert same(s.d, waits)
+    }
+    // Typing more alone doesn't count.
+    s.d.out.bytes.clear()
+    s.k.typed_text(mut s.d, 60)
+    assert s.d.out.bytes.len() == 0
+    s.k.waited(mut s.d, s.saved, WAIT_TYPING)
+    assert !s.k.takes_typing() && s.says().ends_with("[Dismiss]")
+}
+
+test "a plain key is typed by the terminal and switches nothing off, and one that it can't make is left to Herdr" {
+    let s = seat_on(.Controlling, true)
+    s.press(SWITCH)
+    let _ = s.settle(.Controlling, true)
+    let bar = s.bar()
+    for (name, says) in [("Esc", "strike Esc|"), ("Enter", "strike Enter|"), ("↑", "strike ↑|"), ("⌫", "strike Backspace|")] {
+        s.taps(name)
+        assert s.settle(.Controlling, true) == says && s.bar() == bar
+        s.k.struck(mut s.d, .Some(200))
+        s.k.show(mut s.d, .Controlling)
+        assert s.bar() == bar && s.k.takes_typing()
+        s.k.arrived(mut s.d, 200)
+    }
+    // A key by Herdr waits for the ones before it.
+    s.k.struck(mut s.d, .Some(201))
+    s.taps_for_herdr()
+    assert s.settle(.Controlling, true) == ""
+    s.k.arrived(mut s.d, 201)
+    assert s.settle(.Controlling, true) == "key Ctrl + c|"
+    s.k.key_done(mut s.d, s.saved, s.number, .Accepted)
+    // One that isn't confirmed says so where a key does, on a phone and on a computer.
+    s.k.struck(mut s.d, .Some(202))
+    s.k.waited(mut s.d, s.saved, WAIT_TYPING)
+    assert s.k.sheet.open && s.d.item(s.k.sheet.feedback).text == "Could not confirm the key. Check the terminal before sending again." && !s.k.can_send_key() && s.says() == ""
+    s.taps("Dismiss")
+    assert s.k.can_send_key()
+    let tui = seat(.Controlling)
+    tui.taps("Enter")
+    assert tui.settle(.Controlling, true) == "key Enter|"
+}
+
+test "the sheet sends a plain key once, and closes only when it arrived" {
+    let s = seat_on(.Controlling, true)
+    s.press(OPEN_SHEET)
+    s.press(SEND_CHOSEN)
+    s.press(SEND_CHOSEN)
+    assert s.settle(.Controlling, true) == "strike Esc|" && s.k.sheet.open
+    s.k.struck(mut s.d, .Some(300))
+    s.press(SEND_CHOSEN)
+    assert s.settle(.Controlling, true) == "" && s.k.sheet.open
+    s.k.arrived(mut s.d, 300)
+    assert !s.k.sheet.open
+}
+
+test "after the sheet was closed on a key that hasn't arrived, the keys beside the terminal work" {
+    let s = seat_on(.Controlling, true)
+    s.press(OPEN_SHEET)
+    s.press(SEND_CHOSEN)
+    assert s.settle(.Controlling, true) == "strike Esc|"
+    s.k.struck(mut s.d, .Some(300))
+    s.k.sheet_closed()
+    s.taps("Enter")
+    assert s.settle(.Controlling, true) == "strike Enter|"
+    s.k.struck(mut s.d, .Some(301))
+    // Opened again, it doesn't close because of the key from before.
+    s.press(OPEN_SHEET)
+    s.k.arrived(mut s.d, 300)
+    s.k.arrived(mut s.d, 301)
+    assert s.k.sheet.open
+}
+
+test "a key counts as typed only if the terminal made that very key of it" {
+    let all = [plain_key(x) for x in ["enter", "esc", "tab", "backspace", "up", "down", "left", "right", "a", "1", "/", " "]]
+    let made = [
+        "\r", "\u{1b}", "\t", "\u{7f}", "\u{1b}[A", "\u{1b}[B", "\u{1b}[D", "\u{1b}[C", "a", "1", "/", " "
+        "\u{1b}[13u", "\u{1b}[27u", "\u{1b}[9u", "\u{1b}[127u", "\u{1b}OA", "\u{1b}OB", "\u{1b}OD", "\u{1b}OC", "\u{1b}[97;;97u", "\u{1b}[49;;49u", "\u{1b}[47;;47u", "\u{1b}[32;;32u"
+    ]
+    for i in 0..all.len() { for j in 0..made.len() { assert is_stroke(all[i], made[j]) == (j % all.len() == i) } }
+    for k in all {
+        assert stroke(k) != ""
+        for text in ["", "\n", "\r\r", "\r\n", "a\r", "\u{1b}\r", "\u{1b}[27;\ru", "\u{1b}[97;\u{1b}[13u", "\u{1b}[27;5;13~", "\u{1b}[13;5u", "\u{1b}[97;;13u", "\u{1b}[1;5A", "aa"] { assert !is_stroke(k, text) }
+        assert stroke(core.model.keys.Key { super: true, ..k.clone() }) == ""
+    }
+    assert stroke(plain_key("É")) == ""
+}
+
+priv fn held_key(base: str, held: u32) -> core.model.keys.Key { core.model.keys.Key { base: base.clone(), ctrl: held & 4 != 0, alt: held & 2 != 0, shift: held & 1 != 0, super: false } }
+
+test "a key with Ctrl, Alt or Shift counts as typed only if the terminal made that very key of it" {
+    // What bloodterm makes of them without a mode, and with Kitty's and xterm's.
+    let all: Vec<(core.model.keys.Key, str, Vec<str>)> = [
+        (held_key("j", 4), "4 j", ["\n", "\u{1b}[106;5u", "\u{1b}[27;5;106~"])
+        (held_key("c", 4), "4 c", ["\u{3}", "\u{1b}[99;5u", "\u{1b}[27;5;99~"])
+        (held_key("]", 4), "4 ]", ["\u{1d}", "\u{1b}[93;5u", "\u{1b}[27;5;93~"])
+        (held_key(" ", 4), "4  ", ["\u{0}", "\u{1b}[32;5u", "\u{1b}[27;5;32~"])
+        (held_key("i", 4), "4 i", ["\u{1b}[105;5u", "\u{1b}[27;5;105~"])
+        (held_key("m", 4), "4 m", ["\u{1b}[109;5u", "\u{1b}[27;5;109~"])
+        (held_key("j", 5), "5 j", ["\u{1b}[106;6u", "\u{1b}[106:74;6u", "\u{1b}[27;6;106~"])
+        (held_key("enter", 4), "4 Enter", ["\u{1b}[13;5u", "\u{1b}[27;5;13~"])
+        (held_key("enter", 1), "1 Enter", ["\u{1b}[13;2u", "\u{1b}[27;2;13~"])
+        (held_key("enter", 2), "2 Enter", ["\u{1b}\r", "\u{1b}[13;3u", "\u{1b}[27;3;13~"])
+        (held_key("tab", 1), "1 Tab", ["\u{1b}[Z", "\u{1b}[9;2u"])
+        (held_key("p", 2), "2 p", ["\u{1b}p", "\u{1b}[112;3u", "\u{1b}[27;3;112~"])
+        (held_key("p", 1), "1 P", ["P", "\u{1b}[112:80;2;80u", "\u{1b}[27;2;80~"])
+        (held_key("[", 2), "2 [", ["\u{1b}[91;3u"])
+        (held_key("up", 2), "2 ArrowUp", ["\u{1b}[1;3A", "\u{1b}[1;3:1A"])
+        (held_key("left", 1), "1 ArrowLeft", ["\u{1b}[1;2D"])
+        (held_key("f2", 0), "0 F2", ["\u{1b}OQ", "\u{1b}[Q"])
+        (held_key("f3", 0), "0 F3", ["\u{1b}OR", "\u{1b}[13~"])
+        (held_key("f5", 4), "4 F5", ["\u{1b}[15;5~"])
+        (held_key("f3", 4), "4 F3", ["\u{1b}[13;5~"])
+    ]
+    for (key, name, _) in all {
+        assert stroke(key) == name
+        for (other, _, made) in all { for text in made { assert is_stroke(key, text) == (key == other) } }
+        // None of them is ever another key, also not together with one.
+        for text in ["", "\r", "\t", "\u{1b}", "\u{7f}", "\r\n", "\n\r", "\u{1b}[106;5u\r", "j", "p", "\u{1b}\u{1b}", "\u{1b}[", "\u{1b}[1;5R"] { assert !is_stroke(key, text) }
+        assert stroke(core.model.keys.Key { super: true, ..key.clone() }) == "" && !is_stroke(core.model.keys.Key { super: true, ..key.clone() }, "\r")
+    }
+    assert stroke(plain_key("P")) == "1 P" && is_stroke(plain_key("P"), "P") && !is_plain(plain_key("P"))
+}
+
+test "a new line is typed by the terminal, and while Reader shows, by Herdr" {
+    let s = seat_on(.Controlling, true)
+    let _ = s.settle(.Controlling, true)
+    s.k.set_agent(mut s.d, s.saved, "claude")
+    s.taps("Ctrl + J")
+    assert s.settle(.Controlling, true) == "key Ctrl + j|"
+    let t = seat_on(.Controlling, true)
+    t.press(SWITCH)
+    let _ = t.settle(.Controlling, true)
+    t.k.set_agent(mut t.d, t.saved, "claude")
+    t.taps("Ctrl + J")
+    assert t.settle(.Controlling, true) == "strike Ctrl + j|"
+}
+
+test "Enter held down on a key, a command or Send in the sheet presses it once" {
+    let s = seat_on(.Controlling, true)
+    s.k.set_agent(mut s.d, s.saved, "claude")
+    s.press(OPEN_SHEET)
+    let _ = s.settle(.Controlling, true)
+    // Picking a key in the sheet, Message and every other button stay as the browser has them.
+    let (once_only, others) = (0u64, 0u64)
+    for n in s.d.find(page.dom.ROOT, [.Button]) {
+        let act = s.d.item(n).act
+        let once = act == PRESS_KEY || act == PRESS_COMMAND || act == SEND_CHOSEN
+        if once { once_only += 1 } else { others += 1 }
+        for (key, again) in [("Enter", false), ("Enter", true), ("a", true)] {
+            let before = s.d.out.bytes.len()
+            s.k.heard(mut s.d, mut s.saved, page.dom.Heard {
+                sound: .Keydown, node: page.dom.DOCUMENT, target: n, held: page.dom.NOT_HELD, again
+                cached: false, onward: false, buttons: 0, moved: 0.0, key: key.clone(), place: key.clone(), value: "", hash: "", old_hash: ""
+            })
+            assert (s.d.out.bytes.len() > before) == (once && again && key == "Enter")
+        }
+    }
+    assert once_only > 15 && others > 10
+}

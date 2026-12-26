@@ -1,0 +1,98 @@
+/// What is kept about a shared file.
+namespace shares
+
+/// The two Herdrs, in the words of `shared.json`.
+@derive(Copy, Eq, Show)
+pub enum Herdr { Tui, Core }
+
+pub fn Herdr.word(h: Herdr) -> str { match h { .Tui => "tui", .Core => "core" } }
+
+pub fn Herdr.read(word: str) -> Option<Herdr> { match word { "tui" => .Some(.Tui), "core" => .Some(.Core), _ => .None } }
+
+/// One shared file. `shared.json` has these, newest last.
+@derive(core.json.Data, Eq, Show)
+@core.json.Data(go: "shares.Record")
+pub struct Record {
+    id: str
+    name: str
+    size: i64
+    shared_at: core.text.Time
+    /// Set once a list that has the file was in view on any device.
+    seen: bool
+    /// The terminal it came from, or `.None` for Outside Herdr.
+    @core.json.Data(omit) source: Option<Source>
+}
+
+/// The exact terminal a file came from, as it was then. Its process and that process's start make
+/// the difference: Herdr may give a later terminal the same ids, but never the same process.
+@derive(core.json.Data, Eq, Show)
+@core.json.Data(go: "shares.Source")
+pub struct Source {
+    herdr: str
+    pane_id: str
+    terminal_id: str
+    pid: i64
+    start: u64
+    /// Only for showing: what these were called when the file was shared.
+    place: str
+    @core.json.Data(omit) tab: str
+    @core.json.Data(omit) agent: str
+}
+
+/// No other terminal has this one's key, earlier or later.
+pub fn Source.key(s: Source) -> str { "${s.herdr}|${s.pane_id}|${s.terminal_id}|${s.pid}|${s.start}" }
+
+/// What the browser gets of the key, which it only compares.
+pub fn Source.handle(s: Source) -> str {
+    let sum = std.crypto.sha256(std.bytes.of_str(s.key()))
+    let text = ""
+    for i in 0..12 { text.push_hex_u64(sum[i].to_u64(), 2) }
+    text
+}
+
+/// A space or workspace as one reading of its Herdr shows it. It is never kept with a shared file:
+/// released versions refuse a `shared.json` with more in it.
+@derive(Eq, Show)
+pub struct Space {
+    herdr: Herdr
+    id: str
+    name: str
+    /// The workspace under which Home shows this worktree, in the Herdr TUI.
+    parent: Option<Parent>
+    /// Tells Shepherdr's unbroken connections to this Herdr apart. Without one, the Herdr TUI may
+    /// have given the id to another workspace since.
+    connection: Option<u64>
+    /// The terminals of a workspace of the Herdr TUI, whose ids no other terminal ever gets.
+    terminals: Vec<str>
+}
+
+/// The space above a space. There is only one level.
+@derive(Eq, Show)
+pub struct Parent { id: str, name: str, connection: Option<u64>, terminals: Vec<str> }
+
+/// A list of shared files that is in view on some device.
+@derive(Eq, Show)
+pub enum View {
+    All
+    /// One terminal's files, by its handle once a file from it is known, else by its ids now.
+    Of { handle: str, herdr: str, pane_id: str, terminal_id: str }
+}
+
+/// Whether the text is an id as this package makes them.
+pub fn is_id(text: str) -> bool { core.model.is_hex(text, 32) }
+
+/// The longest name, in bytes.
+priv const LONGEST_NAME: u64 = 200
+
+/// The name that a file is kept under: safe where it is typed or shown, and short enough for a file
+/// name, with its extension.
+fn safe_name(name: str) -> str {
+    let safe = core.text.file_name(std.bytes.of_str(name))
+    if safe.len() <= LONGEST_NAME { return safe }
+    let at = safe.rfind(".") ?? safe.len()
+    if safe.len() - at > 16 || safe[at..safe.len()].contains(" ") { at = safe.len() }
+    let limit = LONGEST_NAME - (safe.len() - at)
+    let bytes = std.bytes.of_str(safe)
+    while limit > 0 && bytes[limit] & 0xC0 == 0x80 { limit -= 1 }
+    "${core.text.owned(core.text.trim(bytes[0..limit]))}${safe[at..safe.len()]}"
+}

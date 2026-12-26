@@ -1,0 +1,397 @@
+/// Today's cases of sending and waking, against the fake Herdr Core.
+namespace tickets.wake
+
+layer NoFiles(): tickets.Files { fn shared(_id: str) -> Option<tickets.Shared> { .None } }
+
+/// What an agent does, as `shepherdr ticket` sends it
+priv fn agent_does(store: std.sync.Shared<std.sync.Mutex<tickets.Store>>, who: tickets.Terminal, request: str) needs { tickets.Files, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random, std.test.Asserts } {
+    match tickets.answer(store, tickets.Caller.new(.Some(who.clone()), .None), std.bytes.of_str(request)) {
+        .Now(r) => std.test.assert_eq_str(request, r.error, "")
+        .Later(_) => std.test.assert_eq_str(request, "it waits", "")
+    }
+}
+
+/// How the last line of a ticket's trail reads
+priv fn last_line(store: std.sync.Shared<std.sync.Mutex<tickets.Store>>) -> str {
+    store.with_mutex { mut s =>
+        if s.lookup(1) is .Some(t) {
+            let e: view tickets.Entry = t.trail[t.trail.len() - 1]
+            "${e.what} ${e.text}"
+        } else { "deleted" }
+    }
+}
+
+priv fn is_waiting(store: std.sync.Shared<std.sync.Mutex<tickets.Store>>) -> bool { store.with_mutex { mut s => if s.lookup(1) is .Some(t) { t.is_waking(asker()) } else { false } } }
+
+/// Everything of one Shepherdr, beside a fake Herdr Core that has to be served meanwhile
+struct Bench {
+    folder: str
+    w: std.sync.Shared<std.sync.Mutex<World>>
+    stops: std.sync.Shared<std.sync.Mutex<Stops>>
+    session: std.sync.Shared<std.sync.Mutex<Session>>
+    /// How far its clock is ahead of the real one
+    ahead: std.sync.Shared<std.sync.Atomic<u64>>
+    h: std.sync.Shared<Herdrs>
+}
+
+priv fn Bench.new() -> Bench needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let folder = new_folder()
+    Bench {
+        folder: folder.clone(), w: new_world(), stops: Stops.new(), session: new_session(), ahead: std.sync.Shared.new(std.sync.Atomic.new<u64>(0))
+        h: std.sync.Shared.new(Herdrs {
+            core: herdr.core.Client.new("$folder/c", herdr.core.REPLY_LIMIT), core_board: herdr.core.Board.new(true)
+            tui: herdr.tui.Client.new("", herdr.core.REPLY_LIMIT), tui_board: herdr.tui.Board.new(false), person_folder: "/"
+        })
+    }
+}
+
+priv fn Bench.end(move b: Bench) {
+    let Bench { folder: _, w, stops, session, ahead, h } = move b
+    w.release_mutex()
+    Stops.release(move stops)
+    end_session(move session)
+    ahead.release()
+    Herdrs.release(move h)
+}
+
+/// The next case: an empty store, and a Herdr Core that types while the agent is idle.
+priv fn Bench.next(b: Bench, name: str) -> Option<std.sync.Shared<std.sync.Mutex<tickets.Store>>> needs { tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.test.Asserts } {
+    b.w.with_mutex { mut x =>
+        x.manner = typed_at_status("\"idle\"")
+        x.asked = []
+        x.home = home("claude-code", "idle")
+        x.fresh = live("idle")
+        x.then = .None
+    }
+    match try tickets.open("${b.folder}/${name.replace(" ", "-")}") {
+        .Ok(store) => .Some(move store)
+        .Err(e) => {
+            std.test.assert_eq_str(name, e.text, "")
+            .None
+        }
+    }
+}
+
+priv fn Bench.gather(b: Bench) { b.ahead.with { a => { let _ = a.fetch_add(11_000_000_000, .AcqRel) } } }
+
+/// Looks once at who has to be woken, as `run` does each second.
+priv fn Bench.look(b: Bench, store: std.sync.Shared<std.sync.Mutex<tickets.Store>>)
+    needs { herdr.core.Log, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    let due = store.with_mutex { mut s => s.due_wakes() }
+    for to in due {
+        let .Some(even_working) = is_wakeable(store, tickets.Herdrs.home().core, to) else { continue }
+        provide { access.session.Everybody() } { wake(store, b.h, b.stops, to, even_working) }
+    }
+}
+
+priv fn asker_with(change: |mut tickets.Terminal| -> ()) -> Result<tickets.Live, tickets.NoAgent> {
+    let t = asker()
+    change(mut t)
+    .Ok(tickets.Live { terminal: t, status: "idle" })
+}
+
+/// Has the person answer ticket 1 and tap to send it.
+priv fn tap(store: std.sync.Shared<std.sync.Mutex<tickets.Store>>, text: str, form: tickets.Form) -> Option<tickets.Delivering> needs { tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let now = tickets.fresh_reply(tickets.terminal_who(asker())).0.form
+    let of: Result<Option<u64>, tickets.Refusal> = store.with_mutex { mut s => try s.answer(1, 1, "choice", "A. Day", "Go.", "", .Send { source: asker().handle(), text: text.clone(), now }) }
+    match of { .Ok(.Some(n)) => .Some(tickets.Delivering { number: 1, of: n, to: asker(), text: text.clone(), form }), _ => .None }
+}
+
+priv const ASK: str = "{\"op\":\"ask\",\"question\":{\"title\":\"$(touch X)\",\"options\":[\"A. Day\",\"B. Night\"]}}"
+
+priv struct Case { name: str, fresh: Result<tickets.Live, tickets.NoAgent>, manner: Manner, typed: str, line: str, then: Option<Result<tickets.Live, tickets.NoAgent>> = .None }
+
+/// `typed` is Herdr Core's condition, or `-` when nothing may be typed.
+priv fn case(name: str, fresh: Result<tickets.Live, tickets.NoAgent>, manner: Manner, typed: str, line: str) -> Case {
+    Case { name: name.clone(), fresh: fresh.clone(), manner: manner.clone(), typed: typed.clone(), line: line.clone() }
+}
+
+test "an answer is typed once, or the trail says why it wasn't" {
+    let idle = typed_at_status("\"idle\"")
+    let done = typed_at_status("\"done\"")
+    let cases = [
+        case("idle", live("idle"), idle, "idle", "sent ")
+        case("working", live("working"), typed_at_status("\"working\""), "working", "sent ")
+        case("done", live("done"), done, "", "sent ")
+        case("blocked", live("blocked"), idle, "-", "not_sent blocked")
+        case("error", live("error"), idle, "-", "not_sent error")
+        case("unknown", live("unknown"), idle, "-", "not_sent unknown")
+        case("closed", .Err(.NoTerminal), idle, "-", "not_sent closed")
+        case("a shell", .Err(.Empty), idle, "-", "not_sent no_agent")
+        case("unreadable", .Err(.Unread), idle, "-", "not_sent unreachable")
+        case("another process", asker_with({ mut t => t.pid += 1 }), idle, "idle", "sent ")
+        case("another agent", asker_with({ mut t => t.agent = "codex" }), idle, "-", "not_sent other_agent")
+        case("another agent in another process", asker_with({ mut t => { t.agent = "codex"; t.pid += 1 } }), idle, "-", "not_sent other_agent")
+        case("another core with the same address", asker_with({ mut t => { t.terminal_id = "other:t5"; t.pid += 1 } }), idle, "-", "not_sent closed")
+        case("core says blocked", live("idle"), refuses("blocked"), "idle", "not_sent blocked")
+        case("core says it changed", live("idle"), refuses("status_mismatch"), "idle", "not_sent changed")
+        case("core says it is not there", live("idle"), refuses("not_found"), "idle", "not_sent closed")
+        case("core refuses the request", live("idle"), refuses("invalid_params"), "idle", "not_sent unsupported")
+        case("core gives up", live("idle"), refuses("cancelled"), "idle", "unconfirmed ")
+        case("core fails", live("idle"), refuses("internal"), "idle", "unconfirmed ")
+        case("core hangs up", live("idle"), .HangsUp, "idle", "unconfirmed ")
+        case("ended first", live("done"), typed_at_status("null"), "", "unconfirmed no_agent")
+        case("in error first", live("done"), typed_at_status("\"error\""), "", "unconfirmed error")
+        Case { then: .Some(.Err(.Empty)), ..case("ended and noticed later", live("done"), done, "", "unconfirmed no_agent") }
+        Case { then: .Some(.Err(.NoTerminal)), ..case("closed and noticed later", live("done"), done, "", "unconfirmed closed") }
+        Case { then: .Some(live("blocked")), ..case("asks to read it", live("done"), done, "", "sent ") }
+    ]
+    provide { std.os.Libc } { provide { std.sys.Host, std.tasks.PoolTasks, core.folder.System, core.mac.System, core.owner.System } {
+        let b = Bench.new()
+        provide { Quiet(), QuietStore(), Stopping(b.stops), Made(b.w), Ahead(b.ahead), NoFiles(), SignedIn(b.session) } {
+            scope {
+                let core = fork { serve(b.w, "${b.folder}/c") }
+                for c in cases {
+                    let .Some(store) = b.next(c.name) else { continue }
+                    agent_does(store, asker(), ASK)
+                    b.w.with_mutex { mut x =>
+                        x.fresh = c.fresh.clone()
+                        x.then = c.then.clone()
+                        x.manner = c.manner.clone()
+                    }
+                    // What the page shows for an agent that is done is only the line.
+                    let is_line = if c.fresh is .Ok(l) { l.status == "done" } else { false }
+                    let text = if is_line { tickets.answered_line(1) } else { "[Shepherdr] Ticket #1 was answered.\nChoice:\n  | A. Day\nNote from the person:\n  | Go.\nDetails: shepherdr ticket show 1" }
+                    let d = tap(store, text, if is_line { .Notice } else { .Whole })
+                    std.test.assert_eq(c.name, d is .Some(_), true)
+                    if d is .Some(x) { send(store, b.h, b.stops, x) }
+                    std.test.assert_eq_str(c.name, last_line(store), c.line)
+                    let asked = sends(b.w)
+                    std.test.assert_eq(c.name, asked.len(), if c.typed == "-" { 0 } else { 1 })
+                    if asked.len() == 1 {
+                        let condition = if c.typed == "" { "{\"terminal\":\"t5\"" } else { "{\"if\":\"${c.typed}\",\"terminal\":\"t5\"" }
+                        std.test.assert_eq(c.name, asked[0].starts_with(condition), true)
+                    }
+                    // Only an answer that typed nothing is followed by a wake to the asker.
+                    std.test.assert_eq(c.name, is_waiting(store), c.line.starts_with("not_sent"))
+                    tickets.close(move store)
+                }
+                b.w.with_mutex { mut x => x.is_over = true }
+                core.join_ok()
+            }
+        }
+        b.end()
+    } }
+}
+
+priv const REVIEW: str = "{\"op\":\"ask\",\"question\":{\"title\":\"$(touch X)\",\"review\":true}}"
+priv const LINE: str = "Shepherdr: automatic notice, ticket 1 changed. Read it with: shepherdr ticket show 1"
+
+/// Whose the ticket is when the person comments on it
+priv enum Stands { ForThePerson, Open, Started }
+
+priv struct WakeCase { name: str, home: tickets.Side, stands: Stands = .ForThePerson, case: Case }
+
+priv fn wakes(name: str, shown: tickets.Side, fresh: Result<tickets.Live, tickets.NoAgent>, typed: str, line: str) -> WakeCase {
+    WakeCase { name: name.clone(), home: shown.clone(), case: case(name, fresh, typed_at_status(if typed == "" { "\"done\"" } else { "\"idle\"" }), typed, line) }
+}
+
+/// A new store in which the asker's ticket stands so, and in which the person's comment on it was
+/// gathered.
+priv fn Bench.commented(b: Bench, name: str, stands: Stands) -> Option<std.sync.Shared<std.sync.Mutex<tickets.Store>>>
+    needs { tickets.Files, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random, std.test.Asserts } {
+    let store = b.next(name)?
+    agent_does(store, asker(), REVIEW)
+    let _ = store.with_mutex { mut s => try s.set_waking(true) }
+    if !(stands is .ForThePerson) {
+        let _ = store.with_mutex { mut s => try s.answer(1, 1, "changes", "", "Hm", "", .Save { offered: true, now: .Nothing }) }
+        agent_does(store, asker(), "{\"op\":\"assign\",\"number\":1,\"to\":\"me\"}")
+        if stands is .Started { agent_does(store, asker(), "{\"op\":\"start\",\"number\":1}") }
+    }
+    let said: Result<(), tickets.Refusal> = store.with_mutex { mut s => try s.comment_by_person(1, "`touch Y`", "") }
+    std.test.assert_eq(name, said is .Ok(_), true)
+    b.gather()
+    .Some(move store)
+}
+
+test "a watcher is woken once, or goes on waiting" {
+    let old = tickets.Side { is_old: true, ..home("claude-code", "idle") }
+    let old_working = tickets.Side { is_old: true, ..home("claude-code", "working") }
+    let waits = "commented `touch Y`"
+    let woke = "woke "
+    let idle = home("claude-code", "idle")
+    let working = home("claude-code", "working")
+    let cases = [
+        wakes("idle", idle, live("idle"), "idle", woke)
+        wakes("done", home("claude-code", "done"), live("done"), "", woke)
+        wakes("working", working, live("working"), "-", waits)
+        WakeCase { stands: .Started, ..wakes("working on it", working, live("working"), "working", woke) }
+        WakeCase { stands: .Started, ..wakes("working on it by the fresh read", idle, live("working"), "working", woke) }
+        WakeCase { stands: .Open, ..wakes("working with it Open", working, live("working"), "working", woke) }
+        WakeCase { stands: .Open, ..wakes("blocked with it Open", home("claude-code", "blocked"), live("idle"), "-", waits) }
+        WakeCase { stands: .Started, ..wakes("blocked by the fresh read while on it", working, live("blocked"), "-", waits) }
+        WakeCase { stands: .Started, ..wakes("in error on it", home("claude-code", "error"), live("idle"), "-", waits) }
+        WakeCase { stands: .Started, ..wakes("working on it in an old core", old_working, live("working"), "-", "not_woken old_core") }
+        WakeCase { stands: .Started, ..wakes("working on it then ended", working, .Err(.Empty), "-", waits) }
+        wakes("blocked", home("claude-code", "blocked"), live("idle"), "-", waits)
+        wakes("error", home("claude-code", "error"), live("idle"), "-", waits)
+        wakes("unknown", home("claude-code", "unknown"), live("idle"), "-", waits)
+        wakes("working by the fresh read", idle, live("working"), "-", waits)
+        wakes("blocked by the fresh read", idle, live("blocked"), "-", waits)
+        wakes("without a status", idle, live(""), "-", waits)
+        wakes("Home is not live", tickets.Side { is_live: false, ..idle.clone() }, live("idle"), "-", waits)
+        wakes("an old core", old, live("idle"), "-", "not_woken old_core")
+        wakes("not in Home", tickets.Side { is_live: true, id: "core" }, .Err(.NoTerminal), "-", waits)
+        wakes("not there by the fresh read", idle, .Err(.NoTerminal), "-", waits)
+        wakes("a shell", home("", ""), .Err(.Empty), "-", waits)
+        wakes("a shell by the fresh read", idle, .Err(.Empty), "-", waits)
+        wakes("another agent in Home", home("codex", "idle"), asker_with({ mut t => t.agent = "codex" }), "-", waits)
+        wakes("another agent", idle, asker_with({ mut t => t.agent = "codex" }), "-", waits)
+        wakes("the same agent after a restart", idle, asker_with({ mut t => { t.pid = 9; t.start = 8 } }), "idle", woke)
+        wakes("another core with the same address", idle, asker_with({ mut t => { t.terminal_id = "other:t5"; t.pid = 9 } }), "-", waits)
+        WakeCase { case: case("", live("idle"), refuses("status_mismatch"), "idle", "not_woken changed"), ..wakes("core says it changed", idle, live("idle"), "", "") }
+        WakeCase { case: case("", live("idle"), refuses("blocked"), "idle", "not_woken blocked"), ..wakes("core says blocked", idle, live("idle"), "", "") }
+        WakeCase { case: case("", live("idle"), .HangsUp, "idle", "wake_unconfirmed "), ..wakes("no reply", idle, live("idle"), "", "") }
+        WakeCase { case: case("", live("done"), typed_at_status("null"), "", "wake_unconfirmed no_agent"), ..wakes("done then ended", home("claude-code", "done"), live("done"), "", "") }
+    ]
+    provide { std.os.Libc } { provide { std.sys.Host, std.tasks.PoolTasks, core.folder.System, core.mac.System, core.owner.System } {
+        let b = Bench.new()
+        provide { Quiet(), QuietStore(), Stopping(b.stops), Made(b.w), Ahead(b.ahead), NoFiles() } {
+            scope {
+                let core = fork { serve(b.w, "${b.folder}/c") }
+                for x in cases {
+                    let .Some(store) = b.commented(x.name, x.stands) else { continue }
+                    b.w.with_mutex { mut w =>
+                        w.home = x.home.clone()
+                        w.fresh = x.case.fresh.clone()
+                        w.manner = x.case.manner.clone()
+                    }
+                    // Looking often doesn't try again.
+                    for _ in 0..3 { b.look(store) }
+                    let want = match x.case.typed { "-" => "", "" => "{\"terminal\":\"t5\",\"text\":\"$LINE\"}", _ => "{\"if\":\"${x.case.typed}\",\"terminal\":\"t5\",\"text\":\"$LINE\"}" }
+                    std.test.assert_eq_str(x.name, std.text.join(sends(b.w), " and "), want)
+                    std.test.assert_eq_str(x.name, last_line(store), x.case.line)
+                    std.test.assert_eq(x.name, is_waiting(store), x.case.line == waits)
+                    tickets.close(move store)
+                }
+                b.w.with_mutex { mut x => x.is_over = true }
+                core.join_ok()
+            }
+        }
+        b.end()
+    } }
+}
+
+/// What ends a text that Herdr Core holds back
+priv fn end_it(b: Bench, store: std.sync.Shared<std.sync.Mutex<tickets.Store>>, how: str) needs { tickets.Files, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random, std.tasks.Tasks, std.test.Asserts } {
+    await_sends(b.w, 1)
+    let nobody: Option<tickets.Who> = .None
+    match how {
+        "turned off" => { let _ = store.with_mutex { mut s => try s.set_waking(false) } }
+        "removed" => { let _ = store.with_mutex { mut s => try s.remove_watcher(1, asker().handle()) } }
+        "deleted" => match try tickets.read_change(store, "delete", std.bytes.of_str("{\"number\":1}")) {
+            .Ok(change) => { let _ = change.make(store) }
+            .Err(_) => std.test.assert_eq_str(how, "it can't be read", "")
+        }
+        "assigned to someone else" => {
+            agent_does(store, asker(), "{\"op\":\"assign\",\"number\":1,\"to\":\"me\"}")
+            let _ = store.with_mutex { mut s => try s.assign_by_person(1, nobody) }
+        }
+        "stopped watching" => agent_does(store, asker(), "{\"op\":\"unwatch\",\"number\":1}")
+        "signed out" => sign_out(b.session)
+        "Shepherdr stops" => Stops.stop_all(b.stops)
+        _ => {}
+    }
+}
+
+/// Runs what types beside what ends it, and answers how long that took.
+priv fn while_held(b: Bench, store: std.sync.Shared<std.sync.Mutex<tickets.Store>>, how: str, types: Option<tickets.Delivering>) -> u64
+    needs { herdr.core.Log, tickets.Files, tickets.Herdrs, tickets.Listener, tickets.Log, access.session.SignIn, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks, std.test.Asserts } {
+    let start = std.sync.wait_clock_ns()
+    scope {
+        let typing = fork { if types is .Some(d) { send(store, b.h, b.stops, d) } else { b.look(store) } }
+        end_it(b, store, how)
+        typing.join_ok()
+    }
+    std.sync.wait_clock_ns() - start
+}
+
+test "a text that Herdr Core holds back is stopped at once" {
+    provide { std.os.Libc } { provide { std.sys.Host, std.tasks.PoolTasks, core.folder.System, core.mac.System, core.owner.System } {
+        for (how, sends_answer, want) in [
+            ("turned off", false, "not_woken off"), ("removed", false, "not_woken unwatched"), ("deleted", false, "deleted")
+            ("assigned to someone else", false, "not_woken reassigned"), ("stopped watching", false, "not_woken unwatched"), ("Shepherdr stops", false, "wake_unconfirmed ")
+            ("signed out", true, "unconfirmed "), ("deleted", true, "deleted"), ("Shepherdr stops", true, "unconfirmed ")
+        ] {
+            let name = "$how${if sends_answer { " while sending" } else { "" }}"
+            let b = Bench.new()
+            provide { Quiet(), QuietStore(), Stopping(b.stops), Made(b.w), Ahead(b.ahead), NoFiles(), SignedIn(b.session) } {
+                scope {
+                    let core = fork { serve(b.w, "${b.folder}/c") }
+                    let made = if sends_answer { b.next(name) } else { b.commented(name, .ForThePerson) }
+                    match move made {
+                        .Some(store) => {
+                            let d: Option<tickets.Delivering> = .None
+                            if sends_answer {
+                                agent_does(store, asker(), ASK)
+                                d = tap(store, "[Shepherdr] Ticket #1 was answered.\nChoice:\n  | A. Day\nNote from the person:\n  | Go.\nDetails: shepherdr ticket show 1", .Whole)
+                            }
+                            b.w.with_mutex { mut x => x.manner = .Holds }
+                            let took = while_held(b, store, how, d)
+                            std.test.assert_eq_str(name, last_line(store), want)
+                            std.test.assert_eq(name, took < 5_000_000_000, true)
+                            std.test.assert_eq(name, sends(b.w).len(), 1)
+                            std.test.assert_eq(name, is_waiting(store), false)
+                            tickets.close(move store)
+                        }
+                        .None => {}
+                    }
+                    b.w.with_mutex { mut x => x.is_over = true }
+                    core.join_ok()
+                }
+            }
+            b.end()
+        }
+    } }
+}
+
+test "somebody who signed out sends nothing" {
+    provide { std.os.Libc } { provide { std.sys.Host, std.tasks.PoolTasks, core.folder.System, core.mac.System, core.owner.System } {
+        let b = Bench.new()
+        provide { Quiet(), QuietStore(), Stopping(b.stops), Made(b.w), Ahead(b.ahead), NoFiles(), SignedIn(b.session) } {
+            match b.next("one") {
+                .Some(store) => {
+                    agent_does(store, asker(), ASK)
+                    let d = tap(store, "[Shepherdr] Ticket #1 was answered.\nChoice:\n  | A. Day\nNote from the person:\n  | Go.\nDetails: shepherdr ticket show 1", .Whole)
+                    sign_out(b.session)
+                    if d is .Some(x) { send(store, b.h, b.stops, x) }
+                    std.test.assert_eq_str("the trail", last_line(store), "not_sent signed_out")
+                    tickets.close(move store)
+                }
+                .None => {}
+            }
+        }
+        b.end()
+    } }
+}
+
+test "it wakes by itself, one line at a time, until it is stopped" {
+    provide { std.os.Libc } { provide { std.sys.Host, std.tasks.PoolTasks, core.folder.System, core.mac.System, core.owner.System } {
+        let b = Bench.new()
+        provide { Quiet(), QuietStore(), Stopping(b.stops), Made(b.w), Ahead(b.ahead), NoFiles() } {
+            scope {
+                let core = fork { serve(b.w, "${b.folder}/c") }
+                match b.commented("one", .ForThePerson) {
+                    .Some(store) => {
+                        b.w.with_mutex { mut x => x.manner = .Holds }
+                        scope {
+                            let waking = fork { run(store, b.h, b.stops) }
+                            await_sends(b.w, 1)
+                            // It looks again meanwhile.
+                            let _ = try std.tasks.sleep(std.time.millis(1500))
+                            Stops.stop_all(b.stops)
+                            waking.join_ok()
+                        }
+                        std.test.assert_eq("texts", sends(b.w).len(), 1)
+                        std.test.assert_eq_str("the trail", last_line(store), "wake_unconfirmed ")
+                        tickets.close(move store)
+                    }
+                    .None => {}
+                }
+                b.w.with_mutex { mut x => x.is_over = true }
+                core.join_ok()
+            }
+        }
+        b.end()
+    } }
+}

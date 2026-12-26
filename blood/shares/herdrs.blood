@@ -1,0 +1,123 @@
+/// Which terminal a command runs in. What the command says is only a hint for where to look.
+namespace shares
+
+/// A terminal as its Herdr shows it now: its process, and what the page calls it.
+@derive(Eq, Show)
+pub struct Terminal {
+    pid: i64
+    pane_id: str
+    terminal_id: str
+    place: str
+    tab: str
+    agent: str
+    /// The agent's status in Herdr Core's own word, which is what Core looks at before it types.
+    status: str
+    /// The space that it is in, if any.
+    space: Option<Space>
+}
+
+/// The Herdrs that Shepherdr follows.
+pub shareable service Herdrs {
+    /// The socket of the one that is followed, or `.None`.
+    fn socket(herdr: Herdr) -> Option<str>;
+    /// Reads one terminal from its Herdr now, by the name that a command has for it. It takes five
+    /// seconds at most. `.None` if there is no such terminal.
+    fn terminal(herdr: Herdr, name: str) -> Option<Terminal> fails { core.private.Refused };
+    /// Whether the terminal is there now, and is still the same.
+    fn is_current(source: Source) -> bool;
+}
+
+/// Where a command says that it runs, from its environment.
+@derive(core.json.Data, Eq, Show)
+@core.json.Data(go: "shares.Claim")
+struct Claim { @core.json.Data(omit) tui: Option<TuiClaim>, @core.json.Data(omit) core: Option<CoreClaim> }
+
+@derive(core.json.Data, Eq, Show)
+@core.json.Data(go: "shares.TUIClaim")
+struct TuiClaim { socket: str, pane: str }
+
+@derive(core.json.Data, Eq, Show)
+@core.json.Data(go: "shares.CoreClaim")
+struct CoreClaim { socket: str, terminal: str }
+
+/// The terminal that a claim names and the space it is in, if the claim is true: the process of that
+/// terminal, read from Herdr now, has to be one of those that started the asking one. `.None` is
+/// Outside Herdr.
+fn attribute(peer: i64, claim: Claim) -> Option<(Source, Option<Space>)> needs { core.mac.System, Herdrs, std.sys.Fs } {
+    let named: Vec<(Herdr, str, str)> = []
+    if claim.tui is .Some(c) { named.push((.Tui, c.socket.clone(), c.pane.clone())) }
+    if claim.core is .Some(c) { named.push((.Core, c.socket.clone(), c.terminal.clone())) }
+    for (herdr, socket, name) in named {
+        let followed = Herdrs.socket(herdr) ?? continue
+        if followed == "" || name == "" || !socket.starts_with("/") || std.path.normalize(socket) != std.path.normalize(followed) { continue }
+        let terminal = (Herdrs.terminal(herdr, name) ?? .None) ?? continue
+        if terminal.pid <= 1 { continue }
+        let facts = facts_of(terminal.pid) ?? continue
+        if !is_under(peer, terminal.pid) { continue }
+        // It must still be the process that was looked at.
+        if facts_of(terminal.pid) != .Some(facts) { continue }
+        return .Some((source_of(herdr, terminal, facts.start), terminal.space.clone()))
+    }
+    .None
+}
+
+priv fn source_of(herdr: Herdr, t: Terminal, start: u64) -> Source {
+    Source {
+        herdr: herdr.word(), pane_id: t.pane_id.clone(), terminal_id: t.terminal_id.clone(), pid: t.pid, start
+        place: t.place.clone(), tab: t.tab.clone(), agent: t.agent.clone()
+    }
+}
+
+/// A terminal that has an agent now.
+@derive(Eq, Show)
+pub struct LiveAgent {
+    source: Source
+    space: Option<Space>
+    status: str
+    /// The terminal's own name in its Herdr. Only a list of terminals has it.
+    name: str
+}
+
+@derive(Eq, Show)
+pub enum NoAgent { NotThere, WithoutAgent, Unread { text: str } }
+
+/// A terminal that a person picked or that asked something, read now. Its source is of the same kind
+/// as that of a shared file, so the two can be compared.
+pub fn agent_terminal(herdr: Herdr, name: str) -> LiveAgent needs { core.mac.System, Herdrs, std.sys.Fs } fails { NoAgent } {
+    if Herdrs.socket(herdr) is .None { fail .Unread { text: "that Herdr isn't followed" } }
+    let found = Herdrs.terminal(herdr, name) catch { core.private.Refused { text } => fail .Unread { text } }
+    let t = found ?? fail .NotThere
+    // No process runs in it while Herdr Core starts it again.
+    if t.agent == "" || t.pid <= 1 { fail .WithoutAgent }
+    let facts = facts_of(t.pid) ?? fail .Unread { text: "the terminal's process can't be read" }
+    LiveAgent { source: source_of(herdr, t, facts.start), space: t.space.clone(), status: t.status.clone(), name: "" }
+}
+
+/// The same for an id that an agent gave, which doesn't say whose it is. One that both Herdrs have
+/// names no terminal.
+pub fn agent_by_id(id: str) -> LiveAgent needs { core.mac.System, Herdrs, std.sys.Fs } fails { NoAgent } {
+    let count: u64 = 0
+    let found: Option<LiveAgent> = .None
+    let gone: Option<NoAgent> = .None
+    let unread: Option<NoAgent> = .None
+    for herdr in [Herdr.Core, .Tui] {
+        if Herdrs.socket(herdr) is .None { continue }
+        let asked: Result<LiveAgent, NoAgent> = try agent_terminal(herdr, id)
+        match asked {
+            .Ok(live) => {
+                count += 1
+                found = .Some(live.clone())
+            }
+            .Err(.WithoutAgent) => gone = .Some(.WithoutAgent)
+            .Err(.NotThere) => if gone is .None { gone = .Some(.NotThere) }
+            .Err(why) => unread = .Some(why.clone())
+        }
+    }
+    if count > 1 { fail .NotThere }
+    if found is .Some(live) { return live.clone() }
+    if count == 0 {
+        if gone is .Some(why) { fail why.clone() }
+        if unread is .Some(why) { fail why.clone() }
+    }
+    fail .NotThere
+}

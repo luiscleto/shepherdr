@@ -1,0 +1,39 @@
+/// The sign-in behind a page. Once it is signed out or revoked, nothing of it reaches a Herdr or the
+/// page any more, not even what was already on its way.
+namespace access.session
+
+/// The session of one page or request.
+pub shareable service SignIn {
+    /// Runs `step` only if the session is valid, and answers whether it did. A sign-out that comes
+    /// meanwhile waits until `step` is done. `step` itself never waits for anybody.
+    fn guard(step: || -> ()) -> bool;
+    /// Notes a stream that is open. `signal` is signalled when the session is over, at once if it
+    /// is over already. Answers a number for `leave`.
+    fn join(move signal: std.sync.InboxSignal) -> u64;
+    /// The stream has ended. A sign-out answers only after every stream has left.
+    fn leave(id: u64);
+}
+
+/// Without sign-in everybody who gets here may do everything.
+pub layer Everybody(): SignIn {
+    fn guard(step: || -> ()) -> bool {
+        step()
+        true
+    }
+    fn join(move signal: std.sync.InboxSignal) -> u64 {
+        signal.release()
+        0
+    }
+    fn leave(id: u64) {}
+}
+
+/// Notes a stream with the session. Answers what is ready when that is over, and the number for
+/// `SignIn.leave`.
+pub fn join(mut slot: std.sync.IoSlot) -> (std.sync.WaitSource, Option<u64>) needs { SignIn } {
+    let over = slot.inbox()
+    let joined: Option<u64> = match slot.inbox_signal(over) {
+        .Some(signal) => .Some(SignIn.join(move signal))
+        .None => .None
+    }
+    (over, joined)
+}

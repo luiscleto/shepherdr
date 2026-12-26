@@ -1,0 +1,117 @@
+namespace core.json
+
+priv fn refuse(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
+
+/// `NotRunning` is `not_running`.
+priv fn snake(name: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(name) {
+        if std.text.is_ascii_upper(b) && out != "" { out.push("_") }
+        out.push_byte(std.text.ascii_lower(b) & 127)
+    }
+    out
+}
+
+/// Writes `Data` for a struct, or for an enum without data.
+pub fn derive_data(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let go = std.meta.attr_str(std.meta.def_attrs(s, s.target), "go", info.name)?
+    match info.shape {
+        .Struct { linear: false, fields } => derive_struct(s, go, fields)?
+        .Enum { linear: false, variants } => derive_enum(s, go, variants)?
+        _ => fail refuse("", "core.json.Data is for structs and for enums without data")
+    }
+}
+
+priv fn derive_struct(s: std.meta.Schema, go: str, fields: Vec<std.meta.Field>) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    if fields.len() > 64 { fail refuse("", "core.json.Data takes at most 64 fields") }
+    let b = std.meta.builder(s)
+    let t = s.trait_def
+    let x = std.meta.param(mut b, 0)
+    let w = std.meta.param(mut b, 1)
+    let doc = std.meta.param(mut b, 1)
+    let r = std.meta.param(mut b, 2)
+    let seen = std.meta.local(mut b, "seen")
+    let writes: Vec<std.meta.Expr> = []
+    let blanks: Vec<std.meta.FieldInit> = []
+    let all_blank = quote { true }
+    let needed: u64 = 0
+    // The chain of names is built from its end.
+    let take = quote { core.json.Reader.unknown(mut $r, $doc) }
+    let k = fields.len()
+    while k > 0 {
+        k -= 1
+        let f = fields[k]
+        let name = std.meta.attr_str(f.attrs, "name", f.name)?
+        let slot = quote { $x.$(f.name) }
+        all_blank = quote { $t.is_blank($slot) && $all_blank }
+        if std.meta.attr_bool(f.attrs, "skip")? { continue }
+        let bit = 1u64 << k
+        if !std.meta.attr_bool(f.attrs, "omit")? { needed = needed | bit }
+        take = quote {
+            if core.json.Reader.is($r, $name) { $seen = $seen | $bit; $t.read(mut $slot, $doc, mut $r) } else { $take }
+        }
+    }
+    for f in fields {
+        blanks.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $t.blank() } })
+        if std.meta.attr_bool(f.attrs, "skip")? { continue }
+        let name = std.meta.attr_str(f.attrs, "name", f.name)?
+        let slot = quote { $x.$(f.name) }
+        let put = quote { core.json.Writer.name(mut $w, $name); $t.write($slot, mut $w) }
+        writes.push(if std.meta.attr_bool(f.attrs, "omit")? { quote { if !$t.is_blank($slot) { $put } } } else { put })
+    }
+    let number = std.meta.u64_ty(mut b)
+    let none = quote { 0 }
+    let walk = quote {
+        while core.json.Reader.next_name(mut $r, $doc) { $take };
+        core.json.Reader.close(mut $r, $seen, $needed)
+    }
+    let read = std.meta.let_expr(mut b, "seen", number, none, walk)
+    let fresh = std.meta.quote_record(mut b, s.target, blanks)
+    let blank = std.meta.quote_record(mut b, s.target, [std.meta.FieldInit { name: f.name.clone(), value: quote { $t.blank() } } for f in fields])
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "write", overflow: .Default, body: quote { core.json.Writer.open(mut $w, 123); ..$writes; core.json.Writer.close(mut $w, 125) } }
+        std.meta.ImplFn { name: "read", overflow: .Default, body: quote { if core.json.Reader.open(mut $r, $doc, 123, $go) { if core.json.Reader.starts_blank($r) { $x = $fresh }; $read }; true } }
+        std.meta.ImplFn { name: "is_blank", overflow: .Default, body: all_blank }
+        std.meta.ImplFn { name: "blank", overflow: .Default, body: blank }
+        std.meta.ImplFn { name: "go", overflow: .Default, body: quote { $go } }
+    ])
+}
+
+priv fn derive_enum(s: std.meta.Schema, go: str, variants: Vec<std.meta.Variant>) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let target = s.target
+    let x = std.meta.param(mut b, 0)
+    let w = std.meta.param(mut b, 1)
+    let doc = std.meta.param(mut b, 1)
+    let r = std.meta.param(mut b, 2)
+    let names: Vec<std.meta.MatchArm> = []
+    let start = std.meta.local(mut b, "start")
+    let found = std.meta.local(mut b, "found")
+    let take = quote { core.json.Reader.unfit_text(mut $r, $start, $go) }
+    let k = variants.len()
+    while k > 0 {
+        k -= 1
+        let v = variants[k]
+        if v.fields.len() > 0 { fail refuse(v.name, "core.json.Data is for enums without data") }
+        let name = std.meta.attr_str(v.attrs, "name", snake(v.name))?
+        let pat = std.meta.variant_bind_pat(mut b, target, v.name, "", [])
+        names.push(std.meta.arm(mut b, pat, quote { $name }))
+        take = quote { if $found == $name { $x = $target.$(v.name) {} } else { $take } }
+    }
+    let number = std.meta.u64_ty(mut b)
+    let text = std.meta.push_ty(mut b, .Str)
+    let next = quote { core.json.Reader.text(mut $r, $doc, $go) }
+    let here = quote { core.json.Reader.here(mut $r, $doc) }
+    let some = quote { if $found != "" { $take } }
+    let bound = std.meta.let_expr(mut b, "found", text, next, some)
+    let read = std.meta.let_expr(mut b, "start", number, here, bound)
+    let first = variants[0].name.clone()
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "write", overflow: .Default, body: quote { core.json.Writer.string(mut $w, match $x { ..$names }) } }
+        std.meta.ImplFn { name: "read", overflow: .Default, body: quote { $read; true } }
+        std.meta.ImplFn { name: "is_blank", overflow: .Default, body: quote { false } }
+        std.meta.ImplFn { name: "blank", overflow: .Default, body: quote { $target.$first {} } }
+        std.meta.ImplFn { name: "go", overflow: .Default, body: quote { $go } }
+    ])
+}

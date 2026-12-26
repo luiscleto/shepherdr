@@ -1,0 +1,217 @@
+how	input	output	error
+string		""	
+string-plain-line		""\x0a	
+map-key		{"":1}	
+string	plain	"plain"	
+string-plain-line	plain	"plain"\x0a	
+map-key	plain	{"plain":1}	
+string	 	" "	
+string-plain-line	 	" "\x0a	
+map-key	 	{" ":1}	
+string	a"b	"a\\"b"	
+string-plain-line	a"b	"a\\"b"\x0a	
+map-key	a"b	{"a\\"b":1}	
+string	a\\b	"a\\\\b"	
+string-plain-line	a\\b	"a\\\\b"\x0a	
+map-key	a\\b	{"a\\\\b":1}	
+string	a/b	"a/b"	
+string-plain-line	a/b	"a/b"\x0a	
+map-key	a/b	{"a/b":1}	
+string	<b>&amp;</b>	"\\u003cb\\u003e\\u0026amp;\\u003c/b\\u003e"	
+string-plain-line	<b>&amp;</b>	"<b>&amp;</b>"\x0a	
+map-key	<b>&amp;</b>	{"\\u003cb\\u003e\\u0026amp;\\u003c/b\\u003e":1}	
+string	'	"'"	
+string-plain-line	'	"'"\x0a	
+map-key	'	{"'":1}	
+string	\xe2\x80\xa8	"\\u2028"	
+string-plain-line	\xe2\x80\xa8	"\\u2028"\x0a	
+map-key	\xe2\x80\xa8	{"\\u2028":1}	
+string	\xe2\x80\xa9	"\\u2029"	
+string-plain-line	\xe2\x80\xa9	"\\u2029"\x0a	
+map-key	\xe2\x80\xa9	{"\\u2029":1}	
+string	a\xe2\x80\xa8b\xe2\x80\xa9c	"a\\u2028b\\u2029c"	
+string-plain-line	a\xe2\x80\xa8b\xe2\x80\xa9c	"a\\u2028b\\u2029c"\x0a	
+map-key	a\xe2\x80\xa8b\xe2\x80\xa9c	{"a\\u2028b\\u2029c":1}	
+string	\x00	"\\u0000"	
+string-plain-line	\x00	"\\u0000"\x0a	
+map-key	\x00	{"\\u0000":1}	
+string	\x01\x02\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x1b\x1f	"\\u0001\\u0002\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u001b\\u001f"	
+string-plain-line	\x01\x02\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x1b\x1f	"\\u0001\\u0002\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u001b\\u001f"\x0a	
+map-key	\x01\x02\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x1b\x1f	{"\\u0001\\u0002\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u001b\\u001f":1}	
+string	\x7f	"\x7f"	
+string-plain-line	\x7f	"\x7f"\x0a	
+map-key	\x7f	{"\x7f":1}	
+string	\xc2\x80\xc2\x85\xc2\x9f	"\xc2\x80\xc2\x85\xc2\x9f"	
+string-plain-line	\xc2\x80\xc2\x85\xc2\x9f	"\xc2\x80\xc2\x85\xc2\x9f"\x0a	
+map-key	\xc2\x80\xc2\x85\xc2\x9f	{"\xc2\x80\xc2\x85\xc2\x9f":1}	
+string	\xc2\xa0	"\xc2\xa0"	
+string-plain-line	\xc2\xa0	"\xc2\xa0"\x0a	
+map-key	\xc2\xa0	{"\xc2\xa0":1}	
+string	\xc2\xad	"\xc2\xad"	
+string-plain-line	\xc2\xad	"\xc2\xad"\x0a	
+map-key	\xc2\xad	{"\xc2\xad":1}	
+string	\xc3\xa9	"\xc3\xa9"	
+string-plain-line	\xc3\xa9	"\xc3\xa9"\x0a	
+map-key	\xc3\xa9	{"\xc3\xa9":1}	
+string	e\xcc\x81	"e\xcc\x81"	
+string-plain-line	e\xcc\x81	"e\xcc\x81"\x0a	
+map-key	e\xcc\x81	{"e\xcc\x81":1}	
+string	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e	"\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e"	
+string-plain-line	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e	"\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e"\x0a	
+map-key	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e	{"\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e":1}	
+string	\xf0\x9f\x98\x80	"\xf0\x9f\x98\x80"	
+string-plain-line	\xf0\x9f\x98\x80	"\xf0\x9f\x98\x80"\x0a	
+map-key	\xf0\x9f\x98\x80	{"\xf0\x9f\x98\x80":1}	
+string	\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb	"\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb"	
+string-plain-line	\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb	"\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb"\x0a	
+map-key	\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb	{"\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb":1}	
+string	\xe2\x80\x8b\xe2\x80\x8c\xe2\x80\x8d\xe2\x80\x8e\xe2\x80\x8f	"\xe2\x80\x8b\xe2\x80\x8c\xe2\x80\x8d\xe2\x80\x8e\xe2\x80\x8f"	
+string-plain-line	\xe2\x80\x8b\xe2\x80\x8c\xe2\x80\x8d\xe2\x80\x8e\xe2\x80\x8f	"\xe2\x80\x8b\xe2\x80\x8c\xe2\x80\x8d\xe2\x80\x8e\xe2\x80\x8f"\x0a	
+map-key	\xe2\x80\x8b\xe2\x80\x8c\xe2\x80\x8d\xe2\x80\x8e\xe2\x80\x8f	{"\xe2\x80\x8b\xe2\x80\x8c\xe2\x80\x8d\xe2\x80\x8e\xe2\x80\x8f":1}	
+string	\xe2\x80\xaa\xe2\x80\xae\xe2\x81\xa6\xe2\x81\xa9	"\xe2\x80\xaa\xe2\x80\xae\xe2\x81\xa6\xe2\x81\xa9"	
+string-plain-line	\xe2\x80\xaa\xe2\x80\xae\xe2\x81\xa6\xe2\x81\xa9	"\xe2\x80\xaa\xe2\x80\xae\xe2\x81\xa6\xe2\x81\xa9"\x0a	
+map-key	\xe2\x80\xaa\xe2\x80\xae\xe2\x81\xa6\xe2\x81\xa9	{"\xe2\x80\xaa\xe2\x80\xae\xe2\x81\xa6\xe2\x81\xa9":1}	
+string	\xef\xbb\xbf	"\xef\xbb\xbf"	
+string-plain-line	\xef\xbb\xbf	"\xef\xbb\xbf"\x0a	
+map-key	\xef\xbb\xbf	{"\xef\xbb\xbf":1}	
+string	\xef\xbf\xbd	"\xef\xbf\xbd"	
+string-plain-line	\xef\xbf\xbd	"\xef\xbf\xbd"\x0a	
+map-key	\xef\xbf\xbd	{"\xef\xbf\xbd":1}	
+string	\xef\xbf\xbe\xef\xbf\xbf	"\xef\xbf\xbe\xef\xbf\xbf"	
+string-plain-line	\xef\xbf\xbe\xef\xbf\xbf	"\xef\xbf\xbe\xef\xbf\xbf"\x0a	
+map-key	\xef\xbf\xbe\xef\xbf\xbf	{"\xef\xbf\xbe\xef\xbf\xbf":1}	
+string	\xee\x80\x80	"\xee\x80\x80"	
+string-plain-line	\xee\x80\x80	"\xee\x80\x80"\x0a	
+map-key	\xee\x80\x80	{"\xee\x80\x80":1}	
+string	\xf4\x8f\xbf\xbf	"\xf4\x8f\xbf\xbf"	
+string-plain-line	\xf4\x8f\xbf\xbf	"\xf4\x8f\xbf\xbf"\x0a	
+map-key	\xf4\x8f\xbf\xbf	{"\xf4\x8f\xbf\xbf":1}	
+string	\xf3\xa0\x80\x81	"\xf3\xa0\x80\x81"	
+string-plain-line	\xf3\xa0\x80\x81	"\xf3\xa0\x80\x81"\x0a	
+map-key	\xf3\xa0\x80\x81	{"\xf3\xa0\x80\x81":1}	
+string	\xcd\xb8	"\xcd\xb8"	
+string-plain-line	\xcd\xb8	"\xcd\xb8"\x0a	
+map-key	\xcd\xb8	{"\xcd\xb8":1}	
+string	\xf0\x9f\xab\xa8	"\xf0\x9f\xab\xa8"	
+string-plain-line	\xf0\x9f\xab\xa8	"\xf0\x9f\xab\xa8"\x0a	
+map-key	\xf0\x9f\xab\xa8	{"\xf0\x9f\xab\xa8":1}	
+string	\xf0\x9f\x9b\x98	"\xf0\x9f\x9b\x98"	
+string-plain-line	\xf0\x9f\x9b\x98	"\xf0\x9f\x9b\x98"\x0a	
+map-key	\xf0\x9f\x9b\x98	{"\xf0\x9f\x9b\x98":1}	
+string	\xff	"\xef\xbf\xbd"	
+string-plain-line	\xff	"\xef\xbf\xbd"\x0a	
+map-key	\xff	{"\xef\xbf\xbd":1}	
+string	a\xffb	"a\xef\xbf\xbdb"	
+string-plain-line	a\xffb	"a\xef\xbf\xbdb"\x0a	
+map-key	a\xffb	{"a\xef\xbf\xbdb":1}	
+string	\xff\xfe\xfd	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"	
+string-plain-line	\xff\xfe\xfd	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"\x0a	
+map-key	\xff\xfe\xfd	{"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd":1}	
+string	\xc3	"\xef\xbf\xbd"	
+string-plain-line	\xc3	"\xef\xbf\xbd"\x0a	
+map-key	\xc3	{"\xef\xbf\xbd":1}	
+string	\xc3(	"\xef\xbf\xbd("	
+string-plain-line	\xc3(	"\xef\xbf\xbd("\x0a	
+map-key	\xc3(	{"\xef\xbf\xbd(":1}	
+string	\xe2\x82	"\xef\xbf\xbd\xef\xbf\xbd"	
+string-plain-line	\xe2\x82	"\xef\xbf\xbd\xef\xbf\xbd"\x0a	
+map-key	\xe2\x82	{"\xef\xbf\xbd\xef\xbf\xbd":1}	
+string	\xe2\x82x	"\xef\xbf\xbd\xef\xbf\xbdx"	
+string-plain-line	\xe2\x82x	"\xef\xbf\xbd\xef\xbf\xbdx"\x0a	
+map-key	\xe2\x82x	{"\xef\xbf\xbd\xef\xbf\xbdx":1}	
+string	\xf0\x9f\x98	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"	
+string-plain-line	\xf0\x9f\x98	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"\x0a	
+map-key	\xf0\x9f\x98	{"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd":1}	
+string	\xed\xa0\x80	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"	
+string-plain-line	\xed\xa0\x80	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"\x0a	
+map-key	\xed\xa0\x80	{"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd":1}	
+string	\xed\xa0\xbd\xed\xb8\x80	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"	
+string-plain-line	\xed\xa0\xbd\xed\xb8\x80	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"\x0a	
+map-key	\xed\xa0\xbd\xed\xb8\x80	{"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd":1}	
+string	\xc0\xaf	"\xef\xbf\xbd\xef\xbf\xbd"	
+string-plain-line	\xc0\xaf	"\xef\xbf\xbd\xef\xbf\xbd"\x0a	
+map-key	\xc0\xaf	{"\xef\xbf\xbd\xef\xbf\xbd":1}	
+string	\xf4\x90\x80\x80	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"	
+string-plain-line	\xf4\x90\x80\x80	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"\x0a	
+map-key	\xf4\x90\x80\x80	{"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd":1}	
+string	\xf5\x80\x80\x80	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"	
+string-plain-line	\xf5\x80\x80\x80	"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd"\x0a	
+map-key	\xf5\x80\x80\x80	{"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd":1}	
+string	\x80\x80	"\xef\xbf\xbd\xef\xbf\xbd"	
+string-plain-line	\x80\x80	"\xef\xbf\xbd\xef\xbf\xbd"\x0a	
+map-key	\x80\x80	{"\xef\xbf\xbd\xef\xbf\xbd":1}	
+string	ok\xe2(\xa1ok	"ok\xef\xbf\xbd(\xef\xbf\xbdok"	
+string-plain-line	ok\xe2(\xa1ok	"ok\xef\xbf\xbd(\xef\xbf\xbdok"\x0a	
+map-key	ok\xe2(\xa1ok	{"ok\xef\xbf\xbd(\xef\xbf\xbdok":1}	
+float64	0	0	
+float64	-0	-0	
+float64	1	1	
+float64	1.0	1	
+float64	0.1	0.1	
+float64	100	100	
+float64	123456789	123456789	
+float64	1e20	100000000000000000000	
+float64	1e21	1e+21	
+float64	123456789012345680000	123456789012345680000	
+float64	1e-6	0.000001	
+float64	1e-7	1e-7	
+float64	1.5e-9	1.5e-9	
+float64	1e100	1e+100	
+float64	-1e-7	-1e-7	
+float64	1.7976931348623157e308	1.7976931348623157e+308	
+float64	5e-324	5e-324	
+float64	0.30000000000000004	0.30000000000000004	
+float64	1735141500000	1735141500000	
+float64	1735141500000.5	1735141500000.5	
+float64	NaN		json: unsupported value: NaN
+float64	+Inf		json: unsupported value: +Inf
+value	int64 min	-9223372036854775808	
+value-indent-2	int64 min	-9223372036854775808	
+value	int64 max	9223372036854775807	
+value-indent-2	int64 max	9223372036854775807	
+value	uint64 max	18446744073709551615	
+value-indent-2	uint64 max	18446744073709551615	
+value	bytes 0 to 4	"AAECAwQ="	
+value-indent-2	bytes 0 to 4	"AAECAwQ="	
+value	bytes fb ff	"+/8="	
+value-indent-2	bytes fb ff	"+/8="	
+value	empty bytes	""	
+value-indent-2	empty bytes	""	
+value	nil bytes	null	
+value-indent-2	nil bytes	null	
+value	nil list	null	
+value-indent-2	nil list	null	
+value	empty list	[]	
+value-indent-2	empty list	[]	
+value	nil map	null	
+value-indent-2	nil map	null	
+value	empty map	{}	
+value-indent-2	empty map	{}	
+value	map order	{"":7,"10":8,"9":9,"B":3,"a":2,"b":1,"\xc3\xa9":4,"\xef\xbf\xbf":5,"\xf0\x9f\x98\x80":6}	
+value-indent-2	map order	{\x0a  "": 7,\x0a  "10": 8,\x0a  "9": 9,\x0a  "B": 3,\x0a  "a": 2,\x0a  "b": 1,\x0a  "\xc3\xa9": 4,\x0a  "\xef\xbf\xbf": 5,\x0a  "\xf0\x9f\x98\x80": 6\x0a}	
+value	zero sample	{"text":"","request_id":0,"number":0,"key":"","small":0,"flag":false,"real":0,"maybe":null,"inner":{"name":"","count":0},"pointer":null,"list":null,"items":null,"map":null,"raw":null,"bytes":null,"at":"0001-01-01T00:00:00Z","later":null}	
+value-indent-2	zero sample	{\x0a  "text": "",\x0a  "request_id": 0,\x0a  "number": 0,\x0a  "key": "",\x0a  "small": 0,\x0a  "flag": false,\x0a  "real": 0,\x0a  "maybe": null,\x0a  "inner": {\x0a    "name": "",\x0a    "count": 0\x0a  },\x0a  "pointer": null,\x0a  "list": null,\x0a  "items": null,\x0a  "map": null,\x0a  "raw": null,\x0a  "bytes": null,\x0a  "at": "0001-01-01T00:00:00Z",\x0a  "later": null\x0a}	
+value	zero omitting	{"inner":{"name":"","count":0},"at":"0001-01-01T00:00:00Z"}	
+value-indent-2	zero omitting	{\x0a  "inner": {\x0a    "name": "",\x0a    "count": 0\x0a  },\x0a  "at": "0001-01-01T00:00:00Z"\x0a}	
+value	omitting with empty but not nil	{"maybe":"","inner":{"name":"","count":0},"pointer":{"name":"","count":0},"at":"0001-01-01T00:00:00Z"}	
+value-indent-2	omitting with empty but not nil	{\x0a  "maybe": "",\x0a  "inner": {\x0a    "name": "",\x0a    "count": 0\x0a  },\x0a  "pointer": {\x0a    "name": "",\x0a    "count": 0\x0a  },\x0a  "at": "0001-01-01T00:00:00Z"\x0a}	
+value	raw message with spaces and <	{"text":"","request_id":0,"number":0,"key":"","small":0,"flag":false,"real":0,"maybe":null,"inner":{"name":"","count":0},"pointer":null,"list":null,"items":null,"map":null,"raw":{"b":[1.0,1e3,"\\u003c\\u003c/\\/"],"a":null},"bytes":null,"at":"0001-01-01T00:00:00Z","later":null}	
+value-indent-2	raw message with spaces and <	{\x0a  "text": "",\x0a  "request_id": 0,\x0a  "number": 0,\x0a  "key": "",\x0a  "small": 0,\x0a  "flag": false,\x0a  "real": 0,\x0a  "maybe": null,\x0a  "inner": {\x0a    "name": "",\x0a    "count": 0\x0a  },\x0a  "pointer": null,\x0a  "list": null,\x0a  "items": null,\x0a  "map": null,\x0a  "raw": {\x0a    "b": [\x0a      1.0,\x0a      1e3,\x0a      "\\u003c\\u003c/\\/"\x0a    ],\x0a    "a": null\x0a  },\x0a  "bytes": null,\x0a  "at": "0001-01-01T00:00:00Z",\x0a  "later": null\x0a}	
+value	raw message with bad UTF-8	{"text":"","request_id":0,"number":0,"key":"","small":0,"flag":false,"real":0,"maybe":null,"inner":{"name":"","count":0},"pointer":null,"list":null,"items":null,"map":null,"raw":"\xff","bytes":null,"at":"0001-01-01T00:00:00Z","later":null}	
+value-indent-2	raw message with bad UTF-8	{\x0a  "text": "",\x0a  "request_id": 0,\x0a  "number": 0,\x0a  "key": "",\x0a  "small": 0,\x0a  "flag": false,\x0a  "real": 0,\x0a  "maybe": null,\x0a  "inner": {\x0a    "name": "",\x0a    "count": 0\x0a  },\x0a  "pointer": null,\x0a  "list": null,\x0a  "items": null,\x0a  "map": null,\x0a  "raw": "\xff",\x0a  "bytes": null,\x0a  "at": "0001-01-01T00:00:00Z",\x0a  "later": null\x0a}	
+value	raw message with a repeated name	{"text":"","request_id":0,"number":0,"key":"","small":0,"flag":false,"real":0,"maybe":null,"inner":{"name":"","count":0},"pointer":null,"list":null,"items":null,"map":null,"raw":{"a":1,"a":2},"bytes":null,"at":"0001-01-01T00:00:00Z","later":null}	
+value-indent-2	raw message with a repeated name	{\x0a  "text": "",\x0a  "request_id": 0,\x0a  "number": 0,\x0a  "key": "",\x0a  "small": 0,\x0a  "flag": false,\x0a  "real": 0,\x0a  "maybe": null,\x0a  "inner": {\x0a    "name": "",\x0a    "count": 0\x0a  },\x0a  "pointer": null,\x0a  "list": null,\x0a  "items": null,\x0a  "map": null,\x0a  "raw": {\x0a    "a": 1,\x0a    "a": 2\x0a  },\x0a  "bytes": null,\x0a  "at": "0001-01-01T00:00:00Z",\x0a  "later": null\x0a}	
+value	raw message that is broken		json: error calling MarshalJSON for type *jsontext.Value: invalid character '}' looking for beginning of value
+value-indent-2	raw message that is broken		json: error calling MarshalJSON for type *jsontext.Value: invalid character '}' looking for beginning of value
+value	raw message that is empty		json: error calling MarshalJSON for type *jsontext.Value: unexpected end of JSON input
+value-indent-2	raw message that is empty		json: error calling MarshalJSON for type *jsontext.Value: unexpected end of JSON input
+rewrite	{"b":1,"a":{"d":[],"c":{}},"b":2}	{"a":{"c":{},"d":[]},"b":2}	
+rewrite-indent-2	{"b":1,"a":{"d":[],"c":{}},"b":2}	{\x0a  "a": {\x0a    "c": {},\x0a    "d": []\x0a  },\x0a  "b": 2\x0a}	
+rewrite	[1.0,1e3,-0,10000000000000000000000,0.10]	[1.0,1e3,-0,10000000000000000000000,0.10]	
+rewrite-indent-2	[1.0,1e3,-0,10000000000000000000000,0.10]	[\x0a  1.0,\x0a  1e3,\x0a  -0,\x0a  10000000000000000000000,\x0a  0.10\x0a]	
+rewrite	[[],[[]],{},{"a":[{}]},null,true,false]	[[],[[]],{},{"a":[{}]},null,true,false]	
+rewrite-indent-2	[[],[[]],{},{"a":[{}]},null,true,false]	[\x0a  [],\x0a  [\x0a    []\x0a  ],\x0a  {},\x0a  {\x0a    "a": [\x0a      {}\x0a    ]\x0a  },\x0a  null,\x0a  true,\x0a  false\x0a]	
+rewrite	"\\ud83d\\ude00\\u00e9\\/"	"\xf0\x9f\x98\x80\xc3\xa9/"	
+rewrite-indent-2	"\\ud83d\\ude00\\u00e9\\/"	"\xf0\x9f\x98\x80\xc3\xa9/"	
+rewrite	 [ 1 , 2 ] 	[1,2]	
+rewrite-indent-2	 [ 1 , 2 ] 	[\x0a  1,\x0a  2\x0a]	

@@ -1,0 +1,373 @@
+/// The rules that matter most, in small. `check/compare.py` holds the full comparison with Go.
+namespace serve
+
+/// Reads a request byte by byte. Answers what became of it.
+priv fn read_slowly(text: str, last: Ended) -> (str, Head) {
+    let h = Head.new()
+    let rx = std.bytes.Bytes.new()
+    for i in 0..text.len() + 1 {
+        if i < text.len() { rx.push_byte(text.byte(i)) }
+        let ended: Ended = if i == text.len() { last } else { .Not }
+        match h.step(rx, ended) {
+            .Done => { return ("read", h) }
+            .Gone => { return ("gone", h) }
+            .Refused { status, detail } => { return ("$status $detail", h) }
+            .More => {}
+        }
+    }
+    ("more", h)
+}
+
+priv fn result(text: str, last: Ended) -> str { let (said, _) = read_slowly(text, last); said }
+
+test "a request is read, however it arrives" {
+    let (said, h) = read_slowly("POST /a/%41?b=c HTTP/1.1\r\nHost: x:1\r\nContent-Length: 3\r\nA: b\r\n c\r\nConnection: x, Close\r\n\r\nabc", .Not)
+    assert said == "read"
+    assert equal(h.method, b"POST")
+    assert equal(h.target.path, b"/a/A")
+    assert equal(h.target.query, b"b=c")
+    assert equal(h.host(), b"x:1")
+    assert equal(h.get(b"a") ?? b"", b"b c")
+    assert h.framing == .Length { bytes: 3 }
+    assert h.close
+}
+
+test "a broken request is refused with Go's words, or left alone" {
+    assert result("GET / HTTP/1.1\r\n\r\n", .Not) == "400 missing required Host header"
+    assert result("GET / HTTP/2.0\r\nHost: a\r\n\r\n", .Not) == "505 unsupported protocol version"
+    assert result("GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", .Not) == "400 "
+    assert result("GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n", .Not) == "501 Unsupported transfer encoding"
+    assert result("GET / HT", .Lost) == "400 "
+    assert result("GET / HTTP/1.1\r\nHost: a\r\n", .Lost) == "gone"
+    assert result("", .Closed) == "gone"
+    assert result("GET / HTTP/1.1\r\nHost: a", .Full) == "431 "
+}
+
+priv fn frame(opcode: u8, last: bool, data: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(opcode | (if last { 128 } else { 0 }))
+    out.push_byte(128 | data.len().to_u8())
+    for b in [1u8, 2, 3, 4] { out.push_byte(b) }
+    for i in 0..data.len() { out.push_byte(data.byte(i) ^ (i % 4 + 1).to_u8()) }
+    out
+}
+
+/// Reads messages until nothing more comes. Answers them, and what goes back to the browser.
+priv fn read_messages(frames: Vec<std.bytes.Bytes>, most: u64) -> (str, std.bytes.Bytes) {
+    let f = Frames.new(most)
+    let rx = std.bytes.Bytes.new()
+    for one in frames { rx.push_bytes(one) }
+    let back = std.bytes.Bytes.new()
+    let out = ""
+    loop {
+        match f.step(mut rx, mut back) {
+            .More => { return (out, back) }
+            .Text(t) => out.push("text ${t.to_str() ?? "?"};")
+            .Binary(_) => out.push("binary;")
+            .Pong => out.push("pong;")
+            .Closed => { out.push("closed;"); return (out, back) }
+        }
+    }
+}
+
+test "a message in parts is one message, with a ping between them" {
+    let (said, back) = read_messages([frame(1, false, "ab"), frame(9, true, "hi"), frame(0, true, "c")], 3)
+    assert said == "text abc;"
+    assert equal(back, b"\x8a\x02hi")
+}
+
+test "a message that is too long ends the connection" {
+    let (said, back) = read_messages([frame(1, false, "ab"), frame(0, true, "cd")], 3)
+    assert said == "closed;"
+    assert equal(back, b"\x88\x02\x03\xf1")
+}
+
+test "a message without a mask ends the connection" {
+    let plain = std.bytes.Bytes.new()
+    push_frame(mut plain, 1, b"hi")
+    let (said, back) = read_messages([plain], 100)
+    assert said == "closed;"
+    assert equal(back, b"\x88\x0a\x03\xeabad MASK")
+}
+
+@derive(Copy, Eq, Show)
+priv enum Open { Page, File, New, Begin }
+@derive(Copy, Eq, Show)
+priv enum Closed { Home, Devices, Shared, Out, Send }
+
+priv fn routes() -> Routes<Open, Closed> {
+    let r = RouteList.new<Open, Closed>()
+    r.open(.Get, "/", .Page)
+    r.open(.Get, "/file/{id}", .File)
+    r.open(.Post { sends: JSON }, "/file/new", .New)
+    r.open(.Post { sends: JSON }, "/api/begin", .Begin)
+    r.signed_in(.Get, "/api/devices", .Devices)
+    r.signed_in(.Get, "/api/shared/{id}", .Shared)
+    r.signed_in(.Post { sends: JSON }, "/api/out", .Out)
+    r.signed_in(.Post { sends: "application/octet-stream" }, "/api/send", .Send)
+    r.socket("/api/home", .Home)
+    r.done() ?? Routes { all: [] }
+}
+
+priv fn name(r: Routes<Open, Closed>, at: u64) -> str {
+    match r.all[at].goal { .Open { to } => "$to", .SignedIn { to, .. } => "$to" }
+}
+
+priv fn found(method: str, path: str) -> str {
+    let r = routes()
+    match look_up(r, method, path, b"") {
+        .To { at, params } => "${name(r, at)}${if params.len() > 0 { " ${params[0].to_str() ?? "?"}" } else { "" }}"
+        .Moved { to } => "moved ${to.to_str() ?? "?"}"
+        .WrongMethod { allow } => "allow $allow"
+        .Nothing => "nothing"
+    }
+}
+
+test "close in any Connection header ends the connection" {
+    for (says, version, ends) in [
+        ("close", 1u64, true), ("keep-alive, close", 0, true), ("close, keep-alive", 0, true), ("x close", 0, true),
+        ("keep-alive\r\nConnection: x close", 0, true), ("keep-alive\r\nConnection: x close", 1, true),
+        ("keep-alive", 0, false), ("keep-alive", 1, false), ("x keep-alive", 0, false), ("closed", 1, false), ("x", 0, true),
+    ] {
+        let (said, h) = read_slowly("GET / HTTP/1.$version\r\nHost: a\r\nConnection: $says\r\n\r\n", .Not)
+        assert said == "read"
+        assert h.close == ends
+    }
+}
+
+test "the closest route wins" {
+    assert found("GET", "/file/a%2Fb") == "Open.File a/b"
+    assert found("HEAD", "/file/x") == "Open.File x"
+    assert found("POST", "/file/new") == "Open.New"
+    assert found("GET", "/file/%2f") == "Open.Page"
+    assert found("GET", "/a/../b") == "moved /b"
+    assert found("PUT", "/file/new") == "allow GET, HEAD, POST"
+}
+
+priv fn clash_of(first: str, second: str, ask: Ask) -> str {
+    let l = RouteList.new<Open, Closed>()
+    l.open(.Get, first, .Page)
+    l.open(ask, second, .File)
+    match try l.done() { .Ok(_) => "none", .Err(c) => "${c.method} ${c.first} ${c.second}" }
+}
+
+test "two addresses that take the same request are refused" {
+    assert clash_of("/a", "/a", .Get) == "GET /a /a"
+    assert clash_of("/a/{id}", "/a/{name}", .Get) == "GET /a/{id} /a/{name}"
+    assert clash_of("/{a}/b", "/a/{b}", .Get) == "GET /{a}/b /a/{b}"
+    assert clash_of("/", "/", .Get) == "GET / /"
+    assert clash_of("/a", "/a", .Post { sends: JSON }) == "none"
+    assert clash_of("/a/{id}", "/a/b", .Get) == "none"
+    assert clash_of("/a/{id}", "/{a}/{b}", .Get) == "none"
+    assert clash_of("/a/{id}", "/b/{id}", .Get) == "none"
+    assert clash_of("/", "/{a}", .Get) == "none"
+}
+
+/// What the check says, with the route that it judged by.
+priv fn verdict(b: Boundary, request: str) -> str {
+    let (said, h) = read_slowly(request, .Not)
+    if said != "read" { return said }
+    let r = routes()
+    match judge(b, r, h) {
+        .Refuse { status, message: _ } => "$status"
+        .Pass { known: .Some(at) } => name(r, at)
+        .Pass { known: .None } => "pass"
+    }
+}
+
+test "without sign-in, only the right address and page may ask" {
+    let b = Boundary.no_sign_in(80, core.Origin.read("https://a.example"))
+    let post = "POST /x HTTP/1.1\r\n"
+    assert verdict(b, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n") == "pass"
+    assert verdict(b, "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n") == "421"
+    assert verdict(b, "${post}Host: a.example\r\nOrigin: https://a.example\r\n\r\n") == "pass"
+    assert verdict(b, "${post}Host: a.example\r\nOrigin: http://localhost\r\n\r\n") == "403"
+    assert verdict(b, "${post}Host: a.example\r\n\r\n") == "403"
+    assert verdict(Boundary.shut(), "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n") == "421"
+}
+
+test "with sign-in, each address is judged by its own rule" {
+    let .Some(origin) = core.Origin.read("https://a.example") else { assert false; return }
+    let b = Boundary.protected(origin)
+    let host = "HTTP/1.1\r\nHost: a.example\r\n"
+    let own = "${host}Origin: https://a.example\r\n"
+    assert verdict(b, "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n") == "421"
+    assert verdict(b, "GET /file/x $host\r\n") == "Open.File"
+    assert verdict(b, "GET /api/devices $host\r\n") == "Closed.Devices"
+    assert verdict(b, "GET /%61pi/devices $host\r\n") == "Closed.Devices"
+    // Whatever isn't registered under /api is not there, in whichever bytes it is written.
+    for path in ["/api", "/api/", "/api/x", "/api/%ff", "/api/devices/", "/api//devices", "/api/shared/", "/api/shared/a%2fb"] {
+        assert verdict(b, "GET $path $host\r\n") == "404"
+    }
+    assert verdict(b, "PUT /api/devices $own\r\n") == "404"
+    assert verdict(b, "HEAD /api/home $host\r\n") == "404"
+    assert verdict(b, "POST /api/out $host\r\n") == "403"
+    assert verdict(b, "POST /api/out ${own}Content-Type: application/octet-stream\r\n\r\n") == "403"
+    assert verdict(b, "POST /api/out ${own}Content-Type: application/json\r\n\r\n") == "Closed.Out"
+    assert verdict(b, "POST /api/send ${own}Content-Type: application/json\r\n\r\n") == "403"
+    assert verdict(b, "POST /api/send ${own}Content-Type: application/octet-stream\r\n\r\n") == "Closed.Send"
+    let upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+    assert verdict(b, "GET /api/home $host$upgrade\r\n") == "403"
+    assert verdict(b, "GET /api/home $own$upgrade\r\n") == "Closed.Home"
+}
+
+test "headers go out under Go's names" {
+    assert usual_name("content-type") == "Content-Type"
+    assert usual_name("X-CONTENT-TYPE-OPTIONS") == "X-Content-Type-Options"
+    assert usual_name("a b") == "a b"
+}
+
+priv fn room(threads: u64, files: u64) -> Room {
+    Room.new(Allowance { threads, own_threads: 16, files, own_files: 64 })
+}
+
+test "there is room for as many as the interface says" {
+    // The table in README.md: 32 and 4 processors, with many files and with 1024.
+    let want: Vec<(u64, u64, u64, u64, u64)> = [
+        (510, 65_536, 494, 462, 231), (254, 65_536, 238, 206, 103), (510, 1024, 320, 288, 108), (254, 1024, 238, 206, 103),
+    ]
+    for (threads, files, connections, homes, terminals) in want {
+        let r = room(threads, files)
+        assert r.connections() == connections
+        assert r.sockets(1, CONNECTION_FILES) == homes
+        assert r.sockets(2, 8) == terminals
+        // And it lets in exactly that many, so that the files are never used up.
+        let open: u64 = 0
+        while let_in(r) is .NewWorker { if !take_socket(r, 2, 8) { break }; open += 1 }
+        assert open == terminals
+        assert r.files_open() + 64 <= files
+        for _ in 0..KEPT_FOR_REQUESTS - 1 { assert let_in(r) is .NewWorker }
+        assert r.files_open() + 64 <= files
+        close_room(move r)
+    }
+}
+
+test "a place that is given back can be used again" {
+    let r = room(26, 65_536)
+    for _ in 0..10 { assert let_in(r) is .NewWorker }
+    assert let_in(r) is .Full
+    assert is_tight(r)
+    assert has_left(r)
+    assert let_in(r) is .WorkerWaits
+    assert has_left(r)
+    for _ in 0..7 { assert has_left(r) }
+    // Eight workers stay; the ninth ends.
+    assert !has_left(r)
+    // Somebody is still waiting outside, as far as anyone knows.
+    assert is_tight(r)
+    let space = let_in(r)
+    nobody_came(r, space)
+    assert !is_tight(r)
+    assert r.files_open() == 3
+    close_room(move r)
+}
+
+test "workers that end while connections arrive never upset the counts" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let r = std.sync.Shared.new(room(254, 65_536))
+        let arrived = std.sync.Channel.new<u64>(64)
+        scope {
+            let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..16 {
+                workers.push_linear(fork { while (try arrived.recv()) is .Ok(_) { let _ = r.with { r => has_left(r) } } })
+            }
+            for n in 0..200_000 {
+                if !(r.with({ r => let_in(r) }) is .Full) { let _ = arrived.send(n) }
+                assert !r.with({ r => is_tight(r) })
+            }
+            arrived.close()
+            workers.drain_with { move w => w.join_ok() }
+        }
+        r.with { r =>
+            assert r.files_open() == 0
+            r.used.with { mut u => assert u.waiting_workers <= SPARE_WORKERS && u.threads == u.waiting_workers }
+        }
+        arrived.release()
+        release_room(move r)
+    }
+}
+
+/// Connections that arrive. A worker that waits takes each, as long as there is one.
+priv fn arrive(r: Room, n: u64) {
+    for _ in 0..n {
+        let waits = r.used.with { mut u => u.waiting_workers > 0 }
+        assert (let_in(r) is .WorkerWaits) == waits
+    }
+}
+
+// Leaving was once two steps: a worker counted itself in, and out again when it was the ninth. Nine
+// connections between the two brought the count below zero. Now it is one step, so that whatever
+// comes before or after it, nine connections find eight workers and start the ninth.
+test "nine connections after a ninth worker has left" {
+    for before in 0..9 {
+        let r = room(254, 65_536)
+        for _ in 0..17 { assert let_in(r) is .NewWorker }
+        for _ in 0..8 { assert has_left(r) }
+        arrive(r, before)
+        // It stays only where one of the eight has just been taken.
+        assert has_left(r) == (before > 0)
+        arrive(r, 9 - before)
+        r.used.with { mut u => assert u.waiting_workers == 0 && u.threads == 17 }
+        assert !is_tight(r)
+        close_room(move r)
+    }
+}
+
+/// Whether the poller's own waker woke it.
+priv fn heard(mut p: std.sys.Poller) -> bool needs { std.sys.Poll } {
+    let ready: Vec<std.sys.PollEvent> = []
+    let _ = try std.sys.Poll.wait(mut p, mut ready, .Some(0))
+    ready.len() > 0
+}
+
+test "who waits hears when room gets short, when a place gets free and when the server stops" {
+    provide { std.sys.Host } {
+        let p = std.sys.Poll.open()?
+        let waker = p.waker(std.sys.WAKE_TOKEN)?
+        let r = room(16 + 16, 1024)
+        let id = join_room(r, waker)
+        while !is_tight(r) { assert !heard(mut p); assert !(let_in(r) is .Full) }
+        assert heard(mut p)
+        // Told once, not for each that comes after.
+        while !(let_in(r) is .Full) {}
+        assert !heard(mut p)
+        let _ = has_left(r)
+        assert heard(mut p)
+        begin_answer(r)
+        r.stop()
+        assert heard(mut p)
+        assert !r.wait_until_quiet(0)
+        end_answer(r)
+        assert r.wait_until_quiet(0)
+        leave_room(r, id)
+        rouse(r)
+        assert !heard(mut p)
+        close_room(move r)
+        waker.release()
+        std.sys.Poll.close(mut p)?
+    }
+}
+
+/// Whether a body of which `came` bytes are here after `now` holds up others.
+priv fn is_slow_body(came: u64, now: u64) -> bool { Body { came, ..Body.new(Head.new(), 0, 0) }.holds_up(now, now + 1) }
+
+test "an answer and a body have some time to start, and then a slowest average" {
+    assert !is_too_slow(0, SLOW_START - 1, SLOW_START, SLOWEST)
+    assert is_too_slow(SLOWEST - 1, SLOW_START, SLOW_START, SLOWEST)
+    assert !is_too_slow(SLOWEST, SECOND, SLOW_START, SLOWEST)
+    assert !is_too_slow(60 * SLOWEST, 60 * SECOND, SLOW_START, SLOWEST)
+    // A part of a second counts as a part, and no size is too large to judge.
+    assert !is_too_slow(SLOWEST * 3 / 2, 3 * SECOND / 2, SLOW_START, SLOWEST)
+    assert is_too_slow(SLOWEST * 3 / 2 - 1, 3 * SECOND / 2, SLOW_START, SLOWEST)
+    assert !is_too_slow(std.u64.MAX, 60 * SECOND, SLOW_START, SLOWEST)
+    assert !is_slow_body(0, STILL - 1)
+    assert is_slow_body(0, STILL)
+    // One byte now and then doesn't keep a thread, and a phone on a bad line does.
+    assert is_slow_body(15, 10 * SECOND)
+    assert !is_slow_body(10 * SLOWEST_BODY, 10 * SECOND)
+    let refused = Body { unwanted: true, ..Body.new(Head.new(), 0, 0) }
+    assert refused.holds_up(0, 1)
+    let send = Body { own_pace: true, ..Body.new(Head.new(), 0, 0) }
+    assert !send.holds_up(10 * SECOND, 11 * SECOND)
+    assert send.holds_up(10 * SECOND, 10 * SECOND)
+}

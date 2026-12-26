@@ -1,0 +1,315 @@
+/// Move tickets: gives the unfinished tickets of a terminal that closed for good to an agent that is
+/// running now, which the person picks. Its button names how many tickets and exactly which agent.
+/// The sheet keeps the agents and tickets it opened with.
+namespace page.tickets
+
+struct Moving {
+    /// The ticket it was opened from.
+    number: u64
+    gone: From
+    terminals: Vec<Live>
+    rows: Vec<Row>
+    /// Whether waking is on, and works with this Herdr Core.
+    waking: bool, wakes: bool
+    /// The agents that the server said aren't there, by `live_key`, so they leave the list.
+    refused: Vec<str>
+    picked: Option<Live>
+    /// When it opened, and when what Move does last changed, so that a tap meant for what was there
+    /// before moves nothing.
+    opened: f64, changed: f64
+    /// Its request that is on its way.
+    ask: Option<u32>
+    /// The last move asked for. Without an answer, the same one has the same key, so nothing moves twice.
+    sent: Option<MoveBody>
+    said: Vec<El>
+}
+
+priv struct Row { ticket: Ticket, ticked: bool }
+
+@derive(core.json.Data, Eq)
+priv struct MoveTo { agent: str, herdr: Herdr, pane_id: str, terminal_id: str }
+
+@derive(core.json.Data, Eq)
+priv struct MoveBody { gone: str, numbers: Vec<u64>, to: MoveTo, key: str }
+
+@derive(core.json.Data, Eq)
+priv enum WhyNot { Finished, Dropped, Deleted, Changed }
+
+@derive(core.json.Data)
+priv struct Skipped { number: u64, why: WhyNot }
+
+/// Which tickets moved and which didn't, or why none did.
+@derive(core.json.Data)
+priv struct Moved { moved: Vec<u64>, skipped: Vec<Skipped>, @core.json.Data(omit) reason: str, @core.json.Data(omit) text: str }
+
+priv fn read_moved(body: str) -> Option<Moved> {
+    let m: Moved = core.json.read(body, .Exact) ?? return .None
+    if m.moved.any(|n| n == 0) || m.skipped.any(|s| s.number == 0) { return .None }
+    .Some(m)
+}
+
+priv fn count_of(n: u64) -> str { "$n ${if n == 1 { "ticket" } else { "tickets" }}" }
+
+/// How a terminal that closed is named in the sheet and after it.
+priv fn Moving.gone_name(m: Moving) -> El { bold(full_name(live_from(m.gone, m.terminals).from)) }
+
+/// Two in the same place and tab each show their tab, whatever their agents.
+priv fn told_apart(l: Live) -> str { or(l.place_hint, l.hint) }
+
+priv fn Moving.ticked(m: Moving) -> Vec<u64> { [r.ticket.number for r in m.rows if r.ticked] }
+
+/// How many of its tickets aren't finished, with the way to move them, below the first place on the
+/// ticket that names the closed terminal.
+fn move_els(b: Board, l: Ticket, w: Who, place: str) -> Vec<El> {
+    let .Some(f) = w.from else { return [] }
+    let asks = l.kind == Kind.Task && l.state == State.ForYou && l.review is .Some(r) && is_from(r.by, f.source)
+    let first = if is_from(l.asked_by, f.source) { "head" } else if asks { "review" } else { "assigned" }
+    if first != place { return [] }
+    let count = [t.number for t in b.list.tickets if has_role(t, f.source)].len()
+    let hint = if count == 1 { "This is its only unfinished ticket. You can give it to an agent that is running now." } else {
+        "$count of its tickets aren't finished. You can give them to an agent that is running now."
+    }
+    [
+        el(.P, "t-hint t-move-hint", hint)
+        press("t-add", "Move its tickets", OPEN_MOVE, f.source, "move $place").with(.AriaHaspopup, "dialog")
+    ]
+}
+
+fn View.open_moving(mut v: View, mut d: page.dom.Tree, b: Board, source: str, now: f64) {
+    let .Some(l) = v.current(b) else { return }
+    let holders: Vec<Who> = [l.asked_by.clone()]
+    if l.review is .Some(r) { holders.push(r.by.clone()) }
+    if l.assignee is .Some(a) { holders.push(a.who.clone()) }
+    let gone: Option<From> = .None
+    for w in holders { if gone.is_none() && w.from is .Some(f) && f.source == source { gone = .Some(f.clone()) } }
+    let .Some(f) = gone else { return }
+    let rows: Vec<Row> = []
+    for g in by_state(b.list.tickets, [i for i in 0..b.list.tickets.len() if has_role(b.list.tickets[i], source)]) {
+        for i in g.tickets { rows.push(Row { ticket: b.list.tickets[i].clone(), ticked: true }) }
+    }
+    if !v.open_over(mut d, .Move, "Move tickets", "", [], now) { return }
+    let m = Moving {
+        number: l.number, gone: move f, terminals: b.terminals.clone(), rows: move rows, waking: b.list.waking, wakes: wakes(b), refused: [], picked: .None
+        opened: now, changed: now, ask: .None, sent: .None, said: []
+    }
+    v.draw_moving(mut d, m)
+    v.moving = .Some(move m)
+    d.focus(v.sheet.panel)
+}
+
+fn View.draw_moving(mut v: View, mut d: page.dom.Tree, m: Moving) { v.sheet.paint(mut d, mut v.painter, "Move tickets", m.els()) }
+
+priv fn hidden(e: El, now: bool) -> El { if now { e.clone().with(.Hidden, "") } else { e.clone() } }
+
+priv fn Moving.els(m: Moving) -> Vec<El> {
+    let busy = m.ask.is_some()
+    let key = if m.picked is .Some(l) { live_key(l) } else { "" }
+    let agents: Vec<El> = []
+    for l in m.terminals {
+        let its = live_key(l)
+        if l.status is .None || m.refused.contains(its) { continue }
+        let named = l.clone()
+        named.hint = told_apart(l)
+        agents.push(press("", "", PICK_AGENT, its, "").with(.AriaPressed, if its == key { "true" } else { "false" }).waits(busy).keyed(its).holds(agent_els(named)))
+    }
+    let none = agents.len() == 0
+    let ticked = m.ticked().len()
+    let move_label: Vec<El> = [words("Move ${count_of(ticked)}")]
+    if m.picked is .Some(l) {
+        move_label.append_move([words(" to "), el(.Bdi, "", full_name(l.from))])
+        if told_apart(l) != "" { move_label.push(words(" (${told_apart(l)})")) }
+    }
+    let run = press("home-action-primary", if move_label.len() == 1 { move_label[0].text } else { "" }, RUN_MOVE, "", "").waits(busy || key == "" || ticked == 0)
+    if move_label.len() > 1 { run.kids = move move_label }
+    let tickets = [m.row_el(r, busy) for r in m.rows]
+    [
+        el(.P, "home-action-copy", "").holds([m.gone_name(), words(" was closed in ${herdr_name(m.gone.herdr)}. Give its unfinished tickets to an agent that is running now. They keep their state, files, links and trail.")])
+        el(.H3, "t-move-heading", "Give them to").with(.Id, "move-give-to")
+        hidden(el(.P, "home-action-help", "No agents are running now."), !none)
+        hidden(el(.Div, "t-pick t-move", "").with(.Role, "group").with(.AriaLabelledby, "move-give-to").holds(agents), none)
+        el(.H3, "t-move-heading", "Tickets ($ticked of ${m.rows.len()})").with(.Id, "move-tickets")
+        el(.Div, "t-pick t-move t-ticks", "").with(.Role, "group").with(.AriaLabelledby, "move-tickets").holds(tickets)
+        el(.P, "home-action-help t-move-wake", m.wake_text())
+        hidden(el(.P, "home-action-help t-move-refused", "").with(.Role, "status").with(.Tabindex, "-1").holds(m.said.clone()), m.said.len() == 0)
+        el(.Div, "home-action-buttons", "").holds([move run, press("", "Cancel", CANCEL, "", "").waits(busy)])
+    ]
+}
+
+/// A ticket to tick, with what the closed terminal does on it.
+priv fn Moving.row_el(m: Moving, r: Row, busy: bool) -> El {
+    let t = r.ticket
+    let roles: Vec<str> = []
+    if is_from(t.asked_by, m.gone.source) { roles.push(if t.kind == Kind.Task { "Created" } else { "Asked you" }) }
+    if t.review is .Some(x) && is_from(x.by, m.gone.source) { roles.push("Asked for a review") }
+    if t.assignee is .Some(a) && is_from(a.who, m.gone.source) { roles.push("Assigned") }
+    let removed = m.picked is .Some(l) && t.removed.any(|f| {
+        f.current is .Some(at) && f.herdr == l.herdr && at.pane_id == l.pane && at.terminal_id == l.id && !live_from(f, m.terminals).other
+    })
+    let tick = el(.Input, "", "").with(.Type, "checkbox").waits(busy)
+    tick.act = TICK_ROW
+    tick.of = "${t.number}"
+    tick.checked = .Some(r.ticked)
+    let line = el(.Span, "t-move-line", "").holds([state_tag(t.state), el(.Span, "t-number", "#${t.number}"), el(.Span, "t-title", t.title).auto()])
+    let back = hidden(el(.Small, "", "You had removed this agent from its watchers. Moving adds it back."), !removed)
+    el(.Label, "t-move-ticket", "").keyed("${t.number}").holds([move tick, el(.Span, "", "").holds([move line, el(.Small, "", std.text.join(roles, " · ")), move back])])
+}
+
+priv fn Moving.wake_text(m: Moving) -> str {
+    let one = m.rows.len() == 1
+    let them = if one { "it" } else { "them" }
+    let tui = m.picked is .Some(l) && l.herdr == Herdr.Tui
+    let how = if !m.waking {
+        "Waking is off, so the agent sees $them when it checks."
+    } else if tui {
+        "Shepherdr doesn't wake Herdr TUI terminals, so the agent sees $them when it checks."
+    } else if !m.wakes {
+        "The agent sees $them when it checks."
+    } else if one {
+        "Shepherdr wakes it once."
+    } else {
+        "Shepherdr wakes it once, with one line for all of them."
+    }
+    "The agent you pick watches $them, and ${if one { "the ticket's answers" } else { "answers to their questions" }} go to it. $how"
+}
+
+/// A press in the sheet.
+fn View.press_moving(mut v: View, mut d: page.dom.Tree, act: u32, of: str, now: f64) {
+    let .Some(m) = std.mem.replace(mut v.moving, .None) else { return }
+    if act == PICK_AGENT {
+        // The rest of the double tap that opened the sheet lands here.
+        if m.ask.is_none() && now - m.opened >= DOUBLE_TAP && live_at(m.terminals, of) is .Some(l) {
+            m.picked = .Some(l.clone())
+            m.said = []
+            m.changed = now
+        }
+    } else if act == RUN_MOVE {
+        v.asks += 1
+        let key = v.keys.next()
+        m.start(mut d, v.asks, key, now)
+    }
+    v.draw_moving(mut d, m)
+    v.moving = .Some(move m)
+}
+
+/// The person ticked a ticket, or took its tick away.
+fn View.tick(mut v: View, mut d: page.dom.Tree, of: str, on: bool, now: f64) {
+    let .Some(m) = std.mem.replace(mut v.moving, .None) else { return }
+    for r in mut m.rows { if "${r.ticket.number}" == of { r.ticked = on } }
+    m.changed = now
+    v.draw_moving(mut d, m)
+    v.moving = .Some(move m)
+}
+
+/// `key` is for a move that wasn't asked for before.
+priv fn Moving.start(mut m: Moving, mut d: page.dom.Tree, ask: u32, key: str, now: f64) {
+    let .Some(l) = m.picked.clone() else { return }
+    let numbers = m.ticked()
+    if m.ask.is_some() || numbers.len() == 0 { return }
+    // What Move does just changed, so the tap, or a held key, was meant for what was there before.
+    if now - m.changed < DOUBLE_TAP {
+        m.changed = now
+        return
+    }
+    let body = MoveBody {
+        gone: m.gone.source.clone(), numbers: move numbers, key: key.clone()
+        to: MoveTo { agent: l.from.agent.clone(), herdr: l.herdr, pane_id: l.pane.clone(), terminal_id: l.id.clone() }
+    }
+    if m.sent is .Some(s) && s.gone == body.gone && s.numbers == body.numbers && s.to == body.to { body.key = s.key.clone() }
+    d.out.ask_tickets(ask, "move-tickets", written(body))
+    m.sent = .Some(move body)
+    m.ask = .Some(ask)
+    m.said = []
+}
+
+/// The sheet closed. A move that is on its way still says on its ticket what it did.
+fn View.close_moving(mut v: View) {
+    if std.mem.replace(mut v.moving, .None) is .Some(m) && m.ask.is_some() { v.moves.push(move m) }
+}
+
+/// The answer to a move. Gives whether it was one.
+fn View.moved_reply(mut v: View, mut d: page.dom.Tree, ask: u32, status: u32, late: bool, body: str, now: f64) -> bool {
+    let open = v.moving is .Some(m) && m.ask == .Some(ask)
+    let found: Option<Moving> = .None
+    if open { found = std.mem.replace(mut v.moving, .None) } else {
+        for i in 0..v.moves.len() {
+            if v.moves[i].ask != .Some(ask) { continue }
+            found = v.moves.try_remove(i)
+            break
+        }
+    }
+    let .Some(m) = found else { return false }
+    m.ask = .None
+    // The rest of a double tap that lands once the answer is in sends nothing.
+    m.changed = now
+    let unsure = late || status == 0
+    let reply = if unsure { Option<Moved>.None } else { read_moved(body) }
+    if status >= 200 && status < 300 && reply is .Some(r) {
+        if open { v.close_over(mut d, now) }
+        let .Some(o) = std.mem.replace(mut v.open, .None) else { return true }
+        if o.number == m.number {
+            o.notice = m.moved_text(r)
+            v.draw_notice(mut d, mut o)
+            d.out.bring_into_view(o.notice_box)
+            d.focus(o.notice_box)
+        }
+        v.open = .Some(move o)
+        return true
+    }
+    if !open { return true }
+    m.refuse(reply, unsure)
+    v.draw_moving(mut d, m)
+    v.moving = .Some(move m)
+    for n in d.item(v.sheet.panel).kids.clone() {
+        if d.value_of(n, .Role) != "status" { continue }
+        d.focus(n)
+        d.out.bring_into_view(n)
+    }
+    true
+}
+
+priv fn Moving.refuse(mut m: Moving, reply: Option<Moved>, unsure: bool) {
+    let why = if reply is .Some(r) { r.reason.clone() } else { "" }
+    if (why == "target_gone" || why == "other_agent") && m.picked.clone() is .Some(l) {
+        // Nothing stays picked, so Move never names an agent that isn't there. One that closed
+        // leaves the list.
+        m.picked = .None
+        if why == "target_gone" {
+            m.refused.push(live_key(l))
+            m.said = [bold(full_name(l.from)), words(" isn't there now, so nothing moved. Pick another agent.")]
+        } else {
+            m.said = [words("A different agent is in "), bold(place_text(l.from)), words(" now, so nothing moved.")]
+        }
+        return
+    }
+    m.said = [words(if why == "already_moved" {
+        "These tickets were already moved."
+    } else if unsure {
+        "Shepherdr took too long to answer, so they may have moved already. Try again: nothing moves twice."
+    } else if reply is .Some(r) && r.text != "" {
+        "${capital(plain_line(r.text))}."
+    } else {
+        "That didn't work. Try again."
+    })]
+}
+
+/// What a move did, with the names as they were when it was asked for.
+priv fn Moving.moved_text(m: Moving, r: Moved) -> Vec<El> {
+    let list: Vec<El> = [words("Nothing moved.")]
+    if r.moved.len() > 0 && m.picked is .Some(l) {
+        let hint = told_apart(l)
+        list = [words("Moved "), words(count_of(r.moved.len())), words(" to "), bold(full_name(l.from)), words(if hint == "" { "." } else { " ($hint)." })]
+    }
+    let left = [x.ticket.number for x in m.rows if !x.ticked]
+    left.sort()
+    if left.len() > 0 { list.append_move([words(" ${number_list(left)} stayed with "), m.gone_name(), words(".")]) }
+    let whys: [WhyNot; 4] = [.Finished, .Dropped, .Deleted, .Changed]
+    for why in whys {
+        let numbers = [s.number for s in r.skipped if s.why == why]
+        if numbers.len() == 0 { continue }
+        let one = numbers.len() == 1
+        let was = if one { "was" } else { "were" }
+        let what = match why { .Finished => "had finished", .Dropped => "$was dropped", .Deleted => "$was deleted", .Changed => "changed meanwhile" }
+        list.push(words(" ${number_list(numbers)} $what, so ${if one { "it" } else { "they" }} didn't move."))
+    }
+    list
+}

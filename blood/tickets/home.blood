@@ -1,0 +1,67 @@
+/// Where a ticket's terminals are now, by what each Herdr shows.
+namespace tickets
+
+/// A terminal that a Herdr has now
+pub struct Pane {
+    /// The space or workspace it is in
+    space: str
+    pane_id: str
+    terminal_id: str
+    /// The agent in it as Home names it, or empty
+    agent: str = ""
+    /// Its agent's status in Herdr's own word, or empty
+    status: str = ""
+}
+
+/// What one Herdr shows now
+pub struct Side {
+    /// The connection is there and what it shows is current.
+    is_live: bool = false
+    /// The ID of this Herdr Core. Empty for the Herdr TUI.
+    id: str = ""
+    /// This Herdr Core is too old for Shepherdr to type with.
+    is_old: bool = false
+    /// All of them, in spaces or not, with an agent or not
+    panes: Vec<Pane> = []
+}
+
+pub struct Home {
+    core: Side = Side {}
+    tui: Side = Side {}
+    /// Shepherdr can type into terminals of Herdr Core at all.
+    can_type: bool = false
+}
+
+/// The terminal with these IDs, whatever process it has now
+fn Home.pane(h: Home, t: Terminal) -> Option<view Pane> from { h } {
+    if t.herdr != "core" && t.herdr != "tui" { return .None }
+    let side: view Side = if t.herdr == "core" { h.core } else { h.tui }
+    if !side.is_live { return .None }
+    for p in side.panes { if p.pane_id == t.pane_id && p.terminal_id == t.terminal_id { return .Some(p) } }
+    .None
+}
+
+/// Where the terminal is, while it is there. One that reconnects is there while its Herdr Core has
+/// it, also while its agent is down or another kind is there; any other only while its process is
+/// the one recorded.
+fn Home.target(h: Home, t: Terminal) -> Option<view Pane> from { h } needs { Herdrs } {
+    let found = h.pane(t)
+    if found is .Some(_) && !t.reconnects() && !Herdrs.is_running(t) { return .None }
+    found
+}
+
+/// Whether a live Home of its own Herdr Core doesn't have the terminal.
+fn Home.has_removed(h: Home, t: Terminal) -> bool {
+    if !h.core.is_live || h.core.id == "" || !t.terminal_id.starts_with("${h.core.id}:") { return false }
+    for p in h.core.panes { if p.terminal_id == t.terminal_id { return false } }
+    true
+}
+
+/// Whether the terminal closed for good, which ends its watches. One that reconnects is gone once a
+/// live Home of its own Herdr Core doesn't have it: Core never brings back a terminal that ended,
+/// and lists the others again as soon as it answers after a restart. Any other is gone once its
+/// process ended.
+fn Home.is_gone(h: Home, t: Terminal) -> bool needs { Herdrs } { if t.reconnects() { h.has_removed(t) } else { Herdrs.has_ended(t) } }
+
+/// The same for moving its tickets, where a terminal of Herdr Core without an agent counts too.
+fn Home.is_closed(h: Home, t: Terminal) -> bool needs { Herdrs } { if t.herdr == "core" { h.has_removed(t) } else { Herdrs.has_ended(t) } }

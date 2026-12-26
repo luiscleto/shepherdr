@@ -1,0 +1,143 @@
+/// Reads the options and words of a command, as Go's `flag` does, with options anywhere among the
+/// words.
+namespace tickets
+
+/// What was typed can't be read.
+priv enum BadFlags {
+    /// It asked for help.
+    Help
+    Bad(str)
+}
+
+/// The options that a command takes, by name, and what was given
+struct Flags {
+    /// Those that are on or off
+    switches: Vec<(str, bool)>
+    /// Those with a text, each text in the order given
+    texts: Vec<(str, Vec<Given>)>
+    /// Whether one of the other words had to be repaired
+    has_broken_word: bool
+}
+
+/// A text as it was given. It is broken if it wasn't valid UTF-8 and had to be repaired.
+priv struct Given { text: str, is_broken: bool }
+
+fn Flags.new(switches: [str], texts: [str]) -> Flags {
+    let none: Vec<Given> = []
+    Flags { switches: [(s.clone(), false) for s in switches], texts: [(t.clone(), none.clone()) for t in texts], has_broken_word: false }
+}
+
+fn Flags.is_on(f: Flags, name: str) -> bool {
+    for s in f.switches { if s.0 == name { return s.1 } }
+    false
+}
+
+priv fn Flags.given(f: Flags, name: str) -> Vec<Given> {
+    for t in f.texts { if t.0 == name { return t.1.clone() } }
+    []
+}
+
+fn Flags.all(f: Flags, name: str) -> Vec<str> { [g.text.clone() for g in f.given(name)] }
+
+/// The last text that was given for an option
+fn Flags.last(f: Flags, name: str) -> Option<str> {
+    let all = f.all(name)
+    if all.len() == 0 { .None } else { .Some(all[all.len() - 1].clone()) }
+}
+
+/// Whether the last text for an option is broken
+fn Flags.is_last_broken(f: Flags, name: str) -> bool {
+    let all = f.given(name)
+    all.len() > 0 && all[all.len() - 1].is_broken
+}
+
+fn Flags.is_any_broken(f: Flags, name: str) -> bool {
+    for g in f.given(name) { if g.is_broken { return true } }
+    false
+}
+
+/// Takes one option at `at`, and answers where the next word is.
+priv fn Flags.take(mut f: Flags, args: [str], broken: Vec<u64>, at: u64) -> u64 fails { BadFlags } {
+    let typed = args[at].clone()
+    let name = typed[if typed.starts_with("--") { 2 } else { 1 }..typed.len()].clone()
+    if name == "" || name.starts_with("-") || name.starts_with("=") { fail BadFlags.Bad("bad flag syntax: ${core.text.quoted(core.text.plain_line(typed))}") }
+    let value: Option<str> = .None
+    let equals = std.text.find(name, "=") ?? name.len()
+    if equals < name.len() {
+        value = .Some(name[equals + 1..name.len()].clone())
+        name = name[0..equals].clone()
+    }
+    for i in 0..f.switches.len() {
+        if f.switches[i].0 != name { continue }
+        let word = value ?? "true"
+        f.switches[i].1 = match word {
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => true
+            "0" | "f" | "F" | "FALSE" | "false" | "False" => false
+            _ => {
+                // As in Go, a value that can't be read also turns it off.
+                f.switches[i].1 = false
+                fail BadFlags.Bad("invalid boolean value ${core.text.quote(word)} for -$name: parse error")
+            }
+        }
+        return at + 1
+    }
+    for i in 0..f.texts.len() {
+        if f.texts[i].0 != name { continue }
+        let next = at + 1
+        if value is .None && next < args.len() {
+            value = .Some(args[next].clone())
+            next += 1
+        }
+        let .Some(text) = value else { fail BadFlags.Bad("flag needs an argument: -$name") }
+        if name == "waits-on" { let _ = ticket_number(text) catch { Refusal { text: why, .. } => fail BadFlags.Bad("invalid value ${core.text.quote(text)} for flag -waits-on: $why") } }
+        f.texts[i].1.push(Given { text: text.clone(), is_broken: broken.contains(next - 1) })
+        return next
+    }
+    if name == "help" || name == "h" { fail BadFlags.Help }
+    fail BadFlags.Bad("flag provided but not defined: ${core.text.quoted(core.text.plain_line("-$name"))}")
+}
+
+/// Reads everything, and answers the words. A text that starts with a dash and has a space before
+/// any "=", such as a list in a comment, is a word. `broken` are the places of those that had to be
+/// repaired.
+fn Flags.read(mut f: Flags, args: [str], broken: Vec<u64>) -> Vec<str> fails { BadFlags } {
+    let words: Vec<str> = []
+    let at: u64 = 0
+    while at < args.len() {
+        let first = args[at].clone()
+        let is_word = !first.starts_with("-") || first == "-" || has_break(first[0..std.text.find(first, "=") ?? first.len()])
+        if first != "--" && is_word {
+            words.push(first)
+            if broken.contains(at) { f.has_broken_word = true }
+            at += 1
+            continue
+        }
+        // Options go on until the first word.
+        while at < args.len() && args[at] != "--" && args[at].len() >= 2 && args[at].starts_with("-") { at = f.take(args, broken, at)? }
+        // After two dashes everything is a word. As before, the text of the last option counts too
+        // when it is two dashes itself.
+        let is_end = at < args.len() && args[at] == "--"
+        if is_end { at += 1 }
+        if is_end || (at < args.len() && at > 0 && args[at - 1] == "--") {
+            for i in at..args.len() {
+                words.push(args[i].clone())
+                if broken.contains(i) { f.has_broken_word = true }
+            }
+            return words
+        }
+    }
+    words
+}
+
+priv fn has_break(name: str) -> bool {
+    for b in std.bytes.of_str(name) { if b == ' ' || b == '\t' || b == '\n' { return true } }
+    false
+}
+
+/// A ticket's number, such as 14 or #14
+fn ticket_number(word: str) -> i64 fails { Refusal } {
+    let digits = if word.starts_with("#") { word[1..word.len()].clone() } else { word.clone() }
+    let number = std.num.parse_i64(digits) ?? 0
+    if number < 1 { fail refused(.Invalid, "${core.text.quote(word)} isn't a ticket number") }
+    number
+}

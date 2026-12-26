@@ -1,0 +1,208 @@
+/// Gives everything that reads files, requests and answers damaged ones. A fault stops the program,
+/// so its result is that it goes on.
+namespace tickets.check
+
+struct Dice { state: u64 }
+
+fn Dice.next(mut d: Dice) -> u64 {
+    let x = d.state
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    d.state = x
+    x >> 11
+}
+
+fn Dice.below(mut d: Dice, n: u64) -> u64 { if n == 0 { 0 } else { d.next() % n } }
+
+/// What faults like.
+priv const ODD: [str; 34] = [
+    "null", "true", "-1", "0", "1", "1.5", "1e999", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "18446744073709551616", "\"", "\"\"", "\\", "{", "}", "[", "]", "[[[[", ",", ":", "\\ud800", "\\u0000"
+    "\u{202e}", "\"terminal\"", "\"person\"", "\"for_you\"", "\"finished\"", "\"sent\"", "\"0001-01-01T00:00:00Z\"", "\"9999-12-31T23:59:59.999999999+14:00\"", "\"2026-02-30T00:00:00Z\"", "\n", "[null]"
+]
+
+/// Where a word of JSON starts, at or after `from`, and where it ends
+priv fn word_at(doc: [u8], from: u64) -> (u64, u64) {
+    let marks: [u8] = "{}[],: \n"
+    let start = from
+    while start < doc.len() && std.bytes.find_byte_opt(marks, doc[start]) is .Some(_) { start += 1 }
+    let end = start
+    while end < doc.len() && std.bytes.find_byte_opt(marks, doc[end]) is .None { end += 1 }
+    (start, end)
+}
+
+/// The same bytes with a few faults in them. Half of them take the place of a whole word, so that
+/// what is read stays JSON and the faults come further.
+priv fn Dice.damage(mut d: Dice, good: [u8], other: [u8]) -> Vec<u8> {
+    let now: Vec<u8> = good.to_vec()
+    // Mostly one, or few get past the first check.
+    let faults = [0u64, 0, 1, 1, 1, 1, 2, 4][d.below(8)]
+    for _ in 0..faults {
+        let old = now.view_of()
+        let from = d.below(old.len() + 1)
+        let to = std.num.min<u64>(from + d.below(if d.below(6) == 0 { 3000 } else { 6 }), old.len())
+        if d.below(2) == 0 {
+            let (a, b) = word_at(old, from)
+            from = a
+            to = b
+        }
+        let instead = std.bytes.Bytes.new()
+        match d.below(7) {
+            0 => {}
+            1 => instead.push_byte(d.below(256).to_u8())
+            2 => { instead.push_bytes(old[from..to]); instead.push_bytes(old[from..to]) }
+            3 => {
+                let (a, b) = word_at(other, d.below(other.len() + 1))
+                instead.push_bytes(other[a..b])
+            }
+            4 => {
+                let a = d.below(other.len() + 1)
+                instead.push_bytes(other[a..std.num.min<u64>(a + d.below(400), other.len())])
+            }
+            _ => instead.push_str(ODD[d.below(ODD.len())])
+        }
+        let next = std.bytes.Bytes.new()
+        next.push_bytes(old[0..from])
+        next.push_bytes(instead.view_of())
+        next.push_bytes(old[to..old.len()])
+        now = next.view_of().to_vec()
+    }
+    now
+}
+
+/// The request with the number of a ticket that is there
+priv fn aimed(raw: [u8], number: i64) -> Vec<u8> {
+    let name: [u8] = "\"number\":"
+    let from = name.len()
+    while from <= raw.len() && !raw[from - name.len()..from].eq(name) { from += 1 }
+    if from > raw.len() { return raw.to_vec() }
+    let to = from
+    while to < raw.len() && raw[to] >= '0' && raw[to] <= '9' { to += 1 }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(raw[0..from])
+    out.push_str("$number")
+    out.push_bytes(raw[to..raw.len()])
+    out.view_of().to_vec()
+}
+
+/// What the recordings hold
+pub struct Seeds {
+    asks: Vec<Vec<u8>> = []
+    pages: Vec<(str, Vec<u8>)> = []
+    files: Vec<(str, Vec<u8>)> = []
+    lines: Vec<(Vec<str>, Vec<u8>)> = []
+    worlds: Vec<Facts> = []
+    who: Vec<Step> = []
+}
+
+/// Reads the steps and commands of two recordings, and the files that a run left in `good`.
+pub fn Seeds.read(histories: str, commands: str, good: str) -> Seeds needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = Seeds {}
+    for row in read_history(histories)?.rows {
+        let step = core.json.read<Step>(row[0], .Whole) catch { _ => continue }
+        match step.what {
+            "ask" => {
+                s.asks.push(step.raw())
+                s.who.push(step.clone())
+            }
+            "page" => s.pages.push((step.name.clone(), step.raw()))
+            "world" => if step.world is .Some(facts) { s.worlds.push(facts.clone()) }
+            _ => {}
+        }
+    }
+    for row in read_history(commands)?.rows {
+        let args = core.json.read<Vec<str>>(row[0], .Whole) catch { _ => continue }
+        s.lines.push((args, row[2].clone()))
+    }
+    for e in std.sys.Fs.list(good)? {
+        if e.name.ends_with(".json") && e.name != "last.json" && !e.name.starts_with("twin-") { s.files.push((e.name.clone(), std.sys.Fs.read("$good/${e.name}") ?? continue)) }
+    }
+    s
+}
+
+/// How many files, requests and answers there were, and how many were still taken
+pub struct Tally { files: u64 = 0, read: u64 = 0, requests: u64 = 0, done: u64 = 0, answers: u64 = 0, printed: u64 = 0, not_opened: u64 = 0 }
+
+/// Goes on until the time is over.
+pub fn fuzz(s: Seeds, folder: str, seed: u64, seconds: u64) -> Tally needs { std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let world = std.sync.Shared.new_mutex<World>(World {})
+    let d = Dice { state: seed * 0x9E37_79B9 + 1 }
+    let n = Tally {}
+    world.with_mutex { mut w =>
+        w.at = 1_798_761_600_000_000_000
+        w.seed = "$seed"
+    }
+    let end = std.sys.Clock.now() + seconds * 1_000_000_000
+    while std.sys.Clock.now() < end { fuzz_folder(s, folder, world, mut d, mut n) }
+    world.release_mutex()
+    n
+}
+
+/// Opens one folder of damaged files, and sends damaged requests and answers.
+priv fn fuzz_folder(s: Seeds, folder: str, world: std.sync.Shared<std.sync.Mutex<World>>, mut d: Dice, mut n: Tally) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let files: Vec<(str, Vec<u8>)> = []
+    for (name, good) in s.files {
+        let (_, other) = s.files[d.below(s.files.len())]
+        files.push((name.clone(), if d.below(4) == 0 { good.clone() } else { d.damage(good, other) }))
+        n.files += 1
+    }
+    if d.below(10) == 0 { files.push(("last.json", d.damage("{\"version\":1,\"last\":7}", "null"))) }
+    fill(folder, files) catch { std.sys.IoError { .. } => { n.not_opened += 1; return } }
+    if s.worlds.len() > 0 { world.with_mutex { mut w => w.learn(s.worlds[d.below(s.worlds.len())]) } }
+    provide { Clock(world), Random(world), Log(world, folder), Listener(world), Herdrs(world), Files(world), West() } {
+        let store = tickets.open(folder) catch { _ => { n.not_opened += 1; return } }
+        let numbers: Vec<i64> = store.with_mutex { mut x => [t.number for t in x.all()] }
+        n.read += numbers.len()
+        let r = Run { world: world.share(), store: move store, held: [], waits: [], saved: (0, 0) }
+        r.around_once(d.below(2))
+        for number in numbers { let _ = tickets.page_ticket(r.store, number) }
+        for _ in 0..60 {
+            world.with_mutex { mut w =>
+                w.at += 300_000_000
+                w.step += 1
+                w.draws = 0
+                w.notes.clear()
+            }
+            let number = if numbers.len() > 0 { numbers[d.below(numbers.len())] } else { 1 }
+            match d.below(5) {
+                0 | 1 => {
+                    let raw = d.damage(aimed(s.asks[d.below(s.asks.len())], number), s.asks[d.below(s.asks.len())])
+                    n.requests += 1
+                    let step = s.who[d.below(s.who.len())]
+                    match tickets.answer(r.store, tickets.Caller.new(step.who, seen_of(step.space)), raw) {
+                        .Now(response) => { if response.error == "" { n.done += 1 } }
+                        .Later(waiting) => { let _ = waiting.look(r.store) }
+                    }
+                }
+                2 | 3 => {
+                    let (name, good) = s.pages[d.below(s.pages.len())]
+                    let (_, other) = s.pages[d.below(s.pages.len())]
+                    n.requests += 1
+                    if (try tickets.read_change(r.store, name, d.damage(aimed(good, number), other))) is .Ok(c) {
+                        let outcome = c.make(r.store)
+                        if outcome.status == 200 { n.done += 1 }
+                        if outcome.send is .Some(to) { r.deliver(to) }
+                    }
+                }
+                _ => {
+                    let (args, good) = s.lines[d.below(s.lines.len())]
+                    let (_, other) = s.lines[d.below(s.lines.len())]
+                    n.answers += 1
+                    if tickets.start(args, []) is .Ask(c) { if c.finish(d.damage(good, other)).code == 0 { n.printed += 1 } }
+                }
+            }
+        }
+        r.around_once(0)
+        let Run { world: mine, store: ours, .. } = move r
+        tickets.close(move ours)
+        mine.release_mutex()
+    }
+}
+
+/// What Shepherdr does by itself, and the page's list
+priv fn Run.around_once(mut r: Run, way: u64) needs { tickets.Files, tickets.Herdrs, tickets.Listener, tickets.Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    r.store.with_mutex { mut x => x.drop_closed() }
+    r.wake()
+    while r.held.len() > 0 { r.release(0, if way % 2 == 0 { "typed idle" } else { "blocked" }) }
+    let _ = core.json.write(tickets.page_tickets(r.store, "epoch"), .Compact) catch { _ => std.bytes.Bytes.new() }
+}

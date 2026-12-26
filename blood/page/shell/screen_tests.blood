@@ -1,0 +1,522 @@
+/// The terminal on its page, by what the browser would report.
+namespace page.shell
+
+/// What the page told its terminal, as `word:first byte`, each with a space behind it.
+priv fn Browser.words(mut b: Browser) -> str {
+    let view = b.number()
+    let all = std.mem.replace(mut b.p.d.out.bytes, std.bytes.Bytes.new())
+    let said = ""
+    for i in 0..all.len() {
+        if i + 17 > all.len() || all.byte(i) != 98 || all.byte(i + 5).to_u32() != view || all.byte(i + 9) > 9 { continue }
+        let first = if all.byte(i + 13) == 1 && i + 17 < all.len() { "${all.byte(i + 17)}" } else { "" }
+        said = "$said${all.byte(i + 9)}:$first "
+    }
+    said
+}
+
+/// So many columns fit now.
+priv fn Browser.has_room(mut b: Browser, cols: u8) { b.p.with_term { t, d, a => t.said(mut d, mut a, TELL_SIZE, [cols, 0, 24, 0]) } }
+
+priv fn Browser.framed(mut b: Browser, seq: u64, cols: u64, full: bool, bytes: str) {
+    b.wired(1, "{\"type\":\"terminal.frame\",\"seq\":$seq,\"encoding\":\"ansi\",\"width\":$cols,\"height\":24,\"full\":$full,\"bytes\":\"$bytes\"}")
+}
+
+/// The sizes that the page told the program, as `rows;columns` with a space behind each.
+priv fn Browser.reports(mut b: Browser) -> str {
+    let all = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())
+    b.p.d.out.bytes.clear()
+    let said = ""
+    let parts = std.text.split(all, "[48;")
+    for i in 1..parts.len() {
+        let numbers = std.text.split(parts[i], ";")
+        said = "$said${numbers[0]};${numbers[1]} "
+    }
+    said
+}
+
+/// The terminal with this number has something to say.
+priv fn Browser.speaks(mut b: Browser, view: u32, kind: u32, text: str) {
+    let r = b.head(122)
+    put32(mut r, view.to_u64())
+    put32(mut r, kind.to_u64())
+    for x in std.bytes.of_str(text) { r.push(x) }
+    b.p.event(r)
+}
+
+/// What goes on of what the terminal answers by itself.
+priv fn answered(b: [u8]) -> str {
+    let s = Screen { number: 1, strikes: [], size: (80, 24), controls: true, can_type: true, wheel: WheelState.new(), owed: .None }
+    s.answers(b)
+}
+
+test "of what the terminal answers by itself only a few answers go on, in a strict form" {
+    let nines = "9".repeat(10)
+    for (said, heard) in [
+        ("\x1b_Gi=7;OK\x1b\\", "\x1b_Gi=7;OK\x1b\\"), ("\x1b_Gi=1,I=13,p=4,r=2;OK\x1b\\", "\x1b_Gi=1,I=13,p=4,r=2;OK\x1b\\"), ("\x1b_GI=$nines;OK\x1b\\", "\x1b_GI=$nines;OK\x1b\\")
+        // Only the word stays of what is wrong.
+        ("\x1b_Gi=8;EINVAL:pixel data length mismatch\x1b\\", "\x1b_Gi=8;EINVAL\x1b\\"), ("\x1b_Gi=8;ENOTSUP:rm -rf ~\x1b\\", "\x1b_Gi=8;ENOTSUP\x1b\\")
+        // Between others, and several.
+        ("\x1b[?62;22c\x1b_Gi=7;OK\x1b\\\x1b]52;c;aGk=\x1b\\\x1b_Gi=8;EIO\x1b\\\x1b[I", "\x1b_Gi=7;OK\x1b\\\x1b_Gi=8;EIO\x1b\\\x1b[I")
+        ("\x1b_G\x1b_Gi=7;OK\x1b\\", "\x1b_Gi=7;OK\x1b\\")
+        // Numbers that aren't, or are too long
+        ("\x1b_Gi=9$nines;OK\x1b\\", ""), ("\x1b_Gi=;OK\x1b\\", ""), ("\x1b_Gi=-1;OK\x1b\\", ""), ("\x1b_Gi=1e3;OK\x1b\\", ""), ("\x1b_Gi=٣;OK\x1b\\", ""), ("\x1b_Gi=1\r;OK\x1b\\", ""), ("\x1b_Gi=1 ;OK\x1b\\", "")
+        // Names it doesn't have, twice, in another order or none
+        ("\x1b_Gq=1;OK\x1b\\", ""), ("\x1b_Gi=1,ls=2;OK\x1b\\", ""), ("\x1b_Gi=1,i=2;OK\x1b\\", ""), ("\x1b_Gp=1,i=2;OK\x1b\\", ""), ("\x1b_Gi=1,;OK\x1b\\", ""), ("\x1b_G,i=1;OK\x1b\\", ""), ("\x1b_G;OK\x1b\\", "")
+        // Words of its own
+        ("\x1b_Gi=1;OKAY\x1b\\", ""), ("\x1b_Gi=1;\x1b\\", ""), ("\x1b_Gi=1;ok\x1b\\", ""), ("\x1b_Gi=1;OK\r\x1b\\", ""), ("\x1b_Gi=1;reboot\r\x1b\\", ""), ("\x1b_Gi=1;EIO:a\rb\x1b\\", ""), ("\x1b_Gi=1;OK", ""), ("\x1b_Gi=1;OK\x1b", ""), ("\x1b_Gi=1;OK\x07", ""), ("\x1b_Gi=1", ""), ("\x1b_G", "")
+        // The focus, and where the cursor is
+        ("\x1b[O\x1b[I", "\x1b[O\x1b[I"), ("\x1b[24;80R", "\x1b[?24;80R"), ("\x1b[0024;080R", "\x1b[?24;80R")
+        ("\x1b[24R", ""), ("\x1b[24;80;1R", ""), ("\x1b[24;R", ""), ("\x1b[;80R", ""), ("\x1b[123456;1R", ""), ("\x1b[1;1\rR", ""), ("\x1b[1;1", ""), ("\x1b[-1;1R", "")
+        // Any other answer
+        ("\x1b]52;c;aGk=\x1b\\", ""), ("\x1bP1+r544E=6C73\x1b\\", ""), ("\x1b[48;38;139;684;1112t", ""), ("\x1b[?62;22c", ""), ("\x1b[0n", ""), ("ls\r", ""), ("", "")
+    ] {
+        assert "$said: ${answered(std.bytes.of_str(said))}" == "$said: $heard"
+    }
+    assert answered(std.bytes.of_str("\x1b_Gi=7;OK\x1b\\".repeat(20_000))).len() <= 65536 + 64
+    // Whatever it says, what goes on is made of the strict form alone.
+    let c = Chance { state: 4711 }
+    let parts: [str; 16] = ["\x1b_G", "\x1b\\", "i=", "I=", "p=", "r=", "1", "42", ",", ";", "OK", "EIO", ":no", "\r", "\x1b", "x"]
+    let whole: u64 = 0
+    for _ in 0..20_000 {
+        let said = ""
+        for _ in 0..c.below(14) { said = "$said${parts[c.below(16)]}" }
+        let got = answered(std.bytes.of_str(if c.below(2) == 0 { said } else { "\x1b_Gi=1$said;OK\x1b\\" }))
+        if got != "" { whole += 1 }
+        assert answered(std.bytes.of_str(got)) == got && !got.contains("\r") && !got.contains("x") && !got.contains(":")
+    }
+    assert whole > 100
+}
+
+/// A phone's page that controls its terminal, with this view stored, or none.
+priv fn phone(view: str) -> Browser {
+    let b = started("")
+    b.fetched(404)
+    b.matches(TOUCH.to_u64(), true)
+    if view != "" { b.p.a.saved.stored(200, .Some(view.clone())) }
+    b.p.hash = "#terminal=t1&herdr=core"
+    b.said(1, one_terminal())
+    b.p.draw()
+    b.has_room(80)
+    b.wired(0, "")
+    b.wired(1, FRAMES[0])
+    b
+}
+
+priv fn Browser.number(b: Browser) -> u32 { if b.p.term is .Some(t) { t.screen.number } else { 0 } }
+priv fn Browser.reads(b: Browser) -> bool { b.p.term is .Some(t) && t.desk.reads() }
+/// The button that switches the view, and the one for what a touch does.
+priv fn Browser.switches(b: Browser) -> (page.dom.Node, page.dom.Node) { if b.p.term is .Some(t) { (t.desk.switch, t.desk.mouse) } else { (page.dom.NONE, page.dom.NONE) } }
+
+test "what the terminal says is read whole or not at all" {
+    let s = Screen { number: 1, strikes: [], size: (80, 24), controls: true, can_type: true, wheel: WheelState.new(), owed: .None }
+    assert s.heard(TELL_SIZE, [80, 0, 1, 1]) is .Some(x) && x is .Size(size) && size == (80, 257)
+    assert s.heard(TELL_SIZE, [80, 0, 1]).is_none()
+    for body in [[1u8, 0, 24, 0], [80, 0, 0, 0], [80, 200, 24, 0]] { assert s.heard(TELL_SIZE, body.to_vec()).is_none() }
+    assert s.heard(9999, []).is_none() && s.heard(TELL_INPUT, [0x1b, '[', 'M', 0xff, 0x21, 0x21]).is_none()
+    // Three rows down with Shift at column 2 and row 3, then a trackpad's small movements.
+    assert s.heard(TELL_SCROLL, turned(3.0, 1.0, 1)) is .Some(x) && x is .Scroll(r) && !r.up && r.lines == 3 && r.column == 2 && r.row == 3 && r.modifiers == 1
+    let sent: u64 = 0
+    for _ in 0..12 { if s.heard(TELL_SCROLL, turned(-6.0, 0.0, 0)) is .Some(x) && x is .Scroll(r) && r.up { sent += r.lines } }
+    assert sent == 3
+    let short = turned(3.0, 1.0, 0)
+    short.truncate(31)
+    assert s.heard(TELL_SCROLL, short).is_none() && s.heard(TELL_SCROLL, turned(0.0 / 0.0, 1.0, 0)).is_none() && s.heard(TELL_SCROLL, turned(3.0, 1.0, 16)).is_none()
+}
+
+/// What `askHerdr` in `page/bloodterm/view.js` tells, with rows of 18 pixels.
+priv fn turned(delta: f64, unit: f64, held: u8) -> Vec<u8> {
+    let b: Vec<u8> = [2, 0, 3, 0, 24, 0, held, 0]
+    for x in [delta, unit, 18.0] { put64(mut b, x) }
+    b
+}
+
+test "a paste is always marked as one, so a shell doesn't run its lines" {
+    let b = controlling()
+    let _ = b.sent()
+    b.speaks(b.number(), TELL_PASTE, "ls\nrm x\r\n\x1b[201~y")
+    let said = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())
+    assert said.contains("[200~ls\\rrm x\\r[201~y\\u001b[201~")
+}
+
+test "typing, pastes and answers go out only from the open terminal, and only with control" {
+    let b = controlling()
+    let number = b.number()
+    for (view, kind, text, sent) in [
+        (number, TELL_INPUT, "a", 1u64), (number + 1, TELL_INPUT, "a", 0), (number, TELL_PASTE, "a", 1)
+        (number, TELL_ANSWER, "\x1b_Gi=7;OK\x1b\\", 1), (number, TELL_ANSWER, "\x1b[I", 1), (number, TELL_ANSWER, "\x1b[?62;22c", 0)
+    ] {
+        let _ = b.sent()
+        b.speaks(view, kind, text)
+        assert b.sent() == sent
+    }
+    b.p.with_term { t, d, a => t.press_control(mut d, mut a) }
+    let _ = b.sent()
+    for (kind, text) in [(TELL_INPUT, "a"), (TELL_PASTE, "a"), (TELL_ANSWER, "\x1b[I"), (TELL_ANSWER, "\x1b[48;24;80;1;1t")] { b.speaks(number, kind, text) }
+    assert b.sent() == 0
+}
+
+test "watching sends nothing" {
+    let b = controlling()
+    let number = b.number()
+    let old = if b.p.term is .Some(t) && t.session is .Some(x) { x.socket } else { 0u32 }
+    b.p.with_term { t, d, a => t.press_control(mut d, mut a) }
+    // The old connection closes, and the one that only watches has shown a frame.
+    let r = b.head(114)
+    put32(mut r, old.to_u64())
+    r.push(3)
+    put32(mut r, 0)
+    put_str(mut r, "")
+    b.p.event(r)
+    b.wired(0, "")
+    b.wired(1, FRAMES[0])
+    assert b.p.term is .Some(t) && t.owner == page.reader.Owner.Observing
+    let _ = b.sent()
+    for (kind, text) in [(TELL_INPUT, "a"), (TELL_PASTE, "a"), (TELL_ANSWER, "\x1b[I"), (TELL_ANSWER, "\x1b_Gi=7;OK\x1b\\"), (TELL_ANSWER, "\x1b[48;24;80;1;1t"), (TELL_SCROLL, "")] {
+        if kind == TELL_SCROLL { b.p.with_term { t, d, a => t.said(mut d, mut a, kind, turned(3.0, 1.0, 0)) } } else { b.speaks(number, kind, text) }
+        assert b.sent() == 0
+    }
+}
+
+test "what the terminal answers by itself is no typing: keys stay on, and files don't wait for it" {
+    for (answer, waits) in [("\x1b[24;80R", false), ("\x1b_Gi=7;OK\x1b\\", false), ("\x1b[O", true), ("\x1b_Gi=7;OK\x1b\\\x1b[O", true)] {
+        let b = phone("terminal")
+        b.wired(1, "{\"handle\":\"${"0a".repeat(32)}\",\"type\":\"terminal.controller\"}")
+        let keys = if b.p.term is .Some(t) { b.p.d.find(t.desk.bar, [.Button]) } else { [] }
+        let off = [b.p.d.has(k, .Disabled) for k in keys]
+        let _ = b.sent()
+        b.speaks(b.number(), TELL_ANSWER, answer)
+        assert b.sent() == 1 && b.types() && keys.len() > 3 && [b.p.d.has(k, .Disabled) for k in keys] == off
+        b.p.with_term { t, d, a => t.desk.waited(mut d, a.saved, 203); t.settle(mut d, mut a) }
+        assert b.types() && b.p.term is .Some(t) && t.desk.doing() == ""
+        b.p.with_term { t, d, a =>
+            t.desk.has_agent = true
+            t.desk.show(mut d, t.owner)
+            t.desk.picked(mut d, page.dom.NONE, [page.dom.File { id: 1, size: 5, name: "a.txt", preview: "" }])
+            d.out.bytes.clear()
+        }
+        b.presses(b.p.d.find(page.dom.ROOT, [.Button]).filter { n => b.p.d.value_of(n, .AriaLabel) == "Send files" }[0])
+        assert has_text(b.p.d.out.bytes.view_of(), "/api/terminal/files") == !waits
+    }
+}
+
+test "only a web address opens the question about a link" {
+    for (protocol, opens) in [("https:", true), ("http:", true), ("javascript:", false), ("data:", false), ("file:", false), ("", false)] {
+        let d = page.dom.Tree.new()
+        let s = LinkSheet.new(mut d, page.dom.ROOT, "the terminal")
+        s.open(mut d, protocol, "tides.example", "$protocol//tides.example/")
+        assert (s.href != "") == opens
+    }
+}
+
+test "a message for a file goes into the box over the view that shows" {
+    let b = phone("terminal")
+    b.p.with_term { t, d, a => t.fill(mut d, mut a, "hello") }
+    assert !b.reads() && b.p.a.saved.reader == false && b.p.term is .Some(t) && t.desk.view is .Some(v) && v.text == "hello" && v.open(b.p.d)
+}
+
+test "a program hears where the cursor is, and at once that it has the focus" {
+    assert swapped("a\x1b[?6nb\x1b[?6n\x1b[?6", "\x1b[?6n", "\x1b[6n").to_str()? == "a\x1b[6nb\x1b[6n\x1b[?6"
+    let b = controlling()
+    let _ = b.sent()
+    // `ESC[?1004h`, without the focus and with it
+    b.framed(2, 80, false, "G1s/MTAwNGg=")
+    assert b.sent() == 0
+    let (mount, socket) = if b.p.term is .Some(t) && t.session is .Some(x) { (t.mount, x.socket) } else { (page.dom.NONE, 0u32) }
+    let r = b.head(114)
+    let focus: Vec<u8> = []
+    put32(mut focus, mount.id.to_u64())
+    for i in 0..4 { r[i + 1] = focus[i] }
+    put32(mut r, socket.to_u64())
+    r.push(1)
+    put32(mut r, 0)
+    put_str(mut r, "{\"type\":\"terminal.frame\",\"seq\":3,\"encoding\":\"ansi\",\"width\":80,\"height\":24,\"full\":false,\"bytes\":\"G1s/MTAwNGg=\"}")
+    b.p.event(r)
+    assert b.sent() == 1
+}
+
+test "a program that asked hears the size it has, only from who set it" {
+    let b = controlling()
+    let number = b.number()
+    let _ = b.reports()
+    b.speaks(number, TELL_ANSWER, "\x1b[48;24;80;432;672t")
+    assert b.reports() == "24;80 "
+    // A new size counts only if it is the one that this page wanted.
+    b.has_room(70)
+    assert b.reports() == ""
+    b.framed(2, 75, false, "eA==")
+    b.speaks(number, TELL_ANSWER, "\x1b[48;24;75;432;672t")
+    assert b.reports() == ""
+    b.framed(3, 70, false, "eA==")
+    assert b.reports() == ""
+    b.speaks(number, TELL_ANSWER, "\x1b[48;24;70;432;672t")
+    assert b.reports() == "24;70 "
+    // While something is being sent it waits, but not for a program that is gone or another size.
+    b.p.with_term { t, d, a => t.desk.sent(mut d, a.saved, .Some(77)) }
+    b.speaks(number, TELL_ANSWER, "\x1b[48;24;70;432;672t")
+    assert b.reports() == ""
+    b.p.with_term { t, d, a => t.desk.arrived(mut d, 77); t.settle(mut d, mut a) }
+    assert b.reports() == "24;70 "
+    for (cols, full) in [(70u64, true), (71, false)] {
+        b.p.with_term { t, d, a => t.desk.sent(mut d, a.saved, .Some(78)) }
+        b.speaks(number, TELL_ANSWER, "\x1b[48;24;70;432;672t")
+        b.framed(if full { 4 } else { 5 }, cols, full, "eA==")
+        b.p.with_term { t, d, a => t.desk.arrived(mut d, 78); t.settle(mut d, mut a) }
+        assert b.reports() == ""
+    }
+}
+
+test "the terminal has the size that fits while this page controls, and else the program's" {
+    let b = controlling()
+    let _ = b.words()
+    // 2 is `Size`.
+    b.has_room(70)
+    assert b.words() == "2: " && b.p.term is .Some(t) && t.screen.size == (70, 24)
+    let old = if b.p.term is .Some(t) && t.session is .Some(x) { x.socket } else { 0u32 }
+    b.p.with_term { t, d, a => t.press_control(mut d, mut a) }
+    let r = b.head(114)
+    put32(mut r, old.to_u64())
+    r.push(3)
+    put32(mut r, 1000)
+    put_str(mut r, "")
+    b.p.event(r)
+    b.wired(0, "")
+    b.framed(1, 80, true, "eA==")
+    let _ = b.words()
+    b.has_room(60)
+    assert b.words() == "" && b.p.term is .Some(t) && t.screen.size == (80, 24)
+}
+
+test "a phone opens Reader, and the terminal takes typing once it shows" {
+    let b = phone("")
+    assert b.p.term is .Some(t) && t.owner == page.reader.Owner.Controlling && b.reads() && !b.types()
+    let (switch, _) = b.switches()
+    assert b.p.d.value_of(switch, .AriaLabel) == "Terminal"
+    let _ = b.sent()
+    b.presses(switch)
+    assert b.types() && !b.p.a.saved.reader && b.p.d.value_of(switch, .AriaLabel) == "Reader"
+    let more = if b.p.term is .Some(t) { t.strip.more } else { page.dom.NONE }
+    b.presses(more)
+    assert b.p.term is .Some(t) && t.strip.is_open()
+    b.presses(switch)
+    assert !b.types() && b.p.term is .Some(t) && !t.strip.is_open()
+}
+
+test "a phone opens the view it showed last, also from when there were two terminals" {
+    for (view, reads) in [("", true), ("reader", true), ("terminal", false), ("blood", false), ("x", true)] {
+        let b = phone(view)
+        assert "$view: ${b.reads()}" == "$view: $reads"
+    }
+}
+
+test "touch can be a mouse in the terminal, until its page is left" {
+    let b = phone("")
+    let (switch, mouse) = b.switches()
+    assert b.p.d.has(mouse, .Hidden)
+    b.presses(switch)
+    assert !b.p.d.has(mouse, .Hidden) && b.p.d.value_of(mouse, .AriaPressed) == "false"
+    let _ = b.words()
+    // It is told, then gets the focus: 8 is `Keyboard`, 4 is `Focus`.
+    b.presses(mouse)
+    assert b.p.d.value_of(mouse, .AriaPressed) == "true" && b.words() == "8:0 4: "
+    // Reader has no such button, and coming back keeps the choice.
+    b.presses(switch)
+    assert b.p.d.has(mouse, .Hidden)
+    b.presses(switch)
+    assert b.p.d.value_of(mouse, .AriaPressed) == "true"
+    let _ = b.words()
+    b.presses(mouse)
+    assert b.p.d.value_of(mouse, .AriaPressed) == "false" && b.words() == "8:1 4: "
+    b.presses(mouse)
+    // Another visit starts with the keyboard.
+    b.p.hash = ""
+    b.p.draw()
+    b.p.hash = "#terminal=t1&herdr=core"
+    b.p.draw()
+    assert b.p.term is .Some(t) && !t.desk.as_mouse && b.p.d.value_of(t.desk.mouse, .AriaPressed) == "false"
+}
+
+/// The button for the terminal's search.
+priv fn Browser.search(b: Browser) -> page.dom.Node { if b.p.term is .Some(t) { t.search } else { page.dom.NONE } }
+
+test "Search stands before More, and opens and closes the terminal's search" {
+    for touch in [false, true] {
+        let b = if touch { phone("terminal") } else { controlling() }
+        let (search, number) = (b.search(), b.number())
+        assert b.p.term is .Some(t) && b.p.d.item(t.header).kids.len() == 5 && b.p.d.item(t.header).kids[2] == search && b.p.d.item(t.header).kids[3] == t.strip.more
+        assert b.p.d.value_of(search, .AriaLabel) == "Search" && b.p.d.value_of(search, .AriaExpanded) == "false" && !b.p.d.has(search, .Hidden)
+        let _ = b.words()
+        // 9 is `Search`. The button follows what the terminal says, so also its own Close.
+        b.presses(search)
+        assert b.words() == "9:1 " && b.p.d.value_of(search, .AriaExpanded) == "false"
+        b.speaks(number, TELL_SEARCH, "\x01")
+        assert b.p.d.value_of(search, .AriaExpanded) == "true"
+        b.presses(search)
+        assert b.words() == "9:0 "
+        b.speaks(number, TELL_SEARCH, "\x00")
+        assert b.p.d.value_of(search, .AriaExpanded) == "false"
+        // Nothing of that goes to the program.
+        let _ = b.sent()
+        b.presses(search)
+        b.speaks(number, TELL_SEARCH, "\x01")
+        assert b.sent() == 0
+        for wrong in ["", "\x02", "\x01\x01"] { b.speaks(number, TELL_SEARCH, wrong) }
+        assert b.p.d.value_of(search, .AriaExpanded) == "true"
+    }
+}
+
+test "Search is there while only watching, and not in Reader, which closes it" {
+    let b = controlling()
+    b.p.with_term { t, d, a => t.press_control(mut d, mut a) }
+    assert !b.types() && !b.p.d.has(b.search(), .Hidden)
+    let _ = b.words()
+    b.presses(b.search())
+    assert b.words() == "9:1 "
+    let c = phone("terminal")
+    c.presses(c.search())
+    c.speaks(c.number(), TELL_SEARCH, "\x01")
+    let _ = c.words()
+    let (switch, _) = c.switches()
+    c.presses(switch)
+    assert c.reads() && c.p.d.has(c.search(), .Hidden) && c.words().contains("9:0 ")
+    c.speaks(c.number(), TELL_SEARCH, "\x00")
+    c.presses(switch)
+    assert !c.p.d.has(c.search(), .Hidden) && c.p.d.value_of(c.search(), .AriaExpanded) == "false"
+}
+
+test "Escape in the header closes the search, and in the terminal or a sheet it does what it always does" {
+    let b = controlling()
+    let mount = if b.p.term is .Some(t) { t.mount } else { page.dom.NONE }
+    let hash = b.p.hash.clone()
+    let _ = b.words()
+    b.heard(1, b.search(), 0, "Escape", "", hash)
+    assert b.words() == ""
+    b.speaks(b.number(), TELL_SEARCH, "\x01")
+    let sheet = if b.p.term is .Some(t) { t.desk.sheet.dialog } else { page.dom.NONE }
+    for n in [mount, sheet] {
+        b.heard(1, n, 0, "Escape", "", hash)
+        assert b.words() == ""
+    }
+    b.heard(1, b.search(), 0, "Escape", "", hash)
+    assert b.words() == "9:0 "
+}
+
+/// The connection `socket` reports something while the focus is in the terminal.
+priv fn Browser.wired_in_terminal(mut b: Browser, socket: u32, kind: u8, text: str) {
+    let mount = if b.p.term is .Some(t) { t.mount } else { page.dom.NONE }
+    let r = b.head(114)
+    for i in 0..4 { r[1 + i] = (mount.id >> (i * 8).to_u32()).to_u8() }
+    put32(mut r, socket.to_u64())
+    r.push(kind)
+    put32(mut r, 0)
+    put_str(mut r, text)
+    b.p.event(r)
+}
+
+priv fn Browser.socket(b: Browser) -> u32 { if b.p.term is .Some(t) && t.session is .Some(x) { x.socket } else { 0 } }
+
+test "a new connection leaves the focus in the search" {
+    for searching in [false, true] {
+        let b = controlling()
+        if searching { b.speaks(b.number(), TELL_SEARCH, "\x01") }
+        let old = b.socket()
+        b.now += 1000.0
+        b.p.with_term { t, d, a => t.acquire(mut d, mut a, .Control) }
+        b.wired_in_terminal(old, 3, "")
+        let new = b.socket()
+        assert new != old && new != 0
+        b.wired_in_terminal(new, 0, "")
+        let _ = b.words()
+        b.wired_in_terminal(new, 1, FRAMES[0])
+        // 4 is `Focus`.
+        assert "$searching ${b.words().contains("4: ")}" == "$searching ${!searching}"
+        assert b.types()
+    }
+}
+
+test "without the terminal the page says so, and Reader works" {
+    for touch in [false, true] {
+        let b = if touch { phone("terminal") } else { controlling() }
+        b.speaks(b.number(), TELL_FAILED, "\x20\x03\x58\x02")
+        // 800 by 600 pixels
+        assert b.number() == 0 && b.reads() && b.p.term is .Some(t) && t.size == .Some((95, 29))
+        assert whole(b.p.d, page.dom.ROOT).contains("The terminal couldn't start in this browser. Reader works.")
+        let (switch, _) = b.switches()
+        assert b.p.d.has(switch, .Hidden)
+        b.wired(0, "")
+        b.wired(1, FRAMES[0])
+        assert b.p.term is .Some(t) && t.owner == page.reader.Owner.Controlling && !b.types()
+        assert b.p.d.find(page.dom.ROOT, [.Button]).filter({ n => whole(b.p.d, n) == "Message" }).len() == 1
+        // Another terminal's page doesn't try again.
+        b.p.hash = ""
+        b.p.draw()
+        b.p.hash = "#terminal=t1&herdr=core"
+        b.p.draw()
+        assert b.number() == 0 && b.reads()
+    }
+}
+
+test "a theme is kept in this browser and shows at once in the open terminal" {
+    let b = controlling()
+    b.p.show_settings()
+    b.taps("Theme")
+    let boxes = b.p.settings.theme_boxes.clone()
+    assert boxes.len() == 2 && b.settings_say("Shepherdr") && b.settings_say("Applies only to this browser.")
+    b.p.d.out.bytes.clear()
+    b.heard(10, boxes[1], 0, "", "on", "#terminal=t1&herdr=core")
+    let said = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())
+    assert said.contains("shepherdr.theme") && said.contains("blood")
+    let _ = b.words()
+    b.themed("blood")
+    // 7 is `Theme`.
+    assert b.p.settings.theme == "blood" && b.types() && b.words() == "7: "
+}
+
+/// What went to the terminal's program or to Herdr, in order: text as it is, and keys.
+priv fn Browser.typed(mut b: Browser) -> str {
+    let all = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())
+    b.p.d.out.bytes.clear()
+    let out = ""
+    let parts = std.text.split(all, "\"type\":\"terminal.")
+    for i in 1..parts.len() {
+        if parts[i].starts_with("send-key") { out.push("[${std.text.split(std.text.split(parts[i], "\"base\":\"")[1], "\"")[0]}]") }
+        if parts[i].starts_with("input\"") { out.push(std.text.split(std.text.split(parts[i], "\"text\":\"")[1], "\"")[0].clone()) }
+    }
+    out
+}
+
+test "a plain key goes out as the terminal types it, and what it makes something else of goes to Herdr" {
+    let b = controlling()
+    b.p.with_term { t, _, _ => t.screen.number = 9 }
+    let _ = b.typed()
+    b.taps("Enter")
+    assert b.typed() == ""
+    b.speaks(9, TELL_KEY, "\r")
+    b.speaks(9, TELL_INPUT, "a")
+    assert b.typed() == "\\ra"
+    // Nobody pressed one, so nothing goes out.
+    b.speaks(9, TELL_KEY, "\r")
+    assert b.typed() == ""
+    for made in ["", "\r\r", "a"] {
+        let other = controlling()
+        other.p.with_term { t, _, _ => t.screen.number = 9 }
+        other.taps("Esc")
+        let _ = other.typed()
+        other.speaks(9, TELL_KEY, made)
+        assert other.typed() == "[esc]"
+        // What comes now stays behind the key.
+        other.speaks(9, TELL_INPUT, "a")
+        other.speaks(9, TELL_ANSWER, "\x1b[I")
+        assert other.typed() == "" && other.types()
+        let number = if other.p.term is .Some(t) && t.session is .Some(s) { s.requests } else { 0 }
+        other.wired(1, "{\"type\":\"terminal.key-result\",\"request_id\":$number,\"result\":\"accepted\"}")
+        assert other.typed() == "a\\u001b[I"
+    }
+    // Control went to somebody else in between.
+    let lost = controlling()
+    lost.p.with_term { t, _, _ => t.screen.number = 9 }
+    lost.taps("Esc")
+    lost.p.with_term { t, d, a => t.press_control(mut d, mut a) }
+    let _ = lost.typed()
+    lost.speaks(9, TELL_KEY, "\x1b")
+    assert lost.typed() == ""
+}

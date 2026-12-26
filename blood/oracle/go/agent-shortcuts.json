@@ -1,0 +1,194 @@
+{
+  "claude": {
+    "name": "Claude Code",
+    "accent": "#a04f2c",
+    "version": "2.1.353",
+    "sources": [
+      "https://code.claude.com/docs/en/interactive-mode",
+      "https://code.claude.com/docs/en/commands"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "mode"},
+      {"base": "enter", "ctrl": true, "does": "send now"},
+      {"base": "left", "does": "tab"},
+      {"base": "right", "does": "tab"},
+      {"base": "tab", "does": "accept"},
+      {"base": "o", "ctrl": true, "does": "transcript"},
+      {"base": "b", "ctrl": true, "does": "background"},
+      {"base": "p", "alt": true, "does": "model"},
+      {"command": "/compact"},
+      {"command": "/context"},
+      {"command": "/usage"},
+      {"command": "/rewind"},
+      {"command": "/resume"},
+      {"command": "/clear"}
+    ]
+  },
+  "codex": {
+    "name": "Codex",
+    "accent": "#35598a",
+    "version": "0.179.0",
+    "sources": [
+      "https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/keymap.rs",
+      "https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/slash_command.rs"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "left", "shift": true, "does": "question"},
+      {"base": "right", "shift": true, "does": "back"},
+      {"base": "]", "ctrl": true, "does": "skip"},
+      {"base": "tab", "does": "queue"},
+      {"base": "tab", "shift": true, "does": "plan"},
+      {"base": "t", "ctrl": true, "does": "transcript"},
+      {"command": "/compact"},
+      {"command": "/model"},
+      {"command": "/plan"},
+      {"command": "/review"},
+      {"command": "/diff"},
+      {"command": "/status"}
+    ]
+  },
+  "gemini": {
+    "name": "Gemini",
+    "accent": "#6650a3",
+    "version": "0.74.1",
+    "sources": [
+      "https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/reference/keyboard-shortcuts.md",
+      "https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/reference/commands.md"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "mode"},
+      {"base": "tab", "does": "queue"},
+      {"base": "o", "ctrl": true, "does": "expand"},
+      {"base": "t", "ctrl": true, "does": "todos"},
+      {"base": "m", "alt": true, "does": "markdown"},
+      {"base": "b", "ctrl": true, "does": "shell"},
+      {"command": "/compress"},
+      {"command": "/model"},
+      {"command": "/stats"},
+      {"command": "/rewind"},
+      {"command": "/resume"}
+    ]
+  },
+  "antigravity": {
+    "name": "Antigravity",
+    "accent": "#17707f",
+    "version": "1.6.1",
+    "sources": [
+      "https://antigravity.google/docs/cli/reference",
+      "https://github.com/google-antigravity/antigravity-cli/blob/1.6.1/CHANGELOG.md"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "mode"},
+      {"base": "m", "alt": true, "does": "queue / now"},
+      {"base": "o", "ctrl": true, "does": "details"},
+      {"base": "r", "ctrl": true, "does": "review"},
+      {"base": "j", "alt": true, "does": "waiting"},
+      {"command": "/compact"},
+      {"command": "/model"},
+      {"command": "/context"},
+      {"command": "/usage"},
+      {"command": "/rewind"},
+      {"command": "/diff"}
+    ]
+  },
+  "grok": {
+    "name": "Grok",
+    "accent": "#4b4743",
+    "version": "1.0.45",
+    "sources": [
+      "https://docs.grok.com/build/keyboard-shortcuts",
+      "https://github.com/xai-org/grok-build/blob/2bdd1d6/crates/codegen/xai-grok-pager/docs/user-guide/03-keyboard-shortcuts.md",
+      "https://github.com/xai-org/grok-build/blob/2bdd1d6/crates/codegen/xai-grok-pager/src/views/prompt_widget/tests.rs",
+      "https://docs.grok.com/build/modes-and-commands"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "mode"},
+      {"base": "left", "does": "question"},
+      {"base": "right", "does": "question"},
+      {"base": "tab", "does": "focus"},
+      {"base": "t", "ctrl": true, "does": "todos"},
+      {"base": "b", "ctrl": true, "does": "background"},
+      {"base": "p", "ctrl": true, "does": "palette"},
+      {"command": "/compact"},
+      {"command": "/context"},
+      {"command": "/model"},
+      {"command": "/rewind"},
+      {"command": "/resume"},
+      {"command": "/usage"}
+    ]
+  },
+  "omp": {
+    "name": "oh-my-pi",
+    "accent": "#8a3d69",
+    "version": "19.8.2",
+    "sources": [
+      "https://github.com/can1357/oh-my-pi/blob/v19.8.2/docs/keybindings.md",
+      "https://github.com/can1357/oh-my-pi/blob/v19.8.2/packages/coding-agent/src/ui/composer/composer.tsx",
+      "https://github.com/can1357/oh-my-pi/tree/v19.8.2/packages/coding-agent/src/slash-commands"
+    ],
+    "row": [
+      {"base": "enter", "alt": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "thinking"},
+      {"base": "m", "alt": true, "does": "models"},
+      {"base": "p", "alt": true, "does": "model once"},
+      {"base": "o", "ctrl": true, "does": "tools"},
+      {"base": "up", "alt": true, "does": "unqueue"},
+      {"base": "a", "alt": true, "does": "agents"},
+      {"base": "r", "alt": true, "does": "retry"},
+      {"command": "/compact"},
+      {"command": "/plan"},
+      {"command": "/context"},
+      {"command": "/usage"},
+      {"command": "/tree"},
+      {"command": "/resume"}
+    ]
+  },
+  "opencode": {
+    "name": "OpenCode",
+    "accent": "#5c661c",
+    "version": "2.6.4",
+    "sources": [
+      "https://github.com/anomalyco/opencode/blob/v2.6.4/packages/tui/src/config/keybind.ts",
+      "https://github.com/anomalyco/opencode/blob/v2.6.4/packages/tui/src/app.tsx",
+      "https://github.com/anomalyco/opencode/blob/v2.6.4/packages/tui/src/routes/session/index.tsx"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "agent"},
+      {"base": "p", "ctrl": true, "does": "palette"},
+      {"base": "t", "ctrl": true, "does": "variant"},
+      {"base": "f2", "does": "model"},
+      {"base": "b", "ctrl": true, "does": "background"},
+      {"base": "o", "ctrl": true, "does": "sessions"},
+      {"command": "/compact"},
+      {"command": "/models"},
+      {"command": "/sessions"},
+      {"command": "/undo"},
+      {"command": "/new"}
+    ]
+  },
+  "amp": { "name": "Amp" },
+  "cline": { "name": "Cline" },
+  "copilot": { "name": "Copilot" },
+  "crush": { "name": "Crush" },
+  "cursor": { "name": "Cursor" },
+  "devin": { "name": "Devin" },
+  "droid": { "name": "Droid" },
+  "goose": { "name": "goose" },
+  "hermes": { "name": "Hermes" },
+  "kilo": { "name": "Kilo" },
+  "kimi": { "name": "Kimi" },
+  "kiro": { "name": "Kiro" },
+  "letta": { "name": "Letta" },
+  "maki": { "name": "Maki" },
+  "mastracode": { "name": "Mastra Code" },
+  "muse": { "name": "Muse" },
+  "pi": { "name": "Pi" },
+  "qoder": { "name": "Qoder" },
+  "qwen": { "name": "Qwen" }
+}

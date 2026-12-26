@@ -1,0 +1,16 @@
+/// `push.check`: notifications on standard input and output, to compare with today's Shepherdr. The
+/// product doesn't have it.
+Package {
+    name: "push.check"
+    entry: "push.check.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    // Works in open folders and asks whose a file is, which only a program with this may.
+    test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler]
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "core", caps: [] }
+        Dep { name: "core.folder", caps: [.Fs], allow_ffi: true }
+        Dep { name: "core.owner", caps: [], allow_ffi: true }
+        Dep { name: "push", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler] }
+    ]
+}

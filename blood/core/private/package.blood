@@ -1,0 +1,7 @@
+/// `core.private`: files and folders that only their owner can use, and why one is refused. Uploads,
+/// shared files, tickets, sign-in and notifications keep what they have in such folders.
+Package {
+    name: "core.private"
+    caps: [.Env, .Fs, .Random]
+    deps: [Dep { name: "core", caps: [] }, Dep { name: "core.folder", caps: [.Fs] }, Dep { name: "core.owner", caps: [] }]
+}

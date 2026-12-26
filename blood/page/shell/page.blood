@@ -1,0 +1,441 @@
+/// The page: takes what happens in the browser and decides what shows.
+namespace page.shell
+
+// What a press does. The numbers below 100 are Home's own.
+const LEAVE: u32 = 100
+const CONTROL: u32 = 101
+const LINK_OPEN: u32 = 102
+const LINK_CANCEL: u32 = 103
+const LINK_LAYER: u32 = 104
+const SIGN_IN: u32 = 105
+const TRUST: u32 = 106
+/// The terminal's Tickets button and the items of its menu.
+const TICKETS_MENU: u32 = 107
+const SEARCH: u32 = 108
+
+const WAIT_HOME: u32 = 1
+const WAIT_RETRY: u32 = 2
+const WAIT_LIVE: u32 = 3
+/// How long a terminal may be silent, and how long until the page tries again.
+const SILENCE: f64 = 7000.0
+const AGAIN: f64 = 1000.0
+
+const ASK_CONTROL: u32 = 1
+
+priv const CHOSEN: u32 = 1
+priv const LIST: u32 = 3
+priv const SORT: u32 = 5
+priv const NOT_NOW: u32 = 4
+priv const THEME: u32 = 6
+priv const TOUCH: u32 = 1
+priv const PHONE: u32 = 2
+
+/// What to go on with once the browser says where the page is scrolled and what its address is.
+enum Next {
+    /// Only learn the address.
+    Look,
+    Open { hash: str, pane: Option<str> },
+    Opened { before: str },
+    Show(page.home.Mode),
+    Moved { old: str },
+}
+
+pub struct Page {
+    d: page.dom.Tree
+    a: Around
+    home: page.home.View
+    live: Live
+    access: Access
+    /// This browser was found to be signed in since the last connection ended.
+    ready: bool
+    /// The question to the server that is under way, or 0, and how many there were.
+    probing: u32, probes: u32
+    invitation: Option<Invitation>
+    form: Form
+    /// What is under way with the passkey, and the number of the last question.
+    work: Option<Work>, works: u32
+    /// What the last `change` came to, with its key.
+    changed: Option<(u32, Answer)>
+    settings: page.settings.View
+    /// What Settings is changing.
+    errand: Option<page.settings.Errand>
+    /// The name that the page suggests for this device.
+    device: str
+    sides: core.model.home.State
+    /// Stands in for a Herdr until one is chosen.
+    blank: core.model.home.Side
+    /// The last state as it came, or empty.
+    raw: str
+    side: Option<page.home.Herdr>
+    /// The one this browser chose.
+    kept: Option<page.home.Herdr>
+    mode: page.home.Mode
+    /// Where to put Home the next time it is drawn.
+    place: Place, restores: bool
+    /// Where all terminals were before Blocked, Error or Pinned.
+    all: Place
+    /// The row that last had the focus.
+    last_pane: Option<str>, last_space: Option<str>
+    hash: str
+    asks: u32, asked: Vec<(u32, Next)>
+    going_back: bool
+    /// The terminal that shows, and whose Herdr it is.
+    shown: Option<Route>
+    chosen: Option<Chosen>
+    /// When the person came to this page.
+    since: f64
+    term: Option<TermPage>
+    /// Unsent messages of terminals that gave way to a page that is neither a terminal nor Home.
+    drafts: Vec<(Target, page.reader.Draft)>
+    in_term: bool
+    tickets: page.tickets.View, board: page.tickets.Board
+    /// The list of tickets this browser last chose.
+    which: page.tickets.Which
+    sheets: page.sheets.View, projects: page.projects.View
+    /// What asks before a link of a ticket opens, and when it last did.
+    links: LinkSheet, link_asked: f64
+    shared: SharedFiles
+    /// The terminal to put the ready message for a file in, once it shows.
+    asking: Option<page.shared.Terminal>
+    /// What the browser's history remembers about the page that shows: see `Out.note_visit`.
+    from: Option<str>, left: Option<f64>
+    /// The message that shows instead of a page, by its heading.
+    panel: page.dom.Node, panel_head: str
+}
+
+fn no_state() -> core.model.home.State { core.model.home.State { epoch: "", tui: page.home.empty_side(), core: page.home.empty_side() } }
+
+/// `offers` is what Home's menus have.
+pub fn Page.new(key: std.crypto.SipKey, move offers: Vec<page.home.Item>) -> Page {
+    let d = page.dom.Tree.new()
+    let home = page.home.View.new(mut d, key, move offers)
+    let tickets = page.tickets.View.new(mut d, key)
+    let links = LinkSheet.new(mut d, tickets.page, "the ticket")
+    let shared = SharedFiles.new(mut d, key)
+    let sheets = page.sheets.View.new(mut d, key)
+    let projects = page.projects.View.new(mut d, key)
+    Page {
+        d: move d, home: move home
+        a: Around { key, now: 0.0, clock: 0.0, visible: true, taps: Taps.new(), sockets: 0, views: 0, touch: false, alone: .None, saved: page.reader.Saved.new() }
+        live: Live.new(0.0), access: .Checking, ready: false, probing: 0, probes: 0, invitation: .None
+        form: .None, work: .None, works: 0, changed: .None, settings: page.settings.View.new(), errand: .None, device: ""
+        sides: no_state(), blank: page.home.empty_side(), raw: "", side: .None, kept: .None, mode: .All, place: no_place(), restores: false, all: no_place()
+        last_pane: .None, last_space: .None, hash: "", asks: 0, asked: [], going_back: false, shown: .None, chosen: .None, since: 0.0
+        term: .None, drafts: [], in_term: false, tickets: move tickets, board: page.tickets.Board.new(), which: .ForYou, sheets: move sheets, projects: move projects, links: move links, link_asked: -1.0e15, shared: move shared, asking: .None, from: .None, left: .None
+        panel: page.dom.NONE, panel_head: ""
+    }
+}
+
+/// Takes one report of the browser.
+pub fn Page.event(mut p: Page, report: [u8]) {
+    let .Some(news) = page.dom.read_news(report) else { return }
+    p.a.now = news.now
+    p.a.clock = news.clock
+    p.a.visible = news.visible
+    p.d.active = if p.d.connected(news.active) && news.active != page.dom.ROOT { news.active } else { page.dom.NONE }
+    match news.what {
+        .Start { hash, hints } => {
+            p.device = suggested_name(hints)
+            p.start(hash)
+        }
+        .Themed { name } => {
+            p.settings.show_theme(mut p.d, name)
+            p.with_term { t, d, _ => t.screen.tell(mut d, .Theme, []) }
+        }
+        .Heard(e) => p.heard(e)
+        .Asked(x) => p.go_on(x)
+        .Waited { key } => {
+            if key == WAIT_HOME { p.check() } else if key == page.shared.WAIT {
+                p.redraw_shared()
+                if p.on_shared() { p.d.out.wait(key, page.shared.TICK) }
+            } else if key == page.tickets.WAIT {
+                p.redraw_tickets()
+                if p.on_tickets() { p.d.out.wait(key, page.tickets.TICK) }
+            } else if key == page.sheets.WAIT { p.sheets.waited(mut p.d) } else if page.settings.is_wait(key) { p.settings.waited(mut p.d, key) } else { p.with_term { t, d, a => t.waited(mut d, mut a, key) } }
+        }
+        .Socket { socket, wire } => {
+            if socket == p.live.socket { p.home_wire(wire) } else { p.with_term { t, d, a => t.wire(mut d, mut a, socket, wire) } }
+        }
+        .Fetched { key, status } => p.probed(key, status)
+        .Replied { key, status, text } => if key == page.home.ACTION_KEY || key == page.home.PIN_KEY {
+            p.home.answered(mut p.d, side_of(p.sides, p.side, p.blank), key, status, text)
+        } else if key == page.reader.READ {
+            p.with_term { t, d, a =>
+                t.desk.replied(mut d, status, text)
+                t.settle(mut d, mut a)
+            }
+        } else if key > page.shared.FIRST_QUESTION {
+            p.shared.view.replied(mut p.d, p.board.list.tickets, key, status, text, p.a.clock)
+        } else if key == page.reader.SEND_FILES {
+            p.with_term { t, d, a =>
+                t.desk.files_answered(mut d, status, text)
+                t.settle(mut d, mut a)
+            }
+        } else if key > page.tickets.ASKS {
+            if p.tickets.replied(mut p.d, p.board, key, status, false, text, p.a.clock) { p.redraw_tickets() }
+        } else {
+            p.replied(key, status, text)
+        }
+        .Passkey { key, made, why } => p.passkey_came(key, made, why)
+        .Picked { input, files } => p.with_term { t, d, a =>
+            t.desk.picked(mut d, input, files)
+            t.settle(mut d, mut a)
+        }
+        .Scrolled(s) => p.with_term { t, d, a =>
+            t.desk.scrolled(mut d, s)
+            t.settle(mut d, mut a)
+        }
+        .Stored { key, value } => {
+            let text = value ?? ""
+            if key == NOT_NOW { p.settings.dismiss(text == "1") }
+            if key == THEME { p.settings.show_theme(mut p.d, text) }
+            p.a.saved.stored(key, value)
+            p.with_term { t, d, a =>
+                t.desk.show_keys(mut d, a.saved, true)
+                t.show(mut d)
+            }
+            if key == SORT { p.shared.sort = page.shared.read_sort(text) }
+            if key == LIST { p.which = if text == "all" { .All } else { .ForYou } }
+            if key == CHOSEN { p.kept = match text { "tui" => .Some(.Tui), "core" => .Some(.Core), _ => .None } }
+        }
+        .Matches { key, yes } => {
+            if key == TOUCH { p.a.touch = yes }
+            if key == PHONE { p.home.phone = yes }
+        }
+        .Answer { key, yes } => {
+            p.with_term { t, d, a =>
+                if key == ASK_CONTROL && yes { t.acquire(mut d, mut a, .Takeover) }
+                t.desk.answered(mut d, key, yes)
+                t.settle(mut d, mut a)
+            }
+            let busy = p.work.is_some()
+            p.settings.answered(mut p.d, key, yes, busy)
+        }
+        .Lowered(list) => {
+            // Home was waiting for it to draw, but the page may have left Home since.
+            if !p.on_home() { p.home.held = .None }
+            p.home.lower(mut p.d, side_of(p.sides, p.side, p.blank), list)
+        }
+        .Times(list) => p.settings.timed(mut p.d, list.clone())
+        .Push(x) => p.settings.browser_said(mut p.d, x)
+        .Link { protocol, host, href } => if p.term.is_some() {
+            p.with_term { t, d, _ => t.links.open(mut d, protocol, host, href) }
+        } else {
+            p.ask_link(protocol, host, href)
+        }
+        .Viewport { known, height, top } => if known { p.with_term { t, d, a => t.fit_viewport(mut d, a, height, top) } }
+        .Links(list) => if p.on_file() && p.shared.view.viewer.waits() { p.shared.view.viewer.links(mut p.d, list) } else {
+            p.tickets.links(list)
+            p.redraw_tickets()
+        }
+        .Zones(list) => if p.on_shared() {
+            p.shared.view.zones.learn(list)
+            p.redraw_shared()
+        } else {
+            p.tickets.zones.learn(list)
+            p.redraw_tickets()
+        }
+        .Answered { key, status, late, body } => if key > page.projects.ASKS {
+            p.projects.replied(mut p.d, p.board, key, status, late, body)
+        } else if key > page.sheets.ASKS {
+            p.sheets.replied(mut p.d, p.board, key, status, late, body)
+        } else if p.tickets.replied(mut p.d, p.board, key, status, late, body, p.a.clock) { p.redraw_tickets() }
+        .Marks(list) => if p.on_tickets() { p.tickets.marked(mut p.d, p.board, list.clone(), p.a.clock) }
+        .Broken(n) => if p.on_shared() || p.d.is_in(n, p.shared.view.layer) { p.shared.view.viewer.broken(mut p.d, n) } else {
+            p.tickets.broken(p.board, p.d, n)
+            p.redraw_tickets()
+        }
+        .Said { view, kind, body } => {
+            p.with_term { t, d, a => if t.screen.number == view {
+                if kind == TELL_FAILED && t.screen.heard(kind, body) is .Some(told) && told is .Failed(size) { a.alone = .Some(size) } else { t.said(mut d, mut a, kind, body) }
+            } }
+            if p.a.alone.is_some() && p.term is .Some(t) && t.screen.number != 0 {
+                p.put_terminal_away()
+                p.draw()
+            }
+        }
+    }
+    p.listen()
+}
+
+fn side_of(s: core.model.home.State, h: Option<page.home.Herdr>, blank: core.model.home.Side) -> view core.model.home.Side from { s, blank } {
+    match h { .Some(.Tui) => s.tui, .Some(.Core) => s.core, .None => blank }
+}
+
+/// Does what Home has asked for, then lets go of elements that nothing holds any more.
+fn Page.listen(mut p: Page) {
+    p.serve_settings()
+    while p.home.wants.len() > 0 {
+        for want in std.mem.take(mut p.home.wants) {
+            match want {
+                .Open(pane) => p.open_terminal(pane)
+                .Show(mode) => if mode == page.home.Mode.All { p.show_all() } else { p.ask(.Show(mode), page.dom.NONE) }
+                .ShowHerdr(h) => p.switch_side(h)
+                .OnPane(pane) => {
+                    p.last_pane = .Some(pane.clone())
+                    p.last_space = .None
+                }
+                .OnSpace(key) => {
+                    p.last_pane = .None
+                    p.last_space = .Some(key.clone())
+                }
+                .IgnoreDoubleTap => p.a.taps.ignore_rest(p.a.clock)
+                .Send { key, path, body } => p.d.out.post(key, path, body)
+                .Go(door) => p.go_through(door)
+                .OpenNew { herdr, pane, id } => {
+                    p.chosen = .None
+                    p.ask(.Open { hash: terminal_address(herdr, pane, .Some(id.clone())), pane: .Some(pane.clone()) }, p.home.pane_row(pane))
+                }
+            }
+        }
+    }
+    while p.shared.view.wants.len() > 0 { for want in std.mem.take(mut p.shared.view.wants) { p.want_shared(want) } }
+    p.tell_view()
+    while p.tickets.wants.len() > 0 { for want in std.mem.take(mut p.tickets.wants) { p.want_tickets(want) } }
+    p.serve_sheets()
+    if p.d.loose {
+        let keep = p.home.nodes()
+        for n in p.settings.nodes() { keep.push(n) }
+        for n in p.tickets.nodes() { keep.push(n) }
+        for n in [p.shared.view.page, p.shared.view.layer] { keep.push(n) }
+        for n in p.sheets.nodes() { keep.push(n) }
+        for n in p.projects.nodes() { keep.push(n) }
+        p.d.sweep(keep)
+    }
+}
+
+fn Page.ask(mut p: Page, move next: Next, n: page.dom.Node) {
+    p.asks = if p.asks > 1_000_000 { 1 } else { p.asks + 1 }
+    p.asked.push((p.asks, move next))
+    p.d.out.ask(p.asks, n)
+}
+
+priv fn Page.start(mut p: Page, hash: str) {
+    p.hash = hash.clone()
+    p.since = p.a.clock
+    p.live.last = p.a.now
+    p.d.out.watch(TOUCH, "(pointer: coarse)")
+    p.d.out.watch(PHONE, "(max-width: 520px), (max-height: 520px) and (pointer: coarse)")
+    p.d.out.load(CHOSEN, "shepherdr.home.herdr")
+    p.d.out.load(THEME, THEME_NAME)
+    page.reader.Saved.load(mut p.d)
+    p.d.out.load(LIST, LIST_NAME)
+    p.d.out.load(SORT, SORT_NAME)
+    p.d.out.load(NOT_NOW, page.settings.NOT_NOW_NAME)
+    for s in [page.dom.Sound.Click, .Keydown, .FocusIn, .Input, .Submit, .PointerDown, .Visibility] { p.d.out.hear(page.dom.DOCUMENT, s, true) }
+    p.d.out.hear(page.dom.SHEETS, .MouseDown, true)
+    for s in [page.dom.Sound.HashChange, .PopState, .Online, .Offline, .PageShow, .PageHide] { p.d.out.hear(page.dom.WINDOW, s, false) }
+    let invited = p.enter_invitation()
+    // A page that was just loaded was opened directly, also when it is loaded again.
+    p.d.out.note_visit(.None, .None)
+    if invited { return }
+    p.draw()
+    p.probe()
+}
+
+/// What this Herdr's list says is current, so its rows and terminals can be used.
+fn Page.usable(p: Page, h: page.home.Herdr) -> bool {
+    let s = page.home.side(p.sides, h)
+    p.may_enter() && s.has_home && p.live.reach(p.a.now) == page.home.Reach.Current && s.connection == core.model.home.Connection.Live && !s.last_known
+}
+
+// What shows
+
+/// Whether this message shows already. If not, the page is ready for it.
+fn Page.panel_is(mut p: Page, class: str, head: str) -> bool {
+    p.d.class(page.dom.ROOT, class)
+    if p.panel_head == head && p.d.connected(p.panel) { return true }
+    p.panel_head = head.clone()
+    false
+}
+
+fn Page.draw(mut p: Page) {
+    if !p.may_enter() {
+        p.close_terminal()
+        p.hide_tickets()
+        p.hide_shared()
+        p.draw_access()
+        return
+    }
+    if page.shared.is_shared(p.hash) {
+        p.hide_tickets()
+        p.draw_shared()
+        return
+    }
+    p.hide_shared()
+    if is_tickets(p.hash) {
+        p.draw_tickets()
+        return
+    }
+    p.hide_tickets()
+    let route = read_route(p.hash)
+    if route.is_none() && p.shown is .Some(old) {
+        p.restores = true
+        // Home from a terminal shows that terminal's Herdr for this visit.
+        if old.herdr is .Some(from) && p.side is .Some(now) && now != from && page.home.is_present(page.home.side(p.sides, from)) {
+            let pane = old.pane.clone()
+            p.show_side(.Some(from))
+            p.place = Place { scroll: 0.0, top: .None, pane: .Some(pane), space: .None, focus: true }
+        }
+    }
+    p.shown = route.clone()
+    if route is .Some(r) {
+        p.draw_terminal(r)
+        p.tell_terminal()
+    } else { p.draw_home() }
+}
+
+fn Page.set_body(mut p: Page, in_term: bool) {
+    if p.in_term == in_term { return }
+    p.in_term = in_term
+    p.d.out.class(page.dom.BODY, if in_term { "terminal-active" } else { "" })
+}
+
+// Addresses and Back
+
+priv fn Page.go_on(mut p: Page, x: page.dom.Asked) {
+    p.hash = x.hash.clone()
+    p.from = x.from.clone()
+    p.left = x.left
+    let next: Option<Next> = .None
+    let left: Vec<(u32, Next)> = []
+    for one in move std.mem.take(mut p.asked) { if one.0 == x.key { next = .Some(one.1) } else { left.push(one) } }
+    p.asked = move left
+    // An invitation may be in the address before the browser says so. Its secret must get no further.
+    if p.enter_invitation() { return }
+    let .Some(what) = next else { return }
+    match what {
+        .Look => {}
+        .Show(mode) => if p.on_home() { p.show_only(mode, x.scroll) }
+        .Open { hash, pane } => {
+            if !p.may_enter() { return }
+            if pane is .Some(id) {
+                let known = p.home.pane_row(id) != page.dom.NONE
+                let focus = p.d.active != page.dom.NONE && p.d.value_of(p.d.active, .PaneId) == id
+                p.place = Place { scroll: x.scroll, top: if known { .Some(x.top) } else { .None }, pane: .Some(id.clone()), space: .None, focus }
+            }
+            p.d.out.note_visit(x.from, .Some(x.scroll))
+            p.d.out.go(hash)
+            p.ask(.Opened { before: x.hash.clone() }, page.dom.NONE)
+        }
+        .Opened { before } => {
+            if x.hash == before { return }
+            p.going_back = false
+            p.d.out.note_visit(.Some(before.clone()), .None)
+            p.from = .Some(before.clone())
+            p.left = .None
+        }
+        .Moved { old } => {
+            p.close_link()
+            p.close_shared_link()
+            // Back on Home from a page that isn't a terminal, the person is where they left it.
+            // Home from a terminal has its own place.
+            if x.left is .Some(scroll) && p.on_home() && read_route(old).is_none() {
+                p.place.scroll = scroll
+                p.restores = true
+                p.shown = .None
+            }
+            p.draw()
+        }
+    }
+}

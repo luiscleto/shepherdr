@@ -1,0 +1,242 @@
+namespace page.reader
+
+priv fn file(id: u32, name: str) -> page.dom.File { page.dom.File { id, size: 5, name: name.clone(), preview: if name.ends_with(".png") { "blob:x" } else { "" } } }
+
+/// A desk where an agent runs, with these files in its message box.
+priv fn with_files(owner: Owner, names: Vec<str>) -> Seat {
+    let s = seat(owner)
+    s.k.has_agent = true
+    s.k.show(mut s.d, owner)
+    let files: Vec<page.dom.File> = []
+    for i in 0..names.len() { files.push(file(i.to_u32() + 1, names[i])) }
+    s.k.picked(mut s.d, NONE, files)
+    s
+}
+
+/// The list of files, the name of the send button, and whether it is off.
+priv fn Seat.files(s: Seat) -> str {
+    let .Some(v) = s.k.view else { return "" }
+    let out = ""
+    for chip in s.d.item(v.list.node).kids {
+        for n in s.d.find(chip, [.Img]) { out.push("[${s.d.value_of(n, .Src)}] ") }
+        for n in s.d.find(chip, [.Span]) { out.push("${s.d.item(n).text}, ") }
+    }
+    "$out${s.d.value_of(v.send, .AriaLabel)}${if s.d.has(v.send, .Disabled) { " off" } else { "" }}"
+}
+
+test "sizes read as today" {
+    for (size, text) in [
+        (0u64, "0 B"), (1023, "1023 B"), (1024, "1.0 KiB"), (1536, "1.5 KiB"), (10_188, "9.9 KiB"), (10_189, "10.0 KiB"), (10_240, "10 KiB")
+        (1_048_575, "1024 KiB"), (1_048_576, "1.0 MiB"), (26_214_400, "25 MiB")
+    ] { assert size_text(size) == text }
+}
+
+test "the line before the files names who sends what to where" {
+    let line = files_line("h", false, [file(1, "a<b>.png"), file(2, "\"\n")], "p", "t", "look & see", "w")
+    assert line.ends_with("\n") && line.trim() == r#"{"controller":"h","intent":"submit","files":[{"name":"a<b>.png","size":5},{"name":"\"\n","size":5}],"pane_id":"p","takeover":false,"terminal_id":"t","text":"look & see","workspace_id":"w"}"#
+}
+
+test "an answer that isn't right never says that nothing arrived" {
+    assert read_files_answer(200, r#"{"message":"ok","result":"forwarded"}"#) == (.Forwarded, "ok")
+    assert read_files_answer(409, r#"{"message":"busy","result":"occupied"}"#) == (.NotSent, "busy")
+    assert read_files_answer(503, r#"{"message":"who knows","result":"unknown","more":1}"#) == (.Unknown, "who knows")
+    assert read_files_answer(page.dom.UNREADABLE, "").0 == FilesResult.NotSent
+    for bad in ["", "<html>", "null", "[]", r#"{"result":"forwarded"}"#, r#"{"message":"ok"}"#, r#"{"message":"ok","result":"sent"}"#, r#"{"message":1,"result":"not_sent"}"#] {
+        assert read_files_answer(200, bad) == (.Unknown, LOST)
+    }
+}
+
+test "files go with the message, and both leave the box when they have arrived" {
+    let s = with_files(.Controlling, ["a.png", "b.txt"])
+    assert s.files() == "[blob:x] a.png · 5 B, b.txt · 5 B, Send files"
+    s.writes("look")
+    assert s.files().ends_with("Send text and files")
+    s.press(SEND)
+    assert s.settle(.Controlling, true) == "2 files and look|" && s.says() == "Sending files…"
+    s.k.show(mut s.d, .Controlling)
+    assert s.k.sends_files() && s.files().ends_with(" off") && s.d.has(s.k.switch, .Disabled)
+    s.press(SEND)
+    s.press(SWITCH)
+    assert s.settle(.Controlling, true) == "" && s.k.reads()
+    s.k.files_answered(mut s.d, 200, r#"{"message":"ok","result":"forwarded"}"#)
+    s.k.show(mut s.d, .Controlling)
+    assert s.files() == "Send text off" && s.message() == "|closed|free" && s.says() == ""
+    // A late answer is for nothing.
+    s.k.files_answered(mut s.d, 200, "")
+    assert s.k.files == State.Ready
+}
+
+test "files that didn't arrive can be tried again, and those that may have can't" {
+    let s = with_files(.Controlling, ["b.txt"])
+    s.press(SEND)
+    assert s.settle(.Controlling, true) == "1 files and |"
+    s.k.files_answered(mut s.d, 409, r#"{"message":"No.","result":"not_sent"}"#)
+    assert s.says() == "No. [Try again]"
+    s.press(RECOVER)
+    assert s.settle(.Controlling, true) == "1 files and |"
+    s.k.files_answered(mut s.d, 0, "")
+    s.k.show(mut s.d, .Controlling)
+    assert s.says() == "$LOST [Dismiss]" && s.files().ends_with(" off")
+    s.press(RECOVER)
+    s.k.show(mut s.d, .Controlling)
+    assert s.settle(.Controlling, true) == "" && s.says() == "" && s.files() == "b.txt · 5 B, Send files"
+}
+
+test "files for a terminal that another controls go only after the person takes over" {
+    let s = with_files(.Occupied, ["b.txt"])
+    s.press(SEND)
+    assert s.settle(.Occupied, true) == ""
+    assert s.says() == "Someone else is controlling this terminal, so the files were not sent. [Take over and send]"
+    s.press(TAKE_OVER)
+    s.k.answered(mut s.d, ASK_FILES, false)
+    assert s.settle(.Occupied, true) == ""
+    s.k.answered(mut s.d, ASK_FILES, true)
+    assert s.settle(.Requesting, true) == "take over|"
+    s.k.acquired(mut s.d, .Controlling, true)
+    assert s.settle(.Controlling, true) == "1 files and |"
+}
+
+test "removing the last file clears what was wrong with the files, and not with typing" {
+    let s = with_files(.Controlling, ["a.png", "b.txt"])
+    s.press(SEND)
+    let _ = s.settle(.Controlling, true)
+    s.k.files_answered(mut s.d, 0, "")
+    s.k.remove_file(mut s.d, "1")
+    assert s.k.files == State.Uncertain && s.says() != ""
+    s.k.remove_file(mut s.d, "2")
+    s.k.show(mut s.d, .Controlling)
+    assert s.k.files == State.Ready && s.says() == "" && s.files() == "Send text off"
+    let typed = seat(.Controlling)
+    typed.k.has_agent = true
+    typed.press(SWITCH)
+    typed.k.typed_text(mut typed.d, 1)
+    typed.k.waited(mut typed.d, typed.saved, WAIT_TYPING)
+    typed.k.picked(mut typed.d, NONE, [file(1, "b.txt")])
+    typed.k.remove_file(mut typed.d, "1")
+    assert typed.says().ends_with("[Dismiss]") && !typed.k.takes_typing()
+}
+
+/// The button that puts the message at the cursor: its name and whether it is off or hidden.
+priv fn Seat.insert(s: Seat) -> str {
+    let .Some(v) = s.k.view else { return "" }
+    "${s.d.value_of(v.insert, .AriaLabel)}${if s.d.has(v.insert, .Disabled) { " off" } else { "" }}${if s.d.has(v.insert, .Hidden) { " hidden" } else { "" }}"
+}
+
+test "one message with its files is in both views, and stays open when they change" {
+    let s = with_files(.Controlling, ["b.txt"])
+    s.writes("hello")
+    assert s.insert() == "Insert text and files hidden"
+    for insert in ["Insert text and files", "Insert text and files hidden"] {
+        s.press(SWITCH)
+        s.k.show(mut s.d, .Controlling)
+        assert s.message() == "hello|open|free" && s.files() == "b.txt · 5 B, Send text and files" && s.insert() == insert
+        assert s.d.item(s.k.message).text == "Message" && !s.d.has(s.k.message, .Hidden)
+    }
+}
+
+test "over the terminal a message goes to the cursor without Enter, and leaves the box once it arrived" {
+    let s = seat(.Controlling)
+    s.press(SWITCH)
+    s.k.show(mut s.d, .Controlling)
+    // A plain shell has the message box too, without files.
+    assert s.k.view is .Some(v) && s.d.has(v.add, .Hidden)
+    s.writes("a\nb")
+    s.press(INSERT)
+    assert s.settle(.Controlling, true) == "\u{1b}[200~a\rb\u{1b}[201~|" && s.says() == "Sending input…" && s.message() == "a\nb|open|locked"
+    s.k.waited(mut s.d, s.saved, WAIT_INPUT)
+    s.k.show(mut s.d, .Controlling)
+    assert s.message() == "a\nb|open|free" && s.says().ends_with("[Dismiss]")
+    s.press(RECOVER)
+    assert s.settle(.Controlling, true) == ""
+    s.press(INSERT)
+    assert s.settle(.Controlling, false) == "" && s.says().ends_with("[Try again]")
+    s.press(RECOVER)
+    assert s.settle(.Controlling, true) == "\u{1b}[200~a\rb\u{1b}[201~|"
+    s.k.arrived(mut s.d, s.number)
+    s.k.show(mut s.d, .Controlling)
+    assert s.message() == "|closed|free" && s.says() == ""
+    // Send is Reader's.
+    s.writes("c")
+    s.press(SEND)
+    assert s.settle(.Controlling, true) == "\u{1b}[200~c\u{1b}[201~|\r|"
+}
+
+test "files go to the cursor with their text, and both stay until they have arrived" {
+    let s = with_files(.Controlling, ["b.txt"])
+    s.press(SWITCH)
+    s.writes("look")
+    s.press(INSERT)
+    assert s.settle(.Controlling, true) == "1 files to the cursor and look|"
+    s.k.files_answered(mut s.d, 409, r#"{"message":"No.","result":"not_sent"}"#)
+    s.k.show(mut s.d, .Controlling)
+    assert s.message().starts_with("look|open") && s.files().starts_with("b.txt") && s.says() == "No. [Try again]"
+    s.press(RECOVER)
+    assert s.settle(.Controlling, true) == "1 files to the cursor and look|"
+    s.k.files_answered(mut s.d, 200, r#"{"message":"ok","result":"forwarded"}"#)
+    s.k.show(mut s.d, .Controlling)
+    assert s.message() == "|closed|free" && s.files() == "Send text off"
+}
+
+test "taking over for a message to the cursor says so, and sends no Enter" {
+    for file in [false, true] {
+        let s = with_files(.Occupied, if file { ["b.txt"] } else { [] })
+        s.press(SWITCH)
+        s.writes("look")
+        s.press(INSERT)
+        assert s.settle(.Occupied, true) == "" && s.says().ends_with(" [Take over and insert]")
+        s.press(TAKE_OVER)
+        s.k.answered(mut s.d, if file { ASK_FILES } else { ASK_TEXT }, true)
+        assert s.settle(.Requesting, true) == "take over|"
+        s.k.acquired(mut s.d, .Controlling, true)
+        assert s.settle(.Controlling, true) == (if file { "1 files to the cursor and look|" } else { "\u{1b}[200~look\u{1b}[201~|" })
+    }
+}
+
+test "a tap takes the focus from the terminal and still counts, and files go after the program was told" {
+    let s = with_files(.Controlling, [])
+    s.press(SWITCH)
+    s.k.show(mut s.d, .Controlling)
+    s.press(MESSAGE)
+    s.k.picked(mut s.d, NONE, [file(1, "b.txt")])
+    s.k.told_program(1)
+    s.k.show(mut s.d, .Controlling)
+    assert s.insert() == "Insert files" && !s.d.has(s.k.enter, .Disabled) && !s.d.has(s.k.message, .Disabled)
+    s.press(INSERT)
+    assert s.settle(.Controlling, true) == "" && s.k.sends_files()
+    s.k.arrived(mut s.d, 1)
+    assert s.settle(.Controlling, true) == "1 files to the cursor and |" && s.k.sends_files()
+    // Without a connection they stay, and can be tried again.
+    s.k.files_answered(mut s.d, 409, r#"{"message":"busy","result":"occupied"}"#)
+    s.k.told_program(2)
+    s.press(RECOVER)
+    s.k.lost(mut s.d, s.saved)
+    s.k.show(mut s.d, .Controlling)
+    assert s.settle(.Controlling, true) == "" && !s.k.sends_files() && s.says().ends_with("[Try again]")
+}
+
+test "files don't wait for ever until the program was told, and can be tried again" {
+    let s = with_files(.Controlling, ["a.txt"])
+    s.k.told_program(1)
+    s.press(SEND)
+    assert s.settle(.Controlling, true) == "" && s.k.sends_files()
+    s.k.waited(mut s.d, s.saved, WAIT_FILES)
+    s.k.show(mut s.d, .Controlling)
+    assert !s.k.sends_files() && s.says().ends_with("[Try again]") && s.files().starts_with("a.txt")
+    s.press(RECOVER)
+    assert s.settle(.Controlling, true) == "1 files and |"
+    // Once they are on their way, only the server's answer counts.
+    s.k.waited(mut s.d, s.saved, WAIT_FILES)
+    assert s.k.sends_files()
+}
+
+test "without an agent there is nowhere to put files" {
+    let s = seat(.Controlling)
+    assert s.k.view is .Some(v) && s.d.has(v.add, .Hidden)
+    s.k.has_agent = true
+    s.k.show(mut s.d, .Controlling)
+    assert s.k.view is .Some(v) && !s.d.has(v.add, .Hidden)
+}
+
+test "no answer about files stops the page" (seed: u64, bytes: [u8; 160]) {
+    let _ = read_files_answer((seed % 600).to_u32(), std.text.from_utf8_lossy(bytes))
+}

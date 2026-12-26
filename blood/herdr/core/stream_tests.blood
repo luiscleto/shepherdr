@@ -1,0 +1,314 @@
+namespace herdr.core
+
+const RESET: str = "\x18\x1b[!p\x1b[?2004l\x1b[?1049l\x1b[?1047l\x1b[?47l"
+
+priv fn bytes_of(parts: [str]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for p in parts { b.push_str(p) }
+    b
+}
+
+test "values are found in pieces of any size, and nothing after them is lost" {
+    let text = " {\"a\":\"x\\n}\"}\n{\"b\":[1,2]}\n{\"c\""
+    for size in 1..text.len() + 1 {
+        let r = Replies.new(REPLY_LIMIT)
+        let got: Vec<str> = []
+        let at: u64 = 0
+        while at < text.len() {
+            let end = std.num.min<u64>(at + size, text.len())
+            r.add(std.bytes.of_str(text)[at..end])
+            while r.next()? is .Some(value) { got.push(core.text.owned(core.text.trim(value))) }
+            at = end
+        }
+        assert got == ["{\"a\":\"x\\n}\"}", "{\"b\":[1,2]}"]
+        assert r.ended().text() == "unexpected EOF"
+    }
+    assert Replies.new(REPLY_LIMIT).ended().text() == "EOF"
+}
+
+test "an answer over the limit is refused, whole or not" {
+    assert too_large(REPLY_LIMIT).text().ends_with("than 64 MiB") && too_large(3 << 10).text().ends_with("than 3 KiB")
+    for doc in ["\"${"x".repeat(100)}\"\n", "\"${"x".repeat(200)}", "${" ".repeat(200)}\n"] {
+        let r = Replies.new(64)
+        r.add(std.bytes.of_str(doc))
+        assert (try r.next()) is .Err(f) && f.text() == "Herdr sent a reply larger than 64 bytes"
+    }
+    let wrong = Replies.new(64)
+    wrong.add(std.bytes.of_str("nonsense\n"))
+    assert (try wrong.next()) is .Err(.Wrong { .. })
+}
+
+test "a frame over the limit is refused and a short one waited for" {
+    let b = std.bytes.Bytes.new()
+    put_frame(mut b, 7, DATA, std.bytes.of_str("abc"))
+    let all = b.view_of().to_vec()
+    for n in 0..all.len() {
+        let part = std.bytes.Bytes.new()
+        part.push_bytes(all[0..n])
+        assert take_frame(mut part)? is .None && part.len() == n
+    }
+    assert take_frame(mut b)? is .Some(f) && f.channel == 7 && f.kind == DATA && core.text.owned(f.payload) == "abc"
+    let long = std.bytes.Bytes.new()
+    long.push_bytes([1, 0, 0, 0, 0, 1, 0, 0, 1])
+    assert (try take_frame(mut long)) is .Err(f) && f.text() == "Herdr Core frame of 16777217 bytes exceeds the protocol limit"
+}
+
+test "Reader has the same text from captured paints as today" {
+    provide { std.sys.Host } {
+        let captures: [(str, u64); 3] = [("idle", 2), ("busy", 2), ("marker", 1)]
+        for (name, frames) in captures {
+            let raw = std.bytes.Bytes.new()
+            raw.push_bytes(std.sys.Fs.read("oracle/go/core-paint-${name}.bin")?)
+            let p = Paint.new()
+            let used: u64 = 0
+            while !p.done {
+                let .Some(f) = take_frame(mut raw)? else { break }
+                if f.channel != 0 && f.kind == DATA {
+                    p.add(f.payload)?
+                    used += 1
+                }
+            }
+            assert p.done && used >= frames
+            let want = std.sys.Fs.read("oracle/go/core-reader-${name}.ansi")?
+            assert reader_text(p.bytes.view_of()).view_of().to_vec() == want
+        }
+    }
+}
+
+test "the end of a paint is found across pieces" {
+    let p = Paint.new()
+    for part in ["screen\x1b[", "?90", "01l\x1b]7501;state=idle\x1b\\live"] {
+        assert !p.done
+        p.add(std.bytes.of_str(part))?
+    }
+    assert p.done && core.text.owned(p.bytes.view_of()) == "screen\x1b[?9001l"
+}
+
+test "Reader's text leaves out what isn't output" {
+    let cases = [
+        ("Esc to cancel\x1b[0m\x1b[11;2H\x1b(B\x1b[0m", "Esc to cancel\x1b[0m\x1b[11;2H\x1b[0m")
+        ("a\x1b]0;title\x07b\x1b]7501;x\x1b\\c\x1b]open", "abc\x1b]open")
+        ("one\n\n\n\x1b[H\x1b[2Jtwo\x1b[H\x1b[2J\n\x1b[H\x1b[2Jthree", "one\ntwo\nthree")
+        ("${RESET}primary 0199\r\nprimary 0200\x1b[40;1H\x1b[0m\x1b[?1049h\x1b[!p\x1b[HALT 0001", "${RESET}primary 0199\r\nprimary 0200\x1b[40;1H\x1b[0m\n\x1b[!p\x1b[HALT 0001")
+        ("${RESET}\x1b[?1049h\x1b[?1h\x1b[9G\x1bH\x1b[HALT 0001", "${RESET}\x1b[?1049h\x1b[?1h\x1b[9G\x1bH\x1b[HALT 0001")
+        ("${RESET}$$ less\r\n\x1b[44m  \x1b[0m\x1b[2;3H\x1b[?1049h\x1b[!p\x1b[HALT 0001", "${RESET}$$ less\r\n\x1b[44m  \x1b[0m\x1b[2;3H\n\x1b[!p\x1b[HALT 0001")
+        ("${RESET}$$ less\r\n\x1b[2;1H\x1b[?1049h\x1b[!p\x1b[HALT 0001", "${RESET}$$ less\r\n\x1b[2;1H\x1b[?1049h\x1b[!p\x1b[HALT 0001")
+    ]
+    for (paint, want) in cases { assert core.text.owned(reader_text(paint).view_of()) == want }
+}
+
+test "the last switch of the screen decides whether a program fills it" {
+    assert is_alternate("${RESET}primary\x1b[?1049h\x1b[!p\x1b[HALT 0001\x1b[?9001l") && is_alternate("${RESET}\x1b[?1049h\x1b[?1h")
+    assert !is_alternate("${RESET}primary 0200\r\n") && !is_alternate("")
+}
+
+test "attaching keeps what came early and credits events at once" {
+    let a = Attach.new(Wish { address: "t1", cols: 80, rows: 24, observe: false, events: true, history: 2000 })?
+    assert core.text.owned(a.out.view_of()) == "{\"id\":0,\"jsonrpc\":\"2.0\",\"method\":\"hello\",\"params\":{\"framed\":true,\"generation\":1}}\n"
+    let hello = "{\"id\":0,\"result\":{\"core\":{\"id\":\"c\"},\"generation\":1,\"version\":\"0.1.23\",\"features\":[\"events\",\"framed\",\"attach\"],\"methods\":[\"hello\",\"events.subscribe\",\"terminal.list\",\"doc.get\",\"terminal.attach\",\"terminal.keys\",\"terminal.kill\",\"terminal.run\"]}}\n"
+    a.receive(std.bytes.of_str(hello))
+    assert a.next()? is .None
+    let b = std.bytes.Bytes.new()
+    put_frame(mut b, 0, DATA, std.bytes.of_str("{\"id\":1,\"result\":{\"channel\":3}}"))
+    put_frame(mut b, 3, DATA, std.bytes.of_str("{\"method\":\"event\",\"params\":{\"type\":\"size\",\"data\":{\"cols\":70,\"rows\":20}}}\n{\"method\":\"ev"))
+    put_frame(mut b, 5, DATA, std.bytes.of_str("early"))
+    put_frame(mut b, 0, DATA, std.bytes.of_str("{\"id\":2,\"result\":{\"channel\":5,\"terminal\":{\"cols\":80,\"rows\":24}}}"))
+    put_frame(mut b, 3, DATA, std.bytes.of_str("ent\",\"params\":{\"type\":\"title\"}}\n"))
+    put_frame(mut b, 5, CLOSE, std.bytes.of_str("{\"reason\":\"finished\"}"))
+    let got: Vec<Event> = []
+    // A byte at a time, as the worst case.
+    for i in 0..b.len() {
+        a.receive(b.view_of()[i..i + 1])
+        while a.next()? is .Some(e) { got.push(e) }
+    }
+    assert got == [.Opened { cols: 80, rows: 24 }, .Size { cols: 70, rows: 20 }, .Data { bytes: std.bytes.of_str("early") }, .Closed { reason: "finished" }]
+}
+
+priv fn say(kind: str, data: str) -> Vec<u8> { std.bytes.of_str("{\"method\":\"event\",\"params\":{\"terminal\":\"t1\",\"type\":\"$kind\",\"data\":$data}}") }
+
+test "a watched terminal changes as Herdr Core tells" {
+    let w = Watched { terminal: core.json.read("{\"address\":\"t1\",\"turn\":1,\"labels\":{\"a\":\"b\"}}", .Whole)? }
+    assert w.take(say("status", "{\"status\":{\"app\":\"codex\",\"state\":\"done\"}}"))? is .Nothing && w.terminal.status is .Some(s) && s.state == "done"
+    assert w.take(say("turn", "{\"turn\":7}"))? is .TurnEnded && w.terminal.turn == 7
+    assert w.take(say("labels", "{\"labels\":{\"herdr.seen\":\"7\"}}"))? is .Nothing && !needs_seen(w.terminal) && w.terminal.label("a") == ""
+    assert w.take(std.bytes.of_str("{\"method\":\"event\",\"params\":{\"terminal\":\"t2\",\"type\":\"removed\"}}"))? is .Nothing
+    assert w.take(say("removed", "{}"))? is .Gone
+    for (kind, data) in [("turn", "{}"), ("turn", "{\"turn\":-1}"), ("labels", "{}"), ("labels", "{\"labels\":3}")] { assert (try w.take(say(kind, data))) is .Err(_) }
+    assert (try w.take(std.bytes.of_str("{\"method\":\"missed\"}"))) is .Err(f) && f.text() == "Herdr Core terminal events were missed"
+}
+
+test "only events that leave Home as it is are passed over" {
+    for (doc, want) in [
+        ("{\"method\":\"heartbeat\"}", false), ("{\"method\":\"event\",\"params\":{\"type\":\"size\"}}", false), ("{\"method\":\"event\",\"params\":{\"type\":\"keep\"}}", false)
+        ("{\"method\":\"event\",\"params\":{\"type\":\"title\"}}", true), ("{\"method\":\"event\",\"params\":{\"type\":\"new\"}}", true), ("{\"method\":\"missed\"}", true), ("{}", true)
+    ] {
+        let n: Note = core.json.read(doc, .Whole)?
+        assert n.changes_home() == want
+    }
+}
+
+test "a folder is only in a repository that is whole" {
+    provide { std.sys.Host } {
+        let here = std.sys.Env.var("TMPDIR") ?? ""
+        assert here != ""
+        let root = "$here/repositories-${std.sys.Clock.wall().ns}"
+        for folder in ["repo/.git", "repo/sub/deep", "repo/module/src", "repo/inner/.git", "plain", "stray/.git", "linked", "real/.git", "symlinked", "lost/.git"] { std.sys.Fs.make_dir_all("$root/$folder")? }
+        for file in ["repo/.git/HEAD", "real/.git/HEAD", "linked/.git", "repo/module/.git"] { std.sys.Fs.write("$root/$file", std.bytes.of_str("ref"))? }
+        std.sys.Fs.symlink("$root/repo/sub", "$root/shortcut")?
+        std.sys.Fs.symlink("$root/real/.git", "$root/symlinked/.git")?
+        std.sys.Fs.symlink("$root/nowhere", "$root/lost/.git/HEAD")?
+        let top = std.sys.Fs.resolve("$root/repo")?
+        for folder in ["repo/sub/deep", "repo", "shortcut"] { assert repository_of("$root/$folder") == top }
+        for folder in ["repo/module/src", "repo/inner", "plain", "stray", "linked", "symlinked", "lost", "missing"] { assert repository_of("$root/$folder") == "" }
+        assert repository_of("repo") == ""
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "a folder is checked once while Home has it" {
+    let r = Repositories.new()
+    let both: Vec<str> = ["/a", "/b", "/a"]
+    assert r.settle(both) == 2 && r.settle(both) == 0
+    assert r.found("/a", "/repo") && r.known.get_cloned("/a") == .Some("/repo")
+    assert r.settle(["/a"]) == 0 && !r.found("/b", "") && r.settle([]) == 0
+    // One that comes back is looked at again.
+    assert r.settle(["/a"]) == 1
+}
+
+test "a value that ends without a line break is there at once" {
+    for (doc, want) in [("{\"a\":[1]}", true), ("[]", true), ("\"a\"", true), ("{\"a\":[1]", false), ("\"a\\\"", false), ("12", false), ("12 ", true)] {
+        let r = Replies.new(REPLY_LIMIT)
+        r.add(std.bytes.of_str(doc))
+        assert (r.next()? is .Some(_)) == want
+    }
+}
+
+test "an answer that never ends is refused at its limit, however it comes" {
+    for start in ["\"", "[", "{\"a\":\"", "[[1],"] {
+        for piece in [1u64, 7, 1000] {
+            let r = Replies.new(3000)
+            r.add(std.bytes.of_str(start))
+            let sent = start.len()
+            let refused = false
+            while !refused && sent < 20_000 {
+                r.add(std.bytes.of_str(if start.ends_with(",") { " ".repeat(piece) } else { "1".repeat(piece) }))
+                sent += piece
+                refused = (try r.next()) is .Err(_)
+            }
+            // No more than the piece in which it became too long.
+            assert refused && sent < 3000 + piece
+        }
+    }
+}
+
+test "small answers may be longer than the limit together" {
+    let r = Replies.new(16)
+    r.add(std.bytes.of_str("{\"a\":1}".repeat(100)))
+    let n: u64 = 0
+    while r.next()? is .Some(_) { n += 1 }
+    assert n == 100
+}
+
+test "a long answer in small pieces costs no more than its length" {
+    // Reading it from the start for each piece took minutes.
+    let r = Replies.new(REPLY_LIMIT)
+    let piece = std.bytes.of_str("${"\"abc\",".repeat(10)}")
+    r.add(std.bytes.of_str("["))
+    for _ in 0..200_000 {
+        r.add(piece)
+        assert r.next()? is .None
+    }
+    r.add(std.bytes.of_str("1]"))
+    assert r.next()? is .Some(value) && value.len() == 200_000 * piece.len() + 3
+}
+
+priv fn attaching(events: bool) -> Attach fails { Failure } {
+    let a = Attach.new(Wish { address: "t1", cols: 80, rows: 24, observe: true, events, history: 10 })?
+    a.receive(std.bytes.of_str("{\"id\":0,\"result\":{\"core\":{\"id\":\"c\"},\"generation\":1,\"version\":\"0.1.23\",\"features\":[\"events\",\"framed\",\"attach\"],\"methods\":[\"hello\",\"events.subscribe\",\"terminal.list\",\"doc.get\",\"terminal.attach\",\"terminal.keys\",\"terminal.kill\",\"terminal.run\"]}}\n"))
+    assert a.next()? is .None
+    a
+}
+
+test "only so much may come before the answer to an attach" {
+    for (size, most) in [(1u64, 256u64), (1 << 20, 16)] {
+        let a = attaching(false)?
+        let frame = std.bytes.Bytes.new()
+        put_frame(mut frame, 2, DATA, std.bytes.of_str("x".repeat(size)))
+        for _ in 0..most {
+            a.receive(frame.view_of())
+            assert a.next()? is .None
+        }
+        a.receive(frame.view_of())
+        assert (try a.next()) is .Err(f) && f.text() == "Herdr Core sent too much before its attach response"
+    }
+}
+
+test "a line that is longer than a frame is refused, also if it ends" {
+    for end in ["", "\n"] {
+        let a = Attach.new(Wish { address: "t1", cols: 80, rows: 24, observe: true, events: false, history: 10 })?
+        a.receive(std.bytes.of_str("${"x".repeat(MOST_IN_FRAME + 1)}$end"))
+        assert (try a.next()) is .Err(f) && f.text() == "Herdr Core sent a line that is too long"
+    }
+}
+
+test "an answer without a result is refused, and the numbers of calls go up" {
+    let response = "{\"id\":7,\"jsonrpc\":\"2.0\"}"
+    assert (try answer_to(std.bytes.of_str(response), 7, "terminal.label")) is .Err(f) && f.text() == "Herdr Core terminal.label response omitted its result"
+    let c = Client.new("/none", REPLY_LIMIT)
+    assert c.next_id() == 1 && c.next_id() == 2
+}
+
+test "a Herdr Core of another generation can't serve" {
+    let refused = Failure.Refused { code: "unsupported_generation", text: "no" }
+    assert of_hello(refused) == cannot_serve("protocol generation 1")
+    let other = Failure.Refused { code: "busy", text: "no" }
+    assert of_hello(other) == other
+}
+
+test "a disk that hangs holds up only the folders that wait for it" {
+    let r = Repositories.new()
+    let _ = r.settle(["/hangs"])
+    let first = r.one_more() ?? 0
+    assert first == 1 && r.one_more() is .None
+    assert r.take(first, true) == .Some("/hangs")
+    // Another thread checks the next folder, and is done.
+    let _ = r.settle(["/hangs", "/b"])
+    let second = r.one_more() ?? 0
+    assert r.take(second, true) == .Some("/b") && r.found("/b", "/b")
+    assert r.take(second, false) is .None && r.done == [second]
+    assert r.checkers == [first]
+}
+
+test "much small output that comes at once costs no more than its length, and stays in order" {
+    // Moving the rest to the front for each piece took minutes.
+    let a = attaching(false)?
+    let b = std.bytes.Bytes.new()
+    put_frame(mut b, 0, DATA, std.bytes.of_str("{\"id\":1,\"result\":{\"channel\":5,\"terminal\":{\"cols\":80,\"rows\":24}}}"))
+    for i in 0..200_000 { put_frame(mut b, 5, DATA, std.bytes.of_str("line $i")) }
+    // The end of the first part is in the middle of a frame.
+    let half = b.len() / 2 + 3
+    a.receive(b.view_of()[0..half])
+    assert a.next()? == .Some(.Opened { cols: 80, rows: 24 })
+    assert a.next()? == .Some(.Data { bytes: std.bytes.of_str("line 0") })
+    a.receive(b.view_of()[half..])
+    for i in 1..200_000 { assert a.next()? == .Some(.Data { bytes: std.bytes.of_str("line $i") }) }
+    assert a.next()? is .None
+}
+
+test "output that never stops doesn't pile up behind a page that takes it slowly" {
+    let a = attaching(false)?
+    let b = std.bytes.Bytes.new()
+    put_frame(mut b, 0, DATA, std.bytes.of_str("{\"id\":1,\"result\":{\"channel\":5,\"terminal\":{\"cols\":80,\"rows\":24}}}"))
+    for i in 0..100 { put_frame(mut b, 5, DATA, std.bytes.of_str("line $i")) }
+    a.receive(b.view_of())
+    assert a.next()? == .Some(.Opened { cols: 80, rows: 24 })
+    let most = 0u64
+    for i in 100..20_000 {
+        assert a.next()? == .Some(.Data { bytes: std.bytes.of_str("line ${i - 100}") })
+        let more = std.bytes.Bytes.new()
+        put_frame(mut more, 5, DATA, std.bytes.of_str("line $i"))
+        a.receive(more.view_of())
+        if a.got.len() > most { most = a.got.len() }
+    }
+    assert most < 10_000
+}

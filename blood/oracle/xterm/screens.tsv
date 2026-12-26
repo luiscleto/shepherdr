@@ -1,0 +1,242 @@
+sample	step	row	text	widths	looks	painted
+lines and controls	written	bytes	one\x0d\x0atwo\x0athree\x0dTHR\x08X\x0d\x0aa\x09b\x09c\x0d\x0abell\x07end\x0bdown\x0cagain\x0d\x0a\x00\x01nul\x7f\x1b			
+lines and controls	written	screen	46 by 9, cursor 3,7, scrollback 0, shown from 0, normal			
+lines and controls	written	0	one			
+lines and controls	written	1	two			
+lines and controls	written	2	THXthree			
+lines and controls	written	3	a       b       c			
+lines and controls	written	4	bellend			
+lines and controls	written	5	       down			
+lines and controls	written	6	           again			
+lines and controls	written	7	nul			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+index and reverse index	written	bytes	a\x0d\x0ab\x1bDc\x1bEd\x1b[H\x1bMtop			
+index and reverse index	written	screen	46 by 9, cursor 3,0, scrollback 0, shown from 0, normal			
+index and reverse index	written	0	top			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+index and reverse index	written	1	a			
+index and reverse index	written	2	b			
+index and reverse index	written	3	 c			
+index and reverse index	written	4	d			
+no wrapping (?7l)	written	bytes	\x1b[?7lword00 word01 word02 word03 word04 word05 word06 word07 word08 word09 word10 word11 word12 word13 END\x1b[?7h			
+no wrapping (?7l)	written	screen	46 by 9, cursor 46,0, scrollback 0, shown from 0, normal			
+no wrapping (?7l)	written	0	word00 word01 word02 word03 word04 word05 worD			45 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+the last column, then text	written	bytes	\x1b[1;200Hx\x1b[Dy\x0d\x0az\x1b[2;200Hxw			
+the last column, then text	written	screen	46 by 9, cursor 1,2, scrollback 0, shown from 0, normal			
+the last column, then text	written	0	                                            yx			
+the last column, then text	written	1	z                                            x			
+the last column, then text	written	2+	w			1 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+16 colours	written	bytes	\x1b[30mf0\x1b[0m\x1b[40m0 \x1b[0m\x1b[31mf1\x1b[0m\x1b[41m1 \x1b[0m\x1b[32mf2\x1b[0m\x1b[42m2 \x1b[0m\x1b[33mf3\x1b[0m\x1b[43m3 \x1b[0m\x1b[34mf4\x1b[0m\x1b[44m4 \x1b[0m\x1b[35mf5\x1b[0m\x1b[45m5 \x1b[0m\x1b[36mf6\x1b[0m\x1b[46m6 \x1b[0m\x1b[37mf7\x1b[0m\x1b[47m7 \x1b[0m\x1b[90mf8\x1b[0m\x1b[100m8 \x1b[0m\x1b[91mf9\x1b[0m\x1b[101m9 \x1b[0m\x1b[92mfa\x1b[0m\x1b[102ma \x1b[0m\x1b[93mfb\x1b[0m\x1b[103mb \x1b[0m\x1b[94mfc\x1b[0m\x1b[104mc \x1b[0m\x1b[95mfd\x1b[0m\x1b[105md \x1b[0m\x1b[96mfe\x1b[0m\x1b[106me \x1b[0m\x1b[97mff\x1b[0m\x1b[107mf \x1b[0m			
+16 colours	written	screen	46 by 9, cursor 18,1, scrollback 0, shown from 0, normal			
+16 colours	written	0	f00 f11 f22 f33 f44 f55 f66 f77 f88 f99 faa fb		0-1 fg 0; 2-3 bg 0; 4-5 fg 1; 6-7 bg 1; 8-9 fg 2; 10-11 bg 2; 12-13 fg 3; 14-15 bg 3; 16-17 fg 4; 18-19 bg 4; 20-21 fg 5; 22-23 bg 5; 24-25 fg 6; 26-27 bg 6; 28-29 fg 7; 30-31 bg 7; 32-33 fg 8; 34-35 bg 8; 36-37 fg 9; 38-39 bg 9; 40-41 fg 10; 42-43 bg 10; 44-45 fg 11	0-1 #878b8a; 2-3 on #1a211f; 4-5 #df8271; 6-7 #323230 on #df8271; 8-9 #94b48b; 10-11 #3f3f3c on #94b48b; 12-13 #d9b56c; 14-15 #464643 on #d9b56c; 16-17 #83a6c9; 18-19 #383836 on #83a6c9; 20-21 #bd92ba; 22-23 #323230 on #bd92ba; 24-25 #78b7ad; 26-27 #3f3f3c on #78b7ad; 28-29 #d9ded8; 30-31 #61615e on #d9ded8; 32-33 #76817c; 34-35 #f3f5f0 on #66726d; 36-37 #f29a87; 38-39 #3f3f3c on #f29a87; 40-41 #aed0a4; 42-43 #4e4e4b on #aed0a4; 44-45 #efcb82
+16 colours	written	1+	b fcc fdd fee fff		0-1 bg 11; 2-3 fg 12; 4-5 bg 12; 6-7 fg 13; 8-9 bg 13; 10-11 fg 14; 12-13 bg 14; 14-15 fg 15; 16-17 bg 15	0-1 #575754 on #efcb82; 2-3 #9bbfe2; 4-5 #464643 on #9bbfe2; 6-7 #d7acd1; 8-9 #464643 on #d7acd1; 10-11 #92d1c6; 12-13 #4e4e4b on #92d1c6; 14-15 #f4f5ef; 16-17 #6c6c69 on #f4f5ef; 18 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+bright colours and bold	written	bytes	\x1b[1;34mbold blue\x1b[22m plain\x1b[94m bright\x1b[39m\x1b[1m default			
+bright colours and bold	written	screen	46 by 9, cursor 30,0, scrollback 0, shown from 0, normal			
+bright colours and bold	written	0	bold blue plain bright default		0-8 fg 4 bold; 9-14 fg 4; 15-21 fg 12; 22-29 bold	0-8 #9bbfe2 bold; 9-14 #83a6c9; 15-21 #9bbfe2; 22-29 bold; 30 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+256 colours	written	bytes	\x1b[38;5;16mx\x1b[0m\x1b[48;5;16my\x1b[0m\x1b[38;5;39mx\x1b[0m\x1b[48;5;39my\x1b[0m\x1b[38;5;62mx\x1b[0m\x1b[48;5;62my\x1b[0m\x1b[38;5;85mx\x1b[0m\x1b[48;5;85my\x1b[0m\x1b[38;5;108mx\x1b[0m\x1b[48;5;108my\x1b[0m\x1b[38;5;131mx\x1b[0m\x1b[48;5;131my\x1b[0m\x1b[38;5;154mx\x1b[0m\x1b[48;5;154my\x1b[0m\x1b[38;5;177mx\x1b[0m\x1b[48;5;177my\x1b[0m\x1b[38;5;200mx\x1b[0m\x1b[48;5;200my\x1b[0m\x1b[38;5;223mx\x1b[0m\x1b[48;5;223my\x1b[0m\x1b[38;5;246mx\x1b[0m\x1b[48;5;246my\x1b[0m			
+256 colours	written	screen	46 by 9, cursor 22,0, scrollback 0, shown from 0, normal			
+256 colours	written	0	xyxyxyxyxyxyxyxyxyxyxy		0 fg 16; 1 bg 16; 2 fg 39; 3 bg 39; 4 fg 62; 5 bg 62; 6 fg 85; 7 bg 85; 8 fg 108; 9 bg 108; 10 fg 131; 11 bg 131; 12 fg 154; 13 bg 154; 14 fg 177; 15 bg 177; 16 fg 200; 17 bg 200; 18 fg 223; 19 bg 223; 20 fg 246; 21 bg 246	0 #878787; 1 on #000000; 2 #00afff; 3 #383836 on #00afff; 4 #7e7edf; 5 #f1f3ee on #5f5fd7; 6 #5fffaf; 7 #61615e on #5fffaf; 8 #87af87; 9 #383836 on #87af87; 10 #b76f6f; 11 #fefffd on #af5f5f; 12 #afff00; 13 #61615e on #afff00; 14 #d787ff; 15 #383836 on #d787ff; 16 #ff00d7; 17 #242422 on #ff00d7; 18 #ffd7af; 19 #61615e on #ffd7af; 20 #949494; 21 #2d2d2b on #949494; 22 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+full colour	written	bytes	\x1b[38;2;10;20;30ma\x1b[48;2;200;210;220mb\x1b[0m\x1b[38:2::1:2:3mc\x1b[38:2:1:2:3md\x1b[38;2;300;0;0me\x1b[0m\x1b[48:5:1mf\x1b[38;5mg\x1b[0;38;2;255;255;255;48;2;255;255;255mwhite on white\x1b[0m			
+full colour	written	screen	46 by 9, cursor 21,0, scrollback 0, shown from 0, normal			
+full colour	written	0	abcdefgwhite on white		0 fg #0a141e; 1 fg #0a141e bg #c8d2dc; 2 fg #010203; 3 fg #020300; 4 fg #2c0000; 5 bg 1; 6 fg 0 bg 1; 7-20 fg #ffffff bg #ffffff	0 #7e848a; 1 #0a141e on #c8d2dc; 2 #88898a; 3 #898a87; 4 #917979; 5 #323230 on #df8271; 6 #1a211f on #df8271; 7-20 #6c6c6c on #ffffff; 21 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+low contrast	written	bytes	\x1b[30mblack\x1b[90m grey\x1b[31;41m red on red\x1b[0m\x1b[38;5;236m dark\x1b[0m\x1b[38;2;16;23;21m same as the background\x1b[0m\x0d\x0a\x1b[37;47mwhite on white\x1b[97;107m bright\x1b[30;47m black on white\x1b[0;7m inverse\x1b[31m red\x1b[0m\x0d\x0a\x1b[2mdim\x1b[31m red\x1b[90m grey\x1b[0m\x1b[38;2;128;128;128;48;2;120;120;120mmiddle grey\x1b[0m			
+low contrast	written	screen	46 by 9, cursor 23,4, scrollback 0, shown from 0, normal			
+low contrast	written	0	black grey red on red dark same as the backgro		0-4 fg 0; 5-9 fg 8; 10-20 fg 1 bg 1; 21-25 fg 236; 26-45 fg #101715	0-4 #878b8a; 5-9 #76817c; 10-20 #4b2b24 on #df8271; 21-25 #868686; 26-45 #828684
+low contrast	written	1+	und		0-2 fg #101715	0-2 #828684
+low contrast	written	2	white on white bright black on white inverse r		0-13 fg 7 bg 7; 14-20 fg 15 bg 15; 21-35 fg 0 bg 7; 36-43 inverse; 44-45 fg 1 inverse	0-13 #5a5d5a on #d9ded8; 14-20 #676864 on #f4f5ef; 21-35 #1a211f on #d9ded8; 36-43 #61615e on #e5e7df; 44-45 #323230 on #df8271
+low contrast	written	3+	ed		0-1 fg 1 inverse	0-1 #323230 on #df8271
+low contrast	written	4	dim red greymiddle grey		0-2 dim; 3-6 fg 1 dim; 7-11 fg 8 dim; 12-22 fg #808080 bg #787878	0-2 #e5e7df/0.5; 3-6 #df8271/0.5; 7-11 #66726d/0.5; 12-22 #090909 on #787878; 23 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+attributes	written	bytes	\x1b[1ma\x1b[0m \x1b[2ma\x1b[0m \x1b[3ma\x1b[0m \x1b[4ma\x1b[0m \x1b[5ma\x1b[0m \x1b[7ma\x1b[0m \x1b[8ma\x1b[0m \x1b[9ma\x1b[0m \x1b[21ma\x1b[0m \x1b[53ma\x1b[0m \x1b[4:2ma\x1b[0m \x1b[4:3ma\x1b[0m \x1b[4:4ma\x1b[0m \x1b[4:5ma\x1b[0m \x1b[4;58;5;1ma\x1b[0m \x1b[4;58:2::255:0:0ma\x1b[0m \x1b[1;2ma\x1b[0m \x1b[7;31;42ma\x1b[0m \x1b[2;32ma\x1b[0m \x1b[1;30ma\x1b[0m \x1b[8;7ma\x1b[0m 			
+attributes	written	screen	46 by 9, cursor 42,0, scrollback 0, shown from 0, normal			
+attributes	written	0	a a a a a a a a a a a a a a a a a a a a a		0 bold; 2 dim; 4 italic; 6 underline; 8 blink; 10 inverse; 12 invisible; 14 strikethrough; 16 underline; 18 overline; 20 underline; 22 underline; 24 underline; 26 underline; 28 underline; 30 underline; 32 bold dim; 34 fg 1 bg 2 inverse; 36 fg 2 dim; 38 fg 0 bold; 40 inverse invisible	0 bold; 2 #e5e7df/0.5; 4 italic; 6 underline solid; 10 #61615e on #e5e7df; 14 line-through solid; 16 underline double; 18 overline solid; 20 underline double; 22 underline wavy; 24 underline dotted; 26 underline dashed; 28 underline solid #df8271; 30 underline solid #ff0000; 32 #e5e7df/0.5 bold; 34 #2c3628 on #df8271; 36 #94b48b/0.5; 38 #76817c bold; 40 #61615e on #e5e7df; 42 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+attributes that end	written	bytes	\x1b[1;3;4;7;9;31mall\x1b[22mno bold\x1b[23mno italic\x1b[24mno line\x1b[27mno inverse\x1b[29mno strike\x1b[39mno colour\x1b[m			
+attributes that end	written	screen	46 by 9, cursor 8,1, scrollback 0, shown from 0, normal			
+attributes that end	written	0	allno boldno italicno lineno inverseno striken		0-2 fg 1 bold italic underline inverse strikethrough; 3-9 fg 1 italic underline inverse strikethrough; 10-18 fg 1 underline inverse strikethrough; 19-25 fg 1 inverse strikethrough; 26-35 fg 1 strikethrough; 36-44 fg 1	0-2 #323230 on #df8271 bold italic line-through solid; 3-9 #323230 on #df8271 italic line-through solid; 10-25 #323230 on #df8271 line-through solid; 26-35 #df8271 line-through solid; 36-44 #df8271
+attributes that end	written	1+	o colour			8 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+erasing with a background	written	bytes	\x1b[42mgreen\x1b[K\x0d\x0a\x1b[2Kx\x0d\x0a\x1b[0mabc\x1b[42m\x1b[2D\x1b[X\x1b[P\x1b[2@\x1b[0m			
+erasing with a background	written	screen	46 by 9, cursor 1,2, scrollback 0, shown from 0, normal			
+erasing with a background	written	0	green		0-45 bg 2	0-45 #3f3f3c on #94b48b
+erasing with a background	written	1	x		0-45 bg 2	0-45 #3f3f3c on #94b48b
+erasing with a background	written	2	a  c		1-2 bg 2	1 #3f3f3c on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block; 2 #3f3f3c on #94b48b
+characters of doubtful width	written	bytes	\xc2\xa7\xc2\xb1\xc3\x97\xc3\xb7\xce\xb1\xd0\x96\xe2\x94\x82\xe2\x94\x80\xe2\x96\x88\xe2\x96\x8c\xe2\x80\xa6\xe2\x80\x9c\xe2\x80\x9d\xe2\x80\x99\xe2\x80\x93\xe2\x80\x94\xe2\x86\x92\xe2\x96\xa0\xe2\x97\x86\xe2\x91\xa0\xe2\x85\xa3\x0d\x0a\xc2\xbd\xc2\xb0\xc2\xae\xe2\x84\xa2\xe2\x82\xac\xc2\xa5\xef\xbf\xa5\xc2\xadx\xe2\x80\x8by\xe2\x81\xa0z\xef\xbb\xbfw\x0d\x0a\xcc\x80first\xcc\x81\x0d\x0a\xf0\x9f\xab\xa8\xf0\x9f\xaa\xbf\xf0\x9f\xab\xa9\xee\x82\xb0\xef\xa3\xbf\xf3\xb0\x80\x80			
+characters of doubtful width	written	screen	46 by 9, cursor 6,3, scrollback 0, shown from 0, normal			
+characters of doubtful width	written	0	\xc2\xa7\xc2\xb1\xc3\x97\xc3\xb7\xce\xb1\xd0\x96\xe2\x94\x82\xe2\x94\x80\xe2\x96\x88\xe2\x96\x8c\xe2\x80\xa6\xe2\x80\x9c\xe2\x80\x9d\xe2\x80\x99\xe2\x80\x93\xe2\x80\x94\xe2\x86\x92\xe2\x96\xa0\xe2\x97\x86\xe2\x91\xa0\xe2\x85\xa3			
+characters of doubtful width	written	1	\xc2\xbd\xc2\xb0\xc2\xae\xe2\x84\xa2\xe2\x82\xac\xc2\xa5\xef\xbf\xa5\xc2\xadx\xe2\x80\x8by\xe2\x81\xa0zw	11111120		
+characters of doubtful width	written	2	\xcc\x80first\xcc\x81			
+characters of doubtful width	written	3	\xf0\x9f\xab\xa8\xf0\x9f\xaa\xbf\xf0\x9f\xab\xa9\xee\x82\xb0\xef\xa3\xbf\xf3\xb0\x80\x80			6 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+Hangul letters that join	written	bytes	\xe1\x84\x92\xe1\x85\xa1\xe1\x86\xab|\xe1\x84\x80|\xe1\x85\xa1|\xe3\x84\xb1			
+Hangul letters that join	written	screen	46 by 9, cursor 10,0, scrollback 0, shown from 0, normal			
+Hangul letters that join	written	0	\xe1\x84\x92\xe1\x85\xa1\xe1\x86\xab|\xe1\x84\x80|\xe1\x85\xa1|\xe3\x84\xb1	2012011120		10 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+bytes that aren't UTF-8	written	bytes	a\xffb\xc3(c\xe2\x82d\xf0\x9f\x91e\xed\xa0\x80f\xc0\x80g\xf4\x90\x80\x80h\xc2\x9b31mi			
+bytes that aren't UTF-8	written	screen	46 by 9, cursor 10,0, scrollback 0, shown from 0, normal			
+bytes that aren't UTF-8	written	0	ab(cdefghi		9 fg 1	9 #df8271; 10 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+characters cut into pieces	written	bytes	a\xe6			
+characters cut into pieces	written	bytes	\x97			
+characters cut into pieces	written	bytes	\xa5b\xf0\x9f			
+characters cut into pieces	written	bytes	\x91\x8d			
+characters cut into pieces	written	bytes	\xf0\x9f\x8f\xbd			
+characters cut into pieces	written	bytes	e			
+characters cut into pieces	written	bytes	\xcc\x81			
+characters cut into pieces	written	bytes	\x1b[3			
+characters cut into pieces	written	bytes	1mred\x1b			
+characters cut into pieces	written	bytes	[0m			
+characters cut into pieces	written	screen	46 by 9, cursor 10,0, scrollback 0, shown from 0, normal			
+characters cut into pieces	written	0	a\xe6\x97\xa5b\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbde\xcc\x81red	120120	7-9 fg 1	7-9 #df8271; 10 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+an emoji and what joins it, apart	written	bytes	\xf0\x9f\x91\xa9			
+an emoji and what joins it, apart	written	bytes	\xe2\x80\x8d			
+an emoji and what joins it, apart	written	bytes	\xf0\x9f\x92\xbb			
+an emoji and what joins it, apart	written	bytes	|\xf0\x9f\x87\xb5			
+an emoji and what joins it, apart	written	bytes	\xf0\x9f\x87\xb9|\xe2\x9c\x8d			
+an emoji and what joins it, apart	written	bytes	\xef\xb8\x8f|			
+an emoji and what joins it, apart	written	screen	46 by 9, cursor 9,0, scrollback 0, shown from 0, normal			
+an emoji and what joins it, apart	written	0	\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb|\xf0\x9f\x87\xb5\xf0\x9f\x87\xb9|\xe2\x9c\x8d\xef\xb8\x8f|	20120120		9 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+overwriting half of a wide character	written	bytes	\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\x1b[1;2HX\x1b[1;5HY\x1b[2;1H\xe6\x97\xa5\xe6\x9c\xac\x1b[2;2H\x1b[P\x1b[3;1H\xe6\x97\xa5\xe6\x9c\xac\x1b[3;2H\x1b[X			
+overwriting half of a wide character	written	screen	46 by 9, cursor 1,2, scrollback 0, shown from 0, normal			
+overwriting half of a wide character	written	0	 X\xe6\x9c\xacY	1120		
+overwriting half of a wide character	written	1	 \xe6\x9c\xac	120		
+overwriting half of a wide character	written	2	  \xe6\x9c\xac	1120		1 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+moving the cursor	written	bytes	\x1b[5;5Ha\x1b[2Ab\x1b[3Bc\x1b[4Cd\x1b[9De\x1b[2Ef\x1b[1Fg\x1b[12Gh\x1b[2di\x1b[3;3fj\x1b[99;99Hk\x1b[0;0Hl\x1b[3ax\x1b[2ey\x1b[4`z			
+moving the cursor	written	screen	46 by 9, cursor 4,2, scrollback 0, shown from 0, normal			
+moving the cursor	written	0	l   x			
+moving the cursor	written	1	            i			
+moving the cursor	written	2	  jz y			4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+moving the cursor	written	3				
+moving the cursor	written	4	    a			
+moving the cursor	written	5	   e  c    d			
+moving the cursor	written	6	g          h			
+moving the cursor	written	7	f			
+moving the cursor	written	8	                                             k			
+saving the cursor	written	bytes	ab\x1b[31m\x1b7\x1b[4;4H\x1b[0mx\x1b8y\x1b[0m\x1b[s\x1b[5;5Hz\x1b[uw			
+saving the cursor	written	screen	46 by 9, cursor 4,0, scrollback 0, shown from 0, normal			
+saving the cursor	written	0	abyw		2 fg 1	2 #df8271; 4 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+saving the cursor	written	1				
+saving the cursor	written	2				
+saving the cursor	written	3	   x			
+saving the cursor	written	4	    z			
+a scrolling region	written	bytes	1\x0d\x0a2\x0d\x0a3\x0d\x0a4\x0d\x0a5\x0d\x0a6\x1b[2;4r\x1b[4;1Ha\x0ab\x0ac\x1b[2;1H\x1bMd\x1b[?6h\x1b[1;1He\x1b[9;1Hf\x1b[?6l\x1b[r			
+a scrolling region	written	screen	46 by 9, cursor 0,0, scrollback 0, shown from 0, normal			
+a scrolling region	written	0	1			0 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a scrolling region	written	1	e			
+a scrolling region	written	2	a			
+a scrolling region	written	3	fb			
+a scrolling region	written	4	5			
+a scrolling region	written	5	6			
+inserting and deleting	written	bytes	abcdef\x0d\x0aghijkl\x0d\x0amnopqr\x0d\x0astuvwx\x1b[1;3H\x1b[2@\x1b[2;3H\x1b[2P\x1b[3;1H\x1b[L\x1b[5;1H\x1b[M\x1b[1;1H\x1b[4hINS\x1b[4l			
+inserting and deleting	written	screen	46 by 9, cursor 3,0, scrollback 0, shown from 0, normal			
+inserting and deleting	written	0	INSab  cdef			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+inserting and deleting	written	1	ghkl			
+inserting and deleting	written	2				
+inserting and deleting	written	3	mnopqr			
+erasing the screen	written	bytes	aaaa\x0d\x0abbbb\x0d\x0acccc\x0d\x0adddd\x1b[2;3H\x1b[1J\x1b[3;3H\x1b[J			
+erasing the screen	written	screen	46 by 9, cursor 2,2, scrollback 0, shown from 0, normal			
+erasing the screen	written	0				
+erasing the screen	written	1	   b			
+erasing the screen	written	2	cc			2 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+erasing a line	written	bytes	aaaaaa\x0d\x0abbbbbb\x0d\x0acccccc\x1b[1;3H\x1b[K\x1b[2;3H\x1b[1K\x1b[3;3H\x1b[2K			
+erasing a line	written	screen	46 by 9, cursor 2,2, scrollback 0, shown from 0, normal			
+erasing a line	written	0	aa			
+erasing a line	written	1	   bbb			
+erasing a line	written	2				2 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+erasing the scrollback	written	bytes	x\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0ax\x0d\x0a\x1b[3J			
+erasing the scrollback	written	screen	46 by 9, cursor 0,8, scrollback 0, shown from 0, normal			
+erasing the scrollback	written	0	x			
+erasing the scrollback	written	1	x			
+erasing the scrollback	written	2	x			
+erasing the scrollback	written	3	x			
+erasing the scrollback	written	4	x			
+erasing the scrollback	written	5	x			
+erasing the scrollback	written	6	x			
+erasing the scrollback	written	7	x			
+erasing the scrollback	written	8				0 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+clearing the screen into the scrollback	written	bytes	one\x0d\x0atwo\x0d\x0athree\x1b[2Jfour			
+clearing the screen into the scrollback	written	screen	46 by 9, cursor 9,2, scrollback 0, shown from 0, normal			
+clearing the screen into the scrollback	written	0				
+clearing the screen into the scrollback	written	1				
+clearing the screen into the scrollback	written	2	     four			9 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+scrolling up and down	written	bytes	1\x0d\x0a2\x0d\x0a3\x0d\x0a4\x1b[2S\x1b[1T			
+scrolling up and down	written	screen	46 by 9, cursor 1,3, scrollback 0, shown from 0, normal			
+scrolling up and down	written	0				
+scrolling up and down	written	1	3			
+scrolling up and down	written	2	4			
+scrolling up and down	written	3				1 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+tab stops	written	bytes	\x1b[3g\x1b[1;5H\x1bH\x1b[1;9H\x1bH\x0d\x09a\x09b\x09c\x0d\x0a\x1b[2Id\x1b[Ze\x1b[!p			
+tab stops	written	screen	46 by 9, cursor 9,1, scrollback 0, shown from 0, normal			
+tab stops	written	0	    a   b                                    c			
+tab stops	written	1	        e			9 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+repeating	written	bytes	ab\x1b[5bc\xe6\x97\xa5\x1b[2b			
+repeating	written	screen	46 by 9, cursor 14,0, scrollback 0, shown from 0, normal			
+repeating	written	0	abbbbbbc\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5	11111111202020		14 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a screen full of E	written	bytes	\x1b#8			
+a screen full of E	written	screen	46 by 9, cursor 0,0, scrollback 0, shown from 0, normal			
+a screen full of E	written	0	EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE			0 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a screen full of E	written	1	EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE			
+a screen full of E	written	2	EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE			
+a screen full of E	written	3	EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE			
+a screen full of E	written	4	EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE			
+a screen full of E	written	5	EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE			
+a screen full of E	written	6	EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE			
+a screen full of E	written	7	EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE			
+a screen full of E	written	8	EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE			
+line drawing	written	bytes	\x1b(0lqqk\x0d\x0ax  x\x0d\x0amqqj\x1b(B lq\x0e\x1b)0lq\x0fq			
+line drawing	written	screen	46 by 9, cursor 10,2, scrollback 0, shown from 0, normal			
+line drawing	written	0	\xe2\x94\x8c\xe2\x94\x80\xe2\x94\x80\xe2\x94\x90			
+line drawing	written	1	\xe2\x94\x82  \xe2\x94\x82			
+line drawing	written	2	\xe2\x94\x94\xe2\x94\x80\xe2\x94\x80\xe2\x94\x98 lq\xe2\x94\x8c\xe2\x94\x80q			10 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+cursor shapes: bar	written	bytes	abc\x1b[5 q			
+cursor shapes: bar	written	screen	46 by 9, cursor 3,0, scrollback 0, shown from 0, normal			
+cursor shapes: bar	written	0	abc			3 xterm-cursor xterm-cursor-blink xterm-cursor-bar
+cursor shapes: underline	written	bytes	abc\x1b[4 q			
+cursor shapes: underline	written	screen	46 by 9, cursor 3,0, scrollback 0, shown from 0, normal			
+cursor shapes: underline	written	0	abc			3 xterm-cursor xterm-cursor-underline
+cursor shapes: block	written	bytes	abc\x1b[2 q\x1b[2D			
+cursor shapes: block	written	screen	46 by 9, cursor 1,0, scrollback 0, shown from 0, normal			
+cursor shapes: block	written	0	abc			1 #000000 on #e89b73 xterm-cursor xterm-cursor-block
+a hidden cursor	written	bytes	abc\x1b[?25l			
+a hidden cursor	written	screen	46 by 9, cursor 3,0, scrollback 0, shown from 0, normal			
+a hidden cursor	written	0	abc			
+the cursor's colour	written	bytes	abc\x1b]12;#ff0000\x07			
+the cursor's colour	written	screen	46 by 9, cursor 3,0, scrollback 0, shown from 0, normal			
+the cursor's colour	written	0	abc			3 #000000 on #ff0000 xterm-cursor xterm-cursor-blink xterm-cursor-block
+changed colours	written	bytes	\x1b]4;1;#00ff00\x07\x1b[31mred is green\x1b[0m\x1b]10;rgb:ff/00/00\x07 text\x1b]11;#ffffff\x07 page			
+changed colours	written	screen	46 by 9, cursor 22,0, scrollback 0, shown from 0, normal			
+changed colours	written	0	red is green text page		0-11 fg 1	0-11 #008600; 12-21 #e50000; 22 #e50000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+what the emulator's own reset keeps	written	bytes	abc\x1b[31m\x1b[?25l\x1b]12;#ff0000\x07\x1b]4;1;#00ff00\x07			
+what the emulator's own reset keeps	written	bytes	<reset>			
+what the emulator's own reset keeps	written	bytes	\x1b[31mred			
+what the emulator's own reset keeps	written	bytes	\x1b[?25h			
+what the emulator's own reset keeps	written	screen	46 by 9, cursor 3,0, scrollback 0, shown from 0, normal			
+what the emulator's own reset keeps	written	0	red		0-2 fg 1	0-2 #00ff00; 3 #000000 on #ff0000 xterm-cursor xterm-cursor-blink xterm-cursor-block
+reversed screen (?5h)	written	bytes	abc\x1b[?5h			
+reversed screen (?5h)	written	screen	46 by 9, cursor 3,0, scrollback 0, shown from 0, normal			
+reversed screen (?5h)	written	0	abc			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+titles, notices and unknown strings	written	bytes	a\x1b]0;title\x07b\x1b]2;title\x1b\\c\x1b]9;note\x07d\x1b]7501;state=working\x07e\x1b]133;A\x07f\x1b_app\x1b\\g\x1b^pm\x1b\\h\x1bXsos\x1b\\i\x1bPunknown\x1b\\j\x1b[?9999hk\x1b[1;2;3zl\x1b(Zm			
+titles, notices and unknown strings	written	screen	46 by 9, cursor 13,0, scrollback 0, shown from 0, normal			
+titles, notices and unknown strings	written	0	abcdefghijklm			13 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a picture (sixel) and a Kitty picture	written	bytes	a\x1bPq#0;2;0;0;0~~\x1b\\b\x1b_Gf=24,s=1,v=1;AAAA\x1b\\c			
+a picture (sixel) and a Kitty picture	written	screen	46 by 9, cursor 3,0, scrollback 0, shown from 0, normal			
+a picture (sixel) and a Kitty picture	written	0	abc			3 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a string that never ends	written	bytes	a\x1b]0;title and everything\x0d\x0aafter			
+a string that never ends	written	screen	46 by 9, cursor 1,0, scrollback 0, shown from 0, normal			
+a string that never ends	written	0	a			1 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a string cut off by a new sequence	written	bytes	a\x1b]0;tit\x1b[31mle\x1b[0m b\x1bP1;2\x18c\x1b[3\x1amd			
+a string cut off by a new sequence	written	screen	46 by 9, cursor 8,0, scrollback 0, shown from 0, normal			
+a string cut off by a new sequence	written	0	ale bcmd		1-2 fg 1	1-2 #df8271; 8 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+links	written	bytes	\x1b]8;;https://example.com/a?b=c\x1b\\link\x1b]8;;\x1b\\ plain \x1b]8;id=1;https://example.com\x07x\x1b]8;;\x07 https://example.com/plain			
+links	written	screen	46 by 9, cursor 38,0, scrollback 0, shown from 0, normal			
+links	written	0	link plain x https://example.com/plain		0-3 underline; 11 underline	0-3 underline dashed; 11 underline dashed; 38 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+drawing held back (?2026h) and let go	written	bytes	a\x1b[?2026hb\x0d\x0ac\x1b[?2026ld			
+drawing held back (?2026h) and let go	written	screen	46 by 9, cursor 2,1, scrollback 0, shown from 0, normal			
+drawing held back (?2026h) and let go	written	0	ab			
+drawing held back (?2026h) and let go	written	1	cd			2 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a full reset	written	bytes	\x1b[31mred\x1b[?1049hx\x1bcafter			
+a full reset	written	screen	46 by 9, cursor 5,0, scrollback 0, shown from 0, normal			
+a full reset	written	0	after			5 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+a soft reset	written	bytes	\x1b[31;1m\x1b[?25l\x1b[2;3r\x1b[?6h\x1b[!pafter			
+a soft reset	written	screen	46 by 9, cursor 5,1, scrollback 0, shown from 0, normal			
+a soft reset	written	0				
+a soft reset	written	1	after			5 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block
+many parameters	written	bytes	\x1b[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;31mred\x1b[0m \x1b[999999999Cx\x1b[1;1H\x1b[-1Cy			
+many parameters	written	screen	46 by 9, cursor 1,0, scrollback 0, shown from 0, normal			
+many parameters	written	0	yed                                          x		1-2 bold	1 #000000 on #e89b73 bold xterm-cursor xterm-cursor-blink xterm-cursor-block; 2 bold
+what Herdr Core sends first	written	bytes	\x18\x1b[!p\x1b[?2026l\x1b[?9l\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?2004l\x1b[?1l\x1b[?66l\x1b[?2031l\x1b[?2048l\x1b[=0;1u\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2J\x1b[3g\x1b[9G\x1bH\x1b[17G\x1bH\x1b[25G\x1bH\x1b[33G\x1bH\x1b[41G\x1bH\x1b[Hready\x1b[2;1H\x1b[0m\x1b[?9001l			
+what Herdr Core sends first	written	screen	46 by 9, cursor 0,1, scrollback 0, shown from 0, normal			
+what Herdr Core sends first	written	0	ready			
+what Herdr Core sends first	written	1				0 #000000 on #e89b73 xterm-cursor xterm-cursor-blink xterm-cursor-block

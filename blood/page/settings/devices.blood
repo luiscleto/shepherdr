@@ -1,0 +1,228 @@
+/// Devices: who is trusted, trusting another device, revoking one, and signing out. The words of
+/// devices and the invitation come from the server and are shown as text only.
+namespace page.settings
+
+/// What to send for a person's choice, each with its own answer.
+@derive(Eq)
+pub enum Errand { Invite, Revoke { id: str, current: bool }, SignOut }
+
+pub fn Errand.path(e: Errand) -> str {
+    match e { .Invite => "/api/devices/invitations", .Revoke { .. } => "/api/devices/revoke", .SignOut => "/api/auth/sign-out" }
+}
+
+pub fn Errand.body(e: Errand) -> str {
+    let .Revoke { id, .. } = e else { return "{}" }
+    written(core.model.sign_in.Revoke { trust_id: id.clone() })
+}
+
+/// How an errand ended. `Done` has what the server said.
+pub enum Outcome { Done(str), SignedOut, Failed }
+
+struct Devices {
+    list: Option<core.model.sign_in.Devices>
+    /// When each was last used and last reported, in the browser's words.
+    times: Vec<str>
+    /// Came from the server and waits for its times, with the message to show then.
+    coming: Option<(core.model.sign_in.Devices, str)>
+    /// The question that is under way, or 0, and the number of the last one.
+    loading: u32, loads: u32
+    /// The question after revoking one, or 0.
+    again: u32
+    message: str
+    /// Its link is a secret, and goes when the section closes.
+    invitation: Option<core.model.sign_in.Invitation>
+    /// The one that the person is asked about.
+    asked: Option<Errand>
+}
+
+fn Devices.new() -> Devices { Devices { list: .None, times: [], coming: .None, loading: 0, loads: 0, again: 0, message: "", invitation: .None, asked: .None } }
+
+fn Devices.forget(mut s: Devices) {
+    s.list = .None
+    s.times.clear()
+    s.coming = .None
+    s.loading = 0
+    s.message = ""
+    s.invitation = .None
+    s.asked = .None
+}
+
+priv fn Devices.next(mut s: Devices) -> u32 {
+    s.loads = if s.loads > 1_000_000 { 1 } else { s.loads + 1 }
+    s.loads
+}
+
+/// Gives the key to load them with, if they aren't here or on their way.
+fn Devices.start(mut s: Devices) -> Option<u32> {
+    if s.list.is_some() || s.coming.is_some() || s.loading != 0 { return .None }
+    s.loading = s.next()
+    s.message = "Loading trusted sign-ins…"
+    .Some(s.loading)
+}
+
+priv fn label_of(d: core.model.sign_in.Device) -> str {
+    let label = page.home.trimmed(d.label)
+    if label == "" { "Trusted sign-in" } else { label }
+}
+
+fn View.draw_devices(mut v: View, mut d: page.dom.Tree) {
+    if v.host == page.dom.NONE || !d.connected(v.host) { return }
+    if v.devices.invitation is .Some(i) {
+        let content = d.make(.Div, "access-invitation", "")
+        let heading = d.make(.H4, "", "Trust another device")
+        let help = d.make(.P, "", "Open this link on that device, or scan the QR code. It expires in ten minutes.")
+        let link = d.make(.Code, "access-invitation-link", i.link)
+        let copy = d.button("", "Copy link", COPY_LINK)
+        let qr = d.make(.Img, "access-qr", "")
+        d.attr(qr, .Src, i.qr)
+        d.attr(qr, .Alt, "Invitation QR code")
+        d.attr(qr, .Width, "320")
+        d.attr(qr, .Height, "320")
+        d.add(content, [heading, help, link, copy, qr])
+        d.fill(v.host, [content])
+        return
+    }
+    let content = d.make(.Div, "access-devices", "")
+    d.put(d.make(.P, "access-scope", "A passkey may sync. Its copies share one trusted sign-in here and are revoked together."), content, page.dom.NONE)
+    if v.devices.message != "" { d.put(d.make(.P, "access-feedback", v.devices.message), content, page.dom.NONE) }
+    if v.devices.list is .Some(all) {
+        let list = d.make(.Ul, "device-list", "")
+        for i in 0..all.devices.len() {
+            let one = all.devices[i]
+            let row = d.make(.Li, "device-row", "")
+            let copy = d.make(.Div, "", "")
+            let name = d.make(.Strong, "", label_of(one))
+            let used = d.make(.Span, "", "Last used ${v.devices.time(2 * i)}")
+            let backup = if one.backup_state { "backup" } else { "no backup" }
+            let reported = d.make(.Span, "", "Last reported by this passkey at ${v.devices.time(2 * i + 1)}: $backup")
+            d.add(copy, [name, used, reported])
+            d.put(copy, row, page.dom.NONE)
+            if all.can_revoke {
+                let revoke = d.button("", "Revoke", REVOKE)
+                d.on(revoke, REVOKE, one.trust_id, "")
+                d.put(revoke, row, page.dom.NONE)
+            }
+            d.put(row, list, page.dom.NONE)
+        }
+        d.put(list, content, page.dom.NONE)
+        if !all.can_revoke {
+            let last = d.make(.P, "access-scope", "This is the last trusted sign-in. To clear all access, stop Shepherdr and reset it on the machine.")
+            d.put(last, content, page.dom.NONE)
+        }
+        let actions = d.make(.Div, "access-device-actions", "")
+        let trust = d.button("access-primary", "Trust another device", INVITE)
+        let leave = d.button("", "Sign out", SIGN_OUT)
+        d.add(actions, [trust, leave])
+        d.put(actions, content, page.dom.NONE)
+    }
+    d.fill(v.host, [content])
+}
+
+priv fn Devices.time(s: Devices, i: u64) -> str {
+    let text = if i < s.times.len() { s.times[i].clone() } else { "" }
+    if text == "" { "at an unknown time" } else { text }
+}
+
+priv fn View.say(mut v: View, mut d: page.dom.Tree, message: str) {
+    v.devices.message = message.clone()
+    v.draw_devices(mut d)
+}
+
+/// What the server said of the devices, under the key it was asked with. Status 0 is no answer.
+pub fn View.loaded(mut v: View, mut d: page.dom.Tree, key: u32, status: u32, text: str) {
+    let again = key == v.devices.again
+    if key == 0 || (!again && key != v.devices.loading) { return }
+    if again { v.devices.again = 0 } else { v.devices.loading = 0 }
+    if status == 401 {
+        v.close(mut d)
+        v.wants.push(.SignedOut)
+        return
+    }
+    let found: Option<core.model.sign_in.Devices> = if status >= 200 && status < 300 { core.json.read(text, .Exact) ?? .None } else { .None }
+    let .Some(all) = found else {
+        v.say(mut d, if again { "This trusted sign-in could not be revoked. Try again." } else { "Could not load trusted sign-ins. Try again." })
+        return
+    }
+    let times: Vec<str> = []
+    for one in all.devices {
+        times.push(one.last_used_at.rfc3339())
+        times.push(one.backup_observed_at.rfc3339())
+    }
+    v.devices.coming = .Some((move all, if again { "Trusted sign-in revoked." } else { "" }))
+    d.out.times(times.view_of())
+}
+
+/// The key of the last question about the devices.
+pub fn View.last_load(v: View) -> u32 { v.devices.loads }
+
+/// The times that `loaded` asked the browser for.
+pub fn View.timed(mut v: View, mut d: page.dom.Tree, move times: Vec<str>) {
+    let .Some(x) = std.mem.replace(mut v.devices.coming, .None) else { return }
+    let (list, message) = move x
+    v.devices.list = .Some(move list)
+    v.devices.times = move times
+    v.say(mut d, message)
+}
+
+fn View.invite(mut v: View, mut d: page.dom.Tree) {
+    v.wants.push(.Send(.Invite))
+    v.say(mut d, "Waiting for your passkey…")
+}
+
+/// Asks the person first.
+fn View.ask_revoke(mut v: View, mut d: page.dom.Tree, id: str) {
+    let .Some(all) = v.devices.list else { return }
+    if !all.can_revoke { return }
+    for one in all.devices {
+        if one.trust_id != id { continue }
+        v.devices.asked = .Some(.Revoke { id: id.clone(), current: id == all.current_trust_id })
+        d.out.confirm(ASK_REVOKE, "Revoke ${label_of(one)}? Its passkey copies will no longer open Shepherdr.")
+        return
+    }
+}
+
+fn View.revoke(mut v: View, mut d: page.dom.Tree, yes: bool) {
+    let .Some(errand) = std.mem.replace(mut v.devices.asked, .None) else { return }
+    if !yes { return }
+    v.wants.push(.Send(move errand))
+    v.say(mut d, "Waiting for your passkey…")
+}
+
+/// What came of an errand. Like today, that counts also if the section was closed meanwhile.
+pub fn View.sent(mut v: View, mut d: page.dom.Tree, errand: Errand, how: Outcome) {
+    if errand == Errand.SignOut {
+        if how is .Done(_) { v.leave(mut d) } else { v.say(mut d, "Could not sign out. Try again.") }
+        return
+    }
+    if how is .SignedOut {
+        v.leave(mut d)
+        return
+    }
+    let trusts = errand == Errand.Invite
+    let .Done(text) = how else {
+        v.say(mut d, if trusts { "An invitation could not be created. Try again." } else { "This trusted sign-in could not be revoked. Try again." })
+        return
+    }
+    if errand is .Revoke { id: _, current } {
+        if current {
+            v.leave(mut d)
+            return
+        }
+        v.devices.again = v.devices.next()
+        v.wants.push(.Load { key: v.devices.again })
+        return
+    }
+    let made: Option<core.model.sign_in.Invitation> = core.json.read(text, .Exact) ?? .None
+    // Only a picture that is in the answer itself, so that nothing is fetched for it.
+    if made is .Some(i) && i.qr.starts_with("data:image/") {
+        v.devices.invitation = .Some(i.clone())
+        v.say(mut d, "")
+    } else {
+        v.say(mut d, "An invitation could not be created. Try again.")
+    }
+}
+
+priv fn View.leave(mut v: View, mut d: page.dom.Tree) {
+    if v.open { v.close(mut d) }
+    v.wants.push(.SignedOut)
+}

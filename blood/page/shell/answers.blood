@@ -1,0 +1,82 @@
+/// What the terminal answers to programs by itself. Both Herdrs answer nearly all that programs ask,
+/// so few questions come this far. A program may not choose what is typed: each answer that goes on
+/// is written anew in a strict form, with numbers and fixed words only.
+namespace page.shell
+
+/// Most bytes of answers at once.
+priv const MOST_ANSWERS: u64 = 65536
+/// What can be wrong with a picture.
+priv const TROUBLES: [str; 10] = ["EINVAL", "ENOENT", "ENOSPC", "ENOTSUP", "EFBIG", "EACCES", "EIO", "ENOPARENT", "ECYCLE", "ETOODEEP"]
+
+/// The answers among what the terminal says that go on: about pictures, where the cursor is, and
+/// that the focus came or went. A report of the terminal's size becomes `owed`.
+fn Screen.answers(mut s: Screen, b: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() && out.len() < MOST_ANSWERS {
+        let rest = b[i..b.len()]
+        if picture_answer(rest) is .Some((text, length)) {
+            out.push_str(text)
+            i += length
+        } else if std.bytes.starts_with(rest, "\x1b[I") || std.bytes.starts_with(rest, "\x1b[O") {
+            out.push_bytes(rest[0..3])
+            i += 3
+        } else if numbers(rest, "\x1b[", 2, 'R') is .Some((list, length)) {
+            out.push_str("\x1b[?${list[0]};${list[1]}R")
+            i += length
+        } else if numbers(rest, "\x1b[48;", 4, 't') is .Some((list, length)) {
+            s.owed = .Some(((list[1], list[0]), "\x1b[48;${list[0]};${list[1]};${list[2]};${list[3]}t"))
+            i += length
+        } else {
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The `count` numbers between `start` and `end` with `;` between them, if `b` starts with that, and
+/// its length. None has more than five digits.
+priv fn numbers(b: [u8], start: str, count: u64, end: u8) -> Option<(Vec<u64>, u64)> {
+    if !std.bytes.starts_with(b, start) { return .None }
+    let list: Vec<u64> = []
+    let i = start.len()
+    while list.len() < count {
+        let (n, from) = (0u64, i)
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' && i - from < 6 {
+            n = n * 10 + (b[i] - '0').to_u64()
+            i += 1
+        }
+        if i == from || i - from > 5 || i >= b.len() || b[i] != (if list.len() + 1 == count { end } else { ';' }) { return .None }
+        list.push(n)
+        i += 1
+    }
+    .Some((list, i))
+}
+
+/// The answer that `b` starts with, and its length there: `ESC _G`, numbers with their names,
+/// `;OK` or `;` and a trouble, perhaps `:` and more words, `ESC \`.
+priv fn picture_answer(b: [u8]) -> Option<(str, u64)> {
+    if !std.bytes.starts_with(b, "\x1b_G") { return .None }
+    let numbers = ""
+    let i: u64 = 3
+    for name in ["i", "I", "p", "r"] {
+        let at = if numbers == "" { i } else if i < b.len() && b[i] == ',' { i + 1 } else { break }
+        if at + 1 >= b.len() || b[at] != name.byte(0) || b[at + 1] != '=' { continue }
+        let end = at + 2
+        while end < b.len() && b[end] >= '0' && b[end] <= '9' { end += 1 }
+        if end == at + 2 || end - at > 12 { return .None }
+        numbers = "$numbers${if numbers == "" { "" } else { "," }}$name=${std.text.from_utf8_lossy(b[at + 2..end])}"
+        i = end
+    }
+    if numbers == "" || i >= b.len() || b[i] != ';' { return .None }
+    i += 1
+    let from = i
+    while i < b.len() && b[i] >= 'A' && b[i] <= 'Z' { i += 1 }
+    let word = std.text.from_utf8_lossy(b[from..i])
+    let known = word == "OK"
+    for x in TROUBLES { known = known || word == x }
+    if !known { return .None }
+    if i < b.len() && b[i] == ':' { while i < b.len() && b[i] >= 0x20 && b[i] < 0x7f { i += 1 } }
+    if i + 1 >= b.len() || b[i] != 0x1b || b[i + 1] != '\\' { return .None }
+    .Some(("\x1b_G$numbers;$word\x1b\\", i + 2))
+}

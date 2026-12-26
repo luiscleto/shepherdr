@@ -1,0 +1,375 @@
+/// What a caller on the share socket may do. It acts only as its own checked terminal, and there is
+/// no way to answer here.
+namespace tickets
+
+/// Who runs a command, and the space its terminal is in
+pub struct Caller { who: Who, space: Option<Seen> = .None }
+
+/// The caller from a checked terminal, or without one from outside Herdr, which is in no space
+pub fn Caller.new(terminal: Option<Terminal>, space: Option<Seen>) -> Caller {
+    Caller { who: who_from(terminal), space: if terminal is .Some(_) { space.clone() } else { .None } }
+}
+
+priv fn Caller.place(c: Caller) -> str { if c.who.kind == OUTSIDE { "outside Herdr" } else { "this terminal" } }
+
+/// The caller's checked terminal, or a refusal without one
+fn Caller.itself(c: Caller, so: str) -> Terminal fails { Refusal } {
+    if c.who.terminal is .Some(t) { return t.clone() }
+    fail refused(.NotAllowed, "Shepherdr can't tell which terminal this is, so $so")
+}
+
+fn Caller.has(c: Caller, t: Ticket) -> bool { if t.assignee is .Some(a) { a.who.is(c.who) } else { false } }
+
+/// Whether the caller's terminal made the ticket. Two callers from outside Herdr can't be told apart,
+/// so none of them did.
+priv fn Caller.made(c: Caller, t: Ticket) -> bool { c.who.terminal is .Some(_) && t.asked_by.is(c.who) }
+
+/// Refuses another question from a caller with too many that wait.
+fn Store.check_unanswered(s: Store, c: Caller) fails { Refusal } {
+    let count: u64 = 0
+    for t in s.tickets { if t.state == FOR_YOU && t.answers_to().is(c.who) { count += 1 } }
+    if count >= MOST_UNANSWERED {
+        fail refused(.Full, "$count questions from ${c.place()} are waiting for the person, the most there can be; wait for answers or drop one")
+    }
+}
+
+/// Refuses another task from a caller with too many of them.
+priv fn Store.check_tasks(s: Store, c: Caller) fails { Refusal } {
+    let count: u64 = 0
+    for t in s.tickets { if t.kind == TASK && !is_over(t.state) && t.asked_by.is(c.who) { count += 1 } }
+    if count >= MOST_UNFINISHED {
+        fail refused(.Full, "$count tasks created from ${c.place()} aren't finished, the most there can be; finish or drop one first")
+    }
+}
+
+/// Opens a ticket with a question for the person.
+fn Store.ask(mut s: Store, c: Caller, question: Question) -> i64 needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let q = question.check()?
+    let .Some(title) = q.title else { fail refused(.Invalid, "a question needs a title") }
+    if !q.review && q.options.len() == 0 { fail refused(.Invalid, "give $FEWEST_OPTIONS to $MOST_OPTIONS options, or ask for a review") }
+    s.check_unanswered(c)?
+    let t = Ticket { asked_by: c.who.clone(), kind: if q.review { REVIEW } else { DECISION }, title: title.clone(), options: q.options.clone(), state: FOR_YOU, revision: 1 }
+    if q.body is .Some(body) { t.body = body.clone() }
+    if q.project is .Some(name) { t.project = s.choose(c, name)? }
+    t.add(Entry { who: c.who.clone(), what: ASKED, to: FOR_YOU })
+    if c.who.terminal is .Some(terminal) { t.watch(terminal, WHY_ASKED, shepherdr())? }
+    let space = s.adopt(c.space)?
+    s.create(t, space)?
+}
+
+/// Who a new task is for
+enum For { Nobody, Itself, ThePerson, Other(Terminal) }
+
+/// Makes a task, which may wait on other tickets.
+fn Store.new_task(mut s: Store, c: Caller, question: Question, to: For, waits_on: Vec<i64>) -> i64 needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let q = question.check()?
+    let .Some(title) = q.title else { fail refused(.Invalid, "a task needs a title") }
+    if q.review || q.options.len() > 0 { fail refused(.Invalid, "a task has no options and no review; use shepherdr ticket ask") }
+    if waits_on.len() > 0 { let _ = c.itself(CANT_LINK)? }
+    if to is .Itself { let _ = c.itself("the task can't be for it; leave out --for, or use --for you")? }
+    if to is .Other(_) { s.check_may_assign_others(c)? }
+    s.check_tasks(c)?
+    let t = Ticket { asked_by: c.who.clone(), kind: TASK, title: title.clone(), state: OPEN, revision: 1 }
+    if q.body is .Some(body) { t.body = body.clone() }
+    if q.project is .Some(name) { t.project = s.choose(c, name)? }
+    t.add(Entry { who: c.who.clone(), what: CREATED, to: OPEN })
+    if c.who.terminal is .Some(terminal) { t.watch(terminal, WHY_ASKED, shepherdr())? }
+    match to {
+        .Nobody => {}
+        .Itself => t.assign(.Some(c.who.clone()), c.who)
+        .ThePerson => t.assign(.Some(the_person()), c.who)
+        .Other(terminal) => t.hand_to(terminal, c.who)?
+    }
+    s.add_waits(mut t, waits_on, c.who)?
+    if s.is_waking { t.queue_wakes(0) }
+    let space = s.adopt(c.space)?
+    s.create(t, space)?
+}
+
+/// Refuses a change to a question that somebody else asked, or one that is settled.
+priv fn Caller.check_own(c: Caller, t: Ticket, action: str) fails { Refusal } {
+    if !t.asked_by.is(c.who) { fail refused(.NotAllowed, "only the terminal that asked #${t.number} can $action it") }
+    if is_over(t.state) { fail refused(.WrongState, "#${t.number} is ${state_label(t.state)}; open a new ticket") }
+    if !t.is_undecided() { fail refused(.WrongState, "the person already answered #${t.number}; open a new ticket") }
+}
+
+/// Changes a question that still waits for the person, or asks again once they asked for changes.
+/// For a task it asks for a review.
+fn Store.ask_again(mut s: Store, c: Caller, number: i64, question: Question) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let q = question.check()?
+    if q.project is .Some(_) { fail refused(.NotAllowed, "only the person can move a ticket to another project; leave out --project") }
+    let t = s.draft(number)?
+    if t.kind == TASK {
+        s.check_review(c, t, q)?
+        t.review = .Some(Asking { by: c.who.clone(), at: now(), text: q.body.clone() ?? "" })
+        t.answer = .None
+        t.revision = t.revision.wrapping_add(1)
+        t.go(FOR_YOU, Entry { who: c.who.clone(), what: REVIEW_ASKED })
+        return s.save(t, true)?
+    }
+    c.check_own(t, "change")?
+    let parts: Vec<str> = []
+    if q.title is .Some(title) && title != t.title {
+        t.title = title.clone()
+        parts.push("title")
+    }
+    if q.body is .Some(body) && body != t.body {
+        t.body = body.clone()
+        parts.push("body")
+    }
+    if q.review && t.kind != REVIEW {
+        t.kind = REVIEW
+        t.options = []
+        parts.push("options")
+    }
+    if q.options.len() > 0 && q.options != t.options {
+        t.kind = DECISION
+        t.options = q.options.clone()
+        parts.push("options")
+    }
+    let changed = std.text.join(parts, ", ")
+    if t.state == FOR_YOU {
+        if changed == "" { fail refused(.Invalid, "#$number is already waiting for the person, and nothing in it changed") }
+        t.revision = t.revision.wrapping_add(1)
+        t.add(Entry { who: c.who.clone(), what: QUESTION_CHANGED, text: changed })
+    } else {
+        s.check_unanswered(c)?
+        t.answer = .None
+        t.revision = t.revision.wrapping_add(1)
+        t.go(FOR_YOU, Entry { who: c.who.clone(), what: ASKED_AGAIN, text: changed })
+    }
+    s.save(t, true)?
+}
+
+/// Refuses to ask the person for the review of a task, unless the caller works on it.
+priv fn Store.check_review(s: Store, c: Caller, t: Ticket, q: Question) fails { Refusal } {
+    let n = t.number
+    if !q.review { fail refused(.WrongState, "#$n is a task, not a question; ask for its review with --review, or add a comment") }
+    if q.title is .Some(_) || q.options.len() > 0 {
+        fail refused(.Invalid, "the review of a task takes only --body, which says what to look at; leave out --title and --option")
+    }
+    if !c.has(t) { fail refused(.NotAllowed, "only the terminal #$n is assigned to can ask for its review") }
+    if t.state == FOR_YOU { fail refused(.WrongState, "#$n already waits for the person's review; to ask with another text, take it back first with shepherdr ticket start $n") }
+    t.check_unfinished()?
+    if t.state != STARTED { fail refused(.WrongState, "#$n is ${state_label(t.state)}. Start it before you ask for a review") }
+    s.check_unanswered(c)?
+}
+
+/// Withdraws the caller's own question, or its own task until somebody else has started it.
+fn Store.drop_own(mut s: Store, c: Caller, number: i64) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    if t.kind == TASK {
+        if !t.asked_by.is(c.who) { fail refused(.NotAllowed, "only the terminal that created #$number, or the person, can drop it") }
+        for e in t.trail {
+            if e.what == STARTED_IT && !e.who.is(c.who) { fail refused(.NotAllowed, "somebody else has started #$number, so only the person can drop it") }
+        }
+        t.check_unfinished()?
+    } else {
+        c.check_own(t, "withdraw")?
+    }
+    t.go(DROPPED, Entry { who: c.who.clone(), what: DROPPED_IT })
+    s.save(t, false)?
+}
+
+fn Store.comment(mut s: Store, c: Caller, number: i64, text: str) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let clean = clean_text("the comment", text)?
+    if clean == "" { fail refused(.Invalid, "the comment is empty") }
+    let t = s.draft(number)?
+    t.add(Entry { who: c.who.clone(), what: COMMENTED, text: clean })
+    s.save(t, true)?
+}
+
+/// Adds the caller's own terminal to the watchers.
+fn Store.watch(mut s: Store, c: Caller, number: i64) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let terminal = c.itself("it can't watch; use shepherdr ticket wait $number --change instead")?
+    let t = s.draft(number)?
+    if t.has_removed(terminal) { fail refused(.NotAllowed, "the person removed this terminal from #$number's watchers, and only they can add it back") }
+    t.watch(terminal, WHY_ITSELF, c.who)?
+    s.save(t, true)?
+}
+
+fn Store.unwatch(mut s: Store, c: Caller, number: i64) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let terminal = c.itself("it isn't watching")?
+    let t = s.draft(number)?
+    if t.is_watched_by(terminal) { t.unwatch(terminal, c.who, UNWATCHED) }
+    s.save(t, false)?
+}
+
+/// Refuses a caller that can't assign another terminal.
+fn Store.check_may_assign_others(s: Store, c: Caller) fails { Refusal } {
+    let _ = c.itself("it can't assign a ticket to another terminal")?
+    if !s.is_assigning { fail refused(.NotAllowed, "the person turned off assigning tickets to other agents. Leave it for nobody, or ask them to assign it") }
+}
+
+priv fn assigned_elsewhere(t: Ticket, who: Who, why: str) -> Refusal {
+    Refusal { reason: .Some(.NotAllowed), text: "#${t.number} is assigned to ${who.name()}$why", names: .Some(who.clone()) }
+}
+
+/// Refuses a ticket that the caller can't give to anyone. It can when nobody has it, when it is the
+/// caller's own, or when the caller made it as a task, until its assignee has started it. Whom the
+/// person gave it to stays, unless that terminal itself hands it on.
+priv fn Caller.check_may_assign(c: Caller, t: Ticket) needs { Herdrs } fails { Refusal } {
+    t.check_unfinished()?
+    let .Some(a) = t.assignee else { return }
+    if c.has(t) { return }
+    let made = t.kind == TASK && c.made(t)
+    let by_person = a.by.kind == PERSON
+    if made && !by_person && !t.is_started_by_assignee() { return }
+    let is_gone = if a.who.terminal is .Some(terminal) { made && !by_person && Herdrs.home().is_gone(terminal) } else { false }
+    fail assigned_elsewhere(t, a.who, if by_person {
+        ", as the person decided; only they can change that"
+    } else if is_gone {
+        ", which started it and has closed; leave it for nobody first, with shepherdr ticket assign ${t.number} none"
+    } else if made {
+        ", which has started it; only the person can change that"
+    } else {
+        "; only the person can change that"
+    })
+}
+
+/// Assigns the caller's own terminal a ticket that it may assign.
+fn Store.take(mut s: Store, c: Caller, number: i64) needs { Herdrs, Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let terminal = c.itself("the ticket can't be assigned to it")?
+    let t = s.draft(number)?
+    if c.has(t) { return }
+    c.check_may_assign(t)?
+    t.assign(.Some(c.who.clone()), c.who)
+    if !t.has_removed(terminal) { t.watch(terminal, WHY_ASSIGNED, shepherdr())? }
+    s.save(t, true)?
+}
+
+/// Assigns the person a ticket that the caller may assign.
+fn Store.give_to_person(mut s: Store, c: Caller, number: i64) needs { Herdrs, Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    if t.assignee is .Some(a) && a.who.kind == PERSON { return }
+    c.check_may_assign(t)?
+    t.assign(.Some(the_person()), c.who)
+    s.save(t, false)?
+}
+
+/// Assigns the ticket to another terminal, which was just read.
+fn Store.hand_on(mut s: Store, c: Caller, number: i64, to: Terminal) needs { Herdrs, Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    if c.who.is_terminal(to) { return s.take(c, number)? }
+    let t = s.draft(number)?
+    s.check_may_assign_others(c)?
+    c.check_may_assign(t)?
+    if t.is_assigned_to(to) { return }
+    if t.has_removed(to) { fail refused(.NotAllowed, "the person removed that terminal from #$number's watchers, so only they can assign it there") }
+    t.hand_to(to, c.who)?
+    s.save(t, true)?
+}
+
+/// Leaves the caller's own ticket for nobody, or one that the caller made whose terminal closed.
+fn Store.give_up(mut s: Store, c: Caller, number: i64) needs { Herdrs, Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    if t.assignee is .Some(a) && !c.has(t) && c.made(t) {
+        t.check_unfinished()?
+        let .Some(terminal) = a.who.terminal else { fail assigned_elsewhere(t, a.who, "; only they can change that") }
+        if a.by.kind == PERSON { fail assigned_elsewhere(t, a.who, ", as the person decided; only they can change that") }
+        if !Herdrs.home().is_gone(terminal) { fail assigned_elsewhere(t, a.who, "; you can leave it for nobody once that terminal has closed") }
+        t.assign_with(.None, Entry { who: c.who.clone(), what: ASSIGNED, text: UNSENT_CLOSED })
+    } else {
+        c.check_has(t, "give it up")?
+        t.assign(.None, c.who)
+    }
+    s.save(t, false)?
+}
+
+priv fn Caller.check_has(c: Caller, t: Ticket, action: str) fails { Refusal } {
+    if !c.has(t) { fail refused(.NotAllowed, "#${t.number} isn't assigned to this terminal, and only its assignee can $action") }
+    t.check_unfinished()?
+}
+
+/// Says that the caller is on its ticket, again if it was paused. It takes back a review that the
+/// caller waits for.
+fn Store.start(mut s: Store, c: Caller, number: i64) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    c.check_has(t, "start it")?
+    if t.state == FOR_YOU && t.kind == TASK {
+        t.go(STARTED, Entry { who: c.who.clone(), what: REVIEW_WITHDRAWN })
+    } else if t.state == FOR_YOU {
+        fail refused(.WrongState, "#$number is waiting for the person's answer")
+    } else if t.state != STARTED {
+        t.go(STARTED, Entry { who: c.who.clone(), what: STARTED_IT })
+    }
+    s.save(t, false)?
+}
+
+/// Completes the caller's ticket, never while it waits for the person.
+fn Store.finish(mut s: Store, c: Caller, number: i64) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    c.check_has(t, "finish it")?
+    if t.state == FOR_YOU { fail refused(.WrongState, "#$number is waiting for the person's answer") }
+    t.go(FINISHED, Entry { who: c.who.clone(), what: FINISHED_IT })
+    s.save(t, false)?
+}
+
+/// Says that the caller keeps its Started task but isn't working on it now.
+fn Store.pause(mut s: Store, c: Caller, number: i64) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    c.check_has(t, "pause it")?
+    if t.kind != TASK { fail refused(.WrongState, "#$number is a question, and only a task can be paused") }
+    if t.state == PAUSED { return }
+    if t.state == FOR_YOU { fail refused(.WrongState, "#$number is waiting for the person's answer") }
+    if t.state != STARTED { fail refused(.WrongState, "#$number is ${state_label(t.state)}, and only a Started task can be paused") }
+    t.go(PAUSED, Entry { who: c.who.clone(), what: PAUSED_IT })
+    s.save(t, true)?
+}
+
+/// Changes the title or details of a task that the caller made.
+fn Store.edit(mut s: Store, c: Caller, number: i64, question: Question) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let q = question.check()?
+    if q.review || q.options.len() > 0 || q.project is .Some(_) { fail refused(.Invalid, "only a task's title and details can be edited") }
+    let t = s.draft(number)?
+    if t.kind != TASK { fail refused(.WrongState, "#$number is a question; change your own with shepherdr ticket ask $number") }
+    if !t.asked_by.is(c.who) { fail refused(.NotAllowed, "only the terminal that created #$number can edit it") }
+    t.check_unfinished()?
+    if !t.edit(c.who, q.title, q.body) { fail refused(.Invalid, "nothing in #$number changed; give a new --title or --body") }
+    s.save(t, true)?
+}
+
+/// Refuses another file before its bytes are stored.
+pub fn Store.can_link(s: Store, number: i64) fails { Refusal } {
+    if s.get(number)?.files.len() >= MOST_FILES { fail refused(.Full, "#$number already has $MOST_FILES files, the most a ticket can have") }
+}
+
+/// Adds a file that this terminal just shared.
+pub fn Store.link_file(mut s: Store, terminal: Option<Terminal>, number: i64, file: Shared) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    s.can_link(number)?
+    let t = s.draft(number)?
+    t.link(file, who_from(terminal))
+    s.save(t, false)?
+}
+
+/// Adds files that are already shared, all of them or none. One that is there already stays as it is.
+fn Store.link_shared(mut s: Store, c: Caller, number: i64, files: Vec<Shared>) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let t = s.draft(number)?
+    for f in files {
+        if t.has_file(f.id) { continue }
+        if t.files.len() >= MOST_FILES { fail refused(.Full, "#$number can have at most $MOST_FILES files, so nothing was linked") }
+        t.link(f, c.who)
+    }
+    s.save(t, false)?
+}
+
+/// Those of the shared files that are linked to a ticket that isn't over. No ticket changes while
+/// the store is locked, so what is decided from them holds until then.
+pub fn Store.open_links(s: Store, ids: Vec<str>) -> Vec<str> {
+    [id.clone() for id in ids if s.is_linked(id)]
+}
+
+priv fn Store.is_linked(s: Store, id: str) -> bool {
+    for t in s.tickets { if !is_over(t.state) && t.has_file(id) { return true } }
+    false
+}
+
+/// Changes what a task waits on, for the terminal that made it or has it.
+fn Store.change_waits(mut s: Store, c: Caller, number: i64, on: Vec<i64>, remove: bool) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Refusal } {
+    let _ = c.itself(CANT_LINK)?
+    let t = s.draft(number)?
+    if t.kind == TASK && !t.asked_by.is(c.who) && !c.has(t) {
+        fail refused(.NotAllowed, "only the terminal that created #$number, or the one it is assigned to, can change what it waits on")
+    }
+    if remove { t.remove_waits(on, c.who)? } else { s.add_waits(mut t, on, c.who)? }
+    s.save(t, true)?
+}

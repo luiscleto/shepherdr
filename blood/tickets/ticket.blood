@@ -1,0 +1,217 @@
+/// What a ticket says about itself, and the changes that every action is made of. Nothing here
+/// looks at another ticket or a file.
+namespace tickets
+
+/// Whether agents may not have room to ask on it again: less is left than a question of the
+/// largest size can take.
+pub fn Ticket.is_full(t: Ticket) -> bool {
+    let data = core.json.write(t, .File) catch { _ => return true }
+    data.len() + 2 * core.text.MOST_TEXT > MOST_BYTES
+}
+
+/// In which round each of its files was linked. A round ends whenever the person answers or
+/// comments. A file is linked only once, with one line in the trail, so the lines match the files
+/// by their order. If they don't line up, all files are in one round.
+pub fn Ticket.rounds(t: Ticket) -> Vec<i64> {
+    let round: i64 = 0
+    let rounds: Vec<i64> = []
+    for e in t.trail {
+        if e.what == FILE_LINKED {
+            rounds.push(round)
+        } else if e.who.kind == PERSON && (e.what == ANSWERED || e.what == COMMENTED) {
+            round += 1
+        }
+    }
+    if rounds.len() == t.files.len() { rounds } else { [0i64 for _ in t.files] }
+}
+
+/// When it last changed. Waking a watcher doesn't count.
+pub fn Ticket.changed_at(t: Ticket) -> core.text.Time {
+    let i = t.trail.len()
+    while i > 0 {
+        i -= 1
+        if !t.trail[i].is_about_waking() { return t.trail[i].at }
+    }
+    t.first_at()
+}
+
+fn Ticket.first_at(t: Ticket) -> core.text.Time { if t.trail.len() > 0 { t.trail[0].at } else { core.text.NO_TIME } }
+
+/// Who wrote its title and details. After the person moved the ticket, `asked_by` is another
+/// terminal.
+pub fn Ticket.written_by(t: Ticket) -> Who { if t.trail.len() > 0 { t.trail[0].who.clone() } else { t.asked_by.clone() } }
+
+/// When it was finished or dropped
+fn Ticket.over_at(t: Ticket) -> core.text.Time {
+    let i = t.trail.len()
+    while i > 0 {
+        i -= 1
+        if is_over(t.trail[i].to) { return t.trail[i].at }
+    }
+    core.text.NO_TIME
+}
+
+/// Whether the trail already has a change with this key.
+fn Ticket.has_made(t: Ticket, key: str) -> bool {
+    if key == "" { return false }
+    for e in t.trail { if e.key == key { return true } }
+    false
+}
+
+/// Whether its asker may still change or withdraw the question: the person hasn't answered, or
+/// asked for changes.
+fn Ticket.is_undecided(t: Ticket) -> bool {
+    if t.state == FOR_YOU { return true }
+    if is_over(t.state) { return false }
+    if t.answer is .Some(a) { a.kind == CHANGES } else { false }
+}
+
+pub fn Ticket.is_watched_by(t: Ticket, terminal: Terminal) -> bool {
+    for w in t.watchers { if same_terminal(w.terminal, terminal) { return true } }
+    false
+}
+
+/// Whether the person removed this terminal from its watchers.
+fn Ticket.has_removed(t: Ticket, terminal: Terminal) -> bool {
+    for r in t.removed { if same_terminal(r, terminal) { return true } }
+    false
+}
+
+pub fn Ticket.is_assigned_to(t: Ticket, terminal: Terminal) -> bool { if t.assignee is .Some(a) { a.who.is_terminal(terminal) } else { false } }
+
+/// Who gets its answer: the terminal that asked the question or, for a task, the one that asked for
+/// its review. That is never the task's creator as such, and nobody before anyone asked.
+pub fn Ticket.answers_to(t: Ticket) -> Who {
+    if t.kind != TASK { return t.asked_by.clone() }
+    if t.review is .Some(r) { r.by.clone() } else { Who { kind: OUTSIDE } }
+}
+
+/// Who put it in its project: the person who last moved it, or whoever made it with one.
+pub fn Ticket.put_by(t: Ticket) -> Who {
+    let i = t.trail.len()
+    while i > 0 {
+        i -= 1
+        if t.trail[i].what == MOVED { return t.trail[i].who.clone() }
+    }
+    t.written_by()
+}
+
+fn Ticket.add(mut t: Ticket, move e: Entry) needs { std.sys.Clock } {
+    e.at = now()
+    t.trail.push(e)
+}
+
+/// Adds a line with the change to another state, if it is one.
+fn Ticket.go(mut t: Ticket, to: str, move e: Entry) needs { std.sys.Clock } {
+    if t.state == FOR_YOU && to != FOR_YOU && e.what != ANSWERED { t.review = .None }
+    if t.state != to {
+        e.from = t.state.clone()
+        e.to = to.clone()
+        t.state = to.clone()
+    }
+    t.add(e)
+}
+
+/// Adds a watcher. The assignee always fits; the limit is for the rest. A former assignee keeps
+/// watching, so a full ticket can get over the limit, and then nobody else can join.
+fn Ticket.watch(mut t: Ticket, terminal: Terminal, why: str, by: Who) needs { std.sys.Clock } fails { Refusal } {
+    if t.is_watched_by(terminal) { return }
+    if !t.is_assigned_to(terminal) {
+        let others: u64 = 0
+        for w in t.watchers { if !t.is_assigned_to(w.terminal) { others += 1 } }
+        if others >= MOST_WATCHERS { fail refused(.Full, "#${t.number} already has $others watchers besides its assignee, the most a ticket can have") }
+    }
+    t.watchers.push(Watcher { terminal: terminal.clone(), why: why.clone(), since: now() })
+    t.add(Entry { who: by.clone(), what: WATCHED, whom: .Some(terminal_who(terminal)), text: why.clone() })
+}
+
+/// Ends a watch, and with it every wake that waits for that terminal, also one for another kind of
+/// agent in the same process.
+fn Ticket.unwatch(mut t: Ticket, terminal: Terminal, by: Who, what: str) needs { std.sys.Clock } {
+    if what == WATCHER_CLOSED {
+        let waiting = [w.terminal.clone() for w in t.wakes if !w.tried && same_terminal(w.terminal, terminal)]
+        for w in waiting { t.wake_result(w, false, NOT_WOKEN, UNSENT_CLOSED) }
+    }
+    t.wakes.retain({ w => w.tried || !same_terminal(w.terminal, terminal) })
+    t.watchers.retain({ w => !same_terminal(w.terminal, terminal) })
+    t.add(Entry { who: by.clone(), what: what.clone(), whom: .Some(terminal_who(terminal)) })
+}
+
+/// Lets a terminal that the person removed watch again.
+fn Ticket.allow(mut t: Ticket, terminal: Terminal) { t.removed.retain({ r => !same_terminal(r, terminal) }) }
+
+/// Sets the assignee, or clears it. A Started or Paused ticket, or a task that waits for a review,
+/// goes back to Open: the new assignee hasn't started.
+fn Ticket.assign(mut t: Ticket, to: Option<Who>, by: Who) needs { std.sys.Clock } { t.assign_with(to, Entry { who: by.clone(), what: ASSIGNED }) }
+
+fn Ticket.assign_with(mut t: Ticket, to: Option<Who>, move e: Entry) needs { std.sys.Clock } {
+    t.assignee = if to is .Some(who) { .Some(Assignee { who: who.clone(), by: e.who.clone(), at: now() }) } else { .None }
+    let state = if t.state == STARTED || t.state == PAUSED || (t.kind == TASK && t.state == FOR_YOU) { OPEN } else { t.state.clone() }
+    e.what = ASSIGNED
+    e.whom = to.clone()
+    t.go(state, e)
+}
+
+/// Assigns it to another terminal, which watches it from then on.
+fn Ticket.hand_to(mut t: Ticket, to: Terminal, by: Who) needs { std.sys.Clock } fails { Refusal } {
+    t.assign(.Some(terminal_who(to)), by)
+    t.watch(to, WHY_ASSIGNED, shepherdr())?
+}
+
+/// Whether work began since it was last assigned, whatever its state is now.
+fn Ticket.is_started_by_assignee(t: Ticket) -> bool {
+    let i = t.trail.len()
+    while i > 0 {
+        i -= 1
+        if t.trail[i].what == STARTED_IT { return true }
+        if t.trail[i].what == ASSIGNED { return false }
+    }
+    false
+}
+
+/// Refuses a ticket that is over.
+fn Ticket.check_unfinished(t: Ticket) fails { Refusal } {
+    if is_over(t.state) { fail refused(.WrongState, "#${t.number} is ${state_label(t.state)}") }
+}
+
+/// Changes the title or details, and says whether anything is another now.
+fn Ticket.edit(mut t: Ticket, who: Who, title: Option<str>, body: Option<str>) -> bool needs { std.sys.Clock } {
+    let parts: Vec<str> = []
+    if title is .Some(x) && x != t.title {
+        t.title = x.clone()
+        parts.push("title")
+    }
+    if body is .Some(x) && x != t.body {
+        t.body = x.clone()
+        parts.push("body")
+    }
+    if parts.len() == 0 { return false }
+    t.revision = t.revision.wrapping_add(1)
+    t.add(Entry { who: who.clone(), what: TASK_CHANGED, text: std.text.join(parts, ", ") })
+    true
+}
+
+/// A shared file as Shared files has it. `from` is missing for one from outside Herdr.
+pub struct Shared { id: str, name: str, size: i64, from: Option<Terminal> }
+
+fn kind_word(k: core.text.Kind) -> str {
+    match k {
+        .Image => "image"
+        .Video => "video"
+        .Audio => "audio"
+        .Text => "text"
+        .Pdf => "pdf"
+        .Other => "other"
+    }
+}
+
+fn Ticket.has_file(t: Ticket, id: str) -> bool {
+    for f in t.files { if f.share_id == id { return true } }
+    false
+}
+
+fn Ticket.link(mut t: Ticket, file: Shared, by: Who) needs { std.sys.Clock } {
+    t.files.push(File { share_id: file.id.clone(), name: file.name.clone(), size: file.size, kind: kind_word(core.text.file_type(file.name).kind), by: by.clone() })
+    t.revision = t.revision.wrapping_add(1)
+    t.add(Entry { who: by.clone(), what: FILE_LINKED, text: file.name.clone() })
+}

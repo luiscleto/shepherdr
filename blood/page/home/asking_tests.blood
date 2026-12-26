@@ -1,0 +1,266 @@
+/// Tests of the action sheet: what it says, what it sends, and what the answers do.
+namespace page.home
+
+priv const SPACE: str = "{\"actions\":[\"new_tab\",\"rename_space\",\"rename_tab\",\"create_worktree\",\"close_workspace\",\"delete_checkout\"],\"checkout_path\":\"/home/me/Git\",\"id\":\"w\",\"label\":\"work\",\"manual_name\":\"mine\",\"number\":1,\"tabs\":[{\"current\":true,\"id\":\"a\",\"label\":\"tab\",\"number\":1,\"terminals\":[{\"actions\":[\"split_terminal\",\"rename_terminal\",\"close_terminal\",\"pin_agent\"],\"agent\":{\"kind\":\"claude\",\"name\":\"Claude\",\"status\":\"working\"},\"pane_id\":\"p\",\"terminal_id\":\"t\",\"title\":\"<b>one</b>\"}]}]}"
+
+struct Try { d: page.dom.Tree, v: View, s: core.model.home.State, herdr: Herdr }
+
+priv fn opened(herdr: Herdr, closed_window: bool) -> Try {
+    let (d, v) = page()
+    let s = with(SPACE, 0)
+    if closed_window { s.tui.home.app_window = .Some(.Closed) }
+    s.tui.home.actions = .Some([.CreateSpace])
+    v.folders = folders(s)
+    let t = Try { d, v, s, herdr }
+    t.v.draw(mut t.d, t.s.tui, how(herdr, .All, true))
+    t
+}
+
+fn Try.press(mut t: Try, n: page.dom.Node) {
+    assert n != NONE
+    t.d.active = n
+    t.v.press(mut t.d, t.s.tui, n)
+}
+
+fn Try.enter(mut t: Try) {
+    let n = t.d.active
+    t.press(n)
+}
+
+/// Types in the sheet's field with this place.
+fn Try.fill(mut t: Try, i: u64, text: str) {
+    let n = t.v.asking.fields[i].input
+    t.v.filled(mut t.d, n, text)
+}
+
+fn Try.submit(mut t: Try) {
+    let n = t.v.asking.panel
+    t.v.submit(mut t.d, t.s.tui, n)
+}
+
+/// Presses what has this text, of what shows.
+fn Try.say(mut t: Try, text: str) {
+    let found = NONE
+    for n in t.d.find(page.dom.ROOT, [.Button]) { if found == NONE && t.d.item(n).text == text && t.d.shown(n) { found = n } }
+    t.press(found)
+}
+
+fn Try.menu(mut t: Try, item: str) {
+    t.press(t.v.menus.get_cloned_str("terminal:p").map({ move m => m.trigger }) ?? NONE)
+    t.say(item)
+}
+
+/// The path and the body of what was sent since the last time.
+fn Try.sent(mut t: Try) -> str {
+    let all = ""
+    for w in std.mem.take(mut t.v.wants) { if w is .Send { path, body, .. } { all.push("$path $body") } }
+    all
+}
+
+fn Try.answer(mut t: Try, status: u32, body: str) { t.v.answered(mut t.d, t.s.tui, ACTION_KEY, status, body) }
+
+fn Try.sheet(t: Try) -> str { read(t.d, t.v.asking.layer) }
+
+fn Try.key(mut t: Try, key: str) {
+    let e = page.dom.Heard {
+        sound: .Keydown, node: page.dom.DOCUMENT, target: t.d.active, held: page.dom.Held { shift: false, ctrl: false, alt: false, meta: false, alt_graph: false }, again: false, cached: false, onward: false
+        buttons: 0, moved: 0.0, key: key.clone(), place: "", value: "", hash: "", old_hash: ""
+    }
+    t.v.key(mut t.d, t.s.tui, e)
+}
+
+priv const TARGET: str = "\"workspace_id\":\"w\",\"tab_id\":\"a\",\"pane_id\":\"p\",\"terminal_id\":\"t\""
+
+test "New space suggests folders, and sends what is typed as it is" {
+    let t = opened(.Tui, false)
+    t.say("New space")
+    assert t.sheet() == "New space|Add a workspace for an existing folder.|Working directory|/home/me/Git|Label (optional)|Create space|Cancel"
+    let (folder, label) = (t.v.asking.fields[0].input, t.v.asking.fields[1].input)
+    assert t.d.active == folder
+    t.v.filled(mut t.d, folder, "gIT ")
+    assert !t.sheet().contains("/home/me/Git")
+    t.v.filled(mut t.d, folder, "gIT")
+    t.say("/home/me/Git")
+    assert t.d.active == folder && t.v.asking.fields[0].text == "/home/me/Git"
+    t.v.filled(mut t.d, label, " a \"name\"")
+    let form = t.d.find(t.v.asking.panel, [.Form])[0]
+    t.v.submit(mut t.d, t.s.tui, form)
+    assert t.sent() == "/api/workspace-actions {\"herdr\":\"tui\",\"action\":\"create_space\",\"working_directory\":\"/home/me/Git\",\"label\":\" a \\\"name\\\"\"}"
+    // While Herdr works nothing else starts, and nothing closes.
+    assert t.sheet() == "Creating space|Wait for Herdr to finish." && t.d.active == t.v.asking.panel
+    assert !read(t.d, page.dom.ROOT).contains("⋮") && !t.d.connected(t.v.new_space)
+    t.key("Escape")
+    t.v.submit(mut t.d, t.s.tui, form)
+    assert t.v.asking.open && t.sent() == ""
+    t.answer(200, "{\"outcome\":\"succeeded\"}")
+    assert t.sheet() == "Space created|Home will update when the new space is ready.|Done" && t.d.connected(t.v.new_space)
+    t.say("Done")
+    assert t.sheet() == "" && t.d.active == t.v.new_space
+}
+
+test "a blank label or branch is left out, and a blank name is sent" {
+    let t = opened(.Tui, false)
+    t.say("New space")
+    t.fill(1, "  ")
+    t.submit()
+    assert t.sent().ends_with("\"working_directory\":\"~\"}")
+    // Without a right answer the space may be there.
+    t.v.answered(mut t.d, t.s.tui, ACTION_KEY, 0, "")
+    assert t.sheet() == "Result unknown|Result unknown. Check Home before starting another space.|Done"
+    t.key("Escape")
+    assert !t.v.asking.open
+    t.menu("New worktree")
+    t.submit()
+    assert t.sent() == "/api/workspace-actions {\"herdr\":\"tui\",\"action\":\"create_worktree\",\"workspace_id\":\"w\"}"
+    t.answer(422, "{\"outcome\":\"refused\",\"reason\":\"herdr_refused\",\"detail\":\"<i>no</i>\"}")
+    assert t.sheet() == "Action not completed|Herdr refused this action.|<i>no</i>|Done"
+    t.say("Done")
+    t.menu("Rename space")
+    assert t.v.asking.fields[0].text == "mine" && t.sheet().starts_with("Rename work|Name|Leave the name blank")
+    t.fill(0, "")
+    t.submit()
+    assert t.sent().ends_with("\"action\":\"rename_space\",\"workspace_id\":\"w\",\"name\":\"\"}")
+    t.answer(200, "{\"outcome\":\"succeeded\"}")
+    t.say("Done")
+    t.menu("Rename terminal")
+    assert t.sheet().starts_with("Rename <b>one</b>|Name|") && t.v.asking.fields[0].text == ""
+    t.fill(0, " x ")
+    t.submit()
+    assert t.sent() == "/api/terminal-actions {\"herdr\":\"tui\",\"action\":\"rename_terminal\",$TARGET,\"name\":\" x \"}"
+}
+
+test "closing sends back what the check said" {
+    let t = opened(.Core, false)
+    t.menu("Close terminal")
+    assert t.sent() == "/api/terminal-actions/prepare {\"herdr\":\"core\",\"action\":\"close_terminal\",$TARGET}" && t.sheet().starts_with("Checking terminal|")
+    let facts = "{\"target\":{$TARGET},\"workspace_label\":\"work\",\"tab_label\":\"tab\",\"terminal_title\":\"<b>one</b>\",\"agent\":{\"kind\":\"claude\",\"name\":\"Claude\",\"status\":\"working\"},\"closes_tab\":true,\"closes_workers\":2}"
+    t.answer(200, "{\"outcome\":\"prepared\",\"action\":\"close_terminal\",\"expected\":$facts}")
+    assert t.sheet() == "Close <b>one</b>?|Closing this terminal stops what is running there. Claude is working. The tab tab will also close. 2 terminals it started will also close.|Close terminal|Cancel"
+    assert t.d.item(t.d.active).text == "Close terminal" && t.sent() == ""
+    t.enter()
+    // As it was, though `<` is written as Go writes it.
+    assert t.sent().replace("\\u003c", "<").replace("\\u003e", ">") == "/api/terminal-actions {\"herdr\":\"core\",\"action\":\"close_terminal\",\"expected\":$facts}"
+    t.answer(409, "{\"outcome\":\"refused\",\"reason\":\"stale\"}")
+    assert t.sheet() == "Action not completed|This space changed. Open the action again to check the latest details.|Done"
+}
+
+test "closing a space says what goes with it" {
+    let t = opened(.Tui, false)
+    t.menu("Delete checkout")
+    assert t.sent() == "/api/workspace-actions/prepare {\"herdr\":\"tui\",\"action\":\"delete_checkout\",\"workspace_id\":\"w\"}"
+    let facts = "{\"workspace_label\":\"work\",\"scope_workspace_ids\":[\"w\"],\"agent_total\":3,\"interruption_counts\":{\"working\":1,\"blocked\":0,\"error\":0,\"unknown\":2},\"checkout_path\":\"/a/<b>\"}"
+    t.answer(200, "{\"outcome\":\"prepared\",\"action\":\"delete_checkout\",\"workspace_id\":\"w\",\"expected\":$facts}")
+    assert t.sheet() == "Delete checkout for work?|This deletes the checkout and closes this workspace and 3 agents. Its terminals will end, and unsaved work can be lost. The Git branch remains.|Checkout: |/a/<b>|Agents may be interrupted: 1 working, 2 unknown.|Delete checkout|Cancel"
+    t.say("Cancel")
+    t.menu("Close workspace")
+    assert t.sent() != ""
+    // An answer about something else is no check.
+    t.answer(200, "{\"outcome\":\"prepared\",\"action\":\"delete_checkout\",\"workspace_id\":\"w\",\"expected\":$facts}")
+    assert t.sheet().starts_with("Could not check this workspace|Home has not changed.")
+    let f: core.model.actions.SpaceFacts = core.model.actions.SpaceFacts { workspace_label: "", scope_workspace_ids: ["a", "b", "c"], agent_total: 1, interruption_counts: core.model.actions.Interrupted { working: 0, blocked: 0, error: 0, unknown: 0 } }
+    assert closing_space(f, .Tui) == "This closes this workspace. 2 additional linked workspaces will also close. 1 agent will be affected. Their terminals will end, and unsaved work can be lost. Linked checkout folders and branches remain."
+}
+
+test "a new terminal opens, and with the window closed it starts in Herdr Core" {
+    let t = opened(.Core, false)
+    t.menu("New terminal")
+    t.say("Below")
+    assert t.sent() == "/api/terminal-actions {\"herdr\":\"core\",\"action\":\"split_terminal\",$TARGET,\"direction\":\"down\"}"
+    t.answer(200, "{\"outcome\":\"succeeded\",\"terminal\":{\"workspace_id\":\"w\",\"tab_id\":\"a\",\"pane_id\":\"q\",\"terminal_id\":\"e\"}}")
+    assert !t.v.asking.open
+    assert t.v.wants.len() == 1 && t.v.wants[0] is .OpenNew { pane, id, .. } && pane == "q" && id == "e"
+    let closed = opened(.Core, true)
+    closed.menu("New terminal")
+    assert closed.sheet().starts_with("New terminal|This starts a terminal next to <b>one</b> and opens it.|The Herdr app is closed.")
+    closed.enter()
+    assert closed.sent().ends_with("$TARGET,\"best_effort\":true}")
+    closed.answer(200, "{\"outcome\":\"succeeded\"}")
+    assert closed.sheet() == "Result unknown|Check Home before starting another terminal.|Done"
+    closed.say("Done")
+    closed.menu("New tab")
+    closed.enter()
+    assert closed.sent().ends_with("\"action\":\"new_tab\",\"workspace_id\":\"w\",\"best_effort\":true}")
+    closed.answer(503, "{\"outcome\":\"refused\",\"reason\":\"app_closed\"}")
+    assert closed.sheet().contains("Open the action again to start it in Herdr Core.")
+    closed.say("Done")
+    closed.say("New space")
+    assert !closed.sheet().contains("Label")
+}
+
+test "a pin needs no sheet unless it fails" {
+    let t = opened(.Core, false)
+    t.menu("Pin")
+    assert t.sheet() == "" && t.sent() == "/api/terminal-actions {\"herdr\":\"core\",\"action\":\"pin_agent\",$TARGET}"
+    t.menu("Pin")
+    assert t.sent() == ""
+    t.v.answered(mut t.d, t.s.tui, PIN_KEY, 404, "{\"outcome\":\"refused\",\"reason\":\"not_found\"}")
+    assert t.sheet() == "Action not completed|This agent is no longer here.|Done"
+}
+
+test "a refused pin is told in the words of its own Herdr" {
+    let t = opened(.Core, false)
+    t.menu("Pin")
+    t.v.draw(mut t.d, t.s.tui, how(.Tui, .All, true))
+    t.say("New space")
+    assert t.sheet().contains("Add a workspace")
+    t.v.answered(mut t.d, t.s.tui, PIN_KEY, 409, "{\"outcome\":\"refused\",\"reason\":\"busy\"}")
+    assert t.sheet().contains("Another space action is running.")
+}
+
+priv fn some_facts(ids: str, total: u64, more: str) -> str {
+    "{\"outcome\":\"prepared\",\"action\":\"close_workspace\",\"workspace_id\":\"w\",\"expected\":{\"workspace_label\":\"\",\"scope_workspace_ids\":[$ids],\"agent_total\":$total,\"interruption_counts\":{\"working\":1,\"blocked\":0,\"error\":0,\"unknown\":0}$more}}"
+}
+
+priv fn some_closing(more: str) -> str {
+    let end = "\"workspace_label\":\"\",\"tab_label\":\"\",\"terminal_title\":\"\""
+    "{\"outcome\":\"prepared\",\"action\":\"close_terminal\",\"expected\":{\"target\":{$TARGET},$end,$more}}"
+}
+
+test "an answer counts only if it is exactly right" {
+    let ok = "{\"outcome\":\"succeeded\"}"
+    assert core.model.actions.read_answer(200, ok) == .Some(.Done { terminal: .None }) && core.model.actions.read_answer(502, "{\"outcome\":\"unknown\"}") == .Some(.Unknown { late: false })
+    for (status, body) in [(201u32, ok), (200, "{\"outcome\":\"succeeded\",\"x\":1}"), (200, "{\"outcome\":\"unknown\"}"), (404, "{\"outcome\":\"refused\",\"reason\":\"stale\"}"), (200, ""), (401, "Sign in again.")] {
+        assert core.model.actions.read_answer(status, body) is .None
+    }
+    assert core.model.actions.read_answer(200, some_facts("\"a\",\"b\"", 1, "")).is_some()
+    for bad in [some_facts("", 1, ""), some_facts("\"b\",\"a\"", 1, ""), some_facts("\"a\",\"a\"", 1, ""), some_facts("\"a\"", 0, ""), some_facts("\"a\"", 1, ",\"checkout_path\":\"/\"")] { assert core.model.actions.read_answer(200, bad) is .None }
+    assert core.model.actions.read_answer(200, some_closing("\"closes_tab\":true")).is_some()
+    for more in ["\"closes_tab\":true,\"closes_workers\":0", "\"closes_tab\":false,\"workspace_action\":\"close_workspace\"", "\"agent\":{\"kind\":\"\",\"name\":\"\",\"pinned\":true,\"status\":\"idle\"},\"closes_tab\":true"] {
+        assert core.model.actions.read_answer(200, some_closing(more)) is .None
+    }
+}
+
+priv const ROUNDS: u64 = 4000
+
+test "no answer stops the page, and one that counts can be written and read again" {
+    let end = "\"workspace_label\":\"é\",\"tab_label\":\"\",\"terminal_title\":\"\",\"agent\":{\"kind\":\"x\",\"name\":\"\",\"status\":\"error\"},\"closes_tab\":false,\"closes_workers\":1,\"workspace_action\":\"close_group\""
+    let space = "{\"workspace_label\":\"\",\"scope_workspace_ids\":[\"a\",\"b\"],\"agent_total\":9,\"interruption_counts\":{\"working\":1,\"blocked\":2,\"error\":3,\"unknown\":0}}"
+    let good = [
+        some_facts("\"a\"", 1, ""), some_closing("$end,\"workspace_expected\":$space").replace("\"workspace_label\":\"\",\"tab_label\":\"\",\"terminal_title\":\"\",\"workspace_label\"", "\"workspace_label\"")
+        "{\"outcome\":\"succeeded\",\"terminal\":{$TARGET}}", "{\"outcome\":\"refused\",\"reason\":\"stale\",\"detail\":\"\\u00e9\"}", "{\"outcome\":\"unknown\"}"
+    ]
+    let (seed, counted) = (88172645463325252u64, 0u64)
+    for round in 0..ROUNDS {
+        let b = std.bytes.of_str(good[round % good.len()])
+        for _ in 0..round % 4 {
+            seed ^= seed << 13
+            seed ^= seed >> 7
+            seed ^= seed << 17
+            let at = seed % b.len()
+            match (seed >> 32) % 4 {
+                0 => b[at] = (seed >> 40).to_u8()
+                1 => b[at] = "\"{}[],:0-e\\".byte((seed >> 40) % 11)
+                2 => b.truncate(at + 1)
+                _ => for i in 0..8 { if at + i < b.len() { let c = b[at + i]; b.push(c) } }
+            }
+        }
+        let text = core.text.owned(b)
+        for status in [200u32, 409, 502, 504] {
+            if core.model.actions.read_answer(status, text) is .Some(a) {
+                counted += 1
+                assert core.model.actions.read_answer(status, core.text.owned(a.write())) == .Some(move a)
+            }
+        }
+    }
+    assert counted > ROUNDS / 4
+}

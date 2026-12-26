@@ -1,0 +1,23 @@
+// Written by tools/embed. Do not edit.
+namespace app.files
+
+pub const COUNT: u64 = 0
+
+pub fn name(file: u64) -> view str {
+    match file {
+        _ => ""
+    }
+}
+
+pub fn parts(file: u64) -> u64 {
+    match file {
+        _ => 0
+    }
+}
+
+/// Appends one piece. Blood 0.0.23 refuses to return constant bytes that aren't valid text.
+pub fn push_part(mut out: std.bytes.Bytes, file: u64, piece: u64) {
+    match (file, piece) {
+        _ => {}
+    }
+}

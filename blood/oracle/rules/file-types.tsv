@@ -1,0 +1,59 @@
+name	content type	kind	tag
+	application/octet-stream	other	FILE
+a	application/octet-stream	other	FILE
+.	application/octet-stream	other	FILE
+.png	image/png	image	PNG
+a.	application/octet-stream	other	FILE
+a.PNG	image/png	image	PNG
+a.b.Jpeg	image/jpeg	image	JPG
+a.png 	application/octet-stream	other	FILE
+dir.png/a	application/octet-stream	other	FILE
+a.html	application/octet-stream	other	HTML
+a.md	text/plain; charset=utf-8	text	MD
+a.MARKDOWN	text/plain; charset=utf-8	text	FILE
+a.tar.gz	application/octet-stream	other	GZ
+a.\xc4\xb1co	application/octet-stream	other	ICO
+a.\xc5\xbfvg	application/octet-stream	other	SVG
+a.web\xef\xac\x81	application/octet-stream	other	FILE
+a.K	application/octet-stream	other	K
+a.\xe2\x84\xaa	application/octet-stream	other	K
+a.x-y	application/octet-stream	other	FILE
+a.abcd	application/octet-stream	other	ABCD
+a.abcde	application/octet-stream	other	FILE
+a.\xc3\xa9	application/octet-stream	other	FILE
+a.json	text/plain; charset=utf-8	text	JSON
+a.7z	application/octet-stream	other	7Z
+a.aac	audio/aac	audio	AAC
+a.avif	image/avif	image	AVIF
+a.flac	audio/flac	audio	FLAC
+a.gif	image/gif	image	GIF
+a.jpeg	image/jpeg	image	JPG
+a.jpg	image/jpeg	image	JPG
+a.m4a	audio/mp4	audio	M4A
+a.m4v	video/mp4	video	M4V
+a.mov	video/quicktime	video	MOV
+a.mp3	audio/mpeg	audio	MP3
+a.mp4	video/mp4	video	MP4
+a.oga	audio/ogg	audio	OGA
+a.ogg	audio/ogg	audio	OGG
+a.opus	audio/ogg	audio	OPUS
+a.pdf	application/pdf	pdf	PDF
+a.png	image/png	image	PNG
+a.svg	image/svg+xml	image	SVG
+a.wav	audio/wav	audio	WAV
+a.webm	video/webm	video	WEBM
+a.webp	image/webp	image	WEBP
+a.csv	text/plain; charset=utf-8	text	CSV
+a.diff	text/plain; charset=utf-8	text	DIFF
+a.ini	text/plain; charset=utf-8	text	INI
+a.json	text/plain; charset=utf-8	text	JSON
+a.jsonl	text/plain; charset=utf-8	text	FILE
+a.log	text/plain; charset=utf-8	text	LOG
+a.markdown	text/plain; charset=utf-8	text	FILE
+a.md	text/plain; charset=utf-8	text	MD
+a.patch	text/plain; charset=utf-8	text	FILE
+a.toml	text/plain; charset=utf-8	text	TOML
+a.tsv	text/plain; charset=utf-8	text	TSV
+a.txt	text/plain; charset=utf-8	text	TXT
+a.yaml	text/plain; charset=utf-8	text	YAML
+a.yml	text/plain; charset=utf-8	text	YML

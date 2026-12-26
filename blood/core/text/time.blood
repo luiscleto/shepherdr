@@ -1,0 +1,276 @@
+/// Times and durations, read and written as the Go version does. Where a clock stands in a
+/// time zone is for the caller to know: a time has its distance from UTC with it.
+namespace core.text
+
+/// A moment, and how many seconds the clock it is shown on is ahead of UTC.
+@derive(Copy, Eq, Show)
+pub struct Time { seconds: i64, nanos: u32, offset: i32 }
+
+/// Why a text isn't a time or a duration, as Go says it.
+@derive(Eq, Show)
+pub struct BadTime { text: str }
+
+/// Go's time before any is set: the start of year 1.
+pub const NO_TIME: Time = Time { seconds: -62135596800, nanos: 0, offset: 0 }
+
+priv const DAY: i64 = 86400
+priv const LAYOUT: str = "2006-01-02T15:04:05Z07:00"
+
+priv fn days_in(year: i64, month: i64) -> i64 {
+    match month {
+        2 => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 }
+        4 | 6 | 9 | 11 => 30
+        _ => 31
+    }
+}
+
+/// Days from 1970-01-01 to a date.
+priv fn days_from(year: i64, month: i64, day: i64) -> i64 {
+    // Years begin in March here, so that a leap day comes last.
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let of_era = y - era * 400
+    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+/// A date and a time of day.
+@derive(Copy)
+priv struct Clock { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, weekday: u64 }
+
+priv fn clock_of(t: Time) -> Clock {
+    // Kept in the range of a clock that counts to about the year 292 billion.
+    let local = t.seconds.saturating_add(t.offset.to_i64())
+    let rest = local % DAY
+    let second = if rest < 0 { rest + DAY } else { rest }
+    let days = local / DAY - (if rest < 0 { 1 } else { 0 })
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let of_era = z - era * 146097
+    let y = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * y + y / 4 - y / 100)
+    let m = (5 * of_year + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    Clock {
+        year: y + era * 400 + (if month <= 2 { 1 } else { 0 })
+        month
+        day: of_year - (153 * m + 2) / 5 + 1
+        hour: second / 3600
+        minute: second / 60 % 60
+        second: second % 60
+        weekday: (((days + 4) % 7 + 7) % 7).to_u64()
+    }
+}
+
+priv fn push_padded(mut s: str, value: i64, width: u64) {
+    if value < 0 { s.push("-") }
+    push_digits(mut s, value.unsigned_abs(), width)
+}
+
+/// With zeros before it up to `width` digits.
+priv fn push_digits(mut s: str, value: u64, width: u64) {
+    for _ in std.text.decimal_len(value)..std.num.max(width, std.text.decimal_len(value)) { s.push("0") }
+    s.push_u64(value)
+}
+
+/// A point and `value` as `places` digits, without zeros at the end. Nothing if it is 0.
+priv fn push_fraction(mut s: str, value: u64, places: u64) {
+    if value == 0 { return }
+    let digits = value
+    let width = places
+    while digits % 10 == 0 {
+        digits = digits / 10
+        width -= 1
+    }
+    s.push(".")
+    push_digits(mut s, digits, width)
+}
+
+/// `2026-12-25T10:00:00Z`, with the fraction of a second if `fraction`.
+priv fn rfc3339(t: Time, fraction: bool) -> str {
+    let c = clock_of(t)
+    let s = ""
+    push_date(mut s, c)
+    s.push("T")
+    push_time(mut s, c)
+    if fraction { push_fraction(mut s, t.nanos.to_u64(), 9) }
+    let minutes = t.offset / 60
+    if minutes == 0 && t.offset == 0 {
+        s.push("Z")
+    } else {
+        // Go forgets the sign of less than a minute.
+        s.push(if minutes < 0 { "-" } else { "+" })
+        push_padded(mut s, (minutes.unsigned_abs() / 60).to_i64(), 2)
+        s.push(":")
+        push_padded(mut s, (minutes.unsigned_abs() % 60).to_i64(), 2)
+    }
+    s
+}
+
+priv fn push_date(mut s: str, c: Clock) {
+    push_padded(mut s, c.year, 4)
+    s.push("-")
+    push_padded(mut s, c.month, 2)
+    s.push("-")
+    push_padded(mut s, c.day, 2)
+}
+
+priv fn push_time(mut s: str, c: Clock) {
+    push_padded(mut s, c.hour, 2)
+    s.push(":")
+    push_padded(mut s, c.minute, 2)
+    s.push(":")
+    push_padded(mut s, c.second, 2)
+}
+
+/// `2026-12-25T10:00:00Z`, without a fraction.
+pub fn Time.rfc3339(t: Time) -> str { rfc3339(t, false) }
+
+/// As JSON has it, with the fraction of a second. Years of more than four digits and clocks a
+/// day or more from UTC can't be written.
+pub fn Time.json(t: Time) -> str fails { BadTime } {
+    let year = clock_of(t).year
+    if year < 0 || year > 9999 { fail BadTime { text: "year outside of range [0,9999]" } }
+    if t.offset.unsigned_abs() >= 86400 { fail BadTime { text: "timezone hour outside of range [0,23]" } }
+    rfc3339(t, true)
+}
+
+/// `2026-12-25 10:00:00`, as a ticket's trail shows it.
+pub fn Time.shown(t: Time) -> str {
+    let c = clock_of(t)
+    let s = ""
+    push_date(mut s, c)
+    s.push(" ")
+    push_time(mut s, c)
+    s
+}
+
+/// `Fri, 25 Dec 2026 10:00:00 GMT`, as HTTP has it.
+pub fn Time.http(t: Time) -> str {
+    let c = clock_of(Time { seconds: t.seconds, nanos: 0, offset: 0 })
+    let s = "${"SunMonTueWedThuFriSat"[c.weekday * 3..c.weekday * 3 + 3]}, "
+    push_padded(mut s, c.day, 2)
+    let m = (c.month - 1).to_u64() * 3
+    s.push(" ${"JanFebMarAprMayJunJulAugSepOctNovDec"[m..m + 3]} ")
+    push_padded(mut s, c.year, 4)
+    s.push(" ")
+    push_time(mut s, c)
+    s.push(" GMT")
+    s
+}
+
+/// The same moment in UTC, without what is smaller than a millisecond. Stored times are like this.
+pub fn Time.stored(t: Time) -> Time { Time { seconds: t.seconds, nanos: t.nanos / 1_000_000 * 1_000_000, offset: 0 } }
+
+/// Go's own quoting inside messages about times.
+priv fn time_quote(text: [u8]) -> str {
+    let s = "\""
+    for b in text {
+        if b < 32 || b >= 128 {
+            s.push("\\x")
+            s.push_hex_u64(b.to_u64(), 2)
+        } else {
+            if b == '"' || b == '\\' { s.push("\\") }
+            s.push_byte(b & 127)
+        }
+    }
+    s.push("\"")
+    s
+}
+
+/// What is left to read of a time.
+priv struct Rest { at: u64 }
+
+priv fn unfit(text: [u8], from: u64, part: str) -> BadTime {
+    BadTime { text: "parsing time ${time_quote(text)} as ${time_quote(LAYOUT)}: cannot parse ${time_quote(text[from..text.len()])} as ${time_quote(part)}" }
+}
+
+priv fn beyond(text: [u8], what: str) -> BadTime { BadTime { text: "parsing time ${time_quote(text)}: $what out of range" } }
+
+priv fn digit(text: [u8], at: u64) -> Option<i64> {
+    if at < text.len() && std.text.is_ascii_digit(text[at]) { .Some((text[at] - '0').to_i64()) } else { .None }
+}
+
+/// Two digits, or one if `loose` allows it.
+priv fn two(text: [u8], mut r: Rest, part: str, loose: bool) -> i64 fails { BadTime } {
+    let .Some(a) = digit(text, r.at) else { fail unfit(text, r.at, part) }
+    if digit(text, r.at + 1) is .Some(b) {
+        r.at += 2
+        return a * 10 + b
+    }
+    if !loose { fail unfit(text, r.at, part) }
+    r.at += 1
+    a
+}
+
+priv fn mark(text: [u8], mut r: Rest, byte: u8) fails { BadTime } {
+    if r.at >= text.len() || text[r.at] != byte {
+        let part = ""
+        part.push_byte(byte & 127)
+        fail unfit(text, r.at, part)
+    }
+    r.at += 1
+}
+
+/// Reads what `Time.json` writes, and the few other forms Go takes: one digit for the hour, a
+/// comma before the fraction, and an offset of up to 24 hours and 60 minutes.
+pub fn parse_time(text: [u8]) -> Time fails { BadTime } {
+    let year: i64 = 0
+    for i in 0..4 {
+        let .Some(d) = digit(text, i) else { fail unfit(text, 0, "2006") }
+        year = year * 10 + d
+    }
+    let r = Rest { at: 4 }
+    mark(text, mut r, '-')?
+    let month = two(text, mut r, "01", false)?
+    if month < 1 || month > 12 { fail beyond(text, "month") }
+    mark(text, mut r, '-')?
+    let day = two(text, mut r, "02", false)?
+    mark(text, mut r, 'T')?
+    let hour = two(text, mut r, "15", true)?
+    if hour > 23 { fail beyond(text, "hour") }
+    mark(text, mut r, ':')?
+    let minute = two(text, mut r, "04", false)?
+    if minute > 59 { fail beyond(text, "minute") }
+    mark(text, mut r, ':')?
+    let second = two(text, mut r, "05", false)?
+    if second > 59 { fail beyond(text, "second") }
+    let nanos: u32 = 0
+    if r.at < text.len() && (text[r.at] == '.' || text[r.at] == ',') && digit(text, r.at + 1) is .Some(_) {
+        r.at += 1
+        let unit: u32 = 100_000_000
+        while digit(text, r.at) is .Some(d) {
+            nanos += d.to_u32() * unit
+            unit = unit / 10
+            r.at += 1
+        }
+    }
+    let offset: i64 = 0
+    if r.at < text.len() && text[r.at] == 'Z' {
+        r.at += 1
+    } else {
+        let start = r.at
+        if text.len() - start < 6 || text[start + 3] != ':' { fail unfit(text, start, "Z07:00") }
+        r.at += 1
+        let hours = two(text[0..start + 3], mut r, "", false) ?? fail unfit(text, start, "Z07:00")
+        r.at += 1
+        // Go looks at the hours before it minds broken minutes, and names the minutes if both are
+        // too many.
+        let minutes = two(text[0..start + 6], mut r, "", false) catch {
+            _ => fail if hours > 24 { beyond(text, "time zone offset hour") } else { unfit(text, start, "Z07:00") }
+        }
+        if minutes > 60 { fail beyond(text, "time zone offset minute") }
+        if hours > 24 { fail beyond(text, "time zone offset hour") }
+        offset = (hours * 60 + minutes) * 60
+        if text[start] == '-' { offset = 0 - offset } else if text[start] != '+' { fail unfit(text, start, "Z07:00") }
+    }
+    if r.at < text.len() {
+        fail BadTime { text: "parsing time ${time_quote(text)}: extra text: ${time_quote(text[r.at..text.len()])}" }
+    }
+    if day < 1 || day > days_in(year, month) { fail beyond(text, "day") }
+    Time {
+        seconds: days_from(year, month, day) * DAY + hour * 3600 + minute * 60 + second - offset
+        nanos
+        offset: offset.to_i32()
+    }
+}

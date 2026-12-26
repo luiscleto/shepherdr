@@ -1,0 +1,159 @@
+namespace page.reader
+
+struct Open { d: page.dom.Tree, s: Sheet, saved: Saved }
+
+priv fn open(core: bool) -> Open {
+    let d = page.dom.Tree.new()
+    let saved = Saved.new()
+    let s = Sheet.new(mut d, core, saved)
+    Open { d: move d, s: move s, saved: move saved }
+}
+
+priv fn Open.agent(mut o: Open, key: str) { o.s.set_agent(mut o.d, o.saved, known_agent(key)) }
+priv fn Open.show(mut o: Open) { o.s.show(mut o.d, o.saved) }
+
+priv fn hidden(d: page.dom.Tree, n: page.dom.Node) -> bool {
+    let x = n
+    while x != NONE {
+        if d.has(x, .Hidden) { return true }
+        x = d.parent(x)
+    }
+    false
+}
+
+/// The button with this name or label, or `NONE`.
+priv fn Open.button(o: Open, name: str) -> page.dom.Node {
+    for n in o.d.find(o.s.dialog, [.Button]) {
+        let text = o.d.item(n).text.clone()
+        for x in o.d.find(n, [.Text]) { text.push(o.d.item(x).text) }
+        if (text == name || o.d.value_of(n, .AriaLabel) == name) && !hidden(o.d, n) { return n }
+    }
+    NONE
+}
+
+priv fn Open.click(mut o: Open, name: str) {
+    let n = o.button(name)
+    assert n != NONE && !o.d.has(n, .Disabled)
+    o.s.press(mut o.d, mut o.saved, n, o.d.item(n).act)
+}
+
+priv fn Open.types(mut o: Open, text: str, sound: page.dom.Sound) {
+    o.s.heard(mut o.d, mut o.saved, page.dom.Heard {
+        sound, node: o.s.input, target: if o.s.input != NONE { o.s.input } else { o.s.body }, held: page.dom.NOT_HELD, again: false
+        cached: false, onward: false, buttons: 0, moved: 0.0, key: "", place: "", value: text.clone(), hash: "", old_hash: ""
+    })
+}
+
+/// Which rows are chosen.
+priv fn Open.rows(o: Open) -> str {
+    let out = ""
+    for n in o.d.find(o.s.dialog, [.Button]) {
+        if o.d.item(n).act != PICK_ROW || o.d.value_of(n, .AriaPressed) != "true" || hidden(o.d, n) { continue }
+        out.push(o.d.item(n).text)
+        for x in o.d.find(n, [.Text]) { out.push(o.d.item(x).text) }
+    }
+    out
+}
+
+priv fn Open.row(o: Open, agent: str) -> str {
+    let .Some(a) = known_agent(agent) else { return "" }
+    row_names(o.saved.row(a))
+}
+
+priv fn Open.keys(o: Open) -> str { key_names(o.saved.keys) }
+
+test "keys are pinned, changed, moved and restored" {
+    let o = open(false)
+    o.click("Character")
+    o.click("Ctrl")
+    assert o.d.has(o.s.super_note, .Hidden)
+    o.click("Super / Command")
+    assert !o.d.has(o.s.super_note, .Hidden)
+    o.types("ab", .Input)
+    assert o.d.has(o.s.pin, .Disabled) && o.d.item(o.s.preview).text == "Choose one character"
+    o.types("", .CompositionStart)
+    o.types("😀", .Input)
+    assert o.d.has(o.s.pin, .Disabled)
+    o.types("😀", .CompositionEnd)
+    assert o.d.item(o.s.preview).text == "Ctrl + Super + 😀"
+    o.click("Pin shortcut")
+    o.click("Edit shortcuts")
+    o.click("Move Ctrl + Super + 😀 earlier")
+    o.click("Edit Ctrl + Super + 😀")
+    o.types("+", .Input)
+    o.click("Save shortcut")
+    o.click("Remove Esc")
+    assert o.keys() == "↑ ↓ Backspace Ctrl + Super + + Ctrl + c"
+    o.click("Restore defaults")
+    assert o.keys() == "Esc ↑ ↓ Backspace Ctrl + c"
+}
+
+test "Herdr Core offers only what it can send, and says so for any other character" {
+    for core in [true, false] {
+        let o = open(core)
+        o.s.available(mut o.d, true, "")
+        o.click("Character")
+        let out = ""
+        for x in ["+", "A", "%"] {
+            o.types(x, .Input)
+            out.push("$x:${if o.d.has(o.s.core_note, .Hidden) { "-" } else { o.d.item(o.s.core_note).text.clone() }}:${if o.d.has(o.s.send, .Disabled) { "off" } else { "on" }} ")
+        }
+        assert out == (if core { "+:Herdr can't send this key.:off A:-:on %:Herdr can't send this key.:off " } else { "+:-:on A:-:on %:-:on " })
+    }
+}
+
+test "only the chosen row changes, and an agent that exits keeps its row until the sheet closes" {
+    let o = open(false)
+    let common = o.keys()
+    o.show()
+    assert o.rows() == "" && o.button("Common row") == NONE
+    o.s.closed()
+    o.agent("claude")
+    o.show()
+    assert o.rows() == "Common row"
+    for x in ["Claude Code row", "F keys", "F5", "Pin shortcut"] { o.click(x) }
+    assert o.row("claude").ends_with("/clear | F5") && o.keys() == common
+    o.click("Edit shortcuts")
+    assert o.rows() == "Claude Code row"
+    for x in ["Remove Left arrow", "Move F5 earlier", "Move Shift + Tab, mode later"] { if o.button(x) != NONE { o.click(x) } }
+    o.click("Move Shift + Tab later")
+    assert o.row("claude") == "Ctrl + J | Ctrl + Enter | Shift + Tab | → | Tab | Ctrl + O | Ctrl + B | Alt + P | /compact | /context | /usage | /rewind | /resume | F5 | /clear"
+    o.click("Edit F5")
+    assert o.rows() == ""
+    for x in ["F6", "Save shortcut", "Edit Shift + Tab, mode"] { o.click(x) }
+    o.s.shows = .Edit
+    o.s.draw(mut o.d, o.saved)
+
+    o.click("Add command")
+    for (x, off) in [("", true), ("compact", true), ("/${"a".repeat(200)}", true), ("/plan ", false)] {
+        o.types(x, .Input)
+        assert o.d.has(o.s.save, .Disabled) == off
+    }
+    o.types("", .Submit)
+    o.click("Edit /compact")
+    assert o.s.typed_command == "/compact"
+    o.click("Cancel")
+    assert o.row("claude").ends_with("F6 | /clear | /plan")
+
+    o.agent("")
+    o.click("Remove /plan")
+    assert o.row("claude").ends_with("F6 | /clear")
+    o.click("Common row")
+    assert o.button("Add command") == NONE
+    o.click("Remove Esc")
+    assert o.saved.keys.len() == 4
+    o.click("Restore defaults")
+    assert o.keys() == common && o.row("claude").ends_with("F6 | /clear")
+    o.click("Claude Code row")
+    o.click("Restore defaults")
+    assert o.row("claude").starts_with("Ctrl + J | Shift + Tab | Ctrl + Enter | ←")
+    o.s.closed()
+    o.show()
+    assert o.rows() == ""
+
+    o.s.closed()
+    o.agent("pi")
+    o.show()
+    for x in ["Pi row", "Pin shortcut", "Edit shortcuts"] { o.click(x) }
+    assert o.row("pi") != "" && o.button("Restore defaults") == NONE
+}

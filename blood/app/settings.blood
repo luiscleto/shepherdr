@@ -1,0 +1,171 @@
+/// Turns the command line into settings, or into an answer that needs no server. The order of the
+/// checks decides which mistake a person hears of first.
+namespace app
+
+struct Settings {
+    /// As given: a name or number, then a colon and the port.
+    listen: str,
+    no_sign_in: bool,
+    access_path: str,
+    /// Empty, and `.None`, when the person gave none.
+    public_origin: str,
+    lifetime: Option<str>,
+    /// The address that is accepted beside this machine's own.
+    named: Option<core.Origin>,
+    herdr_socket: str,
+    /// Empty when Herdr Core is not followed.
+    core_socket: str,
+    core_socket_given: bool,
+    log_level: std.log.Level,
+    upload_parent: str,
+    /// Sizes as given, for the log, and as numbers. 0 is no limit.
+    upload_limit: str,
+    upload_most: i64,
+    upload_min_rate: str,
+    upload_slowest: i64,
+    herdr_reply_limit: str,
+    herdr_reply_most: i64,
+    /// In nanoseconds.
+    body_time: i64,
+    share_dir: str,
+    share_socket: str,
+    share_socket_given: bool,
+    share_limit: str,
+    share_most: i64,
+    share_total: str,
+    share_most_total: i64,
+    notices_path: str,
+    /// Whom a push service may write to. Without one, notifications stay as they were set up before.
+    contact: Option<push.Contact>,
+}
+
+/// `Access` still has to run, because it needs tasks.
+enum Command { Serve { settings: Settings }, Access { words: Vec<str>, path: str, notices_path: str }, Done { code: u8 } }
+
+priv const SIZES: str = "must be a positive byte count using optional KiB, MiB, or GiB, or none"
+
+fn read_command(args: Vec<str>) -> Command needs { Machine } fails { Stop } {
+    let socket = join_path(match config_home() {
+        .Some(folder) => folder
+        .None => fail Stop { text: "find user home directory for Herdr socket: $$HOME is not defined" }
+    }, "herdr/herdr.sock")
+    let temporary = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    let f = match try Flags.read(flag_rules(socket, temporary), args) {
+        .Ok(flags) => flags
+        .Err(misused) => {
+            let program = program_name()
+            print_error("${misused.text}${help(program, flag_rules(socket, temporary))}")
+            return .Done { code: misused.code }
+        }
+    }
+    if f.is_on("version") { print("shepherdr ${version()}\n"); return .Done { code: 0 } }
+    if f.is_on("skill") { print("${core.agent_note()}\n"); return .Done { code: 0 } }
+
+    let log_level: std.log.Level = match f.text("log-level") {
+        "debug" => .Debug
+        "info" => .Info
+        "warn" => .Warn
+        "error" => .Error
+        _ => fail Stop { text: "-log-level must be debug, info, warn, or error" }
+    }
+    let access_path = access.default_path() catch { access.Broken { text } => fail Stop { text } }
+    let notices_path = push.default_path() catch { push.Broken { text } => fail Stop { text } }
+    if f.words.len() > 0 {
+        if f.words[0] != "access" { fail Stop { text: "unknown command ${core.text.quote(f.words[0])}" } }
+        // A switch that was turned off by its value doesn't count, except that all others do.
+        for name in ["no-sign-in", "reset-notifications"] {
+            if f.is_on(name) { fail Stop { text: "access commands cannot be combined with server configuration flags" } }
+        }
+        if f.any_given_beside(["no-sign-in", "reset-notifications", "version", "skill"]) {
+            fail Stop { text: "access commands cannot be combined with server configuration flags" }
+        }
+        let _ = f.words.remove(0) ?? ""
+        return .Access { words: f.words.clone(), path: access_path, notices_path }
+    }
+
+    let no_sign_in = f.is_on("no-sign-in")
+    let protects = f.is_given("public-origin") || f.is_given("session-lifetime")
+    let names = f.is_given("no-sign-in-origin")
+    if no_sign_in && protects { fail Stop { text: "-no-sign-in cannot be combined with -public-origin or -session-lifetime" } }
+    if names && protects { fail Stop { text: "-no-sign-in-origin cannot be combined with -public-origin or -session-lifetime" } }
+    if names && !no_sign_in { fail Stop { text: "-no-sign-in-origin needs -no-sign-in" } }
+    let named = core.Origin.read(f.text("no-sign-in-origin"))
+    if names && named is .None {
+        fail Stop { text: "-no-sign-in-origin must be exactly https://lowercase-ascii-dns-name[:nondefault-port] without a path" }
+    }
+
+    let upload_most = read_size(f.text("upload-limit"), "-upload-limit: upload limit $SIZES")?
+    let share_most = read_size(f.text("share-limit"), "-share-limit $SIZES")?
+    let share_most_total = read_size(f.text("share-total"), "-share-total $SIZES")?
+    let share_dir = match f.given("share-dir") {
+        .Some(path) => { if !path.starts_with("/") { fail Stop { text: "-share-dir must be an absolute path" } }; path }
+        .None => shares.default_folder() catch { core.private.Refused { text } => fail Stop { text } }
+    }
+    let share_socket = match f.given("share-socket") {
+        .Some(path) => { if !path.starts_with("/") { fail Stop { text: "-share-socket must be an absolute path" } }; path }
+        .None => shares.default_socket() catch { core.private.Refused { text } => fail Stop { text } }
+    }
+    let upload_slowest = read_size(f.text("upload-min-rate"),
+        "-upload-min-rate must be a positive byte count a second using optional KiB, MiB, or GiB, or none")?
+    // What can't be read is refused like what is too small.
+    let body_time = core.text.parse_duration(f.text("request-body-time")) ?? 0
+    if body_time < 1_000_000_000 {
+        fail Stop { text: "-request-body-time must be a duration of at least 1s, such as 30s or 2m" }
+    }
+    // The same here.
+    let herdr_reply_most = core.text.parse_size(f.text("herdr-reply-limit")) ?? 0
+    if herdr_reply_most < 1 << 20 {
+        fail Stop { text: "-herdr-reply-limit must be a byte count of at least 1MiB using optional KiB, MiB, or GiB" }
+    }
+
+    if f.is_on("reset-notifications") { return .Done { code: reset_notifications(access_path, notices_path)? } }
+    let contact: Option<push.Contact> = .None
+    if f.given("vapid-contact") is .Some(text) { contact = .Some(push.Contact.read(text) catch { push.Broken { text } => fail Stop { text } }) }
+    let _ = read_listen(f.text("listen"))?
+    if !f.text("herdr-socket").starts_with("/") { fail Stop { text: "-herdr-socket must be an absolute path" } }
+    let core_socket = match f.given("herdr-core-socket") {
+        .Some(path) => { if !path.starts_with("/") { fail Stop { text: "-herdr-core-socket must be an absolute path" } }; path }
+        .None => match std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") {
+            .Some(folder) => join_path(folder, "herdr-core/default.sock")
+            .None => ""
+        }
+    }
+
+    .Serve { settings: Settings {
+        listen: f.text("listen"), no_sign_in, access_path, public_origin: f.given("public-origin") ?? "", lifetime: f.given("session-lifetime"), named: if names { named } else { .None },
+        herdr_socket: f.text("herdr-socket"), core_socket, core_socket_given: f.is_given("herdr-core-socket"), log_level, upload_parent: f.text("upload-parent"),
+        upload_limit: f.text("upload-limit"), upload_most, upload_min_rate: f.text("upload-min-rate"), upload_slowest,
+        herdr_reply_limit: f.text("herdr-reply-limit"), herdr_reply_most, body_time,
+        share_dir, share_socket, share_socket_given: f.is_given("share-socket"),
+        share_limit: f.text("share-limit"), share_most, share_total: f.text("share-total"), share_most_total,
+        notices_path, contact,
+    } }
+}
+
+/// A size, or 0 for `none`.
+priv fn read_size(text: str, refusal: str) -> i64 fails { Stop } {
+    if text == "none" { return 0 }
+    match core.text.parse_size(text) { .Some(n) => n, .None => fail Stop { text: refusal.clone() } }
+}
+
+fn version() -> str { if RELEASE == "" { "devel" } else { RELEASE.clone() } }
+
+/// When nobody can read what is printed there is nobody to tell either.
+fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
+priv fn print_error(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_err_bytes(text) }
+
+/// This program as it was started.
+fn program_name() -> str needs { std.sys.Env } {
+    match std.sys.Env.arg0_bytes() { .Some(name) => name.to_str() ?? "shepherdr", .None => "shepherdr" }
+}
+
+/// Two parts of a path as Go joins them, without needless dots and slashes.
+fn join_path(folder: str, name: str) -> str { serve.clean("$folder/$name").to_str() ?? "$folder/$name" }
+
+/// Where Herdr keeps its settings, on a Mac too.
+priv fn config_home() -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("XDG_CONFIG_HOME") {
+        .Some(folder) => .Some(folder)
+        .None => match std.sys.Env.var_non_empty("HOME") { .Some(home) => .Some(join_path(home, ".config")), .None => .None }
+    }
+}

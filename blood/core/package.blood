@@ -1,0 +1,7 @@
+/// The rules that the server and the page share: JSON, text and the messages between them.
+/// No files, no network and no clock. Only the tests read files: the recorded samples.
+Package {
+    name: "core"
+    caps: []
+    test_caps: [.Env, .Fs, .Stdio]
+}

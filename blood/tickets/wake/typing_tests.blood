@@ -1,0 +1,183 @@
+namespace tickets.wake
+
+/// A sign-in that ends when the test says so
+struct Session { is_valid: bool, waiting: Vec<std.sync.InboxSignal>, left: u64 }
+
+layer SignedIn(s: std.sync.Shared<std.sync.Mutex<Session>>): access.session.SignIn {
+    fn guard(step: || -> ()) -> bool {
+        s.with_mutex { mut x =>
+            if x.is_valid { step() }
+            x.is_valid
+        }
+    }
+    fn join(move signal: std.sync.InboxSignal) -> u64 {
+        s.with_mutex { mut x =>
+            if !x.is_valid { let _ = signal.signal() }
+            x.waiting.push_linear(move signal)
+        }
+        1
+    }
+    fn leave(_id: u64) { s.with_mutex { mut x => x.left += 1 } }
+}
+
+fn new_session() -> std.sync.Shared<std.sync.Mutex<Session>> { std.sync.Shared.new_mutex(Session { is_valid: true, waiting: Vec.new_linear<std.sync.InboxSignal>(), left: 0 }) }
+
+fn sign_out(s: std.sync.Shared<std.sync.Mutex<Session>>) {
+    s.with_mutex { mut x =>
+        x.is_valid = false
+        for i in 0..x.waiting.len() { let _ = x.waiting[i].signal() }
+    }
+}
+
+fn end_session(move s: std.sync.Shared<std.sync.Mutex<Session>>) {
+    s.release_mutex_with { move gone =>
+        let Session { is_valid: _, waiting, left: _ } = move gone
+        waiting.drain_with { move w => w.release() }
+    }
+}
+
+/// What a fake Herdr Core made of one text, and all it was asked
+priv fn try_text(manner: Manner, version: str, methods: str, address: str, only_if: str, wait_ns: u64, signs_out: bool) -> (Typed, Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let path = "${new_folder()}/c"
+    let w = new_world()
+    w.with_mutex { mut x =>
+        x.manner = manner.clone()
+        x.version = version.clone()
+        x.methods = methods.clone()
+    }
+    let session = new_session()
+    let typed: Typed = .Unsure
+    provide { Quiet(), SignedIn(session) } {
+        scope {
+            let core = fork { serve(w, path) }
+            let out = fork {
+                if signs_out {
+                    await_sends(w, 1)
+                    sign_out(session)
+                }
+            }
+            for _ in 0..1000 { if (try std.sys.Fs.exists(path)) == .Ok(true) { break } else { pause() } }
+            let c = herdr.core.Client.new(path, herdr.core.REPLY_LIMIT)
+            let slot = std.sync.IoSlot.new()
+            let (over, stopped) = (slot.inbox(), slot.inbox())
+            match slot.inbox_signal(over) { .Some(s) => { let _ = access.session.SignIn.join(move s) }, .None => {} }
+            typed = type_text(c, mut slot, over, stopped, address, "one\ntwo", only_if, std.sync.wait_clock_ns() + wait_ns)
+            let _ = try slot.close()
+            w.with_mutex { mut x => x.is_over = true }
+            core.join_ok()
+            out.join_ok()
+        }
+    }
+    let asked = w.with_mutex { mut x => x.asked.clone() }
+    w.release_mutex()
+    end_session(move session)
+    (typed, asked)
+}
+
+fn new_folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let folder = "${std.sys.Env.var("TMPDIR") ?? "."}/w-${std.enc.hex_str(std.sys.Random.bytes(4) ?? [0u8])}"
+    std.sys.Fs.make_dir_all(folder) ?? ()
+    folder
+}
+
+const SENDS: str = ",\"terminal.send\""
+const HELLO_ASKED: str = "{\"id\":0,\"jsonrpc\":\"2.0\",\"method\":\"hello\",\"params\":{\"framed\":true,\"generation\":1}}"
+const LONG: u64 = 5_000_000_000
+const SHORT: u64 = 200_000_000
+
+test "a text is asked for once, without force or a caller" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for only_if in ["idle", "working", ""] {
+            let (typed, asked) = try_text(typed_at_status("\"working\""), "0.1.20", SENDS, "t1", only_if, LONG, false)
+            assert typed == .At { status: "working" }
+            let condition = if only_if == "" { "" } else { "\"if\":\"$only_if\"," }
+            assert asked == [HELLO_ASKED.clone(), "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"terminal.send\",\"params\":{$condition\"terminal\":\"t1\",\"text\":\"one\\ntwo\"}}"]
+        }
+    }
+}
+
+test "a Herdr Core that can't type safely is asked nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (version, methods, want) in [("0.1.20", "", Typed.Unsupported), ("0.1.15", SENDS, .TooOld), ("0.1.19", SENDS, .TooOld), ("0.1.20-rc.1", SENDS, .TooOld), ("dev", SENDS, .TooOld)] {
+            let (typed, asked) = try_text(typed_at_status("\"idle\""), version, methods, "t1", "idle", LONG, false)
+            assert typed == want
+            assert asked == [HELLO_ASKED.clone()]
+        }
+        for (address, only_if) in [("", "idle"), ("other/t1", "idle"), ("t1", "done"), ("t1", "blocked")] {
+            let (typed, asked) = try_text(typed_at_status("\"idle\""), "0.1.20", SENDS, address, only_if, LONG, false)
+            assert typed == .Unreached
+            assert asked.len() == 0
+        }
+    }
+}
+
+test "an answer says whether the text may have been typed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for code in ["not_found", "machine_unknown", "finished", "blocked", "status_mismatch", "invalid_params", "cancelled"] {
+            assert try_text(refuses(code), "0.1.23", SENDS, "t1", "idle", LONG, false).0 == .Refused { code: code.clone() }
+        }
+        assert try_text(typed_at_status("null"), "0.1.23", SENDS, "t1", "", LONG, false).0 == .At { status: "" }
+        for odd in [refuses("internal"), refuses(""), .Says { text: "\"result\":7" }, .Says { text: "\"result\":" }, .HangsUp] {
+            assert try_text(odd, "0.1.23", SENDS, "t1", "idle", LONG, false).0 == .Unsure
+        }
+    }
+}
+
+test "a text that is held back is given up when the time is over or the person signs out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (manner, want) in [(Manner.Holds, Typed.Refused { code: "cancelled" }), (.TypesLate, .At { status: "idle" })] {
+            for signs_out in [false, true] {
+                let (typed, asked) = try_text(manner, "0.1.23", SENDS, "t1", "idle", if signs_out { LONG } else { SHORT }, signs_out)
+                assert typed == want
+                assert asked.len() == 3
+                assert asked[2] == "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}"
+            }
+        }
+        // Herdr Core has a second to say so.
+        let start = std.sync.wait_clock_ns()
+        assert try_text(.Mute, "0.1.23", SENDS, "t1", "idle", SHORT, false).0 == .Unsure
+        assert std.sync.wait_clock_ns() - start < 3_000_000_000
+    }
+}
+
+/// How many damaged answers are tried, and from which seed
+priv const DAMAGED: u64 = 3_000
+priv const SEED: u64 = 1
+
+test "damaged answers never stop it" {
+    provide { std.sys.Host, Quiet() } {
+        let hello: [u8] = "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"generation\":1,\"core\":{\"id\":\"core\"},\"version\":\"0.1.23\",\"features\":[\"events\",\"framed\",\"attach\"],\"methods\":[\"hello\",\"events.subscribe\",\"terminal.list\",\"doc.get\",\"terminal.attach\",\"terminal.keys\",\"terminal.kill\",\"terminal.run\",\"terminal.label\",\"terminal.send\"]}}\n"
+        let odd: [str; 12] = ["null", "-1", "1e999", "18446744073709551616", "\"", "\\", "{", "]", "[[[[", "\\ud800", "\"status\"", "\n"]
+        let c = herdr.core.Client.new("", herdr.core.REPLY_LIMIT)
+        let dice = SEED
+        let answered = 0u64
+        for rounds in 0..DAMAGED {
+            let sent = std.bytes.Bytes.new()
+            sent.push_bytes(hello)
+            herdr.core.put_frame(mut sent, 1, herdr.core.DATA, "output")
+            let last = if rounds % 2 == 0 { "\"result\":{\"status\":\"idle\"}" } else { "\"error\":{\"code\":-32000,\"message\":\"no\",\"data\":{\"kind\":\"blocked\"}}" }
+            herdr.core.put_frame(mut sent, 0, herdr.core.DATA, std.bytes.of_str("{\"jsonrpc\":\"2.0\",\"id\":1,$last}"))
+            let bytes = sent.view_of().to_vec()
+            for _ in 0..(rounds % 5) {
+                dice ^= dice << 13
+                dice ^= dice >> 7
+                dice ^= dice << 17
+                let at = (dice >> 20) % bytes.len()
+                let now = std.bytes.Bytes.new()
+                now.push_bytes(bytes.view_of()[0..at])
+                match dice % 4 {
+                    0 => { now.push_byte(((dice >> 8) % 256).to_u8()); now.push_bytes(bytes.view_of()[at + 1..bytes.len()]) }
+                    1 => now.push_byte(bytes[at])
+                    2 => now.push_bytes(bytes.view_of()[at / 2..bytes.len()])
+                    _ => { now.push_bytes(std.bytes.of_str(odd[(dice >> 8) % 12])); now.push_bytes(bytes.view_of()[at..bytes.len()]) }
+                }
+                bytes = now.view_of().to_vec()
+            }
+            let a = Asking.new()
+            a.got.push_bytes(bytes)
+            if (try a.hear(c)) is .Ok(.Some(_)) { answered += 1 }
+        }
+        assert answered * 6 > DAMAGED
+    }
+}

@@ -1,0 +1,362 @@
+/// `shepherdr share`, for agents, and how `shepherdr ticket` asks its questions.
+namespace shares
+
+const HELP: str = r#"Usage: shepherdr share [--ticket N] [-socket PATH] FILE...
+
+Shares files with the person using Shepherdr. Use it when they ask to see a
+file, such as an image, a screenshot, a PDF, a video or a log.
+
+Shepherdr copies each file as it is now. Later changes to the file aren't
+shared; share it again to send a new version. The person sees it in Shared
+files on every device they use Shepherdr on, and can open, download or
+delete it. Its label says which terminal shared it.
+
+You can't list, read back or delete shared files. Share only what the person
+asked to see: Shepherdr keeps each copy until they delete it. The ID it prints
+links the same file to a ticket later, without another copy:
+shepherdr ticket link N ID.
+
+Share regular files, not folders; share a zip for several. Shepherdr refuses a
+file larger than its limit for one file, or one that would pass its total.
+
+In a sandbox that blocks local sockets, run shepherdr share outside it.
+
+Options:
+  --ticket N     also link the files to ticket N, for the person to look at
+                 there (see shepherdr ticket --help)
+  -socket PATH   Shepherdr's share socket
+                 (default $XDG_RUNTIME_DIR/shepherdr/share.sock)
+"#
+
+priv const STOPPED: str = "Shepherdr stopped answering. Once it runs again, shepherdr ticket list and show say what was kept."
+priv const NO_TICKETS: str = "The Shepherdr that is running is older and has no tickets. Ask the person to restart Shepherdr."
+/// How long Shepherdr may take to answer. A large file on a busy disk needs a while.
+priv const ANSWER_NS: u64 = 300_000_000_000
+
+/// Runs `shepherdr share` with the words after it. The answer is what the program ends with: 0 only
+/// if every file was shared.
+pub fn share_command(arguments: [std.bytes.Bytes]) -> u8 needs { core.owner.Owner, core.folder.Folders, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } {
+    let asked = read_flags(arguments) catch {
+        BadFlags.Help => {
+            print(HELP)
+            return 0
+        }
+        BadFlags.Wrong { text } => {
+            complain("$text\n\n$HELP")
+            return 2
+        }
+    }
+    if asked.ticket is .Some(n) && n < 1 {
+        complain("--ticket needs a ticket number, such as 14.\n")
+        return 2
+    }
+    if asked.files_from >= arguments.len() {
+        complain(HELP)
+        return 2
+    }
+    let reached = reach(asked.socket, .Share) catch {
+        core.private.Refused { text } => {
+            complain("$text\n")
+            return 1
+        }
+    }
+    let .Some(t) = Talk.open(move reached) else {
+        complain("Shepherdr stopped answering, so nothing was shared.\n")
+        return 1
+    }
+    defer t.close()
+    if !t.say(Opening { claim: claim_here() }) {
+        complain("Shepherdr stopped answering, so nothing was shared.\n")
+        return 1
+    }
+    if asked.ticket is .Some(n) && !ask_link(mut t, n) { return 1 }
+    let failed = false
+    for i in asked.files_from..arguments.len() {
+        match share_file(mut t, arguments[i], asked.ticket ?? 0) {
+            .Shared => {}
+            .NotShared => failed = true
+            .Lost => {
+                for k in i + 1..arguments.len() { about(arguments[k], " wasn't shared.") }
+                return 1
+            }
+        }
+    }
+    if failed { 1 } else { 0 }
+}
+
+/// The options, and where the files start.
+@derive(Eq, Show)
+struct Asked { socket: str, ticket: Option<i64>, files_from: u64 }
+
+@derive(Eq, Show)
+enum BadFlags { Help, Wrong { text: str } }
+
+/// Reads the options as Go's `flag` does, with its words for what is wrong.
+fn read_flags(arguments: [std.bytes.Bytes]) -> Asked fails { BadFlags } {
+    let asked = Asked { socket: "", ticket: .None, files_from: 0 }
+    while asked.files_from < arguments.len() {
+        let word = arguments[asked.files_from].view_of()
+        if word.len() < 2 || word[0] != '-' { break }
+        asked.files_from += 1
+        let start: u64 = 1
+        if word[1] == '-' {
+            if word.len() == 2 { break }
+            start = 2
+        }
+        let name = word[start..word.len()]
+        if name.len() == 0 || name[0] == '-' || name[0] == '=' { fail .Wrong { text: "bad flag syntax: ${core.text.owned(word)}" } }
+        let value: Option<Vec<u8>> = .None
+        for i in 1..name.len() {
+            if name[i] == '=' {
+                value = .Some(name[i + 1..name.len()].to_vec())
+                name = name[0..i]
+                break
+            }
+        }
+        let flag = core.text.owned(name)
+        if flag != "socket" && flag != "ticket" {
+            if flag == "help" || flag == "h" { fail .Help }
+            fail .Wrong { text: "flag provided but not defined: -$flag" }
+        }
+        if value is .None {
+            if asked.files_from >= arguments.len() { fail .Wrong { text: "flag needs an argument: -$flag" } }
+            value = .Some(arguments[asked.files_from].view_of().to_vec())
+            asked.files_from += 1
+        }
+        let given = value ?? []
+        if flag == "socket" {
+            asked.socket = core.text.owned(given)
+        } else {
+            asked.ticket = .Some(read_int(given) catch { why => fail .Wrong { text: "invalid value ${core.text.quote(given)} for flag -ticket: ${why.text()}" } })
+        }
+    }
+    asked
+}
+
+@derive(Eq, Show)
+enum NoInt { Wrong, TooLarge }
+
+priv fn NoInt.text(n: NoInt) -> str { match n { .Wrong => "parse error", .TooLarge => "value out of range" } }
+
+/// A whole number as Go reads one from an option: also in other bases, such as `0x10`, and with `_`
+/// between digits after such a prefix.
+fn read_int(text: [u8]) -> i64 fails { NoInt } {
+    let at: u64 = 0
+    let is_negative = false
+    if text.len() > 0 && (text[0] == '-' || text[0] == '+') {
+        is_negative = text[0] == '-'
+        at = 1
+    }
+    if at >= text.len() { fail .Wrong }
+    let base: u64 = 10
+    let has_prefix = false
+    if text[at] == '0' && text.len() - at > 1 {
+        base = 8
+        has_prefix = true
+        let letter = text[at + 1] | 0x20
+        at += 1
+        if letter == 'x' { base = 16; at += 1 } else if letter == 'b' { base = 2; at += 1 } else if letter == 'o' { at += 1 }
+        if at >= text.len() { fail .Wrong }
+    }
+    let value: u64 = 0
+    let is_large = false
+    // What stands before: a digit or prefix, which an underscore may follow.
+    let may_part = has_prefix
+    let digits: u64 = 0
+    while at < text.len() {
+        let c = text[at]
+        at += 1
+        if c == '_' {
+            if !may_part || !has_prefix { fail .Wrong }
+            may_part = false
+            continue
+        }
+        let low = c | 0x20
+        let digit: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if low >= 'a' && low <= 'z' { (low - 'a').to_u64() + 10 } else { 99 }
+        if digit >= base { fail .Wrong }
+        digits += 1
+        may_part = true
+        if value > 0x7FFF_FFFF_FFFF_FFFF / base + 1 { is_large = true }
+        if !is_large { value = value * base + digit }
+    }
+    if digits == 0 && base != 8 || !may_part { fail .Wrong }
+    let most: u64 = if is_negative { 0x8000_0000_0000_0000 } else { 0x7FFF_FFFF_FFFF_FFFF }
+    if is_large || value > most { fail .TooLarge }
+    if !is_negative { return value.to_i64() }
+    if value == most { return std.i64.MIN }
+    -value.to_i64()
+}
+
+priv fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text)) }
+
+priv fn complain(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) }
+
+/// The last part of a path, as Go's `filepath.Base` has it.
+fn base_of(path: [u8]) -> [u8] from { path } {
+    let end = path.len()
+    while end > 1 && path[end - 1] == '/' { end -= 1 }
+    let start = end
+    while start > 0 && path[start - 1] != '/' { start -= 1 }
+    if start == end && end == 1 { path[0..1] } else { path[start..end] }
+}
+
+/// Says something about a file, by its name as it is.
+priv fn about(path: [u8], text: str) needs { std.sys.Stdio } {
+    let line = base_of(path).to_vec()
+    if line.len() == 0 { line.push('.') }
+    line.push_bytes(std.bytes.of_str(text))
+    line.push('\n')
+    let _ = try std.sys.Stdio.write_err_bytes(line)
+}
+
+priv enum Asking { Share, Ticket }
+
+/// Connects to Shepherdr, or says for the agent why that isn't possible.
+priv fn reach(given: str, command: Asking) -> std.os.Fd needs { core.owner.Owner, core.folder.Folders, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix, std.tasks.Tasks } fails { core.private.Refused } {
+    let path = if given == "" { default_socket()? } else { given.clone() }
+    let got = core.dial.connect(path, std.time.seconds(5)) catch {
+        e => fail core.private.refused(unreached(path, why_not(path, e), e.kind is .NotFound, e.kind == .Other { code: std.os.ECONNREFUSED }, command))
+    }
+    match move got {
+        .Some(fd) => fd
+        .None => fail core.private.refused(unreached(path, "dial unix $path: i/o timeout", false, false, command))
+    }
+}
+
+/// No socket, or one that nobody answers on, means that Shepherdr isn't running, unless its folder is
+/// one that Shepherdr refuses. Anything else, such as a sandbox, is not that, and saying so would
+/// have the person restart a Shepherdr that is running.
+priv fn unreached(path: str, why: str, is_missing: bool, is_deaf: bool, command: Asking) -> str needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } {
+    let (nothing, again, name) = match command {
+        .Share => ("nothing was shared", "share again", "shepherdr share")
+        .Ticket => ("nothing was done", "try again", "shepherdr ticket")
+    }
+    let folder = core.folder.folder_of(path)
+    if is_missing && core.private.is_there_but_not_private(folder) {
+        return "Shepherdr couldn't open its share socket in $folder, so $nothing. Shepherdr's log says why: that folder must be an owner-only 0700 folder."
+    }
+    if is_missing || is_deaf { return "Shepherdr isn't running, so $nothing. Ask the person to start Shepherdr, then $again." }
+    "Shepherdr's share socket $path can't be reached from here ($why), so $nothing. A sandbox may be blocking local sockets: run $name where it can reach that socket."
+}
+
+/// Where this command runs, as the Herdr around it says.
+priv fn claim_here() -> Claim needs { std.sys.Env } {
+    let claim = Claim { tui: .None, core: .None }
+    let (socket, pane) = (std.sys.Env.var("HERDR_SOCKET_PATH") ?? "", std.sys.Env.var("HERDR_PANE_ID") ?? "")
+    if socket != "" && pane != "" { claim.tui = .Some(TuiClaim { socket, pane }) }
+    let (core_socket, terminal) = (std.sys.Env.var("HC_TERMINAL_SOCKET") ?? "", std.sys.Env.var("HC_TERMINAL_ID") ?? "")
+    if core_socket != "" && terminal != "" { claim.core = .Some(CoreClaim { socket: core_socket, terminal }) }
+    claim
+}
+
+priv fn hear(mut t: Talk) -> Option<Reply> needs { std.sys.Net, std.sys.Poll } {
+    let line = t.line(ANSWER_NS, std.u64.MAX) ?? return .None
+    try core.json.read<Reply>(line, .Whole)
+}
+
+/// An error as part of a sentence.
+priv fn plain(error: str) -> str { if error.ends_with(".") { error[0..error.len() - 1].clone() } else { error.clone() } }
+
+priv fn head(name: str, size: i64) -> FileHead { FileHead { name: name.clone(), size, link: 0, ticket: core.json.Raw { doc: [] } } }
+
+/// Has every file after it linked to a ticket. It comes first, so that a ticket which can't take files
+/// refuses them before any is stored.
+priv fn ask_link(mut t: Talk, number: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let answer: Option<Reply> = .None
+    if t.say(FileHead { link: number, ..head("", -1) }) { answer = hear(mut t) }
+    let .Some(reply) = answer else {
+        complain("Shepherdr stopped answering, so nothing was shared.\n")
+        return false
+    }
+    if !reply.tickets {
+        complain("$NO_TICKETS Nothing was shared.\n")
+        return false
+    }
+    if reply.error != "" {
+        complain("Nothing was shared: ${plain(reply.error)}.\n")
+        return false
+    }
+    true
+}
+
+priv enum Ended { Shared, NotShared, Lost }
+
+priv fn share_file(mut t: Talk, path: [u8], ticket: i64) -> Ended needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    // Opening without waiting keeps a named pipe from holding the command.
+    let opened: Result<std.os.Fd, std.sys.IoError> = if path.len() == 0 { .Err(std.sys.io(.NotFound, "")) } else { try std.sys.Fs.open_mode_os(std.path.OsPath.from_bytes(path), .ReadNonBlock, 0) }
+    let file = match move opened {
+        .Ok(fd) => move fd
+        .Err(e) => {
+            about(path, match e.kind {
+                .NotFound => " wasn't shared: there's no such file."
+                .Denied => " wasn't shared: you can't read it."
+                _ => " wasn't shared: open ${core.text.owned(path)}: ${core.folder.words(e)}."
+            })
+            return .NotShared
+        }
+    }
+    defer std.sys.close_quiet(move file)
+    let size: i64 = -1
+    match try std.sys.Fs.stat_fd(file) { .Ok(s) => if s.kind is .File { size = s.len.to_i64() }, .Err(_) => {} }
+    if size < 0 {
+        about(path, " wasn't shared. Share files, not folders.")
+        return .NotShared
+    }
+    let answer: Option<Reply> = .None
+    if t.say(head(core.text.repair_each(base_of(path)), size)) { answer = hear(mut t) }
+    let .Some(ready) = answer else {
+        about(path, " wasn't shared: Shepherdr stopped answering.")
+        return .Lost
+    }
+    if ready.error != "" {
+        about(path, " wasn't shared: ${plain(ready.error)}.")
+        return .NotShared
+    }
+    match send_bytes(mut t, file, size.to_u64()) {
+        .Sent => {}
+        .Shorter => { about(path, " wasn't shared: it got shorter while it was being read."); return .Lost }
+        .Stopped => { about(path, " wasn't shared: Shepherdr stopped answering."); return .Lost }
+    }
+    let result = hear(mut t) ?? Reply {}
+    if result.error != "" || result.id == "" {
+        about(path, if result.error == "" { " wasn't shared: Shepherdr stopped answering." } else { " wasn't shared: ${plain(result.error)}." })
+        return .Lost
+    }
+    print("Shared ${result.name} (${core.text.size(result.size)}) in Shepherdr.\n  ID ${result.id}\n")
+    if result.address != "" { print("  ${result.address}\n") }
+    if result.unlinked != "" {
+        complain("${result.name} was shared but not linked to ticket #$ticket: ${plain(result.unlinked)}.\n")
+        return .NotShared
+    }
+    if ticket != 0 { print("  Linked to ticket #$ticket.\n") }
+    .Shared
+}
+
+priv enum Streamed { Sent, Shorter, Stopped }
+
+/// Sends exactly the announced bytes, whatever happens to the file meanwhile.
+priv fn send_bytes(mut t: Talk, file: std.os.Fd, size: u64) -> Streamed needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let left = size
+    let piece = std.bytes.Bytes.new()
+    while left > 0 {
+        piece.clear()
+        let n = std.sys.Fs.read_at(file, size - left, std.num.min<u64>(left, 256 << 10), mut piece) catch { _ => return .Stopped }
+        if n == 0 { return .Shorter }
+        if !t.send(piece, .None) { return .Stopped }
+        left -= n
+    }
+    .Sent
+}
+
+/// Sends one request of `shepherdr ticket`, a JSON value, and gives Shepherdr's answer, which is a
+/// line of JSON without its end. It waits for as long as that takes. A failure is for the agent.
+pub fn send_ticket(socket: str, request: [u8]) -> Vec<u8> needs { core.owner.Owner, core.folder.Folders, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { core.private.Refused } {
+    let .Some(t) = Talk.open(reach(socket, .Ticket)?) else { fail core.private.refused(STOPPED) }
+    defer t.close()
+    let asked = FileHead { ticket: core.json.Raw { doc: request.to_vec() }, ..head("", -1) }
+    if !t.say(Opening { claim: claim_here() }) || !t.say(asked) { fail core.private.refused(STOPPED) }
+    let line = t.line(std.u64.MAX, std.u64.MAX) ?? fail core.private.refused(STOPPED)
+    let reply: Reply = core.json.read(line, .Whole) catch { _ => fail core.private.refused(STOPPED) }
+    if !reply.tickets { fail core.private.refused(NO_TICKETS) }
+    line
+}

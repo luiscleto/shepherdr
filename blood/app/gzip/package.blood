@@ -1,0 +1,6 @@
+/// `app.gzip`: part of the build. Puts a gzip form beside each of the page's files.
+Package {
+    name: "app.gzip"
+    entry: "app.gzip.main"
+    caps: [.Env, .Fs, .Stdio]
+}

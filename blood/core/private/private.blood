@@ -1,0 +1,202 @@
+/// Private folders and files that no name, link or swapped folder can lead out of.
+namespace core.private
+
+/// Why something isn't as it has to be. The text is for the log, or for whoever starts Shepherdr.
+@derive(Eq, Show)
+pub struct Refused { text: str }
+
+pub fn refused(text: str) -> Refused { Refused { text: text.clone() } }
+
+priv fn os(path: str) -> std.path.OsPath { std.path.OsPath.from_str(path) }
+
+priv fn permissions(s: std.sys.Stat) -> u32 { s.mode.to_u32() & 0o777 }
+
+/// Whether an open file or folder is ours, and only we may use it, with these permissions. A file may
+/// have no other name either.
+pub fn is_ours_alone(fd: std.os.Fd, kind: std.sys.FileKind, mode: u32) -> bool needs { core.owner.Owner, std.sys.Fs } {
+    let s = std.sys.Fs.stat_fd(fd) ?? return false
+    s.kind == kind && permissions(s) == mode && (kind is .Dir || s.nlink == 1) && core.owner.Owner.is_ours(fd)
+}
+
+/// Whether the folder is ours and nobody else can use it.
+pub fn is_private(f: core.folder.Folder) -> bool needs { core.owner.Owner, std.sys.Fs } { is_ours_alone(f.fd, .Dir, 0o700) }
+
+/// Whether something is there that isn't a private folder.
+pub fn is_there_but_not_private(path: str) -> bool needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } {
+    let s = std.sys.Fs.stat_os(os(path)) ?? return false
+    if !(s.kind is .Dir) || permissions(s) != 0o700 { return true }
+    let folder = core.folder.Folders.open(path) ?? return true
+    defer core.folder.Folders.close(move folder)
+    !is_private(folder)
+}
+
+/// Opens a private folder that only one Shepherdr may use, or makes it. Shared files and
+/// tickets use it. It is `.None` when another one has it.
+/// `what` says in a refusal which folder it is.
+pub fn open_locked(path: str, what: str) -> Option<core.folder.Folder> needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { Refused } {
+    if !path.starts_with("/") { fail refused("$what must be an absolute path") }
+    core.folder.make_folders(path) catch { e => fail refused("create $what: mkdir ${e.path}: ${core.folder.words(e)}") }
+    let refusal = "$what $path must be an owner-only 0700 folder"
+    let folder = core.folder.Folders.open(path) catch {
+        e => match e.kind {
+            .NotDir => fail refused(refusal)
+            .Other { code } if code == std.os.ELOOP => fail refused(refusal)
+            _ => fail refused("open $path: ${core.folder.words(e)}")
+        }
+    }
+    if !is_private(folder) {
+        core.folder.Folders.close(move folder)
+        fail refused(refusal)
+    }
+    match try std.sys.Fs.lock(folder.fd, .ExclusiveNonBlocking) {
+        .Ok(_) => .Some(folder)
+        .Err(e) => {
+            core.folder.Folders.close(move folder)
+            if e.kind is .WouldBlock { return .None }
+            fail refused("lock $what: ${core.folder.words(e)}")
+        }
+    }
+}
+
+/// Whether `name` in the folder is this other open folder.
+pub fn leads_to(f: core.folder.Folder, name: [u8], other: core.folder.Folder) -> bool needs { core.folder.Folders, std.sys.Fs } fails { std.sys.IoError } {
+    let entry = core.folder.Folders.stat(f, name)?
+    entry.kind is .Dir && entry.file_id() is .Some(id) && std.sys.Fs.stat_fd(other.fd)?.file_id() == .Some(id)
+}
+
+/// Whether both are the same folder.
+pub fn is_same(f: core.folder.Folder, other: core.folder.Folder) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_fd(f.fd)?.file_id() is .Some(id) && std.sys.Fs.stat_fd(other.fd)?.file_id() == .Some(id)
+}
+
+/// Removes all that is in it. It follows no link, and needs no more memory or open files for
+/// folders in folders, however deep: what is in one moves up before it goes.
+pub fn clear(f: core.folder.Folder) needs { core.folder.Folders } fails { std.sys.IoError } {
+    let moved: u64 = 0
+    // Again for what another program puts there meanwhile.
+    for _ in 0..10 {
+        let names = [e.name.clone() for e in core.folder.Folders.list(f)?]
+        if names.len() == 0 { return }
+        loop {
+            let name = names.pop() ?? break
+            match try core.folder.Folders.remove(f, name) {
+                .Ok(_) => {}
+                .Err(e) => match e.kind {
+                    .NotFound => {}
+                    .NotEmpty | .Exists => empty_out(f, name, mut names, mut moved)?
+                    _ => fail e
+                }
+            }
+        }
+    }
+    fail std.sys.io(.NotEmpty, "")
+}
+
+/// Removes a folder in it after moving the folders in that one up here.
+priv fn empty_out(f: core.folder.Folder, name: [u8], mut names: Vec<Vec<u8>>, mut moved: u64) needs { core.folder.Folders } fails { std.sys.IoError } {
+    let inner = core.folder.Folders.inner(f, name)?
+    defer core.folder.Folders.close(move inner)
+    for e in core.folder.Folders.list(inner)? {
+        match try core.folder.Folders.remove(inner, e.name) {
+            .Ok(_) => {}
+            .Err(why) => match why.kind {
+                .NotFound => {}
+                .NotEmpty | .Exists => loop {
+                    let new = std.bytes.of_str(".removed-$moved")
+                    moved += 1
+                    match try core.folder.Folders.rename(inner, e.name, f, new) {
+                        .Ok(_) => { names.push(new); break }
+                        // Something else has this name.
+                        .Err(taken) => if !(taken.kind is .NotEmpty || taken.kind is .Exists || taken.kind is .NotDir) { fail taken }
+                    }
+                }
+                _ => fail why
+            }
+        }
+    }
+    core.folder.Folders.remove(f, name)?
+}
+
+/// Removes a name and all that is under it. One that isn't there is fine.
+pub fn remove_all(f: core.folder.Folder, name: [u8]) needs { core.folder.Folders } fails { std.sys.IoError } {
+    match try core.folder.Folders.remove(f, name) {
+        .Ok(_) => return
+        .Err(e) => match e.kind {
+            .NotFound => return
+            .NotEmpty | .Exists => {}
+            _ => fail e
+        }
+    }
+    let inner = core.folder.Folders.inner(f, name)?
+    defer core.folder.Folders.close(move inner)
+    clear(inner)?
+    core.folder.Folders.remove(f, name)?
+}
+
+/// Opens a file for reading, if it is an ordinary one that is ours, that nobody else can use, and
+/// that has no other name. `what` says in the refusal which file it is.
+pub fn open_file(f: core.folder.Folder, name: [u8], what: str) -> std.os.Fd needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    open_index(f, name, what) catch {
+        Refused { text } => fail Refused { text }
+        std.sys.IoError { kind, path } => {
+            if kind is .Other { code } && code == std.os.ELOOP { fail refused("$what must be one owner-only 0600 regular file") }
+            fail std.sys.io(kind, path)
+        }
+    }
+}
+
+/// The same, but a link is a failure to open it, as it is today for the files that list others.
+pub fn open_index(f: core.folder.Folder, name: [u8], what: str) -> std.os.Fd needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let fd = core.folder.Folders.open_file(f, name)?
+    if !is_ours_alone(fd, .File, 0o600) {
+        std.sys.close_quiet(move fd)
+        fail refused("$what must be one owner-only 0600 regular file")
+    }
+    fd
+}
+
+/// Makes a file that wasn't there, for nobody else.
+pub fn create_file(f: core.folder.Folder, name: [u8]) -> std.os.Fd needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let fd = core.folder.Folders.create_file(f, name)?
+    if !is_ours_alone(fd, .File, 0o600) {
+        std.sys.close_quiet(move fd)
+        fail refused("created upload file is not one owner-only regular file")
+    }
+    fd
+}
+
+/// All of an open file, or `.None` if it has more than `most` bytes.
+pub fn read_file(fd: std.os.Fd, most: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    while data.len() <= most {
+        if std.sys.Fs.read_some_max(fd, mut data, std.num.min<u64>(most + 1 - data.len(), 64 << 10))? == 0 { return .Some(data) }
+    }
+    .None
+}
+
+/// Writes all of a new file and makes it survive a power cut.
+pub fn write_file(move fd: std.os.Fd, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let wrote: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, data)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    if wrote is .Err(e) {
+        std.sys.close_quiet(move fd)
+        fail std.sys.io(e.kind, e.path)
+    }
+    std.sys.Fs.close(move fd)?
+}
+
+/// Bytes that nobody can guess, as hex.
+pub fn random_hex(count: u64) -> str needs { std.sys.Random } fails { Refused } {
+    let bytes = std.sys.Random.bytes(count) catch { e => fail refused("read secure random data: ${e.message()}") }
+    if bytes.len() != count { fail refused("read secure random data: too few bytes") }
+    let s = ""
+    for b in bytes { s.push_hex_u64(b.to_u64(), 2) }
+    s
+}
+
+/// The user's folder for settings.
+pub fn settings_folder() -> str needs { std.sys.Env } fails { Refused } {
+    core.settings_folder(std.os.target() is .MacOs, std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("HOME") ?? "") catch { core.NoFolder { why } => fail Refused { text: why } }
+}

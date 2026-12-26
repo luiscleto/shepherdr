@@ -1,0 +1,28 @@
+flowchart TB
+  accTitle: The parts of Shepherdr
+  accDescr: The page reaches Shepherdr through your private HTTPS address. On your machine, Shepherdr talks to Herdr Core, the Herdr TUI and agents, and keeps its files. Notifications go through the push services of the browser makers.
+
+  subgraph device["Your phone or computer"]
+    page["The page"]
+    worker["Notifications"]
+  end
+
+  https["Your private HTTPS address,<br>such as Tailscale Serve"]
+  services["Push services<br>of the browser makers"]
+
+  subgraph machine["Your machine"]
+    server["<b>Shepherdr</b>"]
+    core["Herdr Core,<br>behind the Herdr app"]
+    tui["Herdr TUI"]
+    agents["Agents, with<br>shepherdr share<br>and shepherdr ticket"]
+    files[("Sign-ins, tickets,<br>shared files")]
+  end
+
+  page <--> https
+  https <--> server
+  server -->|"encrypted"| services
+  services --> worker
+  server <--> core
+  server <--> tui
+  server <--> agents
+  server <--> files

@@ -1,0 +1,448 @@
+/// Herdr Core's side. Closing goes through Herdr Core itself. The Herdr app's window makes and
+/// names things while it is open. While it is closed, Herdr Core starts a shell with the app's
+/// labels, and the app adds that when its window next opens.
+namespace herdr.actions
+
+/// One complete read, and Home as it shows that.
+priv struct View { read: herdr.core.Read, home: core.model.home.Home }
+
+priv fn Core.read(c: Core) -> herdr.core.Read needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.Failure } {
+    let slot = std.sync.IoSlot.new()
+    let got: Result<herdr.core.Read, herdr.core.Failure> = try c.client.read(mut slot)
+    let _ = try std.sync.IoSlot.close(move slot)
+    got?
+}
+
+/// `window` decides which of the app's actions Home offers.
+priv fn Core.view(c: Core, window: herdr.core.Window) -> View needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    try {
+        let read = c.read()?
+        read.window = window.clone()
+        let home = herdr.core.project(read, c.person_folder, |_| "")?.home
+        View { read, home }
+    } catch { why => fail unavailable(why.text()) }
+}
+
+const OPEN: herdr.core.Window = herdr.core.Window.Open { since: 0 }
+
+fn Core.prepare(c: Core, q: core.model.actions.Question) -> core.model.actions.Answer needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    let v = c.view(.Unpaired)?
+    match q {
+        .CloseSpace { how, space } => .SpaceFacts { how, space: space.clone(), facts: facts_of_space(v.home, space)? }
+        .CloseTerminal { target } => .TerminalFacts { facts: facts_of_terminal(v, target)? }
+    }
+}
+
+fn Core.run(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, a: core.model.actions.Action) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, terminal.tui.child.Children, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    match a {
+        .CreateSpace { folder, label, in_core } => {
+            let path = expand(folder, c.person_folder)?
+            // It would be the app's own folder, or Herdr Core's.
+            if !path.starts_with("/") { fail refuse(.InvalidRequest) }
+            if in_core { c.start_space(board, path)? } else { c.new_space(board, path, label ?? "")? }
+        }
+        .CloseSpace { space, expected, .. } => c.turn.with({ || try {
+            let v = c.view(.Unpaired)?
+            if facts_of_space(v.home, space)? != expected { fail refuse(.Stale) }
+            c.close_space(board, v, space)?
+        } })?
+        .RenameSpace { space, name } => {
+            if space == herdr.core.OTHER { fail refuse(.NotApplicable) }
+            // The app refuses a space that it doesn't have.
+            c.rename(board, "space.rename", space, name, { || .Ok(()) })?
+        }
+        .RenameTab { space, tab, name } => {
+            if space == herdr.core.OTHER || tab == herdr.core.OTHER { fail refuse(.NotApplicable) }
+            c.rename(board, "tab.rename", tab, name, { || try {
+                let w = space_in(c.view(OPEN)?.home, space) ?? fail refuse(.NotFound)
+                if !w.tabs.view_of().any(|t| t.id == tab) { fail refuse(.NotFound) }
+                if !w.actions.contains(.RenameTab) { fail refuse(.NotApplicable) }
+            } })?
+        }
+        .NewTab { space, in_core } => if in_core { c.start_tab(board, space)? } else { c.new_tab(board, space)? }
+        .Split { target, direction } => if direction is .Some(to) { c.split(board, target, to)? } else { c.start_terminal(board, target)? }
+        .CloseTerminal { expected } => c.turn.with({ || try { c.close_terminal(board, expected)? } })?
+        .Pin { target, pinned } => c.turn.with({ || try { c.pin(board, target, pinned)? } })?
+        _ => fail refuse(.InvalidRequest)
+    }
+}
+
+priv fn done(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>) -> core.model.actions.Answer {
+    herdr.core.Board.refresh(board)
+    DONE
+}
+
+/// It may have been done, so Home may be another one.
+priv fn nobody_knows(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, late: bool) -> Stop {
+    herdr.core.Board.refresh(board)
+    unknown(late)
+}
+
+/// How a failed change ends.
+priv fn failed(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, e: herdr.core.NotDone) -> Stop {
+    if e.why is .Refused { code, .. } && code == CLOSED {
+        herdr.core.Board.refresh(board)
+        return refuse(.AppClosed)
+    }
+    if e.sent && !(e.why is .Barred) { herdr.core.Board.refresh(board) }
+    stop_of(e)
+}
+
+/// The same for what Herdr Core was asked to do with a terminal that it may not have any more.
+priv fn failed_on_one(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, e: herdr.core.NotDone) -> Stop { if e.why is .Refused { code, .. } && code == "not_found" { refuse(.NotFound) } else { failed(board, e) } }
+
+// Closing and pinning.
+
+priv fn Core.close_terminal(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, expected: core.model.actions.TerminalFacts) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    let v = c.view(.Unpaired)?
+    let now = facts_of_terminal(v, expected.target)?
+    if now != expected { fail refuse(.Stale) }
+    // The last one of its space: the person has confirmed that this closes.
+    if now.workspace_expected is .Some(_) { return c.close_space(board, v, now.target.workspace_id)? }
+    let state = c.client.kill(now.target.pane_id, { mut l => send(mut l) }) catch { e => fail failed_on_one(board, e) }
+    if state != "finished" { fail nobody_knows(board, false) }
+    done(board)
+}
+
+/// Ends every terminal that Home shows in the space, one after the other. Between them everything
+/// is read again: one that has ended meanwhile is left out. It has worked only if Home doesn't
+/// show the space afterwards.
+priv fn Core.close_space(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, v: View, space: str) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    let killed = false
+    let finished = true
+    for address in closing_order(v, space) {
+        if killed {
+            let now = c.read() catch { _ => fail nobody_knows(board, false) }
+            if !now.terminals.view_of().any(|t| t.address == address) { continue }
+        }
+        let state = c.client.kill(address, { mut l => send(mut l) }) catch {
+            e => {
+                if !killed { fail failed_on_one(board, e) }
+                if e.why is .Barred {
+                    herdr.core.Board.refresh(board)
+                    fail .SignedOut
+                }
+                fail nobody_knows(board, e.why.is_late())
+            }
+        }
+        killed = true
+        finished = finished && state == "finished"
+    }
+    let after = c.view(.Unpaired) catch { _ => fail nobody_knows(board, false) }
+    if !finished || space_in(after.home, space) is .Some(_) { fail nobody_knows(board, false) }
+    done(board)
+}
+
+/// The terminals that Home shows in a space, each after the workers that it started, and
+/// otherwise in Home's order. One that Home shows elsewhere isn't among them.
+priv fn closing_order(v: View, space: str) -> Vec<str> {
+    let order: Vec<(str, u64)> = []
+    if space_in(v.home, space) is .Some(w) { for tab in w.tabs { for t in tab.terminals { order.push((t.pane_id.clone(), 0)) } } }
+    let shown = [each.0.clone() for each in order]
+    let parents: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for t in v.read.terminals { if t.parent is .Some(p) { parents.insert(t.address.clone(), p.clone()) } }
+    // How many of those that led to its start are in this space.
+    for i in 0..order.len() {
+        let seen: Vec<str> = [order[i].0.clone()]
+        while parents.get_cloned(seen[seen.len() - 1]) is .Some(parent) {
+            if seen.contains(parent) { break }
+            if shown.contains(parent) { order[i].1 += 1 }
+            seen.push(parent)
+        }
+    }
+    order.sort_by(|a, b| b.1.cmp(a.1))
+    [each.0.clone() for each in order]
+}
+
+/// Every Herdr client reads the pin from the label, so this works with the app's window closed.
+priv fn Core.pin(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, target: core.model.actions.Target, pinned: bool) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    let t = terminal_in(c.view(.Unpaired)?.home, target) ?? fail refuse(.NotFound)
+    if !t.actions.contains(if pinned { .PinAgent } else { .UnpinAgent }) { fail refuse(.NotApplicable) }
+    let labels: std.BTreeMap<str, str> = std.BTreeMap.new()
+    labels.insert(herdr.core.PINNED.clone(), if pinned { "1" } else { "" })
+    let now = c.client.label(target.pane_id, move labels, { mut l => send(mut l) }) catch { e => fail failed_on_one(board, e) }
+    if ((now.entries.get_cloned(herdr.core.PINNED) ?? "") != "") != pinned { fail nobody_knows(board, false) }
+    done(board)
+}
+
+// While the app's window is open.
+
+/// Takes the turn if the app's window is there. If it isn't, nothing is sent, and Home asks the
+/// window again.
+priv fn Core.in_window(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, change: |App| -> Result<core.model.actions.Answer, Stop>) -> core.model.actions.Answer needs { terminal.tui.child.Children, std.sys.Poll } fails { Stop } {
+    let .Some(app) = c.app else { fail refuse(.InvalidRequest) }
+    c.turn.with({ ||
+        if app.window_open() {
+            change(app)
+        } else {
+            herdr.core.Board.refresh(board)
+            .Err(refuse(.AppClosed))
+        }
+    })?
+}
+
+/// Gives the window one command and reads its answer.
+priv fn order<P: core.json.Data, T: core.json.Data>(app: App, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, command: str, move args: P) -> T needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Poll } fails { Stop } {
+    app.order<P, T>(command, move args) catch { e => fail failed(board, e) }
+}
+
+/// The parameters of the app's commands, with their names in order, as today.
+@derive(core.json.Data)
+priv struct SpaceArgs { folder: str, @core.json.Data(omit) name: str }
+@derive(core.json.Data)
+priv struct NameArgs { id: str, name: str }
+@derive(core.json.Data)
+priv struct TabArgs { space: str }
+@derive(core.json.Data)
+priv struct MoveArgs { id: str, index: u64 }
+@derive(core.json.Data)
+priv struct SplitArgs { direction: core.model.actions.Direction, pane: str }
+
+/// What the app answers to them.
+@derive(core.json.Data)
+priv struct Made { space: str, tab: str, pane: str, terminal: str }
+@derive(core.json.Data)
+priv struct Did { ok: bool }
+
+priv fn Core.new_space(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, folder: str, label: str) -> core.model.actions.Answer needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Fs, std.sys.Poll } fails { Stop } {
+    c.in_window(board, { app => try {
+        // If it goes before the app starts the space, the app still refuses.
+        if is_missing(folder) { fail refuse(.FolderMissing) }
+        let made = order<SpaceArgs, Made>(app, board, "space.new", SpaceArgs { folder: folder.clone(), name: if is_blank(label) { "" } else { label.clone() } })?
+        if made.space == "" || made.tab == "" || made.terminal == "" { fail nobody_knows(board, false) }
+        done(board)
+    } })?
+}
+
+priv fn Core.rename(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, command: str, id: str, name: str, check: || -> Result<(), Stop>) -> core.model.actions.Answer needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Poll } fails { Stop } {
+    c.in_window(board, { app => try {
+        check()?
+        let did = order<NameArgs, Did>(app, board, command, NameArgs { id: id.clone(), name: if is_blank(name) { "" } else { name.clone() } })?
+        if !did.ok { fail nobody_knows(board, false) }
+        done(board)
+    } })?
+}
+
+/// The app puts a new tab after the space's selected one, so it is moved to the end then.
+priv fn Core.new_tab(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, space: str) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, terminal.tui.child.Children, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    c.in_window(board, { app => try {
+        let there = layout_of(c.view(OPEN)?, space)?
+        let w = Watch.start(board)
+        let shown: Result<core.model.actions.Answer, Stop> = try {
+            let made = order<TabArgs, Made>(app, board, "tab.new", TabArgs { space: space.clone() })?
+            if made.space != space || made.tab == "" || made.terminal == "" { fail nobody_knows(board, false) }
+            // If this fails, the tab stays where the app put it, and opens all the same.
+            let _ = try app.order<MoveArgs, Did>("tab.move", MoveArgs { id: made.tab.clone(), index: there.tabs + 1 })
+            w.wait_for(board, space, made.tab, made.terminal)?
+        }
+        w.stop(board)
+        shown?
+    } })?
+}
+
+priv fn Core.split(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, target: core.model.actions.Target, to: core.model.actions.Direction) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, terminal.tui.child.Children, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    c.in_window(board, { app => try {
+        let pane = pane_for(c.view(OPEN)?, target)?
+        let w = Watch.start(board)
+        let shown: Result<core.model.actions.Answer, Stop> = try {
+            let made = order<SplitArgs, Made>(app, board, "pane.split", SplitArgs { direction: to, pane })?
+            if made.pane == "" || made.terminal == "" { fail nobody_knows(board, false) }
+            w.wait_for(board, target.workspace_id, target.tab_id, made.terminal)?
+        }
+        w.stop(board)
+        shown?
+    } })?
+}
+
+// While the app's window is closed. The person has confirmed this way, so it is taken even if the
+// window has opened since. Only the app writes its layout, so the ids in a read stay right.
+
+priv fn Core.in_core(c: Core, change: || -> Result<core.model.actions.Answer, Stop>) -> core.model.actions.Answer fails { Stop } {
+    // Without the app nobody would ever add what Herdr Core starts.
+    if c.app is .None { fail refuse(.InvalidRequest) }
+    c.turn.with(change)?
+}
+
+priv fn Core.start_space(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, folder: str) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    c.in_core({ || try {
+        // Herdr Core would refuse it too, but only after it has used up an address.
+        if is_missing(folder) { fail refuse(.FolderMissing) }
+        let now = c.read() catch { why => fail unavailable(why.text()) }
+        let (space, tab) = (new_id("sp", now)?, new_id("tb", now)?)
+        let _ = c.client.run(folder, space, tab, { mut l => send(mut l) }) catch { e => fail failed(board, e) }
+        done(board)
+    } })?
+}
+
+priv fn Core.start_tab(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, space: str) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    c.in_core({ || try {
+        let v = c.view(.Closed)?
+        let folder = layout_of(v, space)?.folder
+        c.start_shown(board, folder, space, new_id("tb", v.read)?)?
+    } })?
+}
+
+priv fn Core.start_terminal(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, target: core.model.actions.Target) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    c.in_core({ || try {
+        let v = c.view(.Closed)?
+        let _ = pane_for(v, target)?
+        let folder = ""
+        for t in v.read.terminals { if t.address == target.pane_id { folder = t.folder() } }
+        c.start_shown(board, folder, target.workspace_id, target.tab_id)?
+    } })?
+}
+
+/// Starts a shell there, and answers once Home shows it.
+priv fn Core.start_shown(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, folder: str, space: str, tab: str) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    if !folder.starts_with("/") || is_missing(folder) { fail refuse(.FolderMissing) }
+    let w = Watch.start(board)
+    let shown: Result<core.model.actions.Answer, Stop> = try {
+        let address = c.client.run(folder, space, tab, { mut l => send(mut l) }) catch { e => fail failed(board, e) }
+        w.wait_for(board, space, tab, address)?
+    }
+    w.stop(board)
+    shown?
+}
+
+/// Whether it surely isn't a folder of this machine.
+priv fn is_missing(folder: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder)) {
+        .Ok(found) => !(found.kind is .Dir)
+        .Err(e) => e.kind is .NotFound | .NotDir
+    }
+}
+
+/// An id like those of the app, that is nowhere in the read.
+priv fn new_id(kind: str, r: herdr.core.Read) -> str needs { std.sys.Random } fails { Stop } {
+    let known = core.text.owned(r.document.doc)
+    loop {
+        let bytes = std.sys.Random.bytes(16) catch { _ => fail unavailable("there is no randomness") }
+        let hex = std.bytes.Bytes.new()
+        hex.push_str(kind)
+        for b in bytes { hex.push_hex(b.to_u64(), 2, .Lower) }
+        let id = core.text.owned(hex.view_of())
+        if !known.contains(id) && !r.terminals.view_of().any(|t| t.label("herdr.space") == id || t.label("herdr.tab") == id) { return id }
+    }
+}
+
+/// How long Home has to show a new terminal, so that the page can open it.
+const SHOWN_NS: u64 = 5_000_000_000
+
+/// Hears each change of Home. It starts before the change that it waits for.
+priv linear struct Watch { slot: std.sync.IoSlot, changed: std.sync.WaitSource, id: Option<u64> }
+
+priv fn Watch.start(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>) -> Watch {
+    let slot = std.sync.IoSlot.new()
+    let changed = slot.inbox()
+    let id: Option<u64> = match slot.inbox_signal(changed) {
+        .Some(signal) => .Some(herdr.core.Board.join(board, move signal))
+        .None => .None
+    }
+    Watch { slot, changed, id }
+}
+
+priv fn Watch.stop(move w: Watch, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>) needs { std.sys.Poll } {
+    let Watch { slot, changed: _, id } = move w
+    if id is .Some(id) { herdr.core.Board.leave(board, id) }
+    let _ = try std.sync.IoSlot.close(move slot)
+}
+
+/// Waits until Home shows the new terminal in that space and tab.
+priv fn Watch.wait_for(mut w: Watch, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, space: str, tab: str, address: str) -> core.model.actions.Answer needs { std.sys.Poll } fails { Stop } {
+    herdr.core.Board.refresh(board)
+    let until = std.sync.wait_clock_ns() + SHOWN_NS
+    loop {
+        let side = herdr.core.Board.side(board)
+        let to = core.model.actions.Target { workspace_id: space.clone(), tab_id: tab.clone(), pane_id: address.clone(), terminal_id: "" }
+        if side.connection is .Live && terminal_in(side.home, to) is .Some(t) {
+            to.terminal_id = t.terminal_id.clone()
+            return .Done { terminal: .Some(to) }
+        }
+        if !((try herdr.core.wait(mut w.slot, [w.changed], .Some(until))) is .Ok(.Some(_))) { fail nobody_knows(board, true) }
+    }
+}
+
+// What Home shows.
+
+priv fn space_in(home: core.model.home.Home, id: str) -> Option<core.model.home.Workspace> {
+    for w in home.workspaces { if w.id == id { return .Some(w.clone()) } }
+    .None
+}
+
+/// A terminal that is exactly there. Without a `terminal_id` any will do.
+priv fn terminal_in(home: core.model.home.Home, to: core.model.actions.Target) -> Option<core.model.home.Terminal> {
+    for tab in space_in(home, to.workspace_id)?.tabs {
+        if tab.id != to.tab_id { continue }
+        for t in tab.terminals { if t.pane_id == to.pane_id && (to.terminal_id == "" || t.terminal_id == to.terminal_id) { return .Some(t.clone()) } }
+    }
+    .None
+}
+
+/// A space that can get a new tab, as the app has it.
+priv fn layout_of(v: View, space: str) -> herdr.core.Found fails { Stop } {
+    let w = space_in(v.home, space) ?? fail refuse(.NotFound)
+    if !w.actions.contains(.NewTab) { fail refuse(.NotApplicable) }
+    herdr.core.find_space(v.read, space) ?? fail refuse(.NotApplicable)
+}
+
+/// The app's id of a terminal's pane, if another one can start next to it.
+priv fn pane_for(v: View, to: core.model.actions.Target) -> str fails { Stop } {
+    let t = terminal_in(v.home, to) ?? fail refuse(.NotFound)
+    if !t.actions.contains(.SplitTerminal) { fail refuse(.NotApplicable) }
+    herdr.core.pane_of(v.read, to.workspace_id, to.tab_id, to.pane_id) ?? fail refuse(.NotApplicable)
+}
+
+/// What closing a space ends. Other terminals isn't a space.
+priv fn facts_of_space(home: core.model.home.Home, id: str) -> core.model.actions.SpaceFacts fails { Stop } {
+    let w = space_in(home, id) ?? fail refuse(.NotFound)
+    if !w.actions.contains(.CloseWorkspace) { fail refuse(.NotApplicable) }
+    let f = core.model.actions.SpaceFacts {
+        workspace_label: or_else(w.label, "Workspace"), scope_workspace_ids: [id.clone()], agent_total: 0
+        interruption_counts: core.model.actions.Interrupted { working: 0, blocked: 0, error: 0, unknown: 0 }
+    }
+    for tab in w.tabs {
+        for t in tab.terminals {
+            let .Some(a) = t.agent else { continue }
+            f.agent_total += 1
+            match a.status {
+                .Working => f.interruption_counts.working += 1
+                .Blocked => f.interruption_counts.blocked += 1
+                .Error => f.interruption_counts.error += 1
+                _ => {}
+            }
+        }
+    }
+    f
+}
+
+/// What closing a terminal ends, with the workers that die with it.
+priv fn facts_of_terminal(v: View, to: core.model.actions.Target) -> core.model.actions.TerminalFacts fails { Stop } {
+    let w = space_in(v.home, to.workspace_id) ?? fail refuse(.NotFound)
+    let t = terminal_in(v.home, to) ?? fail refuse(.NotFound)
+    if !t.actions.contains(.CloseTerminal) { fail refuse(.NotApplicable) }
+    let f = core.model.actions.TerminalFacts { target: to.clone(), workspace_label: or_else(w.label, "Workspace"), tab_label: "", terminal_title: t.title.clone(), agent: t.agent.clone(), closes_tab: false }
+    for tab in w.tabs { if tab.id == to.tab_id { f.tab_label = or_else(tab.label, "Tab") } }
+    // A pin doesn't matter for closing, so nobody has to confirm again because of one.
+    if t.agent is .Some(a) { f.agent = .Some(core.model.home.Agent { kind: a.kind.clone(), name: a.name.clone(), status: a.status, pinned: .None }) }
+    let ending = herdr.core.ends_with(v.read.terminals, to.pane_id)
+    let workers: u64 = 0
+    for each in v.home.workspaces { for tab in each.tabs { for t in tab.terminals { if t.pane_id != to.pane_id && ending.contains(t.pane_id) { workers += 1 } } } }
+    if workers > 0 { f.closes_workers = .Some(workers) }
+    if w.id == herdr.core.OTHER { return f }
+
+    // What Home would show then. A worker that lives on without its parent moves to Other
+    // terminals, so it keeps neither the tab nor the space.
+    let after = herdr.core.Read {
+        id: v.read.id.clone(), version: v.read.version.clone(), terminals: [t.clone() for t in v.read.terminals if !ending.contains(t.address)]
+        document: core.json.Raw { doc: v.read.document.doc.clone() }
+    }
+    let left = herdr.core.project(after, "", |_| "") catch { _ => fail refuse(.HerdrUnavailable) }
+    let .Some(rest) = space_in(left.home, w.id) else {
+        f.closes_workers = .None
+        f.workspace_action = .Some(.CloseWorkspace)
+        f.workspace_expected = .Some(facts_of_space(v.home, w.id)?)
+        return f
+    }
+    f.closes_tab = !rest.tabs.view_of().any(|tab| tab.id == to.tab_id)
+    f
+}

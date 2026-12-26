@@ -1,0 +1,264 @@
+/// Home and terminals of one Herdr Core on standard input and output.
+///
+///     side SOCKET FOLDER
+///
+/// It writes `home` and the state each time that changes, and for each page its number and every
+/// message, or `ping`, `full`, `refused` and `end`. It takes one order a line:
+///
+///     open N QUERY    page N opens a terminal, with today's query
+///     say N MESSAGE   it sends a text message
+///     hold N, go N    it stops taking messages, and goes on
+///     slow N MS       it takes so long for each message
+///     leave N         it goes away
+///     expire          the session of every page has run out
+///     signout         every page is signed out, and it says `signout MS` when that is done
+///     read N QUERY    Reader asks for the older output
+///     label N ADDRESS NAME VALUE, run N FOLDER SPACE TAB, kill N ADDRESS
+///                     one question to Herdr Core
+///     window open     the app's window is open now, or `closed`
+namespace terminal.core.check
+
+/// How many pages there can be in one run.
+const PAGES: u64 = 1000
+
+struct Page {
+    query: std.sync.Mutex<str>
+    from_page: std.sync.Channel<Vec<u8>>
+    wrote: std.sync.Channel<()>
+    to_page: std.sync.Channel<terminal.core.ToPage>
+    held: std.sync.Atomic<bool>
+    slow: std.sync.Atomic<u64>
+    /// Its session is over.
+    hung_up: std.sync.Atomic<bool>
+}
+
+struct App {
+    client: herdr.core.Client
+    board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
+    sizes: std.sync.Shared<std.sync.Mutex<terminal.core.Sizes>>
+    controllers: std.sync.Shared<std.sync.Mutex<terminal.core.Controllers>>
+    pages: Vec<Page>
+    door: std.sync.Shared<std.sync.Mutex<Door>>
+    out: std.sync.Shared<std.sync.Mutex<u64>>
+}
+
+/// Writes one line, whole.
+priv fn print(out: std.sync.Shared<std.sync.Mutex<u64>>, text: str) needs { std.sys.Stdio } {
+    out.with_mutex { mut lines =>
+        lines += 1
+        std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) ?? ()
+    }
+}
+
+priv fn App.say(a: App, text: str) needs { std.sys.Stdio } { print(a.out, text) }
+
+layer Log(): herdr.core.Log needs { std.sys.Stdio } {
+    fn write(level: herdr.core.Level, text: str, facts: [herdr.core.Fact]) {
+        let line = "$level $text"
+        for f in facts { line = "$line ${f.name}=${core.text.quote(f.value)}" }
+        std.sys.Stdio.eprintln(line)
+    }
+}
+
+layer Listener(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, out: std.sync.Shared<std.sync.Mutex<u64>>): herdr.core.Listener needs { std.sys.Stdio } {
+    fn heard(s: herdr.core.Snapshot, first: bool) {}
+    fn changed() {
+        let written = core.json.write(herdr.core.Board.side(board), .Compact) ?? std.bytes.Bytes.new()
+        print(out, "home ${core.text.owned(written.view_of())}")
+    }
+    fn published(s: herdr.core.Snapshot, first: bool) {}
+    fn ask_window() {}
+}
+
+/// The terminal's side of a page.
+priv fn App.terminal(a: App, n: u64) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } {
+    let p: view Page = a.pages[n]
+    let query = p.query.with { mut q => q.clone() }
+    let opened: Result<core.model.terminal.Opening, core.model.terminal.Refusal> = try core.model.terminal.read_opening(std.bytes.of_str(query))
+    let refusal = "404 Terminal unavailable"
+    match opened {
+        .Ok(o) => {
+            let id = core.text.owned(core.text.query_get(std.bytes.of_str(query), "terminal") ?? [])
+            if o.mode is .Takeover {
+                refusal = "400 mode must be observe or control"
+            } else if terminal.core.find(a.board, o.pane, id) is .Some(target) {
+                let size = terminal.core.Size { cols: o.cols, rows: o.rows }
+                terminal.core.run(a.client, a.board, a.sizes, a.controllers, target, "", o.mode is .Control, size, p.from_page, p.wrote, p.to_page, { || () }, { || a.pages[n].hang_up() })
+                return
+            }
+        }
+        .Err(r) => refusal = "400 ${r.text}"
+    }
+    a.say("$n refused $refusal")
+    p.to_page.close()
+}
+
+priv fn App.show(a: App, n: u64, m: terminal.core.ToPage) needs { std.sys.Stdio } {
+    if m.ping { a.say("$n ping") }
+    a.say("$n ${m.text.trim()}")
+}
+
+/// The browser's side of a page.
+priv fn App.page(a: App, n: u64) needs { std.sys.Stdio, std.tasks.Tasks } {
+    let p: view Page = a.pages[n]
+    while (try p.to_page.recv()) is .Ok(m) {
+        while a.pages[n].is_held() && !a.pages[n].is_hung_up() { std.tasks.sleep(std.time.millis(20)) ?? break }
+        let slow = a.pages[n].slowness()
+        if slow > 0 { std.tasks.sleep(std.time.millis(slow.to_i64())) ?? break }
+        if a.pages[n].is_hung_up() { break }
+        if m.signed_out { a.show(n, m) } else if !Door.guard(a.door, { || a.show(n, m) }) { break }
+        let _ = p.wrote.try_send(())
+    }
+    p.wrote.close()
+    a.say("$n end")
+}
+
+priv fn App.read(a: App, n: u64) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } {
+    let query = a.pages[n].query.with { mut q => q.clone() }
+    let r = core.model.terminal.read_reading(std.bytes.of_str(query)) catch { r => {
+        a.say("$n refused 400 ${r.text}")
+        return
+    } }
+    let id = core.text.owned(core.text.query_get(std.bytes.of_str(query), "terminal") ?? [])
+    let .Some(target) = terminal.core.find(a.board, r.pane, id) else {
+        a.say("$n refused 404 Terminal unavailable")
+        return
+    }
+    let got: Result<core.model.terminal.Output, terminal.core.Unread> = try terminal.core.read(a.client, a.board, target, r.lines)
+    match got {
+        .Ok(o) => a.say("$n ${core.text.owned((core.json.write(o, .Compact) ?? std.bytes.Bytes.new()).view_of())}")
+        .Err(.Gone { text }) => a.say("$n refused 404 $text")
+        .Err(.Failed { text }) => a.say("$n refused 502 $text")
+        .Err(.Stopped) => a.say("$n signed out")
+    }
+}
+
+priv fn Page.hold(p: Page, on: bool) { p.held.store(on, .Release) }
+
+priv fn Page.slow_down(p: Page, ms: u64) { p.slow.store(ms, .Release) }
+
+priv fn Page.slowness(p: Page) -> u64 { p.slow.load(.Acquire) }
+
+priv fn Page.hang_up(p: Page) { p.hung_up.store(true, .Release) }
+
+priv fn Page.is_hung_up(p: Page) -> bool { p.hung_up.load(.Acquire) }
+
+priv fn Page.is_held(p: Page) -> bool { p.held.load(.Acquire) }
+
+/// Does what an order says at once.
+priv fn App.obey(a: App, order: str, n: u64, text: str) needs { std.sys.Stdio } {
+    let p: view Page = a.pages[n]
+    match order {
+        "open" | "read" | "label" | "run" | "kill" => p.query.with { mut q => { q = text.clone() } }
+        "say" => if p.from_page.try_send(std.bytes.of_str(text)) is .Err(.Full { .. }) { a.say("$n full") }
+        "slow" => a.pages[n].slow_down(text.parse_u64() ?? 0)
+        "hold" => a.pages[n].hold(true)
+        "go" => a.pages[n].hold(false)
+        "leave" => p.wrote.close()
+        _ => {}
+    }
+}
+
+/// One question to Herdr Core. Answers what it said.
+priv fn App.ask(a: App, n: u64, order: str) needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } {
+    let w = a.pages[n].query.with { mut q => q.clone() }.split(" ")
+    let said: Result<str, herdr.core.NotDone> = try {
+        match order {
+            "kill" => a.client.kill(w[0], { mut l => try l.push() })?
+            "run" => a.client.run(w[0], w[1], w[2], { mut l => try l.push() })?
+            _ => {
+                let labels: std.BTreeMap<str, str> = std.BTreeMap.new()
+                labels.insert(w[1].clone(), w[2].clone())
+                core.text.owned((core.json.write(a.client.label(w[0], move labels, { mut l => try l.push() })?, .Compact) ?? std.bytes.Bytes.new()).view_of())
+            }
+        }
+    }
+    match said {
+        .Ok(text) => a.say("$n $text")
+        .Err(e) => a.say("$n not done, sent ${e.sent}: ${e.why.text()}")
+    }
+}
+
+/// The first word of a line, and the rest.
+priv fn word(line: str) -> (str, str) {
+    let at = line.find(" ") ?? return (line.clone(), "")
+    (line[0..at].clone(), line[at + 1..line.len()].clone())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() != 2 { return 2 }
+        let board = herdr.core.Board.new(true)
+        let pages = Vec.new_linear<Page>()
+        for _ in 0..PAGES {
+            pages.push_linear(Page { query: std.sync.Mutex.new(""), from_page: std.sync.Channel.new<Vec<u8>>(terminal.core.PAGE_ROOM), wrote: std.sync.Channel.new<()>(1), to_page: std.sync.Channel.new<terminal.core.ToPage>(1), held: std.sync.Atomic.new(false), slow: std.sync.Atomic.new(0), hung_up: std.sync.Atomic.new(false) })
+        }
+        let out = std.sync.Shared.new_mutex(0u64)
+        let app = std.sync.Shared.new(App {
+            client: herdr.core.Client.new(args[0], herdr.core.REPLY_LIMIT), board: board.share(), sizes: std.sync.Shared.new_mutex(terminal.core.Sizes.new()), controllers: std.sync.Shared.new_mutex(terminal.core.Controllers.new()), pages, door: Door.new(), out: out.share()
+        })
+        provide { Log() } {
+            scope {
+                let home = fork {
+                    provide { Listener(board, out) } { app.with { a => herdr.core.follow(board, a.client, args[1]) } }
+                }
+                let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+                let input = std.bytes.Bytes.new()
+                loop {
+                    if (std.sys.Stdio.read_in(mut input) ?? 0u64) == 0 { break }
+                    while std.bytes.find_byte_opt(input.view_of(), 10) is .Some(end) {
+                        let line = core.text.owned(input.view_of()[0..end])
+                        input.consume(end + 1)
+                        let (order, rest) = word(line)
+                        if order == "window" {
+                            herdr.core.Board.window_is(board, rest == "open")
+                            continue
+                        }
+                        if order == "expire" {
+                            app.with { a => Door.expire(a.door) }
+                            continue
+                        }
+                        if order == "signout" {
+                            tasks.push_linear(fork { app.with { a => a.say("signout ${Door.sign_out(a.door, { || () }) / 1_000_000}") } })
+                            continue
+                        }
+                        let (number, text) = word(rest)
+                        let n = number.parse_u64() ?? PAGES
+                        if n >= PAGES { continue }
+                        app.with { a => a.obey(order, n, text) }
+                        if order == "open" {
+                            tasks.push_linear(fork { app.with { a => provide { SignedIn(a.door) } { a.terminal(n) } } })
+                            tasks.push_linear(fork { app.with { a => a.page(n) } })
+                        }
+                        if order == "label" { tasks.push_linear(fork { app.with { a => a.ask(n, "label") } }) }
+                        if order == "run" { tasks.push_linear(fork { app.with { a => a.ask(n, "run") } }) }
+                        if order == "kill" { tasks.push_linear(fork { app.with { a => a.ask(n, "kill") } }) }
+                        if order == "read" { tasks.push_linear(fork { app.with { a => provide { SignedIn(a.door) } { a.read(n) } } }) }
+                    }
+                }
+                app.with { a => for i in 0..PAGES { a.pages[i].wrote.close() } }
+                tasks.drain_with { move t => t.join_ok() }
+                home.cancel()
+            }
+        }
+        app.release_with { move a =>
+            let App { client: _, board, sizes, controllers, pages, door, out } = move a
+            controllers.release_mutex_with { move all => all.release() }
+            Door.release(move door)
+            out.release_mutex()
+            herdr.core.Board.release(move board)
+            sizes.release_mutex()
+            pages.drain_with { move p =>
+                let Page { query, from_page, wrote, to_page, held: _, slow: _, hung_up: _ } = move p
+                let _ = query.into_inner()
+                from_page.release()
+                wrote.release()
+                to_page.release()
+            }
+        }
+        herdr.core.Board.release(move board)
+        out.release_mutex()
+        0
+    }
+}

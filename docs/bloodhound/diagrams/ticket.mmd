@@ -1,0 +1,22 @@
+sequenceDiagram
+  accTitle: The way of a ticket
+  accDescr: An agent asks, Shepherdr keeps the ticket and notifies you, and your answer is either typed into the agent's terminal or saved for the agent to read.
+
+  participant agent as Agent
+  participant server as Shepherdr
+  actor you as You
+
+  agent->>server: shepherdr ticket ask
+  Note over server: Keeps the ticket on your machine
+  server->>you: notification: a ticket for you
+  you->>server: read it and answer
+  alt Send
+    server->>agent: types your answer into its Herdr app terminal
+  else Save only
+    Note over server: Types nothing
+    agent->>server: reads the answer when it checks
+  end
+  agent->>server: starts, comments, finishes
+  opt Wake watching agents is on
+    server->>agent: types one line to the agents watching it
+  end

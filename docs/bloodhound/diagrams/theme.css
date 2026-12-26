@@ -1,0 +1,23 @@
+/* The colours of every diagram: the theme Stamp, under the names that the page's themes use.
+   Another theme is other values in the first block. Then run draw.mjs. */
+.pele {
+  --paper: #0a0a0a;
+  --paper-raised: #121212;
+  --paper-control: #242424;
+  --ink: #f2f2f2;
+  --ink-muted: #a2a2a2;
+  --line-strong: #cc2e46;
+  --accent: #ff5a6d;
+  --alarm: #f6f6f6;
+}
+.pele {
+  --pele-bg: var(--paper);
+  --pele-fg: var(--ink);
+  --pele-muted: var(--ink-muted);
+  --pele-line: var(--accent);
+  --pele-surface: var(--paper-control);
+  --pele-surface-alt: var(--paper-raised);
+  --pele-border: var(--line-strong);
+  --pele-accent: var(--accent);
+  --pele-critical: var(--alarm);
+}

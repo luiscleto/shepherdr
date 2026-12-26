@@ -1,0 +1,147 @@
+/// Trusting devices and signing in.
+namespace core.model.sign_in
+
+/// The body of a request without fields.
+@derive(core.json.Data, Copy, Eq, Show)
+pub struct Nothing {}
+
+/// Starts trusting a device, with the token of its invitation.
+@derive(core.json.Data, Eq, Show)
+pub struct Trust { label: str, token: str }
+
+@derive(core.json.Data, Eq, Show)
+pub struct Revoke { trust_id: str }
+
+/// Reads the body of a request: exactly one of these, with no other names.
+pub fn read_body<T: core.json.Data>(body: [u8]) -> Option<T> {
+    let x: T = core.json.Data.blank()
+    let end = core.json.fill(mut x, body, .Strict) ?? return .None
+    if core.json.ends(body, end) { .Some(x) } else { .None }
+}
+
+/// The answer to a request that worked. One of them is true.
+@derive(core.json.Data, Copy, Eq, Show)
+pub struct Done {
+    @core.json.Data(omit) revoked: bool = false
+    @core.json.Data(omit) signed_in: bool = false
+    @core.json.Data(omit) signed_out: bool = false
+    @core.json.Data(omit) trusted: bool = false
+    @core.json.Data(omit) verified: bool = false
+}
+
+/// The answer to one that didn't, in words for the person.
+@derive(core.json.Data, Eq, Show)
+pub struct Refusal { error: str }
+
+@derive(core.json.Data, Eq, Show)
+pub struct Device {
+    trust_id: str
+    label: str
+    created_at: core.text.Time
+    last_used_at: core.text.Time
+    backup_eligible: bool
+    backup_state: bool
+    backup_observed_at: core.text.Time
+}
+
+@derive(core.json.Data, Eq, Show)
+pub struct Devices { can_revoke: bool, current_trust_id: str, devices: Vec<Device> }
+
+/// `qr` is a picture as a `data:` address.
+@derive(core.json.Data, Eq, Show)
+pub struct Invitation { expires_at: core.text.Time, link: str, qr: str }
+
+// What the browser's passkey functions take and give, with their names.
+
+@derive(core.json.Data, Eq, Show)
+pub struct Site { name: str, id: str }
+
+@derive(core.json.Data, Eq, Show)
+pub struct Person { name: str, @core.json.Data(name: "displayName") display_name: str, id: core.json.UrlBytes }
+
+@derive(core.json.Data, Eq, Show)
+pub struct Algorithm { @core.json.Data(name: "type") kind: str, alg: i64 }
+
+@derive(core.json.Data, Eq, Show)
+pub struct Known {
+    @core.json.Data(name: "type") kind: str
+    id: core.json.UrlBytes
+    @core.json.Data(omit) transports: Vec<str>
+}
+
+@derive(core.json.Data, Eq, Show)
+pub struct Authenticator {
+    @core.json.Data(name: "requireResidentKey") require_resident_key: bool
+    @core.json.Data(name: "residentKey") resident_key: str
+    @core.json.Data(name: "userVerification") user_verification: str
+}
+
+@derive(core.json.Data, Eq, Show)
+pub struct NewPasskey {
+    rp: Site
+    user: Person
+    challenge: core.json.UrlBytes
+    @core.json.Data(name: "pubKeyCredParams") algorithms: Vec<Algorithm>
+    timeout: u64
+    @core.json.Data(name: "excludeCredentials", omit) known: Vec<Known>
+    @core.json.Data(name: "authenticatorSelection") authenticator: Authenticator
+    attestation: str
+}
+
+@derive(core.json.Data, Eq, Show)
+pub struct UsePasskey {
+    challenge: core.json.UrlBytes
+    timeout: u64
+    @core.json.Data(name: "rpId") site: str
+    @core.json.Data(name: "userVerification") user_verification: str
+}
+
+/// What a browser gets to start with: `NewPasskey` to trust it, `UsePasskey` to sign in.
+@derive(core.json.Data, Eq, Show)
+pub struct Begin<T> { @core.json.Data(name: "publicKey") options: T }
+
+/// What a browser made of `T`: `Made` when it is trusted, `Signed` when it signs in.
+@core.json.Data(go: "protocol.CredentialAssertionResponse")
+@derive(core.json.Data, Eq, Show)
+pub struct Passkey<T> {
+    id: str
+    @core.json.Data(name: "type") kind: str
+    @core.json.Data(name: "rawId") raw_id: core.json.UrlBytes
+    @core.json.Data(name: "authenticatorAttachment", omit) attachment: str
+    response: T
+}
+
+@derive(core.json.Data, Eq, Show)
+pub struct Made {
+    @core.json.Data(name: "clientDataJSON") client_data: core.json.UrlBytes
+    @core.json.Data(omit) transports: Vec<str>
+    @core.json.Data(name: "attestationObject") attestation: core.json.UrlBytes
+}
+
+@derive(core.json.Data, Eq, Show)
+pub struct Signed {
+    @core.json.Data(name: "clientDataJSON") client_data: core.json.UrlBytes
+    @core.json.Data(name: "authenticatorData") authenticator_data: core.json.UrlBytes
+    signature: core.json.UrlBytes
+    @core.json.Data(name: "userHandle", omit) user_handle: core.json.UrlBytes
+}
+
+@derive(Eq, Show)
+pub struct Unreadable { text: str }
+
+/// Reads what a browser made. Whether it is right is for whoever checks passkeys.
+///
+/// Shepherdr asks for no extensions, and what a browser says of them can be in a form that would
+/// be refused, so that part is dropped first. The rest is written again with one of each name,
+/// in order, and read: names that differ only in case then count in that order.
+pub fn read_passkey<T: core.json.Data>(body: [u8]) -> Passkey<T> fails { Unreadable } {
+    let all: core.json.Object<core.json.Raw> = core.json.read(body, .Whole) catch {
+        f => fail Unreadable { text: f.text(body, .Whole, "map[string]jsontext.Value") }
+    }
+    for name in all.entries.keys_cloned() { if core.text.same_fold(name, "clientExtensionResults") { all.entries.remove(name) } }
+    let rest = core.json.write(all, .Compact) catch { core.json.Unwritable { text } => fail Unreadable { text } }
+    let p: Passkey<T> = core.json.read(rest.view_of(), .First) catch {
+        f => fail Unreadable { text: f.text(rest.view_of(), .First, "protocol.CredentialAssertionResponse") }
+    }
+    p
+}

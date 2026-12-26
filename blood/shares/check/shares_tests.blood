@@ -1,0 +1,527 @@
+namespace shares.check
+
+/// A new folder on the disk for one test, below `TMPDIR`. It stays: a test removes nothing but what
+/// the store itself removes.
+fn new_place(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let place = "${std.sys.Env.var("TMPDIR") ?? "."}/$name-${core.private.random_hex(6) ?? "x"}"
+    core.folder.make_folders(place) ?? {}
+    place
+}
+
+layer Deaf: shares.Listener {
+    fn changed() {}
+    fn shared(_files: [shares.Record]) {}
+}
+
+/// A shares.Herdr TUI with one terminal, whose process is this test.
+layer OneTerminal(pid: i64): shares.Herdrs {
+    fn socket(herdr: shares.Herdr) -> Option<str> { if herdr == .Tui { .Some("/run/herdr.sock") } else { .None } }
+    fn terminal(_herdr: shares.Herdr, name: str) -> Option<shares.Terminal> fails { core.private.Refused } {
+        if name != "p1" { return .None }
+        .Some(shares.Terminal { pid, pane_id: "p1", terminal_id: "t1", place: "Harbour", tab: "", agent: "claude", status: "idle", space: .None })
+    }
+    fn is_current(_source: shares.Source) -> bool { true }
+}
+
+const FREE: uploads.Limit = uploads.Limit { bytes: .None }
+
+fn at_most(n: i64) -> uploads.Limit { uploads.Limit { bytes: .Some(n) } }
+
+fn keep_now(s: shares.Store, name: str, data: [u8], source: Option<shares.Source>) -> shares.Record needs { core.owner.Owner, core.folder.Folders, shares.Listener, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { shares.Unkept, core.private.Refused } {
+    let file = s.begin(name, data.len().to_i64())?
+    let written: Result<(), core.private.Refused> = try file.write(data)
+    if written is .Err(e) {
+        s.abort(move file)
+        fail core.private.refused(e.text)
+    }
+    s.commit(move file, source)?
+}
+
+fn names_in(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let all = [e.name.clone() for e in std.sys.Fs.list(path) ?? []]
+    all.sort()
+    all
+}
+
+fn source(pane: str, pid: i64) -> shares.Source { shares.Source { herdr: "tui", pane_id: pane.clone(), terminal_id: "t1", pid, start: 5, place: "Harbour", tab: "", agent: "" } }
+
+fn refusal(s: shares.Store, size: i64) -> Option<shares.Unkept> needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.sys.Random } {
+    match try s.begin("x", size) { .Ok(file) => { s.abort(move file); .None }, .Err(e) => .Some(e) }
+}
+
+fn seen_in(s: shares.Store) -> Vec<bool> { [r.seen for r in s.list()] }
+
+fn count_in(text: str) -> Option<u64> needs { std.sys.Random } { match try shares.read_index(std.bytes.of_str(text)) { .Ok(r) => .Some(r.len()), .Err(_) => .None } }
+
+fn entry(id: str, name: str, size: str) -> str { "{\"id\":\"$id\",\"name\":\"$name\",\"size\":$size,\"shared_at\":\"2026-01-01T00:00:00Z\",\"seen\":false}" }
+
+fn made_by(place: str, program: [str]) -> (Option<str>, bool) needs { core.owner.Owner, core.folder.Folders, uploads.Log, shares.Listener, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } {
+    let s = shares.Store.open(place, FREE, FREE, program) ?? return (.None, false)
+    defer s.close()
+    let result: Option<str> = .None
+    let id = ""
+    scope {
+        let making = fork { s.make_pictures() }
+        let kept: Option<shares.Record> = try keep_now(s, "a.jpg", std.bytes.of_str("x".repeat(300_000)), .None)
+        if kept is .Some(r) {
+            id = r.id.clone()
+            match s.picture(r.id) { .Some(p) => { let shares.Picture { file, content, record: _ } = move p; std.sys.close_quiet(move file); result = .Some(content) }, .None => {} }
+        }
+        s.stop()
+        making.join_ok()
+    }
+    (result, std.sys.Fs.exists("$place/$id/.thumbnail") ?? false)
+}
+
+/// Closes a small picture and says of which kind it is.
+fn taken(move p: Option<shares.Picture>) -> Option<str> needs { std.sys.Fs } {
+    match move p {
+        .Some(picture) => {
+            let shares.Picture { file, content, record: _ } = move picture
+            std.sys.close_quiet(move file)
+            .Some(content)
+        }
+        .None => .None
+    }
+}
+
+/// Shares two files and stops.
+fn first_run(place: str) -> (shares.Record, shares.Record) needs { core.owner.Owner, core.folder.Folders, uploads.Log, shares.Listener, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { shares.Unopened, shares.Unkept, core.private.Refused, std.sys.IoError } {
+    let s = shares.Store.open(place, FREE, FREE, [])?
+    defer s.close()
+    match try shares.Store.open(place, FREE, FREE, []) {
+        .Ok(second) => { second.close(); assert false }
+        .Err(e) => assert e == .InUse { text: "another Shepherdr is already using the folder $place; give this one a different -share-dir" }
+    }
+    let a = keep_now(s, "../a b.txt", b"hello", .Some(source("p1", 7)))?
+    let b = keep_now(s, "a b.txt", b"", .None)?
+    assert a.name == "a b.txt" && a.size == 5 && !a.seen && shares.is_id(a.id)
+    assert names_in("$place/${a.id}") == ["a b.txt"]
+    assert std.sys.Fs.stat("$place/${a.id}/a b.txt")?.mode & 0o777 == 0o600
+    (a, b)
+}
+test "files stay until they are deleted, and a start clears what a stop left behind" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Deaf, OneTerminal(1) } {
+        let place = "${new_place("store")}/shared"
+        let (a, b) = first_run(place)?
+
+        // A file that was arriving, one that was listed and still arriving, a folder without a file, an
+        // index that was being written, and folders that belong to others.
+        std.sys.Fs.write("$place/.incoming/${"1".repeat(32)}", std.bytes.of_str("half"))?
+        for folder in [".incoming/${b.id}.new", "2".repeat(32), "tickets", "ABC"] { core.folder.make_folders("$place/$folder")? }
+        std.sys.Fs.write("$place/.shared-1234", std.bytes.of_str("{"))?
+        std.sys.Fs.write("$place/ABC/mine", std.bytes.of_str(""))?
+        // A file that is really gone. Its small picture goes too.
+        std.sys.Fs.remove("$place/${b.id}/a b.txt")?
+        std.sys.Fs.write("$place/${b.id}/.thumbnail", b"")?
+
+        let again = shares.Store.open(place, FREE, FREE, [])?
+        defer again.close()
+        assert again.list() == [a.clone()]
+        assert names_in(place).len() == 5 && names_in(place).contains("tickets") && names_in(place).contains("ABC")
+        assert names_in("$place/.incoming").len() == 0
+        assert names_in("$place/ABC") == ["mine"]
+        let .Some((fd, _)) = again.open_file(a.id) else { assert false; return }
+        defer std.sys.close_quiet(move fd)
+        // It can be read to its end after it was deleted.
+        assert again.delete([a.id.clone(), b.id.clone()]) == shares.Deleted { deleted: [a.id.clone()], gone: [b.id.clone()], problem: .None }
+        let bytes = core.private.read_file(fd, 100)?
+        assert bytes is .Some(d) && d.view_of().eq(b"hello")
+        match again.open_file(a.id) { .Some((open, _)) => { std.sys.close_quiet(move open); assert false }, .None => {} }
+        assert !std.sys.Fs.exists("$place/${a.id}")?
+    } }
+}
+
+test "what doesn't fit is refused before it is stored, and what is arriving counts" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Deaf, OneTerminal(1) } {
+        let place = new_place("limits")
+        let s = shares.Store.open("$place/shared", at_most(10), at_most(15), [])?
+        defer s.close()
+        assert refusal(s, 11) == .Some(.TooLarge { limit: 10 })
+        assert refusal(s, -1) is .Some(.Broken { .. })
+        let one = s.begin("one", 10)?
+        assert refusal(s, 6) == .Some(.Full { kept: 0, total: 15 })
+        assert refusal(s, 5) is .None
+        assert (try one.write(b"12345")) is .Ok(_) && (try one.write(b"123456")) is .Err(_)
+        // One that ends too early isn't kept, and makes room again.
+        assert (try s.commit(move one, .None)) == .Err(core.private.refused("unexpected EOF"))
+        assert refusal(s, 10) is .None
+        assert names_in("$place/shared/.incoming").len() == 0 && s.list().len() == 0
+        let _ = keep_now(s, "two", b"0123456789", .None)?
+        assert refusal(s, 6) == .Some(.Full { kept: 10, total: 15 })
+    } }
+}
+
+test "without limits, announced sizes can't add up to a fault" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Deaf, OneTerminal(1) } {
+        let none = uploads.Limit { bytes: .None }
+        let s = shares.Store.open("${new_place("endless")}/shared", none, none, [])?
+        defer s.close()
+        let files = Vec.new_linear<shares.Incoming>()
+        for name in ["one", "two", "three"] {
+            match try s.begin(name, std.i64.MAX) { .Ok(file) => files.push_linear(move file), .Err(_) => {} }
+        }
+        assert files.len() == 3
+        files.drain_with { move file => s.abort(move file) }
+        assert keep_now(s, "four", b"4", .None)?.size == 1
+    } }
+}
+
+test "files are seen once a list that has them is in view" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Deaf, OneTerminal(1) } {
+        let s = shares.Store.open("${new_place("seen")}/shared", FREE, FREE, [])?
+        defer s.close()
+        let (one, two) = (source("p1", 7), source("p2", 8))
+        let a = keep_now(s, "a", b"", .Some(one.clone()))?
+        let b = keep_now(s, "b", b"", .Some(two.clone()))?
+        let c = keep_now(s, "c", b"", .None)?
+        s.show(1, .Of { handle: one.handle(), herdr: "", pane_id: "", terminal_id: "" })
+        assert seen_in(s) == [true, false, false]
+        // Files that arrive meanwhile are seen at once, until it is hidden.
+        assert keep_now(s, "d", b"", .Some(one.clone()))?.seen && !keep_now(s, "e", b"", .Some(two.clone()))?.seen
+        s.hide(1)
+        assert !keep_now(s, "f", b"", .Some(one.clone()))?.seen
+        s.show(2, .Of { handle: "", herdr: "tui", pane_id: "p2", terminal_id: "t1" })
+        assert seen_in(s) == [true, true, false, true, true, false]
+        s.show(2, .All)
+        assert seen_in(s) == [true, true, true, true, true, true]
+        let _ = (a, b, c)
+    } }
+}
+
+test "an index that Shepherdr wouldn't write is refused" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System } {
+        let id = "a".repeat(32)
+        assert count_in("{\"files\":[${entry(id, "a", "1")}],\"version\":1} and more") == .Some(1)
+        for bad in [
+            "", "[]", "{\"files\":[],\"version\":2}", "{\"files\":[],\"version\":1,\"x\":1}"
+            "{\"files\":[${entry("../a", "a", "1")}],\"version\":1}", "{\"files\":[${entry(id, "../a", "1")}],\"version\":1}"
+            "{\"files\":[${entry(id, "a", "-1")}],\"version\":1}", "{\"files\":[${entry(id, "a", "1")},${entry(id, "b", "1")}],\"version\":1}"
+        ] { assert count_in(bad) is .None }
+    } }
+}
+
+test "a terminal is believed only if its process started the command" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System } {
+        let me = std.sys.Process.pid().to_i64()
+        let claim = shares.Claim { tui: .Some(shares.TuiClaim { socket: "/run/../run/herdr.sock", pane: "p1" }), core: .None }
+        provide { OneTerminal(me) } {
+            assert shares.attribute(me, claim) is .Some((s, _)) && s.pid == me && s.place == "Harbour" && shares.is_running(s) && !shares.is_closed(s)
+            // Another process, another pane and another Herdr's socket.
+            assert shares.attribute(1, claim) is .None
+            assert shares.attribute(me, shares.Claim { tui: .Some(shares.TuiClaim { socket: "/run/herdr.sock", pane: "p2" }), core: .None }) is .None
+            assert shares.attribute(me, shares.Claim { tui: .Some(shares.TuiClaim { socket: "/run/other.sock", pane: "p1" }), core: .None }) is .None
+            assert shares.attribute(me, shares.Claim { tui: .Some(shares.TuiClaim { socket: "run/herdr.sock", pane: "p1" }), core: .None }) is .None
+            assert shares.agent_by_id("p1")?.source.pid == me
+            assert (try shares.agent_by_id("p9")) == .Err(.NotThere)
+            assert (try shares.agent_terminal(.Core, "p1")) == .Err(.Unread { text: "that Herdr isn't followed" })
+        }
+        provide { OneTerminal(1) } { assert shares.attribute(me, claim) is .None }
+        assert shares.is_closed(source("p1", 0x7FFF_FFF0)) && !shares.is_closed(source("p1", 0)) && !shares.is_closed(source("p1", -1))
+    } }
+}
+
+test "a decode ends when nobody wants it any more" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Deaf, OneTerminal(1) } {
+        let place = "${new_place("decode")}/shared"
+        // It gets the size as one more word, so this waits for minutes.
+        let s = shares.Store.open(place, FREE, FREE, ["/bin/sleep", "600"])?
+        defer s.close()
+        let start = std.sync.wait_clock_ns()
+        scope {
+            let making = fork { s.make_pictures() }
+            let a = keep_now(s, "a.png", b"abc", .None) ?? { assert false; return }
+            // A request waits for two seconds, and no longer.
+            assert taken(s.picture(a.id)) is .None
+            let waited = std.sync.wait_clock_ns() - start
+            assert waited > 1_900_000_000 && waited < 4_000_000_000
+            assert s.delete([a.id.clone()]).deleted.len() == 1
+            // The next one starts at once.
+            let _ = keep_now(s, "b.png", b"abc", .None) ?? { assert false; return }
+            let _ = std.tasks.sleep(std.time.millis(300)) catch { _ => {} }
+            s.stop()
+            making.join_ok()
+        }
+        assert std.sync.wait_clock_ns() - start < 6_000_000_000
+        assert names_in("$place/.incoming").len() == 0
+    } }
+}
+
+test "only a picture's own fault is remembered" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Deaf, OneTerminal(1) } {
+        let place = "${new_place("fault")}/shared"
+        // The size comes after these words, as `$0`.
+        assert made_by(place, ["/bin/sh", "-c", "cat > /dev/null; printf ab"]) == (.Some("image/png"), true)
+        assert made_by(place, ["/bin/sh", "-c", "printf '\\377'"]) == (.Some("image/jpeg"), true)
+        assert made_by(place, ["/bin/sh", "-c", "exit 3"]) == (.None, true)
+        assert made_by(place, ["/bin/sh", "-c", "kill -SEGV $$$$"]) == (.None, true)
+        assert made_by(place, ["/bin/sh", "-c", "head -c 2000000 /dev/zero"]) == (.None, true)
+        assert made_by(place, ["/bin/sh", "-c", "true"]) == (.None, false)
+        assert made_by(place, ["/nowhere/decoder"]) == (.None, false)
+        // Nothing that it has open leads to the files, and it is ended when it takes too much memory.
+        assert made_by(place, ["/bin/sh", "-c", "for f in /dev/fd/*; do case $$(readlink $$f) in */shared*) exit 3;; esac; done; printf ab"]) == (.Some("image/png"), true)
+        assert made_by(place, ["/bin/sh", "-c", "exec tail -c 3000000000 /dev/zero"]) == (.None, true)
+    } }
+}
+
+
+/// Asks for a ticket, and says after how many milliseconds the answer came, and what it was.
+fn ask_beside(socket: str, idle: u64) -> (u64, str) needs { core.owner.Owner, core.folder.Folders, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { std.sys.IoError } {
+    let silent = Vec.new_linear<std.os.Fd>()
+    defer silent.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+    for _ in 0..idle { silent.push_linear(std.sys.Unix.connect(socket)?) }
+    let start = std.sync.wait_clock_ns()
+    let said = try { let _ = shares.send_ticket(socket, b"{}")?; "" } catch { core.private.Refused { text } => text }
+    ((std.sync.wait_clock_ns() - start) / 1_000_000, said)
+}
+
+test "connections that say nothing take no place from commands" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Deaf, OneTerminal(1), shares.NoTickets() } {
+        let place = "${std.sys.Env.var("TMPDIR") ?? "."}/i"
+        let store = shares.Store.open("$place/shared", FREE, FREE, [])?
+        defer store.close()
+        let door = shares.listen("$place/s")?
+        let doors = std.sync.Channel.new<shares.Door>(1)
+        match doors.try_send(move door) { .Ok(_) => {}, .Err(.Full { item } | .Closed { item }) => item.close() }
+        let result: Result<(u64, str), std.sys.IoError> = .Ok((0, ""))
+        scope {
+            let serving = fork { if (try doors.recv()) is .Ok(d) { shares.serve(store, move d, shares.Options { origin: "", min_rate: 0 }) } }
+            result = try ask_beside("$place/s", 3 * shares.MOST_COMMANDS)
+            store.stop()
+            serving.join_ok()
+        }
+        doors.close_drain { move d => d.close() }
+        let (took, said) = result?
+        // They are given up after 10 seconds.
+        assert took < 5_000
+        assert said == ""
+    } }
+}
+
+test "a command that waited for a place longer than for its first line is served" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Deaf, OneTerminal(1), shares.NoTickets() } {
+        let place = "${std.sys.Env.var("TMPDIR") ?? "."}/w"
+        let store = shares.Store.open("$place/shared", FREE, FREE, [])?
+        defer store.close()
+        let door = shares.listen("$place/s")?
+        let doors = std.sync.Channel.new<shares.Door>(1)
+        match doors.try_send(move door) { .Ok(_) => {}, .Err(.Full { item } | .Closed { item }) => item.close() }
+        let said = "nothing"
+        let freed = std.sync.Channel.new<std.os.Fd>(1)
+        let stalled = Vec.new_linear<std.os.Fd>()
+        scope {
+            let serving = fork { if (try doors.recv()) is .Ok(d) { shares.serve(store, move d, shares.Options { origin: "", min_rate: 0 }) } }
+            // These begin a file and say nothing more, so all places are taken.
+            for _ in 0..shares.MOST_COMMANDS {
+                let fd = std.sys.Unix.connect("$place/s") catch { _ => break }
+                let lines = std.bytes.Bytes.new()
+                lines.push_str("{\"claim\":{}}\n{\"name\":\"a.txt\",\"size\":100}\n")
+                let _ = try std.sys.Net.send_from(fd, lines, 0)
+                stalled.push_linear(move fd)
+            }
+            if stalled.try_remove(0) is .Some(fd) { match freed.try_send(move fd) { .Ok(_) => {}, .Err(.Full { item } | .Closed { item }) => std.sys.Net.close_quiet(move item) } }
+            let freeing = fork {
+                std.tasks.sleep(std.time.seconds(12)) catch { _ => {} }
+                if (try freed.recv()) is .Ok(fd) { std.sys.Net.close_quiet(move fd) }
+            }
+            said = try { let _ = shares.send_ticket("$place/s", b"{}")?; "" } catch { core.private.Refused { text } => text }
+            freeing.join_ok()
+            store.stop()
+            serving.join_ok()
+        }
+        assert stalled.len() == shares.MOST_COMMANDS - 1 && said == ""
+        stalled.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+        freed.close_drain { move fd => std.sys.Net.close_quiet(move fd) }
+        doors.close_drain { move d => d.close() }
+    } }
+}
+
+test "a list that can't be written is named with its whole path" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Deaf, OneTerminal(1) } {
+        let place = "${std.sys.Env.var("TMPDIR") ?? "."}/n/shared"
+        let store = shares.Store.open(place, FREE, FREE, [])?
+        defer store.close()
+        std.sys.Fs.create_dir("$place/shared.json")?
+        let file = store.begin("a.txt", 0)?
+        let text = try { let _ = store.commit(move file, .None)?; "" } catch { core.private.Refused { text } => text }
+        assert text.starts_with("list the shared file: write the shared files index: rename $place/.shared-") && text.ends_with(" $place/shared.json: file exists")
+    } }
+}
+
+test "a socket's folder with too long a name is refused with the limit" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, std.tasks.PoolTasks } {
+        let place = std.sys.Env.var("TMPDIR") ?? "."
+        let most = std.os.UNIX_PATH_MAX - 14
+        assert place.len() + 2 <= most
+        let folder = "$place/${"x".repeat(most - place.len() - 1)}"
+        shares.listen("$folder/s")?.close()
+        let refused = try { shares.listen("${folder}y/s")?.close(); "" } catch { core.private.Refused { text } => text }
+        assert refused.ends_with("the folder's path has ${most + 1} bytes, and it can have $most at most")
+    } }
+}
+
+/// What was logged, one line each.
+layer Noted(lines: std.sync.Shared<std.sync.Mutex<Vec<str>>>): uploads.Log {
+    fn write(level: uploads.Level, text: str, facts: [(str, str)]) {
+        let all: Vec<str> = [text.clone()]
+        for (name, value) in facts { all.push("$name=$value") }
+        if level == .Warn { lines.with_mutex { mut l => l.push(std.text.join(all, "|")) } }
+    }
+}
+
+/// Starts on this folder with room for 10 bytes, shares one more file if there is any, and stops.
+/// Answers the names that are listed, whether `hidden` can be opened, what was logged, and the new file.
+fn one_start(place: str, new: str, hidden: str) -> (Vec<str>, bool, Vec<str>, str) needs { core.owner.Owner, core.folder.Folders, shares.Listener, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { shares.Unopened, shares.Unkept, core.private.Refused } {
+    let none: Vec<str> = []
+    let lines = std.sync.Shared.new(std.sync.Mutex.new(none))
+    defer std.sync.Shared.release_mutex(move lines)
+    let id = ""
+    provide { Noted(lines) } {
+        let s = shares.Store.open(place, FREE, at_most(10), [])?
+        defer s.close()
+        let names = [r.name.clone() for r in s.list()]
+        let opens = match s.open_file(hidden) { .Some((fd, _)) => { std.sys.close_quiet(move fd); true }, .None => false }
+        if new != "" { id = keep_now(s, new, b"0123456789", .None)?.id }
+        (names, opens, lines.with_mutex { mut l => l.clone() }, id)
+    }
+}
+
+fn kept_line(count: u64, size: str, place: str, ids: str) -> Vec<str> {
+    ["Shared files are kept that the list doesn't name, so they aren't shown. To show them again, stop Shepherdr and put the old shared.json back. If you don't need them, delete their folders|count=$count|size=$size|folder=$place|ids=$ids"]
+}
+
+test "files that the list doesn't name are kept, and shown again once it does" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Deaf } {
+        for lost in ["", "{\"files\":[],\"version\":1}", "{\"files\":null,\"version\":1}", "{\"version\":1}"] {
+            let place = "${new_place("lost")}/shared"
+            let (a, b) = provide { Silent } { first_run(place)? }
+            let list = std.sys.Fs.read("$place/shared.json")?
+            if lost == "" { std.sys.Fs.remove("$place/shared.json")? } else { std.sys.Fs.write("$place/shared.json", std.bytes.of_str(lost))? }
+            // Not a shared file's folder: nothing is said about it.
+            std.sys.Fs.write("$place/${"c".repeat(32)}", b"x")?
+            let ids: Vec<str> = [a.id.clone(), b.id.clone()]
+            ids.sort()
+            let both = std.text.join(ids, " ")
+
+            // They take no room, so sharing goes on, and a list that names something again deletes nothing.
+            let (names, opens, said, new) = one_start(place, "new.txt", a.id)?
+            assert names.len() == 0 && !opens && said == kept_line(2, "5 B", place, both)
+            let (names, opens, said, _) = one_start(place, "", a.id)?
+            assert names == ["new.txt"] && !opens && said == kept_line(2, "5 B", place, both)
+
+            std.sys.Fs.write("$place/shared.json", list)?
+            let (names, opens, said, _) = one_start(place, "", a.id)?
+            assert names == ["a b.txt", "a b.txt"] && opens && said == kept_line(1, "10 B", place, new)
+            assert std.sys.Fs.read("$place/${a.id}/a b.txt")? == b"hello" && names_in("$place/$new") == ["new.txt"]
+            assert std.sys.Fs.exists("$place/${"c".repeat(32)}")?
+        }
+    } }
+}
+
+test "a list that is rightly empty keeps nothing and says nothing" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Deaf } {
+        let place = "${new_place("empty")}/shared"
+        let (_, _, first, id) = one_start(place, "a.txt", "")?
+        provide { Silent } {
+            let s = shares.Store.open(place, FREE, FREE, [])?
+            defer s.close()
+            assert s.delete([id.clone()]).deleted == [id.clone()]
+        }
+        let (names, _, said, _) = one_start(place, "", id)?
+        assert names.len() == 0 && first.len() == 0 && said.len() == 0
+        assert names_in(place) == [".incoming", "shared.json"]
+    } }
+}
+
+/// Shares a file while something has the name of its folder. Answers why not, and how many are listed.
+fn blocked_share(place: str) -> (str, u64) needs { core.owner.Owner, core.folder.Folders, uploads.Log, shares.Listener, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { shares.Unopened, shares.Unkept } {
+    let s = shares.Store.open(place, FREE, FREE, [])?
+    defer s.close()
+    let file = s.begin("a.txt", 0)?
+    core.folder.make_folders("$place/${names_in("$place/.incoming")[0]}/in the way") ?? {}
+    match try s.commit(move file, .None) { .Ok(_) => ("", s.list().len()), .Err(e) => (e.text.clone(), s.list().len()) }
+}
+
+test "a share whose folder can't move into place isn't listed" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Deaf } {
+        let place = "${new_place("blocked")}/shared"
+        let (why, listed) = blocked_share(place)?
+        assert why.starts_with("list the shared file: move the shared file into place: ") && listed == 0
+        assert names_in(place) == [".incoming", "shared.json"] && names_in("$place/.incoming").len() == 0
+        assert count_in(std.sys.Fs.read_text("$place/shared.json")?) == .Some(0)
+    } }
+}
+
+/// Changes something about the file at `at` in the folder `own`, or gives it back as it was. Permissions
+/// are changed through `fds`, the folder and the file, since a closed one can't be opened again.
+fn spoil(how: str, own: str, at: str, fds: (std.os.Fd, std.os.Fd), back: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match how {
+        "file closed" => std.sys.set_file_mode(fds.1, if back { 0o600 } else { 0 })?
+        "file open to others" => std.sys.set_file_mode(fds.1, if back { 0o600 } else { 0o644 })?
+        "folder closed" => std.sys.set_file_mode(fds.0, if back { 0o700 } else { 0 })?
+        "folder open to others" => std.sys.set_file_mode(fds.0, if back { 0o700 } else { 0o755 })?
+        "another size" => std.sys.Fs.write(at, if back { b"hello" } else { b"hell" })?
+        "a link" => if back { std.sys.Fs.remove(at)?; std.sys.Fs.rename("$own/moved", at)? } else { std.sys.Fs.rename(at, "$own/moved")?; std.sys.Fs.symlink("moved", at)? }
+        _ => { assert false }
+    }
+}
+
+fn can_open(s: shares.Store, id: str) -> bool needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } {
+    match s.open_file(id) { .Some((fd, _)) => { std.sys.close_quiet(move fd); true }, .None => false }
+}
+
+fn handle(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadNonBlockNoFollow, 0)? }
+
+fn close_both(move fds: (std.os.Fd, std.os.Fd)) needs { std.sys.Fs } {
+    let (a, b) = move fds
+    std.sys.close_quiet(move a)
+    std.sys.close_quiet(move b)
+}
+
+/// Starts while this is wrong with the file, and puts it right. Answers the names listed, whether the file
+/// and its small picture could be opened before and after that, and what was logged.
+fn troubled_start(how: str, place: str, r: shares.Record) -> (Vec<str>, Vec<bool>, Vec<str>) needs { core.owner.Owner, core.folder.Folders, shares.Listener, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { shares.Unopened, std.sys.IoError } {
+    let lines = std.sync.Shared.new_mutex(Vec.new<str>())
+    defer std.sync.Shared.release_mutex(move lines)
+    let own = "$place/${r.id}"
+    let fds = (handle(own)?, handle("$own/${r.name}")?)
+    defer close_both(move fds)
+    spoil(how, own, "$own/${r.name}", fds, false)?
+    provide { Noted(lines) } {
+        let s = shares.Store.open(place, FREE, FREE, [])?
+        defer s.close()
+        let got: Vec<bool> = [can_open(s, r.id), taken(s.picture(r.id)).is_some()]
+        spoil(how, own, "$own/${r.name}", fds, true)?
+        got.push(can_open(s, r.id))
+        got.push(taken(s.picture(r.id)).is_some())
+        ([x.name.clone() for x in s.list()], got, lines.with_mutex { mut l => l.clone() })
+    }
+}
+
+test "a listed file that can't be opened stays, and is given out again once it can be" {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Deaf } {
+        let place = "${new_place("trouble")}/shared"
+        let r = provide { Silent } {
+            let s = shares.Store.open(place, FREE, FREE, [])?
+            defer s.close()
+            keep_now(s, "a.png", b"hello", .None)?
+        }
+        let small = "$place/${r.id}/.thumbnail"
+        std.sys.Fs.write(small, b"\x89PNG")?
+        let fd = handle(small)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 0o600)?
+        for (how, why) in [("file closed", "permission denied"), ("file open to others", "shared file must be one owner-only 0600 regular file"), ("folder closed", "shared file folder must be an owner-only 0700 folder")
+            ("folder open to others", "shared file folder must be an owner-only 0700 folder"), ("another size", "shared file has another size than when it was shared"), ("a link", "shared file must be one owner-only 0600 regular file")] {
+            let (names, opened, said) = troubled_start(how, place, r)?
+            let line = "Shared files are kept that can't be opened as they were shared, so they aren't given out. They stay in the list, and open again once Shepherdr can read them unchanged|count=1|size=5 B|folder=$place|ids=${r.id}|error=$why"
+            if names != ["a.png"] || opened != [false, false, true, true] || said != [line.clone()] { std.sys.Stdio.eprintln("$how: $names $opened $said") }
+            assert names == ["a.png"] && opened == [false, false, true, true] && said == [line]
+        }
+        // Gone, but something else is in its folder.
+        std.sys.Fs.rename("$place/${r.id}/a.png", "$place/${r.id}/other")?
+        let (names, _, said, _) = one_start(place, "", r.id)?
+        assert names.len() == 0 && said.len() == 2 && said[0] == "A shared file is missing, so it was removed from the list|id=${r.id}" && said[1] == kept_line(1, "5 B", place, r.id)[0]
+        assert names_in("$place/${r.id}") == ["other"]
+    } }
+}

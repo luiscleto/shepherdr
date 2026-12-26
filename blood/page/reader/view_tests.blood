@@ -1,0 +1,270 @@
+namespace page.reader
+
+/// Reader with a made-up browser around it. Only `selected` and the numbers in `at` come from it.
+struct Phone { d: page.dom.Tree, v: View, at: page.dom.Scrolled }
+
+priv fn phone() -> Phone {
+    let d = page.dom.Tree.new()
+    let mount = d.make(.Div, "", "")
+    d.put(mount, page.dom.ROOT, NONE)
+    let v = View.new(mut d, mount, "w%3A1", "term", "&terminal=term&herdr=tui")
+    d.put(v.hint, page.dom.ROOT, NONE)
+    let at = v.at
+    let p = Phone { d: move d, v: move v, at }
+    p.at.room = 100.0
+    p.v.refresh(mut p.d, true, false)
+    p
+}
+
+/// Whether the browser was asked something with `text` in it since the last time.
+priv fn Phone.asked(mut p: Phone, text: str) -> bool {
+    let b = p.d.out.bytes.view_of()
+    let found = false
+    let i: u64 = 0
+    while i + text.len() <= b.len() {
+        if b[i..i + text.len()].eq(text) { found = true }
+        i += 1
+    }
+    p.d.out.bytes.clear()
+    found
+}
+
+priv fn Phone.does(mut p: Phone, how: page.dom.Scrolling) {
+    p.at.how = how
+    p.v.scrolled(mut p.d, p.at)
+}
+
+priv fn output(ansi: str, more: str) -> str { "{\"ansi\":\"$ansi\",\"cols\":80,\"rows\":24,\"generation\":1,\"terminal_id\":\"term\"$more}" }
+
+/// The read ends with this output, which makes the text `height` high.
+priv fn Phone.gets(mut p: Phone, text: str, height: f64) {
+    p.v.replied(mut p.d, 200, text)
+    p.does(.Measured { key: ANSWER })
+    p.at.height = height
+    if p.v.at.how is .Measured { key: ANSWER } { p.does(.Measured { key: DRAWN }) }
+}
+
+priv fn Phone.hinted(p: Phone) -> bool { !p.d.has(p.v.hint, .Hidden) }
+
+test "a first read asks for 500 lines, and older ones for 500 more until nothing new comes" {
+    let p = phone()
+    assert p.asked("/api/terminal/read?pane=w%3A1&lines=500&source=recent-unwrapped&terminal=term&herdr=tui")
+    p.does(.Near)
+    p.gets(output("one", ""), 1000.0)
+    p.at.top = 900.0
+    p.does(.Scroll)
+    assert !p.asked("lines=1000")
+    p.at.top = 100.0
+    p.does(.Near)
+    assert p.asked("lines=1000")
+    // What is being read stays in place.
+    p.gets(output("two", ""), 1700.0)
+    assert p.v.at.top == 800.0
+    p.at.top = 0.0
+    p.does(.Near)
+    p.gets(output("two", ""), 1700.0)
+    assert !p.hinted()
+    p.asked("")
+    p.does(.Near)
+    assert !p.asked("lines=")
+}
+
+test "output joins one read every 150 ms, and one more follows the one under way" {
+    let p = phone()
+    p.gets(output("one", ""), 90.0)
+    p.asked("")
+    p.v.refresh_soon(mut p.d)
+    p.does(.Measured { key: SOON })
+    assert p.v.waiting
+    p.v.refresh_soon(mut p.d)
+    p.v.waited(mut p.d)
+    assert p.asked("lines=500")
+    p.v.refresh(mut p.d, false, false)
+    p.v.refresh(mut p.d, false, false)
+    assert !p.asked("lines=500")
+    p.gets(output("two", ""), 90.0)
+    assert p.asked("lines=500") && p.v.output_text == "two"
+}
+
+test "a wrong answer leaves the output that shows" {
+    let wrong = [
+        "", "{}", output("x", "").replace("80", "1"), output("x", "").replace("80", "1001"), output("x", "").replace("24", "0")
+        output("x", "").replace("\"term\"", "\"other\""), output("x", "").replace(":1,", ":2,"), output("x", "").replace(":1,", ":-1,")
+    ]
+    for text in wrong {
+        let p = phone()
+        p.gets(output("one", ""), 90.0)
+        p.v.refresh(mut p.d, true, false)
+        p.v.replied(mut p.d, 200, text)
+        assert p.v.output_text == "one" && p.v.loading.is_none()
+    }
+    let p = phone()
+    p.v.replied(mut p.d, 500, output("x", ""))
+    assert p.v.output_text == "" && p.v.loading.is_none()
+    // A terminal that starts anew counts only after the connection was lost.
+    p.v.refresh(mut p.d, true, false)
+    p.gets(output("one", ""), 90.0)
+    p.v.reset(mut p.d)
+    p.v.refresh(mut p.d, true, false)
+    p.gets(output("two", "").replace(":1,", ":7,"), 90.0)
+    assert p.v.output_text == "two"
+}
+
+test "new output waits while someone reads or selects" {
+    let p = phone()
+    p.gets(output("one", ""), 1000.0)
+    p.at.top = 500.0
+    p.does(.Scroll)
+    p.v.refresh_soon(mut p.d)
+    p.does(.Measured { key: SOON })
+    assert p.v.new_output && !p.v.waiting
+    p.at.top = 890.0
+    p.does(.Scroll)
+    p.does(.Measured { key: SOON })
+    assert !p.v.new_output && p.v.waiting
+    p.v.waited(mut p.d)
+    // Selected while the answer was on its way: nothing may change under it.
+    p.v.replied(mut p.d, 200, output("two", ""))
+    p.at.selected = true
+    p.does(.Selection)
+    p.does(.Measured { key: ANSWER })
+    assert p.v.new_output && p.v.output_text == "one"
+    p.at.selected = false
+    p.does(.Selection)
+    p.does(.Measured { key: SOON })
+    assert !p.v.new_output && p.v.waiting
+}
+
+test "an older read that a selection stopped goes on once it is cleared" {
+    let p = phone()
+    p.gets(output("one", ""), 1000.0)
+    p.does(.Near)
+    p.v.replied(mut p.d, 200, output("two", ""))
+    p.at.selected = true
+    p.does(.Measured { key: ANSWER })
+    assert p.v.output_text == "one"
+    p.asked("")
+    p.at.selected = false
+    p.does(.Selection)
+    assert p.asked("lines=1000")
+}
+
+test "the hint needs a clear move up and an older read without anything new" {
+    let p = phone()
+    p.gets(output("one", ""), 90.0)
+    p.at.delta = -10.0
+    p.at.held = page.dom.Held { shift: false, alt: false, ctrl: true, meta: false, alt_graph: false }
+    p.does(.Wheel)
+    p.at.held = page.dom.NOT_HELD
+    p.at.buttons = 1
+    p.does(.Wheel)
+    p.at.buttons = 0
+    assert !p.v.hint_wanted
+    p.does(.Wheel)
+    assert p.asked("lines=1000")
+    p.gets(output("one", ""), 90.0)
+    assert p.hinted() && p.d.item(p.v.hint_text).text == "More history may be available in Terminal."
+    // Changed output needs fresh evidence.
+    p.v.refresh(mut p.d, false, false)
+    p.gets(output("two", ""), 90.0)
+    assert !p.hinted()
+    p.v.dismiss_hint(mut p.d)
+    p.does(.Wheel)
+    p.gets(output("two", ""), 90.0)
+    assert !p.hinted()
+}
+
+test "a finger asks once, only straight down and only near the top" {
+    let p = phone()
+    p.gets(output("one", ""), 1000.0)
+    p.at.touches = 1
+    p.at.x = 50.0
+    p.at.y = 50.0
+    p.does(.TouchStart)
+    p.at.y = 65.0
+    p.does(.TouchMove)
+    assert !p.v.hint_wanted && p.v.finger.is_some()
+    p.at.x = 70.0
+    p.does(.TouchMove)
+    assert !p.v.hint_wanted && p.v.finger.is_none()
+    p.does(.TouchStart)
+    p.at.y = 90.0
+    p.at.top = 200.0
+    p.does(.TouchMove)
+    assert p.v.finger.is_some()
+    p.at.top = 100.0
+    p.does(.TouchMove)
+    assert p.v.hint_wanted && p.v.finger.is_none()
+}
+
+test "a full-screen program that is there at first shows its hint at once" {
+    let p = phone()
+    p.gets(output("one", ",\"alternate_screen\":true"), 90.0)
+    assert p.hinted() && p.d.item(p.v.hint_text).text == "This program keeps its own history. Scroll it in Terminal."
+    p.v.refresh(mut p.d, false, false)
+    p.gets(output("two", ",\"alternate_screen\":true"), 90.0)
+    assert p.hinted()
+    p.v.refresh(mut p.d, false, false)
+    p.gets(output("three", ""), 90.0)
+    assert !p.hinted()
+    p.v.refresh(mut p.d, false, false)
+    p.gets(output("four", ",\"alternate_screen\":true"), 90.0)
+    assert !p.hinted()
+}
+
+test "hiding Reader reads nothing and keeps the message" {
+    let p = phone()
+    p.gets(output("one", ""), 90.0)
+    p.v.show_composer(mut p.d)
+    p.v.typed(mut p.d, "hello")
+    p.asked("")
+    for _ in 0..10 {
+        p.v.present(mut p.d, false)
+        p.v.present(mut p.d, true)
+    }
+    assert !p.asked("lines=") && p.v.text == "hello" && p.v.open(p.d) && p.v.output_text == "one"
+    p.v.present(mut p.d, false)
+    p.v.refresh_soon(mut p.d)
+    p.v.refresh(mut p.d, true, false)
+    assert p.v.new_output && !p.asked("lines=")
+}
+
+test "a ready message goes after the draft" {
+    let p = phone()
+    p.v.append(mut p.d, "one")
+    p.v.append(mut p.d, "two")
+    assert p.v.text == "one two"
+    p.v.set_text(mut p.d, "one\n")
+    p.v.append(mut p.d, "two")
+    assert p.v.text == "one\ntwo"
+}
+
+test "any answers and moves leave Reader working" (seed: u64, moves: [u8; 200]) {
+    let p = phone()
+    let texts = [
+        output("one", ""), output("two\\nthree", ",\"alternate_screen\":true"), output("one", "").replace(":1,", ":18446744073709551615,"), "", "{", "[]", "null"
+        output("one", "").replace("80", "1e999"), output("\\u001b[3", ""), "{\"ansi\":\"x\"}"
+    ]
+    for m in moves {
+        let n = (m >> 4).to_u64()
+        p.at.top = [0.0f64, 100.0, 500.0, 1.0e300, -5.0, std.f64.NAN][(seed + n) % 6]
+        p.at.selected = m & 64 != 0
+        match m & 15 {
+            0 | 1 => p.v.replied(mut p.d, if n == 15 { 500 } else { 200 }, texts[n % texts.len()])
+            2 | 3 => p.does(.Measured { key: ANSWER })
+            4 => p.does(.Measured { key: SOON })
+            5 => p.does(.Measured { key: DRAWN })
+            6 => p.does(.Near)
+            7 => p.does(.Selection)
+            8 => p.does(.Scroll)
+            9 => p.does([page.dom.Scrolling.Wheel, .TouchStart, .TouchMove, .TouchEnd][n % 4])
+            10 => p.v.waited(mut p.d)
+            11 => p.v.refresh(mut p.d, n & 1 != 0, n & 2 != 0)
+            12 => p.v.refresh_soon(mut p.d)
+            13 => p.v.present(mut p.d, n & 1 != 0)
+            14 => if n & 1 != 0 { p.v.reset(mut p.d) } else { p.v.pause(mut p.d) }
+            _ => p.v.dismiss_hint(mut p.d)
+        }
+        assert p.v.lines <= MOST && (p.v.visible || p.d.has(p.v.hint, .Hidden)) && (p.v.queued.is_none() || p.v.loading.is_some())
+    }
+}

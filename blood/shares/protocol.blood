@@ -1,0 +1,34 @@
+/// What the command and Shepherdr say to each other: lines of JSON over a socket that only this user
+/// can open.
+///
+/// The command begins with `{"claim":…}`. For each file it sends `{"name","size"}`, waits for
+/// `{"ready":true}` or an error, sends exactly that many bytes and reads the result.
+///
+/// `shepherdr share --ticket` first sends `{"size":-1,"link":N}` and waits for `{"tickets":true}` or
+/// an error. `shepherdr ticket` sends one `{"size":-1,"ticket":{…}}` and reads its answer. The size
+/// makes a Shepherdr from before tickets refuse the line instead of storing an empty file.
+namespace shares
+
+@derive(core.json.Data)
+@core.json.Data(go: "shares.opening")
+struct Opening { claim: Claim }
+
+@derive(core.json.Data)
+@core.json.Data(go: "shares.fileHeader")
+struct FileHead { name: str, size: i64, @core.json.Data(omit) link: i64, @core.json.Data(omit) ticket: core.json.Raw }
+
+/// Shepherdr's answer to one file: that it may come, that it is kept, or an error for the agent.
+@derive(core.json.Data)
+@core.json.Data(go: "shares.Reply")
+struct Reply {
+    /// Every Shepherdr that has tickets sets this.
+    @core.json.Data(omit) tickets: bool = false
+    /// Why a file that is kept wasn't linked to its ticket.
+    @core.json.Data(omit) unlinked: str = ""
+    @core.json.Data(omit) ready: bool = false
+    @core.json.Data(omit) id: str = ""
+    @core.json.Data(omit) name: str = ""
+    @core.json.Data(omit) size: i64 = 0
+    @core.json.Data(omit) address: str = ""
+    @core.json.Data(omit) error: str = ""
+}

@@ -1,0 +1,6 @@
+/// `tables`: writes the Unicode tables of `core.text`.
+Package {
+    name: "tables"
+    entry: "tables.main"
+    caps: [.Env, .Fs, .Stdio]
+}

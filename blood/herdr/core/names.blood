@@ -1,0 +1,201 @@
+/// The names the Herdr app gives a terminal's program and a tab.
+namespace herdr.core
+
+/// What the app calls a terminal's program, and whether the program said itself that it is an agent.
+@derive(Eq, Show)
+pub struct Shown { key: str, name: str, agent: bool }
+
+/// From what the program reported, or else what runs in front, or else what it started with.
+pub fn program(t: Terminal) -> Shown {
+    let app = if t.status is .Some(s) { s.app.clone() } else { "" }
+    if t.foreground is .Some(f) && f.argv.len() > 0 { resolve(app, f.argv) } else { resolve(app, t.argv) }
+}
+
+priv fn entry(key: str, name: str) -> Shown {
+    let shown = name.clone()
+    if shown == "" { for p in PROGRAMS { if p.key == key { shown = p.name.clone() } } }
+    if shown == "" { shown = key.clone() }
+    Shown { key: key.clone(), name: shown, agent: false }
+}
+
+/// A key, or else another process name. The key `agent` yields to Cursor's process name `agent`.
+priv fn find(name: str) -> Option<str> {
+    let by_key = ""
+    let by_name = ""
+    for p in PROGRAMS {
+        if by_key == "" && core.text.same_fold(p.key, name) { by_key = p.key.clone() }
+        if by_name == "" && p.also != "" {
+            for other in p.also.split(" ") { if core.text.same_fold(other, name) { by_name = p.key.clone() } }
+        }
+    }
+    if by_name != "" && (by_key == "" || by_key == "agent") { by_key = by_name }
+    if by_key == "" { .None } else { .Some(by_key) }
+}
+
+priv fn is_one_of(list: [str], name: str) -> bool {
+    for each in list { if each == name { return true } }
+    false
+}
+
+/// The app starts commands in the person's shell, as `zsh -ic '"$@"; exec "$0" -i' zsh COMMAND...`.
+priv fn is_wrapped(argv: [str]) -> bool {
+    if argv.len() <= 4 || !is_one_of(SHELLS, base_name(argv[0])) { return false }
+    argv[1].starts_with("-") && argv[1].ends_with("c") && (argv[2].contains("\"$$@\"")
+        || argv[2] == "command $$argv[2..]; exec $$argv[1] -i" || argv[2] == "command $$argv[2..]; exec $$argv[1] -li")
+}
+
+priv fn resolve(app: str, whole: [str]) -> Shown {
+    if app != "" {
+        let .Some(key) = find(app) else { return Shown { key: "agent", name: app.clone(), agent: true } }
+        let shown = entry(key, "")
+        shown.agent = true
+        return shown
+    }
+    let from: u64 = 0
+    while is_wrapped(whole[from..whole.len()]) { from += 4 }
+    let argv = whole[from..whole.len()]
+    if argv.len() == 0 { return entry("shell", "") }
+    let first = base_name(argv[0])
+    // `node .../vite.js dev`, `npx vite`: the program they run, when it is known.
+    if is_one_of(INTERPRETERS, first) {
+        for argument in argv[1..argv.len()] {
+            if argument.starts_with("-") { continue }
+            let stem = base_name(argument)
+            for ending in [".js", ".mjs", ".cjs", ".ts", ".py", ".rb"] {
+                if stem.ends_with(ending) {
+                    stem = stem[0..stem.len() - ending.len()].clone()
+                    break
+                }
+            }
+            if find(stem) is .Some(key) && !is_one_of(INTERPRETERS, key) { return entry(key, "") }
+        }
+    }
+    if find(first) is .Some(key) { return entry(key, "") }
+    entry(if is_one_of(SHELLS, first) { "shell" } else { "program" }, first)
+}
+
+/// A command's file name: no folder, no dash of a login shell in front, no `.exe`.
+priv fn base_name(command: str) -> str {
+    let bytes: [u8] = command
+    let from = bytes.len()
+    while from > 0 && bytes[from - 1] != '/' && bytes[from - 1] != '\\' { from -= 1 }
+    while from < bytes.len() && bytes[from] == '-' { from += 1 }
+    let end = bytes.len()
+    if end - from >= 4 && core.text.same_fold(bytes[end - 4..end], ".exe") { end -= 4 }
+    core.text.owned(bytes[from..end])
+}
+
+priv fn is_braille(cp: u32) -> bool { cp >= 0x2800 && cp <= 0x28FF }
+
+/// Braille dots, and the stars and half circles of Claude Code.
+priv fn is_spinner(cp: u32) -> bool {
+    is_braille(cp) || cp == 0xB7 || cp == 0x2722 || cp == 0x2733 || cp == 0x2736 || cp == 0x273B || cp == 0x273D
+        || (cp >= 0x25D0 && cp <= 0x25D3)
+}
+
+/// Where the first character that `keep` refuses starts.
+priv fn past(text: [u8], keep: |u32| -> bool) -> u64 {
+    let at: u64 = 0
+    while at < text.len() {
+        let c = core.text.char_at(text, at)
+        if !keep(c.cp) { break }
+        at += c.width
+    }
+    at
+}
+
+priv fn rest_of(text: str, at: u64) -> str {
+    let bytes: [u8] = text
+    core.text.owned(bytes[at..bytes.len()])
+}
+
+/// A title as the app shows it: without an agent's spinner in front, or braille dots after a
+/// short prefix.
+priv fn shown_title(title: str) -> str {
+    let led = past(title, |c| is_spinner(c) || core.text.is_space(c))
+    if led < title.len() && led > 0 {
+        let spins = false
+        let space = false
+        let at: u64 = 0
+        while at < led {
+            let c = core.text.char_at(title, at)
+            if is_spinner(c.cp) { spins = true }
+            space = core.text.is_space(c.cp)
+            at += c.width
+        }
+        if spins && space { return rest_of(title, led) }
+    }
+    let gap = title.find(" ") ?? return title.clone()
+    let prefix = title[0..gap].clone()
+    let after = title[gap + 1..title.len()].clone()
+    let end = after.find(" ") ?? after.len()
+    let dots: view str = after[0..end]
+    if prefix == "" || core.text.count(prefix) > 3 || past(prefix, |c| is_braille(c)) == prefix.len() { return title.clone() }
+    if dots == "" || past(dots, |c| is_braille(c)) < dots.len() { return title.clone() }
+    if end < after.len() {
+        let tail = after[end + 1..after.len()].clone()
+        let from = past(tail, |c| core.text.is_space(c))
+        if from < tail.len() { return "$prefix ${rest_of(tail, from)}" }
+    }
+    prefix
+}
+
+/// Whether a title can start with it: a letter, a number, an opening bracket or an opening quote.
+priv fn leads(cp: u32) -> bool {
+    if core.text.is_letter(cp) || core.text.is_digit(cp) { return true }
+    let low: u64 = 0
+    let high = LEADS.len() / 2
+    while low < high {
+        let mid = (low + high) / 2
+        if LEADS[mid * 2 + 1] < cp { low = mid + 1 } else { high = mid }
+    }
+    low < LEADS.len() / 2 && LEADS[low * 2] <= cp
+}
+
+/// Any number, for a path's start.
+priv fn is_number(cp: u32) -> bool { core.text.is_digit(cp) || (leads(cp) && !core.text.is_letter(cp) && !is_opening(cp)) }
+
+/// The opening brackets and quotes in `LEADS`: all the rest there are numbers.
+priv fn is_opening(cp: u32) -> bool {
+    match cp {
+        0x28 | 0x5B | 0x7B | 0xAB | 0xF3A | 0xF3C | 0x169B => true
+        _ => (cp >= 0x2018 && cp <= 0x2045) || cp == 0x207D || cp == 0x208D || (cp >= 0x2308 && cp <= 0x2329)
+            || (cp >= 0x2768 && cp <= 0x2774) || (cp >= 0x27C5 && cp <= 0x29FC) || (cp >= 0x2E02 && cp <= 0x2E5B)
+            || (cp >= 0x3008 && cp <= 0x301D) || (cp >= 0xFD3F && cp <= 0xFF62)
+    }
+}
+
+/// `~/x`, `/x` and `C:\x`.
+priv fn is_path(title: str) -> bool {
+    let bytes: [u8] = title
+    let at = past(bytes, |c| c != '~' && c != '/' && !core.text.is_letter(c) && !is_number(c))
+    if at >= bytes.len() { return false }
+    if bytes[at] == '~' || bytes[at] == '/' { return true }
+    std.text.is_ascii_alpha(bytes[at]) && at + 2 < bytes.len() && bytes[at + 1] == ':' && bytes[at + 2] == '\\'
+}
+
+/// The most characters of a name that nobody gave: a program's comes from its command, which
+/// Herdr Core doesn't shorten.
+pub const MOST_OF_NAME: u64 = 256
+
+/// The name in the app's tab bar: the one a person gave the tab, or else that of its first
+/// agent or terminal. A tab that nobody named, or that is named after its agent, has the agent's
+/// own title when that says something. Without a `lead` its first pane isn't a terminal.
+pub fn tab_label(name: str, lead: Option<Terminal>) -> str {
+    let label = automatic_label(name, lead)
+    if label == name { return label }
+    core.text.owned(core.text.first(label, MOST_OF_NAME))
+}
+
+priv fn automatic_label(name: str, lead: Option<Terminal>) -> str {
+    let .Some(t) = lead else { return if name != "" { name.clone() } else { "Terminal" } }
+    let p = program(t)
+    let base = if name != "" { name.clone() } else { p.name.clone() }
+    if !p.agent || (name != "" && name != p.name) { return base }
+    let title = shown_title(t.title)
+    let live = rest_of(title, past(title, |c| !leads(c)))
+    if live.starts_with("[ ! ] ") || live.starts_with("[ . ] ") { live = live[6..live.len()].clone() }
+    live = core.text.owned(core.text.trim(live))
+    if live == "" || live == t.address || live == p.name || is_path(title) || live.contains("@") || core.text.lower(live) == p.key { return base }
+    live
+}

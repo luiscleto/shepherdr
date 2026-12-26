@@ -1,0 +1,130 @@
+/* The Bloodhound theme, made after blood-lang.org: white on near-black, and torn red blocks for what
+   waits for the person. No other block is red: main buttons are white, and what is chosen has a red
+   stroke. Nothing here moves anything. First the colours, by the names in `page.css`, then what
+   they alone can't do. */
+:root[data-theme="bloodhound"] {
+  color-scheme: dark;
+  --paper: #0a0909;
+  --paper-raised: #141212;
+  --paper-recessed: #211d1e;
+  --paper-control: #211d1e;
+  --paper-chip: #211d1e;
+  --paper-hover: #1b1819;
+  --paper-warning: #1b1819;
+  --paper-bar: #141212;
+  --ink: #fbfaf8;
+  --ink-muted: #bab4b0;
+  --ink-badge: #dedad5;
+  --ink-marker: #bab4b0;
+  --ink-stale: #aba5a1;
+  --ink-glyph: #bab4b0;
+  --ink-placeholder: #aba5a1;
+  --ink-key-note: #c6c1bc;
+  --line: #3d3738;
+  --line-strong: #867d7b;
+  --line-row: #2e2a2b;
+  --line-guide: #4a4243;
+  --line-button: #867d7b;
+  --accent: #ff6b7b;
+  --focus: #ffffff;
+  --fill: #fbfaf8;
+  --on-fill: #0a0909;
+  --alarm: #f43c53;
+  --on-alarm: #0a0405;
+  --working: #93d6a4;
+  --blocked: #ff8994;
+  --idle: #93b8f0;
+  --done: #8fd3d8;
+  --unknown: #b3adaa;
+  --reconnecting: #93b8f0;
+  --agent-neutral: #c9c5bf;
+  --agent-claude: #e58a6c;
+  --agent-codex: #8ab0ea;
+  --agent-gemini: #b7a6f2;
+  --agent-antigravity: #8bcbd0;
+  --agent-grok: #c9c5bf;
+  --agent-omp: #d795cb;
+  --agent-opencode: #9fbf5f;
+  --scrim: #000000b0;
+  --scrim-settings: #000000a0;
+  --scrim-terminal: #000000b0;
+  --shadow-card: #00000059;
+  --shadow-panel: #00000066;
+  --shadow-menu: #000000a6;
+  --shadow-settings: #000000a6;
+  --shadow-sheet: #000000bf;
+  --shadow-keys: #00000080;
+  --shadow-notice: #00000099;
+  --dot-edge: #ffffff59;
+
+  /* The Blood terminal's own, for Reader, which looks the same. The selection is its red over its ground. */
+  --terminal-paper: #0a0909;
+  --terminal-text: #e6e3dd;
+  --terminal-cursor: #ff4057;
+  --terminal-selection: #56111b;
+  --terminal-0: #2a2627;
+  --terminal-1: #ff4d61;
+  --terminal-2: #8fce9f;
+  --terminal-3: #edc478;
+  --terminal-4: #8ab0ea;
+  --terminal-5: #d795cb;
+  --terminal-6: #8bcbd0;
+  --terminal-7: #c9c5bf;
+  --terminal-8: #7f7876;
+  --terminal-9: #ff8590;
+  --terminal-10: #aae2b8;
+  --terminal-11: #fada99;
+  --terminal-12: #aac8fa;
+  --terminal-13: #e8b2de;
+  --terminal-14: #abe2e6;
+  --terminal-15: #f6f3ee;
+  --torn: url("data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22120%22 height=%2230%22 viewBox=%220 0 120 30%22><path fill=%22%23f43c53%22 d=%22M2 1L9.2 1.8L16.5 1.7L23.8 1.7L31 1.9L38.2 1.3L45.5 1.3L52.8 1.6L60 2L67.2 1.3L74.5 0.9L81.8 0.2L89 0.7L96.2 1.1L103.5 0.3L110.8 1.1L118 2L119.7 5L119.2 10L119.4 15L118.9 20L119.1 25L118 28.5L110.8 29.1L103.5 30L96.2 29.9L89 30L81.8 30L74.5 30L67.2 30L60 30L52.8 30L45.5 29.4L38.2 29.3L31 29.1L23.8 29.1L16.5 28.8L9.2 28.9L2 29.3L1.1 25L1.1 20L1.1 15L0.8 10L0.3 5Z%22/></svg>");
+  --glow: radial-gradient(90% 60% at 25% 0%, #dc1f3a14, transparent 75%);
+
+  /* It belongs to the page and scrolls away with it, so it is painted once. */
+  background: var(--glow) 0 0 / 100% min(100vh, 48rem) no-repeat var(--paper);
+}
+:root[data-theme="bloodhound"] .reader-scroll { background-image: var(--glow); }
+/* The terminal's dim grey is too faint on the glow for a page that is read. */
+:root[data-theme="bloodhound"] .reader-output { --terminal-8: #8f8785; }
+
+:root[data-theme="bloodhound"] .workspace-set { border-left-color: var(--line-strong); }
+/* What waits for the person: a red block with torn edges. The picture reaches over the edge without moving anything. */
+:root[data-theme="bloodhound"] :is(.status-blocked, .workspace-summary-blocked, .attention-bar button:nth-child(2), .tag.you, .shared-files-action .shared-count-badge) { border-color: transparent; border-radius: 0; background: none; color: var(--on-alarm); border-image: var(--torn) 6 fill / 6px / var(--torn-reach, 1px) stretch; }
+:root[data-theme="bloodhound"] .status-blocked { --torn-reach: 4px 6px; }
+/* Heavier than bold, and as wide as before in every typeface. */
+:root[data-theme="bloodhound"] :is(.status-blocked, .workspace-summary-blocked, .attention-bar button:nth-child(2), .shared-files-action .shared-count-badge) { -webkit-text-stroke: 0.4px currentColor; }
+/* The heavy capitals stand over the tag's own words, which keep its place and are what is read out. */
+:root[data-theme="bloodhound"] .tag.you { position: relative; -webkit-text-fill-color: transparent; }
+:root[data-theme="bloodhound"] .tag.you::after { position: absolute; inset: 0; display: grid; place-items: center; -webkit-text-fill-color: var(--on-alarm); content: "FOR YOU"; content: "FOR YOU" / ""; font: 700 0.72rem/1 "IBM Plex Mono", ui-monospace, monospace; }
+:root[data-theme="bloodhound"] .status-blocked::before { background: currentColor; }
+:root[data-theme="bloodhound"] .terminal-more-dot { background: var(--alarm); }
+/* An error has a cross and a broken line around it, and is never filled. */
+:root[data-theme="bloodhound"] :is(.status-error, .workspace-summary-error) { border-radius: 0; background: none; color: var(--blocked); outline: 1px dashed currentColor; }
+:root[data-theme="bloodhound"] .status-error { outline-offset: 3px; }
+:root[data-theme="bloodhound"] .workspace-summary-error { outline-offset: -1px; }
+:root[data-theme="bloodhound"] :is(.status-error, .workspace-summary-error)::before { border-color: transparent; border-radius: 0; background: currentColor; clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%); }
+:root[data-theme="bloodhound"] .attention-bar button:nth-child(3) { border: 1px dashed var(--blocked); background: none; color: var(--blocked); }
+:root[data-theme="bloodhound"] .attention-bar button:last-child { border-color: var(--line-strong); background: var(--paper-recessed); color: var(--ink); }
+:root[data-theme="bloodhound"] .connection-dot-offline { background: none; box-shadow: inset 0 0 0 2px var(--blocked); }
+
+/* What is chosen or held down is white with a red stroke, like the tabs of blood-lang.org. */
+:root[data-theme="bloodhound"] :is(.herdr-switch, .t-switch, .keys-sheet) button[aria-pressed="true"] { border-color: var(--line-strong); background: var(--paper-recessed); box-shadow: inset 0 -4px var(--alarm); color: var(--ink); }
+:root[data-theme="bloodhound"] .keys-sheet .keys-categories button[aria-pressed="true"] { border-color: transparent transparent var(--alarm); background: none; box-shadow: none; }
+:root[data-theme="bloodhound"] :is(.t-pick button[aria-current], .t-move button[aria-pressed="true"], .t-opts label:has(input:checked), .t-row.here) { box-shadow: inset 4px 0 var(--alarm); }
+:root[data-theme="bloodhound"] input { accent-color: var(--ink); }
+:root[data-theme="bloodhound"] .sheet-options button[aria-checked="true"]::after { border-color: var(--accent); }
+:root[data-theme="bloodhound"] :is(.herdr-switch, .t-switch) button[aria-pressed="false"] { color: var(--ink-muted); }
+
+/* What can be pressed has an edge that is seen outdoors. */
+:root[data-theme="bloodhound"] :is(.keys-sheet button:not(.keys-categories *, .keys-send), .link-sheet button:not(.link-sheet-open), .workspace-expand-action, .home-filter, .t-strip button, .t-open-shot) { border-color: var(--line-strong); }
+:root[data-theme="bloodhound"] :is(.home-notifications, .home-connection-buttons > button) { color: var(--ink); }
+/* Beside Send, closing the message is no main button. */
+:root[data-theme="bloodhound"] .reader-composer .reader-composer-close { border-color: var(--line-strong); background: var(--paper-raised); color: var(--ink); }
+/* A main button that is switched off is grey. */
+:root[data-theme="bloodhound"] :is(.keys-send, .home-action-primary, .link-sheet-open, .new-space-action, .access-primary, .notification-primary, .reader-composer button, .files-panel-insert):disabled { border-color: var(--line-strong); background: var(--paper-recessed); color: var(--ink); opacity: 0.6; }
+
+/* Hints in every box; the browser's own grey is too dark here. */
+:root[data-theme="bloodhound"] ::placeholder { color: var(--ink-placeholder); }
+/* The sheet that stands for a file without a picture. Pictures keep their white ground. */
+:root[data-theme="bloodhound"] .doc-glyph { background: var(--paper-recessed); }

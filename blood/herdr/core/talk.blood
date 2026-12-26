@@ -1,0 +1,107 @@
+/// A question to Herdr Core for somebody who has other things to wait for meanwhile. Nothing here
+/// waits, and only `push` sends anything.
+namespace herdr.core
+
+/// How long one try to connect may take, and how long until the next one.
+pub const DIAL_NS: u64 = 50_000_000
+
+@derive(Copy, Eq)
+priv enum Stage { Hello, Greeted, Asked }
+
+/// A connection that asks one thing once it has said hello.
+pub linear struct Talk {
+    /// Empty until Herdr Core takes the connection.
+    priv link: Vec<Link>
+    priv dial_at: u64
+    /// When whatever is being done has to be finished.
+    until: u64
+    priv stage: Stage
+    priv method: str
+    /// The numbers of the two calls, and the calls.
+    priv ids: (u64, u64)
+    priv hello: std.bytes.Bytes
+    priv question: std.bytes.Bytes
+}
+
+/// What Herdr Core said.
+pub enum Heard<T> {
+    Nothing
+    /// It said hello. `ask` comes next.
+    Greeted
+    Answer { value: T }
+}
+
+/// Prepares to say hello, and to ask `method` with `params` after that.
+pub fn Client.begin<P: core.json.Data>(c: Client, method: str, move params: P) -> Talk fails { Failure } {
+    let ids = (c.next_id(), c.next_id())
+    let hello = request(ids.0, "hello", HelloParams { framed: false, generation: GENERATION })?
+    let question = request(ids.1, method, move params)?
+    Talk { link: Vec.new_linear<Link>(), dial_at: 0, until: std.sync.wait_clock_ns() + PATIENCE_NS, stage: .Hello, method: method.clone(), ids, hello, question }
+}
+
+pub fn Talk.close(move t: Talk, mut slot: std.sync.IoSlot) needs { std.sys.Net, std.sys.Poll } {
+    let Talk { link, dial_at: _, until: _, stage: _, method: _, ids: _, hello: _, question: _ } = move t
+    link.drain_with { move l => l.close(mut slot) }
+}
+
+/// What it waits for.
+pub fn Talk.add_sources(t: Talk, mut all: Vec<std.sync.WaitSource>) { for i in 0..t.link.len() { all.push(t.link[i].ready) } }
+
+/// When it has to look again even if nothing happens.
+pub fn Talk.wakes_at(t: Talk) -> u64 { if t.link.len() == 0 { std.num.min<u64>(t.dial_at, t.until) } else { t.until } }
+
+/// Goes on with what can be done now. `ready` is what the wait answered.
+pub fn Talk.hear<T: core.json.Data>(mut t: Talk, c: Client, mut slot: std.sync.IoSlot, ready: Option<std.sync.WaitSource>, now: u64) -> Heard<T> needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Failure } {
+    if now >= t.until { fail .Away { text: "i/o timeout" } }
+    if t.link.len() == 0 {
+        if now < t.dial_at { return .Nothing }
+        match dial(c.path, std.time.nanos(DIAL_NS))? {
+            .Some(fd) => {
+                let l = Link.new(move fd, mut slot, c.limit, t.until)?
+                l.out.push_bytes(t.hello.view_of())
+                t.link.push_linear(move l)
+            }
+            .None => t.dial_at = now + DIAL_NS * 2
+        }
+        return .Nothing
+    }
+    if ready != .Some(t.link[0].ready) { return .Nothing }
+    t.link[0].receive()?
+    let .Some(value) = t.link[0].next()? else { return .Nothing }
+    match t.stage {
+        .Hello => {
+            let r = answer_to(value, t.ids.0, "hello")?
+            c.check(r.answer<Hello>("hello") catch { f => fail of_hello(f) })?
+            t.stage = .Greeted
+            .Greeted
+        }
+        .Greeted => .Nothing
+        .Asked => .Answer { value: answer_to(value, t.ids.1, t.method)?.answer<T>(t.method)? }
+    }
+}
+
+/// Asks the question.
+pub fn Talk.ask(mut t: Talk) {
+    if !(t.stage is .Greeted) || t.link.len() == 0 { return }
+    t.link[0].out.push_bytes(t.question.view_of())
+    t.stage = .Asked
+}
+
+/// Whether Herdr Core has the whole question.
+pub fn Talk.is_asked(t: Talk) -> bool { t.stage is .Asked && !t.has_more() }
+
+/// Whether anything is still to be sent.
+pub fn Talk.has_more(t: Talk) -> bool { t.link.len() > 0 && t.link[0].out.len() > 0 }
+
+/// Sends as much as there is room for. `settle` has to follow.
+pub fn Talk.push(mut t: Talk) needs { std.sys.Net } fails { Failure } { if t.link.len() > 0 { t.link[0].push()? } }
+
+pub fn Talk.settle(mut t: Talk, mut slot: std.sync.IoSlot) needs { std.sys.Poll } fails { Failure } { if t.link.len() > 0 { t.link[0].settle(mut slot)? } }
+
+/// Takes what came after the answer, if `ready` is this connection.
+pub fn Talk.receive(mut t: Talk, ready: Option<std.sync.WaitSource>) needs { std.sys.Net } fails { Failure } {
+    if t.link.len() > 0 && ready == .Some(t.link[0].ready) { t.link[0].receive()? }
+}
+
+/// The next value of those.
+pub fn Talk.next(mut t: Talk) -> Option<Vec<u8>> fails { Failure } { if t.link.len() > 0 { t.link[0].next()? } else { .None } }

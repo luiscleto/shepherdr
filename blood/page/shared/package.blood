@@ -1,0 +1,6 @@
+/// `page.shared`: the Shared files page and the preview of one file.
+Package {
+    name: "page.shared"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "page.dom" }, Dep { name: "page.home" }, Dep { name: "page.markdown" }, Dep { name: "page.tickets" }]
+}

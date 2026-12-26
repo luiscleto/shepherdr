@@ -1,0 +1,31 @@
+namespace core.mac
+
+/// Runs on a Mac only; elsewhere both must answer nothing.
+test "it knows this process and who connected" {
+    provide { std.sys.Host, std.os.Libc, System } {
+        let me = std.sys.Process.pid().to_i64()
+        let (a, b) = std.os.unix_pair()?
+        let (who, own) = (peer(a), process(me))
+        std.sys.close_quiet(move a)
+        std.sys.close_quiet(move b)
+        if std.os.target() is .MacOs {
+            assert who == .Some(me)
+            let known = own ?? return
+            assert known.parent > 0
+            // Between 2020 and 2100.
+            assert known.start > 1_577_836_800_000_000 && known.start < 4_102_444_800_000_000
+            assert process(known.parent).is_some()
+            assert process(0x7fff_fff0) is .None && process(0) is .None && process(-1) is .None
+        } else {
+            assert who is .None && own is .None
+        }
+    }
+}
+
+test "a record is read where Go reads it" {
+    let r = Record { words: [0; 162] }
+    r.words[0] = 1_766_710_000
+    r.words[2] = 123_456
+    r.words[PARENT] = 501
+    assert read(r) == Process { parent: 501, start: 1_766_710_000_123_456 }
+}

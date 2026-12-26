@@ -1,0 +1,649 @@
+/// A terminal's page: its connection, size and status, who controls it, and what is typed.
+namespace page.shell
+
+/// What every screen needs to know of the browser.
+pub struct Around {
+    key: std.crypto.SipKey
+    now: f64, clock: f64
+    visible: bool
+    taps: Taps
+    /// The number of the last socket and of the last view.
+    sockets: u32, views: u32
+    /// A finger is the main pointer.
+    touch: bool
+    /// The terminal couldn't be loaded, so there is only Reader, until the page is loaded again. The
+    /// columns and rows that would fit.
+    alone: Option<(u64, u64)>
+    saved: page.reader.Saved
+}
+
+/// Reader is there, and the page has room for it.
+fn Around.has_reader(a: Around) -> bool { a.touch || a.alone.is_some() }
+
+struct Session {
+    socket: u32
+    mode: core.model.terminal.Mode
+    open: bool
+    /// The server's last word on it.
+    status: str
+    received: bool
+    sent: (u64, u64)
+    events: core.model.terminal.Events
+    requests: u64
+    /// Who controls the terminal here, as the server names them for sending files. Empty until known.
+    handle: str
+}
+
+/// `agent` is the server's short name for the agent that runs in it, or empty. `space` is where it was
+/// when the page opened.
+pub struct Target { herdr: page.home.Herdr, pane: str, id: str, title: str, status: str, agent: str, space: str }
+
+fn Target.same(a: Target, b: Target) -> bool { a.herdr == b.herdr && a.pane == b.pane && a.id == b.id }
+
+pub struct TermPage {
+    at: Target
+    screen: Screen
+    desk: page.reader.Desk
+    strip: page.reader.Strip
+    tickets: TicketsMenu
+    header: page.dom.Node, title: page.dom.Node, state: page.dom.Node, surface: page.dom.Node, mount: page.dom.Node
+    /// Over the top of the terminal, one below the other, so the terminal keeps its size.
+    notices: page.dom.Node
+    control: page.dom.Node
+    /// Opens and closes the terminal's own search. Reader has none.
+    search: page.dom.Node
+    searching: bool
+    links: LinkSheet
+    here: SharedHere
+    owner: page.reader.Owner
+    /// This page asked for control and doesn't know yet whether it got it.
+    acquiring: bool
+    /// A message to put at the cursor once this page controls the terminal, or empty.
+    ready_text: str
+    /// Connect to control it, not only to watch.
+    wants: bool
+    /// The columns and rows that fit.
+    size: Option<(u64, u64)>
+    tried: bool
+    session: Option<Session>
+    /// Connect like this once this socket has closed.
+    next: Option<(u32, core.model.terminal.Mode)>
+    /// When the person came to this page, and when they came or last asked for control.
+    opened: f64, focus_from: f64
+    /// Keys pressed in the terminal and still down.
+    pressed: Vec<str>
+    /// The last thing typed was a key press, so the text and paste after it are its own.
+    keyed: bool
+    dragging: bool
+}
+
+priv const SIZE_NOTE: str = "While you control here, the Herdr app window shows this screen's size. Release gives it back."
+
+pub fn TermPage.new(mut d: page.dom.Tree, mut a: Around, move at: Target, since: f64) -> TermPage {
+    let in_core = at.herdr == page.home.Herdr.Core
+    let header = d.make(.Header, "terminal-header", "")
+    let names = d.make(.Div, "terminal-title", "")
+    let title = d.make(.H1, "", at.title)
+    let state = d.make(.Span, "terminal-connection", "")
+    d.add(names, [title, state])
+    let home = d.button("terminal-home", "Home", LEAVE)
+    let search = page.reader.icon_button(mut d, "terminal-search", "Search", page.reader.SEARCH_ICON, SEARCH)
+    let strip = page.reader.Strip.new(mut d)
+    let tickets = TicketsMenu.new(mut d)
+    d.put(tickets.root, strip.node, page.dom.NONE)
+    d.add(header, [home, names, search, strip.more, strip.node])
+    let surface = d.make(.Div, "terminal-production-surface", "")
+    d.attr(surface, .AriaLabel, at.title)
+    let mount = d.make(.Div, "terminal-full-mount", "")
+    d.put(mount, surface, page.dom.NONE)
+    let notices = d.make(.Div, "terminal-notices", "")
+    d.put(notices, surface, page.dom.NONE)
+    d.class(page.dom.ROOT, if a.has_reader() { "terminal-screen terminal-reader-page terminal-shared-page" } else { "terminal-screen terminal-desktop-page" })
+    d.fill(page.dom.ROOT, [header, surface])
+    let links = LinkSheet.new(mut d, page.dom.ROOT, "the terminal")
+    let control = d.button("terminal-control-action", "Control", CONTROL)
+    d.flag(control, .Hidden, true)
+    let rest = "${if at.id == "" { "" } else { "&terminal=${form_escaped(at.id)}" }}&herdr=${if in_core { "core" } else { "tui" }}"
+    let subject = page.reader.Subject { escaped_pane: form_escaped(at.pane), terminal: at.id.clone(), rest, core: in_core }
+    let here = SharedHere.new(mut d, exact(at.herdr, at.pane, at.id))
+    d.put(here.button.button, strip.node, page.dom.NONE)
+    let desk = page.reader.Desk.new(mut d, a.has_reader(), a.saved, subject, surface, mount, notices, control, a.alone.is_some())
+    d.put(here.notice, notices, page.dom.NONE)
+    desk.set_agent(mut d, a.saved, at.agent)
+    desk.has_agent = at.status != ""
+    if desk.switch != page.dom.NONE { d.put(desk.switch, strip.node, page.dom.NONE) }
+    let settings = page.home.settings_button(mut d, "terminal-notifications")
+    d.put(settings, strip.node, page.dom.NONE)
+    for n in [surface, home, search, strip.more, tickets.trigger, here.button.button, desk.switch, settings] { if n != page.dom.NONE { d.out.watch_place(n) } }
+    for s in [page.dom.Sound.Keyup, .BeforeInput, .Paste, .FocusOut, .MouseDown, .MouseMove] { d.out.hear(mount, s, true) }
+    d.out.watch_viewport(true)
+
+    if a.alone.is_some() {
+        let words = d.make(.Div, "reader-history-banner", "The terminal couldn't start in this browser. Reader works. Reload the page to try again.")
+        d.attr(words, .Role, "status")
+        d.put(words, notices, page.dom.NONE)
+    }
+    let screen = Screen.open(mut d, mut a, mount, in_core)
+    let t = TermPage {
+        at: move at, screen: move screen, desk: move desk, strip: move strip, tickets: move tickets, header, title, state, surface, mount, notices, control, search, searching: false, links: move links, here: move here
+        owner: .Waiting, acquiring: false, ready_text: "", wants: true, size: a.alone, tried: false, session: .None, next: .None
+        opened: since, focus_from: since, pressed: [], keyed: false, dragging: false
+    }
+    t.show(mut d)
+    // Nothing will say what fits.
+    if t.size.is_some() { t.connect(mut d, mut a, .Control) }
+    t
+}
+
+fn TermPage.update(mut t: TermPage, mut d: page.dom.Tree, a: Around, title: str, status: str, agent: str) {
+    t.at.title = title.clone()
+    t.at.status = status.clone()
+    t.at.agent = agent.clone()
+    t.desk.set_agent(mut d, a.saved, agent)
+    t.desk.has_agent = status != ""
+    d.text(t.title, title)
+    d.attr(t.surface, .AriaLabel, title)
+    t.show(mut d)
+}
+
+/// Whether what is typed can reach the program: this page is connected and controls the terminal.
+fn TermPage.can_type(t: TermPage) -> bool { t.owner == page.reader.Owner.Controlling && t.desk.takes_typing() }
+
+/// Shows the status, the action, and whether the terminal takes keys.
+fn TermPage.show(mut t: TermPage, mut d: page.dom.Tree) {
+    t.desk.show(mut d, t.owner)
+    let reads = t.desk.reads()
+    d.flag(t.search, .Hidden, reads)
+    d.attr(t.search, .AriaExpanded, if t.searching { "true" } else { "false" })
+    if reads && t.searching { t.search_for(mut d, false) }
+    let word = match t.owner {
+        .Controlling => "Release"
+        .Observing => "Control"
+        .Occupied => "Take over"
+        _ => ""
+    }
+    // Leaving while files are on the way would leave what became of them unknown.
+    d.flag(t.tickets.trigger, .Disabled, t.desk.sends_files())
+    if t.desk.sends_files() { let _ = t.tickets.close(mut d, false, t.strip.more) }
+    d.flag(t.control, .Hidden, word == "")
+    d.flag(t.control, .Disabled, !t.desk.free())
+    t.here.allow(mut d, !t.desk.sends_files())
+    d.text(t.control, if word == "" { "Control" } else { word })
+    d.attr(t.control, .Title, if t.owner == page.reader.Owner.Controlling && t.at.herdr == page.home.Herdr.Core { SIZE_NOTE } else { "" })
+    let state = if t.desk.doing() != "" { t.desk.doing() } else { match t.owner {
+        .Controlling => "Controlling"
+        .Observing => "Observing"
+        .Occupied => "Controlled elsewhere · observing"
+        .Requesting => "Requesting control"
+        .Waiting => if t.tried { "Reconnecting" } else { "Connecting" }
+    } }
+    d.text(t.state, "${if t.at.status == "" { "" } else { "${t.at.status} · " }}$state${if t.desk.has_new_output() { " · New output" } else { "" }}")
+    t.screen.enable(mut d, t.can_type())
+    t.tell_size(mut d)
+}
+
+/// Opens or closes the terminal's search. It says so itself, also when its own buttons or keys do it.
+priv fn TermPage.search_for(mut t: TermPage, mut d: page.dom.Tree, open: bool) { t.screen.tell(mut d, .Search, [if open { 1 } else { 0 }]) }
+
+/// Escape in the header closes the search. In its box the search does that, in the terminal the key
+/// is the program's, and in a sheet it closes the sheet. Gives whether it was open.
+fn TermPage.close_search(mut t: TermPage, mut d: page.dom.Tree) -> bool {
+    if t.searching { t.search_for(mut d, false) }
+    t.searching
+}
+
+/// Closes the connection, giving up control first. Gives its socket, or 0 if there is none.
+priv fn TermPage.disconnect(mut t: TermPage, mut d: page.dom.Tree) -> u32 {
+    let .Some(s) = std.mem.replace(mut t.session, .None) else { return 0 }
+    d.out.stop_wait(WAIT_LIVE)
+    if s.mode != core.model.terminal.Mode.Observe && s.open {
+        d.out.send(s.socket, core.model.commands.Request { request_id: 0, command: .Release }.write())
+    }
+    d.out.hang_up(s.socket, 1000, "Client disconnect")
+    s.socket
+}
+
+fn TermPage.connect(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, mode: core.model.terminal.Mode) {
+    if t.size.is_none() { return }
+    t.tried = true
+    d.out.stop_wait(WAIT_RETRY)
+    t.owner = if mode != core.model.terminal.Mode.Observe {
+        .Requesting
+    } else {
+        if t.owner == page.reader.Owner.Occupied { .Occupied } else { .Waiting }
+    }
+    let old = t.disconnect(mut d)
+    t.desk.disconnected(mut d, a.saved)
+    t.show(mut d)
+    t.next = .None
+    if old != 0 {
+        t.next = .Some((old, mode))
+        return
+    }
+    t.dial(mut d, mut a, mode)
+}
+
+priv fn TermPage.dial(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, mode: core.model.terminal.Mode) {
+    let .Some(size) = t.size else { return }
+    a.sockets += 1
+    let path = "/api/terminal?pane=${form_escaped(t.at.pane)}&mode=${match mode { .Observe => "observe", .Control => "control", .Takeover => "takeover" }}"
+    path.push("&cols=${size.0}&rows=${size.1}")
+    if t.at.id != "" { path.push("&terminal=${form_escaped(t.at.id)}") }
+    path.push(match t.at.herdr { .Tui => "&herdr=tui", .Core => "&herdr=core" })
+    d.out.connect(a.sockets, path)
+    d.out.wait(WAIT_LIVE, SILENCE)
+    t.session = .Some(Session {
+        socket: a.sockets, mode, open: false, status: "Connecting", received: false, sent: size, events: core.model.terminal.Events {}, requests: 0, handle: ""
+    })
+}
+
+priv fn TermPage.wanted(t: TermPage) -> core.model.terminal.Mode { if t.wants { .Control } else { .Observe } }
+
+/// It has been silent for too long, or it is time to try again.
+fn TermPage.waited(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, key: u32) {
+    if key == WAIT_LIVE && t.session is .Some(s) { d.out.hang_up(s.socket, 4000, "Terminal stream timed out") }
+    if key == WAIT_RETRY {
+        t.desk.reset(mut d)
+        t.connect(mut d, mut a, t.wanted())
+    }
+    t.desk.waited(mut d, a.saved, key)
+    t.settle(mut d, mut a)
+}
+
+/// Whether the socket is, or was, this page's.
+fn TermPage.wire(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, socket: u32, wire: page.dom.Wire) {
+    if t.next is .Some(next) && next.0 == socket {
+        if wire is .Closed { .. } {
+            t.next = .None
+            t.dial(mut d, mut a, next.1)
+        }
+        return
+    }
+    let .Some(s) = std.mem.replace(mut t.session, .None) else { return }
+    if s.socket != socket {
+        t.session = .Some(move s)
+        return
+    }
+    match wire {
+        .Open => {
+            s.open = true
+            d.out.wait(WAIT_LIVE, SILENCE)
+            t.session = .Some(move s)
+        }
+        .NotText => t.session = .Some(move s)
+        .Text(text) => {
+            let event = s.events.read(text) catch { core.model.terminal.Refusal { .. } => {
+                // Browsers don't let a page close with this code, so the connection stays as it
+                // is, and closes later if nothing valid follows.
+                d.out.hang_up(socket, 1002, "Invalid terminal protocol")
+                t.session = .Some(move s)
+                return
+            } }
+            d.out.wait(WAIT_LIVE, SILENCE)
+            if event is .Status { message } { s.status = message.clone() }
+            if event is .Controller { handle } && s.mode != core.model.terminal.Mode.Observe { s.handle = handle.clone() }
+            t.session = .Some(move s)
+            match event {
+                .Frame { frame } => t.frame(mut d, a, frame)
+                .InputForwarded { request_id } => t.desk.arrived(mut d, request_id)
+                .KeyDone { request_id, result } => t.desk.key_done(mut d, a.saved, request_id, result)
+                _ => {}
+            }
+            t.settle(mut d, mut a)
+        }
+        .Closed { .. } => {
+            d.out.stop_wait(WAIT_LIVE)
+            t.desk.lost(mut d, a.saved)
+            let watched = s.mode == core.model.terminal.Mode.Observe
+            if s.status.contains("already has an attached client") || s.status.contains("taken over") {
+                t.wants = false
+                t.owner = .Occupied
+                t.connect(mut d, mut a, .Observe)
+            } else if !a.touch && !watched {
+                t.wants = false
+                t.owner = .Waiting
+                t.connect(mut d, mut a, .Observe)
+            } else {
+                t.owner = .Waiting
+                d.out.wait(WAIT_RETRY, AGAIN)
+            }
+            t.got_control(mut d, false)
+            t.settle(mut d, mut a)
+        }
+    }
+}
+
+priv fn TermPage.frame(mut t: TermPage, mut d: page.dom.Tree, a: Around, f: core.model.terminal.Frame) {
+    let .Some(s) = t.session else { return }
+    let controls = s.mode != core.model.terminal.Mode.Observe
+    let first = !s.received
+    t.screen.feed(mut d, f, controls)
+    t.desk.output(mut d)
+    // A program that asks to hear of the focus hears at once that it has it, also after a new connection.
+    let focused = controls && d.is_in(d.active, t.mount) && has_text(f.data(), "\x1b[?1004h")
+    if !first { return t.tell_focus(mut d, focused) }
+    t.mark_received()
+    t.say_view(mut d, a)
+    if controls {
+        t.owner = .Controlling
+        if t.size is .Some(size) { t.resize(mut d, size, false, .None) }
+        t.fit_again(mut d, a)
+    } else if t.owner != page.reader.Owner.Occupied {
+        t.owner = .Observing
+    }
+    t.got_control(mut d, controls)
+    t.show(mut d)
+    t.tell_focus(mut d, focused)
+    if a.touch || !controls { return }
+    // A sheet that closed since may still have the person typing what was for it.
+    // And whoever types in the search goes on with that.
+    if a.taps.closed < t.focus_from && !(t.searching && d.is_in(d.active, t.mount)) { t.screen.tell(mut d, .Focus, []) }
+    let text = std.mem.take(mut t.ready_text)
+    if text != "" && t.can_type() { t.screen.tell(mut d, .Paste, std.bytes.of_str(text)) }
+}
+
+priv fn TermPage.tell_focus(mut t: TermPage, mut d: page.dom.Tree, focused: bool) {
+    if focused && t.can_type() { if t.desk.key_waits() { t.desk.keep("\x1b[I", false) } else { t.pass_on(mut d, "\x1b[I", false) } }
+}
+
+priv fn TermPage.mark_received(mut t: TermPage) {
+    let .Some(s) = std.mem.replace(mut t.session, .None) else { return }
+    s.received = true
+    t.session = .Some(move s)
+}
+
+/// Says whether the page is in view, so what an agent does counts as seen.
+priv fn TermPage.say_view(t: TermPage, mut d: page.dom.Tree, a: Around) {
+    let .Some(s) = t.session else { return }
+    if t.at.herdr != page.home.Herdr.Core || !s.open { return }
+    d.out.send(s.socket, core.text.owned((core.json.write(core.model.commands.view(a.visible), .Compact) ?? std.bytes.Bytes.new()).view_of()))
+}
+
+/// Asks for this size, unless it was asked for already and `again` is false.
+priv fn TermPage.resize(mut t: TermPage, mut d: page.dom.Tree, size: (u64, u64), again: bool, keep: Option<bool>) {
+    let .Some(s) = std.mem.replace(mut t.session, .None) else { return }
+    if again || s.sent != size {
+        s.sent = size
+        if s.mode != core.model.terminal.Mode.Observe && s.open {
+            d.out.send(s.socket, core.model.commands.Request { request_id: 0, command: .Resize { cols: size.0, rows: size.1, keep } }.write())
+        }
+    }
+    t.session = .Some(move s)
+}
+
+/// Herdr Core gives a terminal the size of who used it last, so this asks again when the person
+/// comes back or types. Out of view the page lets the size go.
+priv fn TermPage.fit_again(mut t: TermPage, mut d: page.dom.Tree, a: Around) {
+    if t.at.herdr != page.home.Herdr.Core || t.owner != page.reader.Owner.Controlling { return }
+    if t.size is .Some(size) { t.resize(mut d, size, true, .Some(a.visible)) }
+}
+
+fn TermPage.seen(mut t: TermPage, mut d: page.dom.Tree, a: Around) {
+    t.say_view(mut d, a)
+    t.fit_again(mut d, a)
+}
+
+/// The terminal has something to say.
+fn TermPage.said(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, kind: u32, body: Vec<u8>) {
+    let .Some(told) = t.screen.heard(kind, body) else { return }
+    match told {
+        .Input(text) => t.type_text(mut d, text)
+        .Answer(text) => {
+            if t.can_type() { if t.desk.key_waits() { t.desk.keep(text, false) } else { t.pass_on(mut d, text, false) } }
+            t.tell_size(mut d)
+        }
+        .Key(key, text) => {
+            // Things may have changed since the key was pressed.
+            if !t.desk.can_send_key() {
+                t.desk.struck(mut d, .None)
+            } else if page.reader.is_stroke(key, text) {
+                let number = t.send(mut d, .Input { text })
+                t.desk.struck(mut d, number)
+            } else { t.desk.leave_to_herdr(key) }
+            t.settle(mut d, mut a)
+        }
+        .Size(size) => if t.size != .Some(size) {
+            t.size = .Some(size)
+            if t.owner == page.reader.Owner.Controlling { t.resize(mut d, size, false, .None) }
+            if t.screen.controls { t.screen.resize(mut d, size) }
+            if !t.tried { t.connect(mut d, mut a, t.wanted()) }
+        }
+        .Scroll(scroll) => if t.can_type() { let _ = t.send(mut d, .Scroll { scroll }) }
+        .Link(text) => d.out.read_link(text)
+        .Search(open) => {
+            t.searching = open
+            t.show(mut d)
+        }
+        // `Page.event` opens the page anew.
+        .Failed(_) => {}
+    }
+}
+
+priv fn TermPage.type_text(mut t: TermPage, mut d: page.dom.Tree, text: str) {
+    if !t.can_type() { return }
+    if t.desk.key_waits() { t.desk.keep(text, true) } else { t.pass_on(mut d, text, true) }
+}
+
+/// The person typed it, or else the terminal answered by itself. For an answer nothing waits. Only
+/// news of the focus has its place in the order: it goes before files that are sent after the tap
+/// that took the focus.
+priv fn TermPage.pass_on(mut t: TermPage, mut d: page.dom.Tree, text: str, typed: bool) {
+    let .Some(number) = t.send(mut d, .Input { text: text.clone() }) else { return }
+    if typed {
+        t.desk.typed_text(mut d, number)
+        t.show(mut d)
+    } else if text.contains("\x1b[I") || text.contains("\x1b[O") { t.desk.told_program(number) }
+}
+
+/// Herdr Core tells programs that they will hear of a new size, but never says one, and Neovim counts
+/// on it. So this passes on what the terminal says of its size to a program that asked, if that is
+/// the size that this page set. Every other size is followed by output at the right one, or by
+/// nothing while somebody else has set it.
+priv fn TermPage.tell_size(mut t: TermPage, mut d: page.dom.Tree) {
+    let .Some((size, report)) = std.mem.replace(mut t.screen.owed, .None) else { return }
+    if t.owner != page.reader.Owner.Controlling || !(t.session is .Some(s) && s.sent == size) { return }
+    if t.desk.is_free() {
+        if t.send(mut d, .Input { text: report }) is .Some(number) { t.desk.told_program(number) }
+    } else if t.desk.doing() != "" {
+        // What is on its way arrives first.
+        t.screen.owed = .Some((size, report))
+    }
+}
+
+/// Gives the number that the answer to input will name, or nothing if this can't be sent.
+priv fn TermPage.send(mut t: TermPage, mut d: page.dom.Tree, move command: core.model.commands.Command) -> Option<u64> {
+    let .Some(s) = std.mem.replace(mut t.session, .None) else { return .None }
+    let number: Option<u64> = .None
+    if s.open && s.mode != core.model.terminal.Mode.Observe && !(command is .Input { text } && text == "") {
+        if command is .Scroll { .. } { number = .Some(0) } else {
+            s.requests += 1
+            number = .Some(s.requests)
+        }
+        d.out.send(s.socket, core.model.commands.Request { request_id: number ?? 0, command }.write())
+    }
+    t.session = .Some(move s)
+    number
+}
+
+/// This page asked for control: `yes` if it has it now.
+priv fn TermPage.got_control(mut t: TermPage, mut d: page.dom.Tree, yes: bool) {
+    if !std.mem.replace(mut t.acquiring, false) { return }
+    t.desk.acquired(mut d, t.owner, yes)
+}
+
+/// Does what the desk wants, then shows how things stand.
+fn TermPage.settle(mut t: TermPage, mut d: page.dom.Tree, mut a: Around) {
+    while t.desk.wants.len() > 0 {
+        for want in move std.mem.take(mut t.desk.wants) {
+            match want {
+                .Fit => t.fit_again(mut d, a)
+                .Send(command) => {
+                    let number = t.send(mut d, command)
+                    t.desk.sent(mut d, a.saved, number)
+                }
+                .Strike(key) => if t.screen.number == 0 { t.desk.leave_to_herdr(key) } else { t.screen.strike(mut d, key) }
+                .Kept { text, typed } => t.pass_on(mut d, text, typed)
+                .TakeOver => t.acquire(mut d, mut a, .Takeover)
+                .Type(text) => {
+                    let can_type = t.can_type()
+                    t.screen.enable(mut d, can_type)
+                    t.screen.tell(mut d, .Typed, [])
+                    t.type_text(mut d, text)
+                    if !a.touch { t.screen.tell(mut d, .Focus, []) }
+                }
+                .SwitchTouch => t.screen.switch_touch(mut d, t.desk.as_mouse)
+                .SheetClosed => a.taps.sheet_closed(a.clock)
+                .IgnoreTaps => a.taps.changed = a.clock
+                .SendFiles { insert, text, files } => if t.session is .Some(s) && s.handle != "" {
+                    let path = "/api/terminal/files?herdr=${match t.at.herdr { .Tui => "tui", .Core => "core" }}"
+                    d.out.send_files(page.reader.SEND_FILES, path, page.reader.files_line(s.handle, insert, files, t.at.pane, t.at.id, text, t.at.space), files)
+                    t.desk.files_out(mut d)
+                } else { t.desk.files_stay(mut d) }
+            }
+        }
+    }
+    t.show(mut d)
+}
+
+/// The person pressed Control, Take over or Release.
+fn TermPage.press_control(mut t: TermPage, mut d: page.dom.Tree, mut a: Around) {
+    if !t.desk.free() { return }
+    match t.owner {
+        .Controlling => {
+            t.wants = false
+            t.connect(mut d, mut a, .Observe)
+        }
+        .Occupied => d.out.confirm(ASK_CONTROL, "Take control? The current controller will lose input.")
+        .Observing => t.acquire(mut d, mut a, .Control)
+        _ => {}
+    }
+}
+
+fn TermPage.acquire(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, mode: core.model.terminal.Mode) {
+    t.wants = true
+    t.focus_from = a.clock
+    t.acquiring = true
+    t.connect(mut d, mut a, mode)
+}
+
+/// Whether this tap may be meant for what was there before: the rest of a double tap that opened
+/// this page or closed a sheet over it, or a tap on what has just moved.
+fn TermPage.drops_tap(t: TermPage, d: page.dom.Tree, a: Around, e: page.dom.Heard) -> bool {
+    if a.clock - t.tickets.changed < DOUBLE_TAP && d.is_in(e.target, t.strip.node) { return true }
+    let head = d.is_in(e.target, t.header)
+    if !head && !d.is_in(e.target, t.surface) && !d.is_in(e.target, t.desk.bar) && !d.is_in(e.target, t.desk.agent_bar) { return false }
+    // The notices stay where they are when the end of the terminal moves.
+    e.moved < DOUBLE_TAP && !d.is_in(e.target, t.notices) || (!head && (a.clock - t.opened < DOUBLE_TAP || a.taps.ignored(a.clock)))
+}
+
+/// Something happened in the terminal, before the terminal itself hears of it.
+fn TermPage.heard(mut t: TermPage, mut d: page.dom.Tree, a: Around, e: page.dom.Heard) {
+    match e.sound {
+        .Keydown => {
+            // A key that was pressed elsewhere and is still down, such as the one that opened this page.
+            if e.again && !t.pressed.contains(e.place) {
+                d.out.ignore()
+                return
+            }
+            if !e.again && !t.pressed.contains(e.place) { t.pressed.push(e.place.clone()) }
+            // The program gets Shift+Tab, and the focus stays. While keys do nothing here it leaves.
+            if !a.touch && t.can_type() && e.key == "Tab" && e.held.shift { d.out.prevent() }
+            t.keyed = true
+            t.typed(mut d, a)
+        }
+        .Keyup => {
+            t.pressed.retain { x => x != e.place }
+            t.keyed = false
+        }
+        .BeforeInput | .Paste => {
+            let own = !t.keyed
+            t.keyed = false
+            if own { t.typed(mut d, a) }
+        }
+        .FocusOut => t.pressed.clear()
+        .MouseDown | .MouseMove => {
+            // A program can ask for taps on the terminal itself. A drag that has begun goes on.
+            let moves = e.sound == page.dom.Sound.MouseMove
+            if moves && t.dragging && e.buttons != 0 { return }
+            let closed = if a.touch { a.taps.ignored(a.clock) } else { a.taps.after_sheet(a.clock) || a.clock - t.here.closed < DOUBLE_TAP }
+            let drop = closed || a.clock - t.opened < DOUBLE_TAP || e.moved < DOUBLE_TAP
+            t.dragging = !moves && !drop
+            if !drop { return }
+            d.out.stop()
+            if moves { return }
+            d.out.prevent()
+            if !a.touch { t.screen.tell(mut d, .Focus, []) }
+        }
+        _ => {}
+    }
+}
+
+/// The person typed or pasted here, which is not what the terminal answers to a program.
+priv fn TermPage.typed(mut t: TermPage, mut d: page.dom.Tree, a: Around) { if t.can_type() { t.fit_again(mut d, a) } }
+
+/// A press on the page's own buttons. Gives whether it was for one of them.
+fn TermPage.press(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, target: page.dom.Node, n: page.dom.Node, act: u32) -> bool {
+    if n == t.strip.more {
+        if t.strip.toggle(mut d) { a.taps.changed = a.clock }
+        return true
+    }
+    t.close_after(mut d, mut a, n)
+    if act == SEARCH {
+        t.search_for(mut d, !t.searching)
+        return true
+    }
+    if d.is_in(n, t.tickets.root) {
+        t.tickets.press(mut d, mut a, n, t.strip.more)
+        return true
+    }
+    if act == DISMISS_HERE {
+        t.here.dismiss(mut d, a.clock)
+        a.taps.changed = a.clock
+        return true
+    }
+    if !t.desk.press(mut d, target, n, act, mut a.saved) { return false }
+    t.settle(mut d, mut a)
+    true
+}
+
+/// A choice in the strip closes it first, so what it opens returns the focus to More.
+fn TermPage.close_after(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, n: page.dom.Node) {
+    if d.is_in(n, t.strip.node) && t.strip.close(mut d, true) { a.taps.ignore_rest(a.clock) }
+}
+
+/// Closes the strip for a press outside it, or with `focus` for Escape.
+fn TermPage.close_strip(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, focus: bool) {
+    if t.strip.close(mut d, focus) { a.taps.changed = a.clock }
+}
+
+/// Takes the list of all shared files.
+fn TermPage.take_files(mut t: TermPage, mut d: page.dom.Tree, files: Vec<page.tickets.File>) {
+    let unseen = t.here.take(mut d, files)
+    t.strip.tell(mut d, unseen)
+}
+
+/// Puts a message where the person can send it: in the message box, or on a computer at the cursor.
+pub fn TermPage.fill(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, text: str) {
+    if !t.desk.fill(mut d, text) { t.ready_text = text.clone() }
+    t.settle(mut d, mut a)
+}
+
+/// Leaves room for an on-screen keyboard.
+fn TermPage.fit_viewport(mut t: TermPage, mut d: page.dom.Tree, a: Around, height: f64, top: f64) {
+    t.desk.sheet.fit(mut d, height, top)
+    if !a.has_reader() { return }
+    d.out.px(page.dom.ROOT, .Height, height)
+    d.out.px(page.dom.ROOT, .Top, top)
+}
+
+fn TermPage.leave(mut t: TermPage, mut d: page.dom.Tree, a: Around) {
+    d.out.stop_wait(WAIT_RETRY)
+    // Nothing waits for this one to have closed.
+    let _ = t.disconnect(mut d)
+    t.desk.leave(mut d)
+    t.screen.close(mut d)
+    d.out.watch_viewport(false)
+    d.fill(page.dom.ROOT, [])
+    d.out.style(page.dom.ROOT, .Height, "")
+    d.out.style(page.dom.ROOT, .Top, "")
+}

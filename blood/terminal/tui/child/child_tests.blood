@@ -1,0 +1,93 @@
+namespace terminal.tui.child
+
+/// Reads until its output ends, and waits only in the slot.
+priv fn all_of(c: Child) -> str needs { Children, std.sys.Poll } fails { std.sys.IoError, std.tasks.Cancelled } {
+    let slot = std.sync.IoSlot.new()
+    let source = try slot.io(c.output(), std.sys.Interest.of(.Readable))
+    let bytes = std.bytes.Bytes.new()
+    let wrong: Option<std.sys.IoError> = .None
+    if source is .Ok(source) {
+        while wrong is .None {
+            let _: Option<Option<u32>> = try std.sync.wait_any(mut slot, [source], .Some(std.sync.wait_clock_ns() + 5_000_000_000))
+            match try Children.read_output(c, mut bytes) {
+                .Ok(0) => break
+                .Ok(_) => {}
+                .Err(e) => wrong = .Some(e.clone())
+            }
+        }
+        let _ = try slot.remove(source)
+    }
+    let _ = try std.sync.IoSlot.close(move slot)
+    if wrong is .Some(e) { fail e }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+priv fn ended(mut c: Child) -> Option<std.sys.Exit> needs { Children, std.tasks.Tasks } {
+    for _ in 0..1000 {
+        if Children.exit(mut c) is .Some(e) { return .Some(e) }
+        std.tasks.sleep(std.time.millis(1)) ?? break
+    }
+    .None
+}
+
+test "what is written comes back, and the end of the input ends it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { System } {
+        let c = Children.start("/bin/sh", ["-c", "read a; echo \"$$a $$X\"; read b || exit 3"], ["X=y"], true)?
+        let nothing = std.bytes.Bytes.new()
+        let early = try Children.read_output(c, mut nothing)
+        let wrote = Children.write(c, std.bytes.of_str("hello\n")) ?? 0
+        Children.close_input(mut c)
+        let said = all_of(c) ?? "?"
+        let exit = ended(mut c)
+        Children.end(move c)
+        assert early is .Err(e) && e.kind is .WouldBlock
+        assert wrote == 6
+        assert said == "hello y\n"
+        assert exit == .Some(.Code { code: 3 })
+    } }
+}
+
+/// The files that a program gets.
+priv fn files() -> str needs { Children, std.sys.Poll } {
+    let c = Children.start("/bin/sh", ["-c", "for f in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -e /dev/fd/$$f ] && printf $$f,; done"], [], false) ?? return "?"
+    let said = all_of(c) ?? "?"
+    Children.end(move c)
+    said
+}
+
+test "it gets nothing of another one's pipes" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys } { provide { System } {
+        // The tests themselves may have been started with more files than three.
+        let alone = files()
+        let other = Children.start("/bin/sleep", ["9"], [], true)?
+        let beside = files()
+        Children.end(move other)
+        assert alone.starts_with("0,1,2,")
+        assert beside == alone
+    } }
+}
+
+test "writing to one that is gone fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { System } {
+        let c = Children.start("/bin/sh", ["-c", "exit 0"], [], true)?
+        let said = all_of(c) ?? "?"
+        let exit = ended(mut c)
+        let wrote = try Children.write(c, std.bytes.of_str("x"))
+        Children.end(move c)
+        assert said == ""
+        assert exit == .Some(.Code { code: 0 })
+        assert wrote is .Err(e) && e.kind is .BrokenPipe
+    } }
+}
+
+test "a program that isn't there can't be started" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { System } {
+        match move (try Children.start("/nowhere/herdr", [], [], true)) {
+            .Ok(c) => {
+                Children.end(move c)
+                assert false
+            }
+            .Err(e) => assert e.kind is .NotFound && e.path == "/nowhere/herdr"
+        }
+    } }
+}

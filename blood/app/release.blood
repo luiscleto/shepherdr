@@ -1,0 +1,6 @@
+/// Which release this is. `build.sh` writes this file anew for one; any other build has neither.
+namespace app
+
+const RELEASE: str = ""
+/// The tag, commit, target and compiler, for whoever looks into a program file.
+const BUILD: str = ""

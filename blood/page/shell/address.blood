@@ -1,0 +1,129 @@
+/// What the address of the page says after its `#`.
+namespace page.shell
+
+/// The terminal an address names. `herdr` is `.None` if it names a Herdr that there isn't.
+@derive(Eq)
+pub struct Route { herdr: Option<page.home.Herdr>, pane: str, terminal: Option<str> }
+
+/// The parts of an address in order, as the browser's `URLSearchParams` reads them: `+` is a
+/// space, and a `%` without two hex digits is itself.
+fn parts(query: str) -> Vec<(str, str)> {
+    let list: Vec<(str, str)> = []
+    for part in query.split("&") {
+        if part == "" { continue }
+        let pair = part.split_once("=") ?? std.text.Pair { before: part.clone(), after: "" }
+        list.push((unescaped(pair.before), unescaped(pair.after)))
+    }
+    list
+}
+
+priv fn unescaped(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '%' && i + 2 < s.len() && hex(s.byte(i + 1)) is .Some(high) && hex(s.byte(i + 2)) is .Some(low) {
+            b.push_byte(high * 16 + low)
+            i += 3
+            continue
+        }
+        b.push_byte(if c == '+' { ' ' } else { c })
+        i += 1
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+priv fn first(list: Vec<(str, str)>, name: str) -> Option<str> {
+    for one in list { if one.0 == name { return .Some(one.1.clone()) } }
+    .None
+}
+
+pub fn read_route(hash: str) -> Option<Route> {
+    if !hash.starts_with("#terminal=") { return .None }
+    let list = parts(hash.strip_prefix("#") ?? "")
+    let pane = first(list, "terminal") ?? ""
+    if pane == "" { return .None }
+    let id = first(list, "terminal_id") ?? ""
+    let herdr: Option<page.home.Herdr> = match first(list, "herdr") ?? "tui" { "tui" => .Some(.Tui), "core" => .Some(.Core), _ => .None }
+    .Some(Route { herdr, pane, terminal: if id == "" { .None } else { .Some(id) } })
+}
+
+/// A terminal's address, without the `#`. With its `id` it opens no other terminal in its place.
+pub fn terminal_address(h: page.home.Herdr, pane: str, id: Option<str>) -> str {
+    let only = if id is .Some(i) { "&terminal_id=${escaped(i)}" } else { "" }
+    "terminal=${escaped(pane)}$only&herdr=${match h { .Tui => "tui", .Core => "core" }}"
+}
+
+/// As the browser's `encodeURIComponent`.
+fn escaped(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if std.text.is_ascii_alnum(c) || "-_.!~*'()".contains(ascii(c)) {
+            out.push(ascii(c))
+        } else {
+            out.push("%")
+            out.push_hex_u64_upper(c.to_u64(), 2)
+        }
+    }
+    out
+}
+
+/// As the browser's `URLSearchParams` writes a value.
+fn form_escaped(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if std.text.is_ascii_alnum(c) || "-_.*".contains(ascii(c)) {
+            out.push(ascii(c))
+        } else if c == ' ' {
+            out.push("+")
+        } else {
+            out.push("%")
+            out.push_hex_u64_upper(c.to_u64(), 2)
+        }
+    }
+    out
+}
+
+priv fn ascii(c: u8) -> str {
+    let s = ""
+    if c < 128 { s.push_byte(c & 127) } else { s.push("\u{0}") }
+    s
+}
+
+/// An invitation to trust this device. It must leave the address at once.
+pub struct Invitation { token: str }
+
+/// `token` is empty if the invitation can't be used.
+pub fn read_invitation(hash: str) -> Option<Invitation> {
+    let list = parts(hash.strip_prefix("#") ?? "")
+    if first(list, "trust").is_none() { return .None }
+    let token = if list.len() == 1 { first(list, "trust") ?? "" } else { "" }
+    let right = token.len() == 43
+    for i in 0..token.len() { if !std.text.is_ascii_alnum(token.byte(i)) && token.byte(i) != '-' && token.byte(i) != '_' { right = false } }
+    .Some(Invitation { token: if right { token } else { "" } })
+}
+
+/// What an address of a terminal shows.
+@derive(Copy, Eq)
+pub enum Outcome { Current, Selected, Unavailable, Waiting }
+
+/// `current` is the terminal there now, `expected` the one in the address, `selected` the one the
+/// person chose. `known` says that Home is current.
+pub fn outcome(known: bool, current: Option<str>, expected: Option<str>, selected: Option<str>) -> Outcome {
+    if expected is .Some(e) {
+        if !known { return .Waiting }
+        return if current is .Some(c) && c == e { .Current } else { .Unavailable }
+    }
+    if current is .Some(c) { return if selected is .Some(s) && s != c { .Unavailable } else { .Current } }
+    if known { return .Unavailable }
+    if selected.is_none() { .Waiting } else { .Selected }
+}

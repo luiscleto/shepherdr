@@ -1,0 +1,62 @@
+/// The person's changes to tickets, and what the server says to them.
+namespace page.tickets
+
+@derive(Copy, Eq)
+pub enum Change { Answer, Comment, Finish, Assign, AddWatcher, RemoveWatcher, WaitOn, StopWaiting, Move, Edit, Drop, Delete }
+
+/// Its address, for `page.dom.Out.ask_tickets`.
+fn Change.path(c: Change) -> str {
+    match c {
+        .Answer => "answer", .Comment => "comment", .Finish => "finish", .Assign => "assign", .AddWatcher => "watchers/add"
+        .RemoveWatcher => "watchers/remove", .WaitOn => "waits-on/add", .StopWaiting => "waits-on/remove", .Move => "move", .Edit => "edit"
+        .Drop => "drop", .Delete => "delete"
+    }
+}
+
+/// Names for changes. Sent again with the same name, a change is still made only once.
+pub struct Keys { key: std.crypto.SipKey, made: u64 }
+
+/// `key` is random and this browser page's own.
+pub fn Keys.new(key: std.crypto.SipKey) -> Keys { Keys { key, made: 0 } }
+
+pub fn Keys.next(mut k: Keys) -> str {
+    let out = ""
+    for _ in 0..2 {
+        k.made += 1
+        out.push(hex(k.key.hash24("ticket change ${k.made}")))
+    }
+    out
+}
+
+priv fn hex(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..16u64 {
+        let at = (n >> ((15 - i) * 4)) & 15
+        out.push(digits[at..at + 1])
+    }
+    out
+}
+
+/// What a request came back with: the ticket as it is now, if there is one, and why nothing
+/// changed. `unsure`: no reply came, so the change may have been made all the same.
+pub struct Outcome { ok: bool, reason: str, text: str, ticket: Option<Ticket>, unsure: bool }
+
+@derive(core.json.Data)
+priv struct Told { @core.json.Data(omit) reason: str, @core.json.Data(omit) text: str, @core.json.Data(omit) ticket: Option<core.json.Raw> }
+
+/// Reads `page.dom.What.Answered`.
+pub fn read_outcome(status: u32, late: bool, body: str) -> Outcome {
+    let none = Outcome { ok: false, reason: "", text: "Shepherdr couldn't be reached. Try again.", ticket: .None, unsure: true }
+    if late { none.text = "Shepherdr took too long to answer, so this may not be saved. Try again." }
+    if late || status == 0 { return none }
+    let said: Told = core.json.read(body, .Whole) ?? return none
+    let why = plain_line(said.text)
+    Outcome {
+        ok: status >= 200 && status < 300, reason: said.reason.clone(), text: if said.text == "" { "That didn't work. Try again." } else { "${capital(why)}." }
+        ticket: if said.ticket is .Some(raw) { read_ticket(raw.doc.view_of()) } else { .None }, unsure: false
+    }
+}
+
+/// What is sent, in the server's words.
+pub fn written<T: core.json.Data>(x: T) -> str { core.text.owned((core.json.write(x, .Compact) ?? std.bytes.Bytes.new()).view_of()) }

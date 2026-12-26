@@ -1,0 +1,155 @@
+/// The way from Home to the pages of tickets and shared files.
+namespace page.home
+
+/// What can be opened from Home besides Settings. Nothing is offered before its page is there.
+pub struct Pages {
+    /// How many tickets are for the person.
+    tickets: Option<u64>
+    /// How many shared files nobody has listed yet.
+    shared: Option<u64>
+    /// New project has its sheet.
+    makes_projects: bool
+    /// The spaces that tickets can belong to.
+    spaces: Vec<TicketSpace>
+}
+
+/// `id` is the space's in Home, `key` its name for tickets.
+pub struct TicketSpace {
+    herdr: Herdr, id: str, key: str
+    /// The projects it is in, or `.None` while projects can't be read.
+    projects: Option<Vec<ProjectName>>
+}
+
+pub struct ProjectName { id: str, name: str }
+
+/// What the person wants to see.
+@derive(Eq)
+pub enum Door {
+    Tickets, Shared,
+    /// With `pane` it is for the agent there.
+    NewTicket { space: str, pane: Option<str> },
+    NewProject { space: str },
+    TicketsOf { space: str },
+    TicketsIn { project: str },
+    /// The tickets assigned to a terminal, or to its agent.
+    AssignedTo { pane: str },
+}
+
+pub fn no_pages() -> Pages { Pages { tickets: .None, shared: .None, makes_projects: false, spaces: [] } }
+
+const GO_TICKETS: u32 = 41
+const GO_SHARED: u32 = 42
+
+/// An icon button, with a number that is hidden at 0.
+@derive(Copy)
+pub struct IconNodes { button: page.dom.Node, count: page.dom.Node }
+
+struct Doors { row: page.dom.Node, tickets: IconNodes, shared: IconNodes, settings: page.dom.Node }
+
+fn Doors.new(mut d: page.dom.Tree) -> Doors {
+    let (row, settings) = (d.make(.Div, "home-connection-buttons", ""), settings_button(mut d, "home-notifications"))
+    // Settings opens before there is any Home to show.
+    d.put(settings, row, NONE)
+    Doors {
+        row
+        tickets: counted(mut d, "home-tickets", "Tickets", GO_TICKETS, TICKET)
+        shared: shared_button(mut d, "home-shared", GO_SHARED)
+        settings
+    }
+}
+
+priv const TICKET: [str; 2] = ["M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4z", "M14 6v2m0 3v2m0 3v2"]
+
+/// The picture on every button that leads to tickets.
+pub fn tickets_icon(mut d: page.dom.Tree) -> page.dom.Node { d.icon(TICKET) }
+
+/// The button to shared files, here and on a terminal's page.
+pub fn shared_button(mut d: page.dom.Tree, class: str, act: u32) -> IconNodes {
+    counted(mut d, class, "Shared files", act, ["M12 3v9m-3.5-3.5L12 12l3.5-3.5", "M4 13.5h4.2l1.6 2.5h4.4l1.6-2.5H20", "M4 13.5V19h16v-5.5L17.6 6H16M8 6H6.4L4 13.5"])
+}
+
+priv fn counted(mut d: page.dom.Tree, class: str, label: str, act: u32, paths: [str]) -> IconNodes {
+    let button = d.button("shared-files-action $class", "", act)
+    d.attr(button, .Title, label)
+    let count = d.make(.Span, "shared-count-badge", "")
+    d.attr(count, .AriaHidden, "true")
+    d.add(button, [d.icon(paths), count])
+    IconNodes { button, count }
+}
+
+pub fn IconNodes.show(n: IconNodes, mut d: page.dom.Tree, count: u64, label: str, counted: str) {
+    d.flag(n.count, .Hidden, count == 0)
+    d.text(n.count, if count > 99 { "99+" } else { "$count" })
+    d.attr(n.button, .AriaLabel, if count == 0 { label.clone() } else { "$label, $count $counted" })
+}
+
+fn View.draw_doors(v: View, mut d: page.dom.Tree) {
+    let list: Vec<page.dom.Node> = []
+    if v.pages.tickets is .Some(n) {
+        v.doors.tickets.show(mut d, n, "Tickets", "for you")
+        list.push(v.doors.tickets.button)
+    }
+    if v.pages.shared is .Some(n) {
+        v.doors.shared.show(mut d, n, "Shared files", "new")
+        list.push(v.doors.shared.button)
+    }
+    list.push(v.doors.settings)
+    d.fill(v.doors.row, list.view_of())
+}
+
+fn View.ticket_space(v: View, id: str) -> Option<u64> {
+    for i in 0..v.pages.spaces.len() { if v.pages.spaces[i].id == id && v.pages.spaces[i].herdr == v.herdr() { return .Some(i) } }
+    .None
+}
+
+/// A line of a menu. `name` is a project's, after Shepherdr's own words, so that it can't pass
+/// for another line.
+struct Line { item: Item, id: str, text: str, name: str }
+
+fn line(i: Item, h: Herdr) -> Line { Line { item: i, id: "", text: item_label(i, h), name: "" } }
+
+/// New ticket, for the terminal's agent or for the space.
+fn View.new_ticket_line(v: View) -> Line { line(.NewTicket, v.herdr()) }
+
+fn View.assigned_line(v: View, agent: bool) -> Line {
+    Line { item: .Assigned, id: "", text: if agent { "Assigned to this agent" } else { "Assigned to this terminal" }, name: "" }
+}
+
+/// What a space's menu has about its tickets, between what changes it and what closes it.
+/// If one terminal's row stands for the space, `alone` says whether it has an agent.
+fn View.ticket_lines(v: View, id: str, alone: Option<bool>, mut list: Vec<Line>) {
+    let at = v.ticket_space(id) ?? return
+    let projects = v.pages.spaces[at].projects
+    list.push(v.new_ticket_line())
+    if projects.is_some() && v.pages.makes_projects { list.push(line(.NewProject, v.herdr())) }
+    if alone is .Some(agent) { list.push(v.assigned_line(agent)) }
+    let .Some(all) = projects else { return }
+    list.push(line(.Tickets, v.herdr()))
+    for p in all { list.push(Line { item: .ProjectTickets, id: p.id.clone(), text: "Tickets in ", name: p.name.clone() }) }
+}
+
+/// Whether the item was one of these.
+fn View.go(mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, item: Item, of: Of, id: str) -> bool {
+    let pane: Option<str> = if of is .Terminal(p) { .Some(p.clone()) } else { .None }
+    let spot: Option<Spot> = if pane is .Some(p) { find_terminal(h, p) } else { .None }
+    let space_id = if of is .Space(s) { s.clone() } else if spot is .Some(s) && space(h, s.space) is .Some(w) { w.id.clone() } else { "" }
+    let key = if v.ticket_space(space_id) is .Some(at) { v.pages.spaces[at].key.clone() } else { "" }
+    let door: Door = match item {
+        .NewTicket => {
+            let agent = spot is .Some(s) && terminal(h, s) is .Some(t) && t.agent.is_some()
+            .NewTicket { space: key.clone(), pane: if agent { pane.clone() } else { .None } }
+        }
+        .NewProject => .NewProject { space: key.clone() }
+        .Tickets => .TicketsOf { space: key.clone() }
+        .ProjectTickets => .TicketsIn { project: id.clone() }
+        .Assigned => .AssignedTo { pane: pane.clone() ?? "" }
+        _ => return false
+    }
+    let sheet = item is .NewTicket | .NewProject
+    v.close_menu(mut d, sheet)
+    if key == "" { return true }
+    // A sheet has its own way with the rest of a double tap.
+    if !sheet { v.wants.push(.IgnoreDoubleTap) }
+    v.wants.push(.Go(door))
+    true
+}

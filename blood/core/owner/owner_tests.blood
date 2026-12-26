@@ -1,0 +1,23 @@
+namespace core.owner
+
+priv fn ours(path: str) -> bool needs { Owner, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadNonBlockNoFollow, 0)?
+    defer std.sys.close_quiet(move fd)
+    Owner.is_ours(fd)
+}
+
+/// A new file is the user's own, and `/etc/passwd` is root's. In a namespace where the
+/// user is only called root, it is still somebody else's.
+test "a file is ours only if we own it" {
+    provide { std.sys.Host } { provide { std.os.Libc } { provide { System } {
+        let here = std.sys.Env.var("TMPDIR") ?? ""
+        assert here != ""
+        let own = "$here/shepherdr-owner-${std.sys.Process.pid()}"
+        std.sys.Fs.write(own, std.bytes.of_str("x"))?
+        let is_ours = try ours(own)
+        std.sys.Fs.remove(own)?
+        assert is_ours?
+        assert !ours("/etc/passwd")?
+        assert !ours("/")?
+    } } }
+}

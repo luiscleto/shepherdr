@@ -1,0 +1,153 @@
+namespace page.tickets
+
+priv const TODAY: str = "oracle/go/page-messages.json"
+
+/// The server's own messages, as its Go tests keep them.
+@derive(core.json.Data)
+priv struct Kept { tickets: Option<core.json.Raw>, shared: Option<core.json.Raw>, ticket: Option<core.json.Raw> }
+
+priv fn numbers(l: List, among: Vec<u64>) -> str { std.text.join(["${l.tickets[i].number}" for i in among], " ") }
+
+/// What the recording has of a message.
+priv fn digest(kind: str, text: str) -> str {
+    match kind {
+        "tickets" => {
+            let .Some(l) = read_list(text) else { return "refused" }
+            let all = [i for i in 0..l.tickets.len()]
+            let out: Vec<str> = [numbers(l, for_you(l.tickets, all))]
+            for g in by_state(l.tickets, all) { out.push("${state_label(g.state)}: ${numbers(l, g.tickets)}") }
+            for t in l.tickets { out.push("${links_text(l.tickets, t)}, ${if t.written_by.from is .Some(f) { full_name(f) } else { "" }}") }
+            std.text.join(out, " / ")
+        }
+        "shared" => {
+            let .Some(files) = read_files(text) else { return "refused" }
+            std.text.join(["${core.text.size(f.size.to_i64())} ${has_small(f)}" for f in files], " / ")
+        }
+        _ => {
+            let .Some(t) = read_reply(text) else { return "refused" }
+            "${t.number} ${if t.trail is .Some(trail) { trail.len() } else { 0 }} ${std.text.join([f.id.clone() for f in newest_first(t.files)], " ")}"
+        }
+    }
+}
+
+test "every message the server can send is read, and one with anything wrong isn't" {
+    provide { std.sys.Host } {
+        let doc = std.sys.Fs.read(TODAY)?
+        let kept: Kept = core.json.read(doc.view_of(), .Whole)?
+        for one in [("tickets", kept.tickets), ("shared", kept.shared), ("ticket", kept.ticket)] {
+            let .Some(raw) = one.1 else { assert false }
+            let text = raw.doc.to_str()?
+            assert digest(one.0, text) != "refused"
+            // Cut short anywhere, it is refused and stops nothing.
+            for i in 0..200 { assert digest(one.0, core.text.owned(raw.doc[0..text.len() * i / 200])) == "refused" }
+            if one.0 != "ticket" { assert digest(one.0, text.replace("\"type\"", "\"extra\": 1, \"type\"")) == "refused" }
+        }
+    }
+}
+
+/// A larger recording is compared with TICKET_SAMPLES=FOLDER. The messages are only in that one.
+test "messages and times are read as today" {
+    provide { std.sys.Host } {
+        let folder = std.sys.Env.var("TICKET_SAMPLES") ?? ""
+        for name in ["times.tsv", "messages.tsv"] {
+            if folder == "" && name == "messages.tsv" { continue }
+            let data = std.sys.Fs.read("${if folder == "" { "page/tickets/check" } else { folder }}/$name")?
+            let c = core.samples.Check { file: name.clone() }
+            let head = true
+            for line in (data.to_str()?).lines() {
+                let cells = line.split("\t")
+                if !head {
+                    let text = core.text.owned(core.samples.plain(cells[1]))
+                    c.same(text, if cells[0] == "time" { times(text) } else { digest(cells[0], text) }, core.samples.plain(cells[2]))
+                }
+                head = false
+            }
+            assert c.rows >= 200 && c.done()
+        }
+    }
+}
+
+priv fn times(text: str) -> str {
+    let n = [(std.num.parse_u64(x) ?? 0).to_i64() for x in text.replace("-", "").split(" ")]
+    let west = text.contains("-")
+    let z = Zones.new(page.dom.key_of(1, 2))
+    z.want(n[0])
+    z.want(n[1])
+    let ahead = [if west { -x.to_f64() } else { x.to_f64() } for x in n]
+    z.learn(if z.asked().len() == 2 { [ahead[2], ahead[3]] } else { [ahead[2]] })
+    "${z.ago(n[0], n[1])} / ${z.clock_time(n[0], n[1])}"
+}
+
+test "a time before 1970 has today's words" {
+    let now = 1_798_286_400_000i64
+    // What today's `formatShared` says in UTC, in Lisbon and in New York. The first is Go's zero time.
+    let known: Vec<(i64, f64, str)> = [
+        (-62_135_596_800_000i64, 0.0, "Jan 1, 1"), (-62_135_596_800_000, -36.0, "Dec 31, 0"), (-62_135_596_800_000, -296.0, "Dec 31, 0")
+        (-2_208_988_800_000, 0.0, "Jan 1, 1900"), (-2_208_988_800_000, -36.0, "Dec 31, 1899"), (-1, 0.0, "Dec 31, 1969"), (-1, 60.0, "Jan 1, 1970")
+        (-86_400_000, 60.0, "Dec 31, 1969"), (-86_400_000, -300.0, "Dec 30, 1969"), (-108_000_000, 0.0, "Dec 30, 1969"), (0, -300.0, "Dec 31, 1969")
+    ]
+    for (at, ahead, words) in known {
+        let z = Zones.new(page.dom.key_of(1, 2))
+        z.want(at)
+        let asked = z.asked()
+        // The browser is asked about a time in the same quarter of an hour.
+        assert asked.len() == 1 && asked[0] <= at.to_f64() && at.to_f64() - asked[0] < 900_000.0
+        z.learn([ahead])
+        assert z.ago(at, now) == words
+    }
+}
+
+/// A few bytes of a message changed, and texts put together from what means something in Markdown
+/// and in addresses.
+test "nothing the server or an agent writes stops the page" (seed: u64) {
+    let x = seed | 1
+    provide { std.sys.Host } {
+        let doc = std.sys.Fs.read(TODAY)?
+        let kept: Kept = core.json.read(doc.view_of(), .Whole)?
+        for one in [("tickets", kept.tickets), ("shared", kept.shared), ("ticket", kept.ticket)] {
+            let .Some(raw) = one.1 else { assert false }
+            let b = raw.doc.clone()
+            for _ in 0..3 {
+                x = stirred(x)
+                b[x % b.len()] = ODD.byte(x / 7919 % ODD.len())
+                let _ = digest(one.0, core.text.owned(b.view_of()))
+            }
+        }
+        let text = ""
+        for _ in 0..200 {
+            x = stirred(x)
+            text.push(PIECES[x / 31 % 24])
+        }
+        let d = page.dom.Tree.new()
+        let blocks = page.markdown.read(text)
+        let known = page.markdown.Addresses.new(page.dom.key_of(1, 2))
+        let _ = known.want(blocks)
+        let _ = page.markdown.draw(mut d, blocks, known, 5)
+        let route = read_route([(PIECES[x % 24].clone(), text.clone()), ("ticket", "${x >> 40}"), ("assigned", "terminal"), ("terminal", text.clone())])
+        let _ = address(route, |s| s.clone())
+    }
+}
+
+priv const ODD: str = "\"{}[],:0-9eEnulltrue\\\u{1}x"
+priv const PIECES: [str; 24] = ["a", " ", "\n", "\n\n", "*", "**", "_", "`", "```\n", "[", "](", ")", "https://a.example", "- ", "1. ", "> ", "|", "|-|-|\n", "\\", "~~", "é\u{202e}", "\t", "<b>", "- [x] "]
+
+priv fn stirred(seed: u64) -> u64 {
+    let x = seed ^ ((seed & 0x7ffffffffffff) << 13)
+    x = x ^ (x >> 7)
+    x ^ ((x & 0x7fffffffffff) << 17)
+}
+
+test "a change has a name of its own, and an answer says what became of it" {
+    let k = Keys.new(page.dom.key_of(1, 2))
+    let (a, b) = (k.next(), k.next())
+    assert a.len() == 32 && core.model.is_hex(a, 32) && core.model.is_hex(b, 32) && a != b
+    let refused = read_outcome(409, false, "{\"reason\":\"stale\",\"text\":\"this ticket\\nhas changed\"}")
+    assert !refused.ok && !refused.unsure && refused.reason == "stale" && refused.text == "This ticket has changed."
+    let done = read_outcome(200, false, "{}")
+    assert done.ok && !done.unsure
+    let lost = read_outcome(0, false, "")
+    let late = read_outcome(0, true, "")
+    let odd = read_outcome(502, false, "<html>")
+    assert !lost.ok && lost.unsure && lost.text == "Shepherdr couldn't be reached. Try again."
+    assert late.unsure && late.text.starts_with("Shepherdr took too long to answer") && odd.unsure && odd.text == lost.text
+}

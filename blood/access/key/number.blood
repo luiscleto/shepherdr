@@ -1,0 +1,351 @@
+/// Arithmetic with the large whole numbers of public keys. Nothing here is secret, so it may take
+/// a different time for different numbers.
+///
+/// A number is a list of 64-bit parts, the lowest first. Numbers that are worked on together have
+/// the same count of parts.
+namespace access.key
+
+/// `a + b * c + carry`, which always fits in two parts.
+@inline
+priv fn sum(a: u64, b: u64, c: u64, carry: u64) -> std.u64.Wide {
+    let p = std.u64.mul_wide(b, c)
+    let (low, one) = std.u64.add_carry(p.lo, a, 0)
+    let (out, two) = std.u64.add_carry(low, carry, 0)
+    std.u64.Wide { hi: p.hi + one + two, lo: out }
+}
+
+/// Reads bytes with the highest first into `parts` parts, or none if they don't fit.
+pub fn from_bytes(bytes: [u8], parts: u64) -> Option<Vec<u64>> {
+    let out = Vec.filled(parts, 0u64)
+    for i in 0..bytes.len {
+        let b = bytes[bytes.len - 1 - i].to_u64()
+        if i / 8 < parts {
+            out[i / 8] = out[i / 8] | (b << (i % 8 * 8))
+        } else if b != 0 {
+            return .None
+        }
+    }
+    .Some(out)
+}
+
+/// The lowest `len` bytes of a number, with the highest first.
+pub fn to_bytes(x: [u64], len: u64) -> Vec<u8> {
+    let out = Vec.filled(len, 0u8)
+    for i in 0..len {
+        if i / 8 < x.len { out[len - 1 - i] = ((x[i / 8] >> (i % 8 * 8)) & 0xFF).to_u8() }
+    }
+    out
+}
+
+pub fn small(n: u64, parts: u64) -> Vec<u64> {
+    let out = Vec.filled(parts, 0u64)
+    out[0] = n
+    out
+}
+
+pub fn is_zero(x: [u64]) -> bool {
+    for part in x { if part != 0 { return false } }
+    true
+}
+
+pub fn same(a: [u64], b: [u64]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
+pub fn less(a: [u64], b: [u64]) -> bool {
+    let i = a.len
+    while i > 0 {
+        i -= 1
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    false
+}
+
+/// How many bits a number has without its leading zeros.
+pub fn bits(x: [u64]) -> u64 {
+    let i = x.len
+    while i > 0 {
+        i -= 1
+        if x[i] != 0 { return i * 64 + 64 - std.u64.leading_zeros(x[i]) }
+    }
+    0
+}
+
+pub fn bit(x: [u64], at: u64) -> bool { at / 64 < x.len && (x[at / 64] >> (at % 64)) & 1 == 1 }
+
+/// How many zero bits a number that isn't 0 ends in.
+pub fn trailing_zeros(x: [u64]) -> u64 {
+    for i in 0..x.len { if x[i] != 0 { return i * 64 + std.u64.trailing_zeros(x[i]) } }
+    0
+}
+
+/// `a + b`, and what didn't fit.
+pub fn plus(a: [u64], b: [u64]) -> (Vec<u64>, u64) {
+    let out = Vec.filled(a.len, 0u64)
+    let carry: u64 = 0
+    for i in 0..a.len {
+        let (part, next) = std.u64.add_carry(a[i], b[i], carry)
+        out[i] = part
+        carry = next
+    }
+    (out, carry)
+}
+
+/// `a - b`, and 1 if that is below 0.
+pub fn minus(a: [u64], b: [u64]) -> (Vec<u64>, u64) {
+    let out = Vec.filled(a.len, 0u64)
+    let borrow: u64 = 0
+    for i in 0..a.len {
+        let (part, next) = std.u64.sub_borrow(a[i], b[i], borrow)
+        out[i] = part
+        borrow = next
+    }
+    (out, borrow)
+}
+
+pub fn shift_right(x: [u64], by: u64) -> Vec<u64> {
+    let out = Vec.filled(x.len, 0u64)
+    for i in 0..x.len {
+        let from = i + by / 64
+        if from < x.len {
+            out[i] = x[from] >> (by % 64)
+            if by % 64 != 0 && from + 1 < x.len { out[i] = out[i] | (x[from + 1] << (64 - by % 64)) }
+        }
+    }
+    out
+}
+
+/// What is left of `x` after dividing by `by`, which is below 2^32 and not 0.
+pub fn rest(x: [u64], by: u64) -> u64 {
+    let r: u64 = 0
+    let i = x.len
+    while i > 0 {
+        i -= 1
+        r = ((r << 32) | (x[i] >> 32)) % by
+        r = ((r << 32) | (x[i] & 0xFFFF_FFFF)) % by
+    }
+    r
+}
+
+/// An odd number above 1 to count around: every result is what is left after dividing by it.
+///
+/// Numbers go in with `enter` and come out with `leave`. In between they are multiplied by
+/// 2^(64 * parts), which makes multiplying fast (Montgomery's method).
+pub struct Around {
+    n: Vec<u64>
+    /// -1 / n for the lowest part
+    inverse: u64
+    one: Vec<u64>
+    square: Vec<u64>
+}
+
+pub fn Around.new(n: [u64]) -> Option<Around> {
+    if n.len == 0 || n[0] & 1 == 0 || bits(n) < 2 { return .None }
+    let x = n[0]
+    for _ in 0..5 { x = x.wrapping_mul(2u64.wrapping_sub(n[0].wrapping_mul(x))) }
+    let m = Around { n: n.to_vec(), inverse: 0u64.wrapping_sub(x), one: [], square: [] }
+    // 1 doubled 64 times for every part, and as often again.
+    let start = small(1, n.len)
+    for i in 0..n.len * 128 {
+        if i == n.len * 64 { m.one = start.clone() }
+        start = m.add(start, start)
+    }
+    m.square = start
+    .Some(m)
+}
+
+pub fn Around.parts(m: Around) -> u64 { m.n.len() }
+
+pub fn Around.add(m: Around, a: [u64], b: [u64]) -> Vec<u64> {
+    let (out, over) = plus(a, b)
+    let (lower, under) = minus(out, m.n)
+    if over == 1 || under == 0 { lower } else { out }
+}
+
+pub fn Around.sub(m: Around, a: [u64], b: [u64]) -> Vec<u64> {
+    let (out, under) = minus(a, b)
+    if under == 0 { return out }
+    let (higher, _) = plus(out, m.n)
+    higher
+}
+
+pub fn Around.mul(m: Around, a: [u64], b: [u64]) -> Vec<u64> {
+    let n: [u64] = m.n.view_of()
+    let k = n.len
+    let t = Vec.filled(k + 1, 0u64)
+    for i in 0..k {
+        let bi = b[i]
+        let carry: u64 = 0
+        for j in 0..k {
+            let w = sum(t[j], a[j], bi, carry)
+            t[j] = w.lo
+            carry = w.hi
+        }
+        let (high, over) = std.u64.add_carry(t[k], carry, 0)
+        let q = t[0].wrapping_mul(m.inverse)
+        carry = sum(t[0], q, n[0], 0).hi
+        for j in 1..k {
+            let w = sum(t[j], q, n[j], carry)
+            t[j - 1] = w.lo
+            carry = w.hi
+        }
+        let (last, over_too) = std.u64.add_carry(high, carry, 0)
+        t[k - 1] = last
+        t[k] = over + over_too
+    }
+    let over = t[k]
+    t.truncate(k)
+    let (lower, under) = minus(t, n)
+    if over != 0 || under == 0 { lower } else { t }
+}
+
+/// Takes a number below `n`.
+pub fn Around.enter(m: Around, x: [u64]) -> Vec<u64> { m.mul(x, m.square) }
+
+pub fn Around.leave(m: Around, x: [u64]) -> Vec<u64> { m.mul(x, small(1, m.parts())) }
+
+pub fn Around.power(m: Around, x: [u64], times: [u64]) -> Vec<u64> {
+    let out = m.one.clone()
+    let i = bits(times)
+    while i > 0 {
+        i -= 1
+        out = m.mul(out, out)
+        if bit(times, i) { out = m.mul(out, x) }
+    }
+    out
+}
+
+/// `1 / x` around a prime.
+pub fn Around.invert(m: Around, x: [u64]) -> Vec<u64> {
+    let (times, _) = minus(m.n, small(2, m.parts()))
+    m.power(x, times)
+}
+
+/// Whether `n` is a prime, by the Baillie-PSW test: a strong test with 2, and an almost extra
+/// strong Lucas test. No product of primes is known that passes. This is `ProbablyPrime(0)` of
+/// today's version, which takes the same products of primes for one.
+pub fn is_prime(n: [u64]) -> bool {
+    if bits(n) <= 6 { return bits(n) > 0 && (0x28208A20A08A28AC >> n[0]) & 1 == 1 }
+    if n[0] & 1 == 0 { return false }
+    for factor in [3u64, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53] {
+        if rest(n, factor) == 0 { return false }
+    }
+    let m = Around.new(n) ?? return false
+    passes_two(m) && passes_lucas(m)
+}
+
+priv fn passes_two(m: Around) -> bool {
+    let k = m.parts()
+    let (before, _) = minus(m.n, small(1, k))
+    let twos = trailing_zeros(before)
+    let minus_one = m.sub(small(0, k), m.one)
+    let y = m.power(m.add(m.one, m.one), shift_right(before, twos))
+    if same(y, m.one) || same(y, minus_one) { return true }
+    for _ in 1..twos {
+        y = m.mul(y, y)
+        if same(y, minus_one) { return true }
+        if same(y, m.one) { return false }
+    }
+    false
+}
+
+priv fn passes_lucas(m: Around) -> bool {
+    let k = m.parts()
+    let p: u64 = 3
+    loop {
+        let side = jacobi(p * p - 4, m.n)
+        if side < 0 { break }
+        if side == 0 { return bits(m.n) <= 64 && m.n[0] == p + 2 }
+        // A square never gets a -1.
+        if p == 40 && is_square(m.n) { return false }
+        // Today's version stops here with a fault; no number is known that gets this far.
+        if p > 10000 { return true }
+        p += 1
+    }
+    let (after, over) = plus(m.n, small(1, k))
+    // n + 1 has one more part if every bit of n is 1.
+    after.push(over)
+    let twos = trailing_zeros(after)
+    let s = shift_right(after, twos)
+    let two = m.add(m.one, m.one)
+    let minus_two = m.sub(small(0, k), two)
+    let step = m.enter(small(p, k))
+    let v = two.clone()
+    let next = step.clone()
+    let i = bits(s) + 1
+    while i > 0 {
+        i -= 1
+        let between = m.sub(m.mul(v, next), step)
+        if bit(s, i) {
+            v = between
+            next = m.sub(m.mul(next, next), two)
+        } else {
+            next = between
+            v = m.sub(m.mul(v, v), two)
+        }
+    }
+    if (same(v, two) || same(v, minus_two)) && same(m.mul(v, step), m.add(next, next)) { return true }
+    for _ in 1..twos {
+        if is_zero(v) { return true }
+        if same(v, two) { return false }
+        v = m.sub(m.mul(v, v), two)
+    }
+    false
+}
+
+/// The Jacobi symbol of `d` over the odd number `n`: 1, -1, or 0 if they share a factor.
+/// `d` is below 2^32.
+pub fn jacobi(d: u64, n: [u64]) -> i64 {
+    if d == 0 { return if bits(n) == 1 { 1 } else { 0 } }
+    let twos = std.u64.trailing_zeros(d)
+    let a = d >> twos
+    let sign: i64 = if twos % 2 == 1 && (n[0] % 8 == 3 || n[0] % 8 == 5) { -1 } else { 1 }
+    if a == 1 { return sign }
+    if a % 4 == 3 && n[0] % 4 == 3 { sign = -sign }
+    sign * jacobi(rest(n, a), [a])
+}
+
+pub fn is_square(n: [u64]) -> bool {
+    let k = n.len / 2 + 1
+    let root = Vec.filled(k, 0u64)
+    let i = (bits(n) + 1) / 2
+    while i > 0 {
+        i -= 1
+        root[i / 64] = root[i / 64] | (1u64 << (i % 64))
+        let square = squared(root)
+        if above(square, n) {
+            root[i / 64] = root[i / 64] ^ (1u64 << (i % 64))
+        } else if !above(n, square) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn squared(x: [u64]) -> Vec<u64> {
+    let out = Vec.filled(x.len * 2, 0u64)
+    for i in 0..x.len {
+        let carry: u64 = 0
+        for j in 0..x.len {
+            let w = sum(out[i + j], x[i], x[j], carry)
+            out[i + j] = w.lo
+            carry = w.hi
+        }
+        out[i + x.len] = carry
+    }
+    out
+}
+
+/// Whether `a` is larger than `b`, for numbers with different counts of parts.
+priv fn above(a: [u64], b: [u64]) -> bool {
+    let i = std.num.max(a.len, b.len)
+    while i > 0 {
+        i -= 1
+        let x = if i < a.len { a[i] } else { 0 }
+        let y = if i < b.len { b[i] } else { 0 }
+        if x != y { return x > y }
+    }
+    false
+}

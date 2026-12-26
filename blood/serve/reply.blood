@@ -1,0 +1,459 @@
+/// Writes answers as Go's server does: a short one gets its length, a long one goes out in chunks.
+namespace serve
+
+/// How much of an answer is held back to learn its length.
+priv const HELD: u64 = 2048
+/// How much is gathered before it is sent.
+priv const GATHER: u64 = 32_768
+/// The slowest average, in bytes a second, at which a client may take an answer when there is
+/// hardly any room left, and how long it has before that counts. What the system buffered at first
+/// isn't counted.
+priv const SLOWEST: u64 = 16_384
+priv const SLOW_START: u64 = SECOND
+/// How long a connection stays after an answer that ends it early, for the client to read it.
+priv const LINGER: u64 = 500 * MS
+
+priv struct Line { name: str, value: std.bytes.Bytes }
+
+/// A header that replaces what is set, `bytes_only` just in answers with 200 or 206.
+priv struct Insisted { name: str, value: std.bytes.Bytes, bytes_only: bool }
+
+struct Reply {
+    /// 0 until `start`.
+    status: u16,
+    priv lines: Vec<Line>,
+    priv insisted: Vec<Insisted>,
+    /// The first bytes of the body.
+    priv held: std.bytes.Bytes,
+    priv declared: Option<u64>,
+    priv written: u64,
+    /// The first line and headers have gone out.
+    priv sent_head: bool,
+    priv chunked: bool,
+    /// The connection ends after this answer.
+    close: bool,
+    /// The handler has returned, and all of its answer is queued.
+    priv done: bool,
+    /// It waits for `flush` or `send_sealed`, however long it gets.
+    priv held_back: bool,
+    /// Some of it may be out already.
+    priv flushed: bool,
+}
+
+fn Reply.new() -> Reply {
+    Reply {
+        status: 0, lines: [], insisted: [], held: std.bytes.Bytes.new(), declared: .None, written: 0,
+        sent_head: false, chunked: false, close: false, done: false, held_back: false, flushed: false,
+    }
+}
+
+/// Sets a header of the answer, in place of all earlier ones with this name.
+pub fn Exchange.set(mut x: Exchange, name: str, value: [u8]) {
+    x.reply.drop(name)
+    x.add(name, value)
+}
+
+/// One more header of the answer, beside earlier ones with this name.
+pub fn Exchange.add(mut x: Exchange, name: str, value: [u8]) {
+    let clean = std.bytes.Bytes.new()
+    // A line break in a value would start another header.
+    for i in 0..value.len() { clean.push_byte(if value[i] == 10 || value[i] == 13 { 32 } else { value[i] }) }
+    x.reply.lines.push(Line { name: usual_name(name), value: copy(trimmed(clean)) })
+}
+
+/// A header that the answer will have whatever is set later, also when it is an error of `Routes`.
+pub fn Exchange.insist(mut x: Exchange, name: str, value: [u8]) { x.reply.insisted.push(Insisted { name: name.clone(), value: copy(value), bytes_only: false }) }
+
+/// The same, but only for an answer with 200 or 206. It goes before what `insist` says.
+pub fn Exchange.insist_for_bytes(mut x: Exchange, name: str, value: [u8]) { x.reply.insisted.push(Insisted { name: name.clone(), value: copy(value), bytes_only: true }) }
+
+/// A header's name as Go writes it: a capital first and after each dash. A name with a byte that
+/// doesn't belong there stays as it is.
+priv fn usual_name(name: str) -> str {
+    for i in 0..name.len() { if !is_token_byte(name.byte(i)) { return name.clone() } }
+    let out = ""
+    let starts = true
+    for word in name.split("-") {
+        if !starts { out.push("-") }
+        starts = false
+        if word.len() > 0 { out.push(core.text.upper(word[0..1])); out.push(core.text.lower(word[1..])) }
+    }
+    out
+}
+
+/// Whether an answer has begun. A WebSocket counts, so nothing else can be written into it.
+pub fn Exchange.started(x: Exchange) -> bool { x.reply.status != 0 || x.socket.on }
+
+/// Begins the answer. Headers set after this are not sent.
+pub fn Exchange.start(mut x: Exchange, status: u16) needs { Wire } {
+    if x.started() { return }
+    x.reply.status = status
+    for i in std.mem.replace(mut x.reply.insisted, []) {
+        if !i.bytes_only || status == 200 || status == 206 { x.set(i.name, i.value) }
+    }
+    if x.body.may_continue {
+        // The client still waits for permission to send its body, and won't get it.
+        x.body.may_continue = false
+        x.reply.close = true
+    }
+    if x.reply.find("Content-Length") is .Some(at) {
+        let n: u64 = 0
+        let text = x.reply.lines[at].value.view_of()
+        for i in 0..text.len() { if is_digit(text[i]) && n < 1 << 58 { n = n * 10 + (text[i] - 48).to_u64() } }
+        x.reply.declared = .Some(n)
+    }
+}
+
+priv fn Reply.find(r: Reply, name: str) -> Option<u64> {
+    for i in 0..r.lines.len() { if same(r.lines[i].name, name) { return .Some(i) } }
+    .None
+}
+
+priv fn Reply.drop(mut r: Reply, name: str) {
+    r.lines.retain { line => !same(line.name, name) }
+}
+
+priv fn may_have_body(status: u16) -> bool { !(status < 200 || status == 204 || status == 304) }
+
+/// Adds to the answer's body. `false` when the other side is gone, so a long answer can stop.
+pub fn Exchange.write(mut x: Exchange, data: [u8]) -> bool needs { Wire } {
+    if !x.started() { x.start(200) }
+    if data.len() == 0 { return !x.link.broken }
+    if !may_have_body(x.reply.status) { return false }
+    x.reply.written += data.len()
+    if x.reply.declared is .Some(n) { if x.reply.written > n { return false } }
+    // The same cuts as Go: fill what is held, or pass a long part on whole.
+    let from: u64 = 0
+    while data.len() - from > HELD - x.reply.held.len() && !x.link.broken {
+        if x.reply.held.len() == 0 {
+            x.send_part(data[from..data.len()])
+            from = data.len()
+        } else {
+            let to = from + HELD - x.reply.held.len()
+            x.reply.held.push_bytes(data[from..to])
+            from = to
+            x.send_held()
+        }
+    }
+    x.reply.held.push_bytes(data[from..data.len()])
+    !x.link.broken
+}
+
+/// Sends everything written so far.
+pub fn Exchange.flush(mut x: Exchange) -> bool needs { Wire } {
+    if x.socket.on { return false }
+    if !x.started() { x.start(200) }
+    x.reply.flushed = true
+    x.send_held()
+    if !x.reply.sent_head { x.send_head(0) }
+    drain_out(mut x)
+}
+
+/// Keeps the answer here until `flush` or `send_sealed`. So whoever has to can send it in a step of
+/// their own, whatever the handler does:
+///
+/// ```blood
+/// x.hold_back()
+/// …                                                          // the handler
+/// x.seal()
+/// if !guard({ => x.send_sealed() }) && x.take_back() { … }   // another answer in its place
+/// ```
+pub fn Exchange.hold_back(mut x: Exchange) { x.reply.held_back = true }
+
+/// Ends the answer without sending it. This may wait for what is left of the request's body.
+pub fn Exchange.seal(mut x: Exchange) needs { Wire } {
+    if x.reply.done { return }
+    x.reply.done = true
+    if !x.started() { x.start(200) }
+    x.send_held()
+    if !x.reply.sent_head { x.send_head(0) }
+    if x.reply.chunked { x.link.tx.push_str("0\r\n\r\n") }
+}
+
+/// Sends the answer that `seal` has ended.
+pub fn Exchange.send_sealed(mut x: Exchange) needs { Wire } { let _ = drain_out(mut x) }
+
+/// Drops an answer that `hold_back` kept, with its headers, so that there can be another. `false` when
+/// some of it is out already: then the connection ends.
+pub fn Exchange.take_back(mut x: Exchange) -> bool {
+    if x.reply.flushed { x.link.broken = true; return false }
+    x.link.tx.clear()
+    x.reply = Reply.new()
+    // Who hung up meant the other answer.
+    x.drop_mail()
+    true
+}
+
+/// The whole answer in one step.
+pub fn Exchange.reply(mut x: Exchange, status: u16, body: [u8]) needs { Wire } {
+    x.start(status)
+    // Whether the client is still there shows when the answer ends.
+    let _ = x.write(body)
+}
+
+/// A plain text answer, as Go's `http.Error` writes it.
+pub fn Exchange.error(mut x: Exchange, status: u16, text: str) needs { Wire } {
+    x.reply.drop("Content-Length")
+    x.set("Content-Type", "text/plain; charset=utf-8")
+    x.set("X-Content-Type-Options", "nosniff")
+    x.reply(status, "$text\n")
+}
+
+/// An answer in JSON that nobody may keep.
+pub fn Exchange.reply_json(mut x: Exchange, status: u16, body: [u8]) needs { Wire } {
+    x.set("Cache-Control", "no-store")
+    x.set("Content-Type", "application/json")
+    x.reply(status, body)
+}
+
+/// The answer of the access check: `{"error":"…"}`.
+pub fn Exchange.refuse(mut x: Exchange, status: u16, message: str) needs { Wire } {
+    let w = core.json.Writer { html: true }
+    w.open('{')
+    w.name("error")
+    w.string(message)
+    w.close('}')
+    w.out.push_str("\n")
+    x.reply_json(status, w.out)
+}
+
+priv fn Exchange.send_held(mut x: Exchange) needs { Wire } {
+    if x.reply.held.len() == 0 { return }
+    let held = std.mem.replace(mut x.reply.held, std.bytes.Bytes.new())
+    x.send_part(held)
+}
+
+priv fn Exchange.send_part(mut x: Exchange, data: [u8]) needs { Wire } {
+    if !x.reply.sent_head { x.send_head(data.len()) }
+    if equal(x.head.method, b"HEAD") { return }
+    if x.reply.chunked {
+        x.link.tx.push_hex(data.len(), 1, .Lower)
+        x.link.tx.push_str("\r\n")
+    }
+    x.link.tx.push_bytes(data)
+    if x.reply.chunked { x.link.tx.push_str("\r\n") }
+    // A client that is gone marks the link as broken, which every write looks at.
+    if x.link.pending() >= GATHER && !x.reply.held_back { let _ = drain_out(mut x) }
+}
+
+/// Decides how the body is sent and whether the connection stays, and writes the headers.
+/// `first` is how long the first part of the body is.
+priv fn Exchange.send_head(mut x: Exchange, first: u64) needs { Wire } {
+    x.reply.sent_head = true
+    let head_only = equal(x.head.method, b"HEAD")
+    let connect = equal(x.head.method, b"CONNECT")
+    let modern = x.head.at_least(1, 1)
+    let body = may_have_body(x.reply.status)
+    let length: Option<u64> = .None
+    let connection = ""
+
+    if x.reply.done && body && x.reply.declared is .None && (!head_only || first > 0) {
+        x.reply.declared = .Some(first)
+        length = .Some(first)
+    }
+    let stays = !x.head.close && x.head.major == 1 && x.head.minor == 0 && has_word(x.head.get(b"connection") ?? b"", b"keep-alive")
+    if stays && (head_only || x.reply.declared is .Some(_) || !body) {
+        if x.reply.find("Connection") is .None { connection = "keep-alive" }
+    } else if !modern || x.head.close {
+        x.reply.close = true
+    }
+    if x.reply.find("Connection") is .Some(at) { if equal(x.reply.lines[at].value, b"close") { x.reply.close = true } }
+    if x.body.asked && !x.body.ended { x.reply.close = true }
+    if connect || x.body.over_limit { x.reply.close = true }
+
+    if !x.reply.close {
+        if !x.body.chunked && x.body.rest >= MOST_DROPPED {
+            x.body.over_limit = true
+            x.reply.drop("Connection")
+            connection = "close"
+        } else if !drop_body(mut x) {
+            x.reply.close = true
+        }
+    }
+
+    if !body {
+        x.reply.drop("Content-Length")
+        x.reply.drop("Transfer-Encoding")
+        if x.reply.status == 304 { x.reply.drop("Content-Type") }
+    }
+    if !head_only && body && x.reply.declared is .None {
+        if modern { x.reply.chunked = true } else { x.reply.close = true }
+    }
+    if x.body.over_limit { x.reply.close = true }
+    if x.reply.close {
+        let named = x.reply.find("Connection")
+        let says_close = match named { .Some(at) => has_word(x.reply.lines[at].value, b"close"), .None => false }
+        if !says_close {
+            x.reply.drop("Connection")
+            connection = if modern && !(connect && x.reply.status >= 200 && x.reply.status < 300) { "close" } else { "" }
+        }
+    }
+
+    let order: Vec<str> = []
+    for i in 0..x.reply.lines.len() { order.push(x.reply.lines[i].name.clone()) }
+    order.sort()
+    x.link.tx.push_str(if modern { "HTTP/1.1 " } else { "HTTP/1.0 " })
+    x.link.tx.push_str(status_line(x.reply.status))
+    x.link.tx.push_str("\r\n")
+    for i in 0..order.len() {
+        if i > 0 && order[i] == order[i - 1] { continue }
+        for line in x.reply.lines { if line.name == order[i] { push_line(mut x.link.tx, order[i], line.value) } }
+    }
+    if x.reply.find("Date") is .None { push_line(mut x.link.tx, "Date", date_now()) }
+    if length is .Some(n) { push_line(mut x.link.tx, "Content-Length", "$n") }
+    // Go looks at the body to name its type. Here an answer that doesn't say what it is, is text.
+    if body && first > 0 && x.reply.find("Content-Type") is .None { push_line(mut x.link.tx, "Content-Type", "text/plain; charset=utf-8") }
+    if connection != "" { push_line(mut x.link.tx, "Connection", connection) }
+    if x.reply.chunked { push_line(mut x.link.tx, "Transfer-Encoding", "chunked") }
+    x.link.tx.push_str("\r\n")
+}
+
+priv fn push_line(mut out: std.bytes.Bytes, name: str, value: [u8]) {
+    out.push_str(name)
+    out.push_str(": ")
+    out.push_bytes(value)
+    out.push_str("\r\n")
+}
+
+priv fn date_now() -> str needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    core.text.Time { seconds: ns / 1_000_000_000, nanos: 0, offset: 0 }.http()
+}
+
+/// Sends what is queued. `false` when the other side is gone. As today, a client may take it as
+/// slowly as it likes, but only while there is room.
+priv fn drain_out(mut x: Exchange) -> bool needs { Wire } {
+    x.link.push()
+    let buffered = x.link.gone
+    let began = std.sys.Clock.now()
+    loop {
+        if x.link.pending() > 0 { x.hear() }
+        if x.link.broken { return false }
+        if x.link.pending() == 0 { return true }
+        let now = std.sys.Clock.now()
+        if is_too_slow(x.link.gone - buffered, now - began, SLOW_START, SLOWEST) && x.room.with({ r => is_tight(r) }) { x.link.broken = true; return false }
+        x.link.wait(.Some(now + SECOND))
+        if x.link.stopped { return false }
+        x.link.push()
+    }
+}
+
+/// Whether `bytes` in `ns` are fewer than `slowest` a second on average. It counts from `start` on.
+priv fn is_too_slow(bytes: u64, ns: u64, start: u64, slowest: u64) -> bool { ns >= start && bytes.saturating_mul(SECOND) < ns.saturating_mul(slowest) }
+
+/// Ends the answer. Answers whether the connection can take another request.
+priv fn finish_answer(mut x: Exchange) -> bool needs { Wire } {
+    x.seal()
+    if !drain_out(mut x) { return false }
+    // Reading a body that the client is still sending keeps the answer from being lost. When it can't
+    // be read to its end, the body itself says so below.
+    if !x.body.ended && (x.body.chunked || !x.head.close) && x.body.failed is .None { let _ = drop_body(mut x) }
+    // What is left unread after a request that says `close` is dropped there too.
+    if x.body.left_behind || x.body.over_limit || (!x.body.ended && x.body.failed is .None) {
+        linger(mut x)
+        return false
+    }
+    // After a body that failed nobody knows where the next request starts, also when the answer had
+    // already gone out by then.
+    if x.reply.close || x.body.failed is .Some(_) || !x.body.ended { return false }
+    if x.reply.declared is .Some(n) {
+        if !equal(x.head.method, b"HEAD") && may_have_body(x.reply.status) && n != x.reply.written { return false }
+    }
+    true
+}
+
+/// Says that nothing more comes and waits until the client is gone too, for half a second at most.
+/// Closing with unread bytes could take the answer away from the client, so what still comes is
+/// read and dropped.
+priv fn linger(mut x: Exchange) needs { Wire } {
+    // When this fails the connection is gone, which reading shows next.
+    let _ = try std.sys.Net.shutdown_write(x.link.fd)
+    let now = std.sys.Clock.now()
+    let least: Option<u64> = .Some(now + LINGER / 10)
+    let until: Option<u64> = .Some(now + LINGER)
+    while !x.link.broken && !passed(until) {
+        x.link.rx.clear()
+        match x.link.take(16_384) {
+            .Bytes { .. } => {}
+            .Closed | .Lost => { return }
+            .Nothing => {
+                if passed(least) && x.room.with({ r => is_tight(r) }) { return }
+                x.link.wait(.Some(std.sys.Clock.now() + LINGER / 10))
+            }
+        }
+    }
+}
+
+priv fn status_line(status: u16) -> str {
+    let text = status_text(status)
+    if text == "" { "$status status code $status" } else { "$status $text" }
+}
+
+/// Go's words for a status. Empty for one it doesn't know.
+priv fn status_text(status: u16) -> str {
+    match status {
+        100 => "Continue"
+        101 => "Switching Protocols"
+        102 => "Processing"
+        103 => "Early Hints"
+        200 => "OK"
+        201 => "Created"
+        202 => "Accepted"
+        203 => "Non-Authoritative Information"
+        204 => "No Content"
+        205 => "Reset Content"
+        206 => "Partial Content"
+        207 => "Multi-Status"
+        208 => "Already Reported"
+        226 => "IM Used"
+        300 => "Multiple Choices"
+        301 => "Moved Permanently"
+        302 => "Found"
+        303 => "See Other"
+        304 => "Not Modified"
+        305 => "Use Proxy"
+        307 => "Temporary Redirect"
+        308 => "Permanent Redirect"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        402 => "Payment Required"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        406 => "Not Acceptable"
+        407 => "Proxy Authentication Required"
+        408 => "Request Timeout"
+        409 => "Conflict"
+        410 => "Gone"
+        411 => "Length Required"
+        412 => "Precondition Failed"
+        413 => "Request Entity Too Large"
+        414 => "Request URI Too Long"
+        415 => "Unsupported Media Type"
+        416 => "Requested Range Not Satisfiable"
+        417 => "Expectation Failed"
+        418 => "I'm a teapot"
+        421 => "Misdirected Request"
+        422 => "Unprocessable Entity"
+        423 => "Locked"
+        424 => "Failed Dependency"
+        425 => "Too Early"
+        426 => "Upgrade Required"
+        428 => "Precondition Required"
+        429 => "Too Many Requests"
+        431 => "Request Header Fields Too Large"
+        451 => "Unavailable For Legal Reasons"
+        500 => "Internal Server Error"
+        501 => "Not Implemented"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        504 => "Gateway Timeout"
+        505 => "HTTP Version Not Supported"
+        506 => "Variant Also Negotiates"
+        507 => "Insufficient Storage"
+        508 => "Loop Detected"
+        510 => "Not Extended"
+        511 => "Network Authentication Required"
+        _ => ""
+    }
+}

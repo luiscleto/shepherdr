@@ -1,0 +1,216 @@
+/// Tests of answering and saving.
+namespace page.tickets
+
+/// Today's own cases, which the server is held to as well.
+@derive(core.json.Data)
+priv struct SentCase { name: str, number: u64, kind: Verdict, option: str, note: str, text: str }
+
+test "what is typed into a terminal is exactly what the server builds" {
+    provide { std.sys.Host } {
+        let doc = std.sys.Fs.read("oracle/go/sent.json")?
+        let cases: Vec<SentCase> = core.json.read(doc.view_of(), .Whole)?
+        assert cases.len() >= 8
+        for c in cases { assert answer_text(c.number, Chosen { kind: c.kind, option: c.option.clone(), note: c.note.clone() }) == c.text }
+    }
+}
+
+priv const ME: str = "{\"kind\":\"person\"}"
+
+/// A decision, without the end of its object.
+fn decision(number: u64, at: u64, state: str, changes: u64) -> str {
+    "{\"number\":$number,\"kind\":\"decision\",\"state\":\"$state\",\"title\":\"T$number\",\"projects\":[],\"asked_by\":$ME,\"written_by\":$ME,\"asked_at\":$at,\"changed_at\":$at,\"watchers\":[],\"files\":[],\"options\":[\"A\",\"B\"],\"revision\":1,\"changes\":$changes"
+}
+
+const ASKED: str = "{\"at\":1,\"who\":{\"kind\":\"person\"},\"what\":\"asked\"}"
+
+test "a ticket with a time before 1970 is refused, like today" {
+    let ticket = "${decision(1, 5, "for_you", 1)},\"trail\":[$ASKED]}"
+    assert read_ticket(std.bytes.of_str(ticket)).is_some()
+    for (was, now) in [("\"asked_at\":5", "\"asked_at\":-1"), ("\"changed_at\":5", "\"changed_at\":-1"), ("\"at\":1", "\"at\":-1")] {
+        assert read_ticket(std.bytes.of_str(ticket.replace(was, now))).is_none()
+    }
+}
+
+/// The page with ticket 1 open, and 2 after it on the list.
+struct Try { d: page.dom.Tree, v: View, b: Board, now: f64 }
+
+fn started() -> Try {
+    let d = page.dom.Tree.new()
+    let v = View.new(mut d, page.dom.key_of(1, 2))
+    d.fill(page.dom.ROOT, [v.page, v.layer])
+    let t = Try { d: move d, v: move v, b: Board.new(), now: 1000.0 }
+    let list = "{\"type\":\"tickets\",\"epoch\":\"0123456789abcdef0123456789abcdef\",\"tickets\":[${decision(1, 5, "for_you", 1)}},${decision(2, 6, "for_you", 1)}}],\"projects\":[],\"spaces\":[],\"latest\":[],\"gone\":[]}"
+    if read_list(list) is .Some(l) { t.b.take(l) }
+    let route = nowhere()
+    route.number = .Some(1)
+    t.v.update(mut t.d, t.b, At { route, which: .ForYou, back: false, scroll: 0.0, early: false }, t.now)
+    t.settle()
+    if t.v.loading is .Some(l) { t.reply(l.0, 200, false, "{\"ticket\":${decision(1, 5, "for_you", 1)},\"trail\":[$ASKED]}}") }
+    t.now = 5000.0
+    t
+}
+
+/// Answers what the page asks of the browser, and draws.
+fn Try.settle(mut t: Try) {
+    for _ in 0..4 {
+        if t.v.zones.asked().len() > 0 { t.v.zones.learn([0.0 for _ in t.v.zones.asked()]) }
+        if t.v.asked_links.len() > 0 { t.v.links(["" for _ in t.v.asked_links]) }
+        let pieces: Vec<Vec<page.dom.Piece>> = []
+        for x in t.v.marks.asked { pieces.push([page.dom.Piece { hidden: false, text: x.clone() }]) }
+        t.v.marks.learn(move pieces)
+        t.v.draw(mut t.d, t.b, t.now)
+    }
+}
+
+fn Try.reply(mut t: Try, key: u32, status: u32, late: bool, body: str) {
+    assert t.v.replied(mut t.d, t.b, key, status, late, body, t.now)
+    t.settle()
+}
+
+fn Try.button(t: Try, act: u32) -> page.dom.Node {
+    for host in [t.v.sheet.panel, t.v.page] { for n in t.d.find(host, [page.dom.Tag.Button, .Input]) { if t.d.item(n).act == act { return n } } }
+    page.dom.NONE
+}
+
+fn Try.tap(mut t: Try, act: u32) {
+    t.now += 1000.0
+    let n = t.button(act)
+    t.v.press(mut t.d, t.b, n, t.now, false)
+    t.settle()
+}
+
+fn Try.said(t: Try) -> str { if t.v.open is .Some(o) && o.said is .Text(s) { s.clone() } else { "" } }
+
+test "an answer without a reply is the same one when it is sent again, and the next ticket opens once it is saved" {
+    let t = started()
+    t.tap(SAVE)
+    assert t.v.going.len() == 0 && t.said() == "Choose one first."
+    t.v.typed_in(mut t.d, t.b, t.button(PICK_OPTION), "on", t.now)
+    t.settle()
+    t.tap(SAVE)
+    assert t.v.going.len() == 1
+    let first = t.v.going[0].clone()
+    assert first.sent.body.option == .Some("A") && first.sent.body.send_offered == .Some(false)
+    // Another tap while it is on its way sends nothing.
+    t.tap(SAVE)
+    assert t.v.going.len() == 1
+    t.reply(first.ask, 0, true, "")
+    assert t.said().starts_with("Shepherdr took too long") && t.v.open is .Some(o) && o.option == .Some("A")
+    t.tap(SAVE)
+    assert t.v.going.len() == 1 && t.v.going[0].ask != first.ask && t.v.going[0].sent.body.key == first.sent.body.key
+    let saved = "{\"at\":2,\"who\":$ME,\"what\":\"answered\",\"answer\":{\"at\":2,\"kind\":\"choice\",\"option\":\"A\"}}"
+    t.reply(t.v.going[0].ask, 200, false, "{\"ticket\":${decision(1, 5, "finished", 2)},\"trail\":[$ASKED,$saved]}}")
+    assert t.v.saved is .Some(s) && s.number == 1 && s.on == .Some(2) && t.v.unsure.len() == 0 && t.v.open is .None
+    assert t.v.wants.any(|w| w is .Instead(r) && r.number == .Some(2))
+}
+
+test "what was written stays for the next visit, and a change that failed meanwhile is told then" {
+    let t = started()
+    let box = if t.v.open is .Some(o) { o.comment_box } else { page.dom.NONE }
+    t.v.typed_in(mut t.d, t.b, box, "Paint it blue.", t.now)
+    t.settle()
+    t.tap(ADD_COMMENT)
+    let going = t.v.going[0].clone()
+    assert going.sent.change == Change.Comment && going.sent.body.text == .Some("Paint it blue.")
+    t.v.hide(mut t.d)
+    assert t.v.replied(mut t.d, t.b, going.ask, 0, false, "", t.now)
+    let route = nowhere()
+    route.number = .Some(1)
+    t.v.update(mut t.d, t.b, At { route, which: .ForYou, back: false, scroll: 0.0, early: false }, t.now)
+    t.settle()
+    if t.v.loading is .Some(l) { t.reply(l.0, 200, false, "{\"ticket\":${decision(1, 5, "for_you", 1)},\"trail\":[$ASKED]}}") }
+    assert t.v.open is .Some(o) && o.comment == "Paint it blue." && o.lost == "Your comment may not have been saved. Check the trail, and add it again if it isn't there."
+}
+
+test "a question that changes while it is open must be read and answered again" {
+    let t = started()
+    t.v.typed_in(mut t.d, t.b, t.button(PICK_OPTION), "on", t.now)
+    let changed = decision(1, 5, "for_you", 2).replace("\"revision\":1", "\"revision\":2")
+    if read_reply("{\"ticket\":$changed,\"trail\":[$ASKED]}}") is .Some(x) && std.mem.replace(mut t.v.open, .None) is .Some(o) {
+        let one = o
+        t.v.take(mut t.d, mut one, x, .None, t.now)
+        t.v.open = .Some(move one)
+    }
+    t.settle()
+    assert t.v.open is .Some(o) && o.option.is_none() && o.changed && o.notice[0].text == "This question has changed. Look at it again before you answer." && o.said is .LookAgain
+    t.tap(SAVE)
+    assert t.v.going.len() == 0
+}
+
+fn Try.text(t: Try, n: page.dom.Node) -> str { text_in(t.d, n) }
+
+/// An element's own text, and then that of what is in it.
+fn text_in(d: page.dom.Tree, n: page.dom.Node) -> str {
+    let s = d.item(n).text.clone()
+    for k in d.item(n).kids { s.push(text_in(d, k)) }
+    s
+}
+
+test "deleting asks first, stays open with the reason when it is refused, and then leads to the list" {
+    let t = started()
+    t.tap(OPEN_MENU)
+    assert t.v.menu.is_open(t.d) && t.button(OPEN_EDIT) == page.dom.NONE
+    t.tap(OPEN_DELETE)
+    assert !t.v.menu.is_open(t.d) && t.v.over.what == Over.Delete && t.text(t.v.sheet.panel).starts_with("Delete #1?This removes the ticket with its answer")
+    t.tap(RUN)
+    assert t.v.going.len() == 1 && t.v.going[0].sent.change == Change.Delete
+    // Nothing else goes until the reply.
+    t.tap(RUN)
+    assert t.v.going.len() == 1
+    t.reply(t.v.going[0].ask, 409, false, "{\"reason\":\"busy\",\"text\":\"it is busy\"}")
+    assert t.v.over.said == "It is busy." && t.v.open.is_some()
+    t.tap(RUN)
+    t.reply(t.v.going[0].ask, 200, false, "{}")
+    assert t.v.over.what == Over.Nothing && t.v.wants.any(|w| w is .Instead(r) && r.number.is_none())
+}
+
+test "a filter is in the address, and a ticket it leaves out closes" {
+    let t = started()
+    t.tap(OPEN_FILTER)
+    let names: Vec<str> = []
+    for n in t.d.find(t.v.sheet.panel, [page.dom.Tag.Button]) { names.push(t.text(n)) }
+    assert std.text.join(names, "|") == "All projects and spaces2 for you|No project2 for you|Assigned to you|Assigned to nobody2 for you|Edit projects|Cancel"
+    for n in t.d.find(t.v.sheet.panel, [page.dom.Tag.Button]) {
+        if t.text(n) != "Assigned to you" { continue }
+        t.v.press(mut t.d, t.b, n, t.now, false)
+        break
+    }
+    assert t.v.over.what == Over.Nothing && t.v.wants.any(|w| w is .Go(r) && r.filter == .Some(.You) && r.number.is_none())
+}
+
+test "an element shows what it should, whatever was in it before" {
+    let d = page.dom.Tree.new()
+    let host = d.make(.Div, "", "")
+    d.fill(page.dom.ROOT, [host])
+    let p = Painter.new(page.dom.key_of(1, 2), OPEN_LINK)
+    let forms: [El; 4] = [
+        el(.Span, "", "").holds([words("From "), bold("lantern"), words(" today")]), el(.Span, "", "Assigned to you")
+        el(.Span, "", "").holds([bold("lantern")]), el(.Span, "", "")
+    ]
+    let shown: [str; 4] = ["From  todaylantern", "Assigned to you", "lantern", ""]
+    for i in 0..4u64 {
+        for j in 0..4u64 {
+            p.paint(mut d, host, [forms[i].clone()])
+            p.paint(mut d, host, [forms[j].clone()])
+            assert text_in(d, host) == shown[j]
+        }
+    }
+}
+
+test "a tap beside a sheet closes it, but not over an edit that isn't saved" {
+    let t = started()
+    t.tap(OPEN_FILTER)
+    assert t.v.over.what == Over.Filter
+    t.v.press(mut t.d, t.b, t.v.sheet.panel, t.now, false)
+    assert t.v.over.what == Over.Filter
+    t.v.press(mut t.d, t.b, t.v.sheet.layer, t.now, false)
+    assert t.v.over.what == Over.Nothing
+    t.tap(OPEN_FILTER)
+    t.v.over.what = Over.Edit
+    t.v.over.editing.title = "Something else"
+    t.v.press(mut t.d, t.b, t.v.sheet.layer, t.now, false)
+    assert t.v.over.what == Over.Edit
+    t.v.over.editing = t.v.over.was.clone()
+    t.v.press(mut t.d, t.b, t.v.sheet.layer, t.now, false)
+    assert t.v.over.what == Over.Nothing
+}

@@ -1,0 +1,267 @@
+namespace core.json
+
+@core.json.Data(go: "shares_test.inner")
+@derive(core.json.Data)
+pub struct Inner { name: str, count: i64 }
+
+/// The recorder's sample type.
+@core.json.Data(go: "shares_test.sample")
+@derive(core.json.Data)
+pub struct Sample {
+    text: str
+    request_id: u64
+    number: i64
+    key: str
+    small: u32
+    flag: bool
+    real: f64
+    maybe: Option<str>
+    inner: Inner
+    pointer: Option<Inner>
+    list: Option<Vec<str>>
+    items: Option<Vec<Inner>>
+    map: Option<Object<str>>
+    raw: Raw
+    bytes: Option<std.bytes.Bytes>
+    at: core.text.Time
+    later: Option<core.text.Time>
+    @core.json.Data(skip) kept: str
+}
+
+/// `Sample` without what kept its first value, which is how the recording shows it.
+@derive(core.json.Data)
+pub struct Shown {
+    @core.json.Data(omit) text: str
+    @core.json.Data(omit) request_id: u64
+    @core.json.Data(omit) number: i64
+    @core.json.Data(omit) key: str
+    @core.json.Data(omit) small: u32
+    @core.json.Data(omit) flag: bool
+    @core.json.Data(omit) real: f64
+    @core.json.Data(omit) maybe: Option<str>
+    @core.json.Data(omit) inner: Inner
+    @core.json.Data(omit) pointer: Option<Inner>
+    @core.json.Data(omit) list: Option<Vec<str>>
+    @core.json.Data(omit) items: Option<Vec<Inner>>
+    @core.json.Data(omit) map: Option<Object<str>>
+    @core.json.Data(omit) raw: Raw
+    @core.json.Data(omit) bytes: Option<std.bytes.Bytes>
+    @core.json.Data(omit) at: core.text.Time
+    @core.json.Data(omit) later: Option<core.text.Time>
+}
+
+@derive(core.json.Data)
+pub struct Omitting {
+    @core.json.Data(omit) text: str
+    @core.json.Data(omit) number: i64
+    @core.json.Data(omit) flag: bool
+    @core.json.Data(omit) maybe: Option<str>
+    inner: Inner
+    @core.json.Data(omit) pointer: Option<Inner>
+    @core.json.Data(omit) list: Vec<str>
+    @core.json.Data(omit) map: Object<str>
+    at: core.text.Time
+}
+
+priv fn shown(x: Sample) -> Vec<u8> {
+    let s = Shown {
+        text: x.text.clone(), request_id: x.request_id, number: x.number, key: x.key.clone(), small: x.small, flag: x.flag
+        real: x.real, maybe: x.maybe.clone(), inner: x.inner.clone(), pointer: x.pointer.clone(), list: x.list.clone()
+        items: x.items.clone(), map: x.map.clone(), raw: x.raw.clone(), bytes: x.bytes.clone(), at: x.at, later: x.later
+    }
+    written(s, .Compact)
+}
+
+priv fn written<T: Data>(x: T, form: Form) -> Vec<u8> {
+    try { write(x, form)?.into_vec() } catch { Unwritable { text } => std.bytes.of_str(text) }
+}
+
+test "documents are read as Go reads them, with the same faults" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/json-read.tsv" }
+        for r in core.samples.rows(c.file) {
+            let mode = std.text.from_utf8_lossy(r[0])
+            let how: How = match mode { "all" => .Whole, "first" => .First, _ => .Strict }
+            let x: Sample = Data.blank()
+            let end: u64 = 0
+            let fault = try { end = fill(mut x, r[1], how)?; "" } catch { f => f.text(r[1], how, Sample.go()) }
+            let then = ""
+            if fault == "" && !(how is .Whole) {
+                then = try { scan(r[1], end)?; "another value" } catch {
+                    f => if f is .Nothing { "end" } else { "error: ${f.text(r[1], how, "")}" }
+                }
+            }
+            let about = std.bytes.of_str("$mode ${core.text.quote(r[1])}")
+            c.same(about, shown(x), r[2])
+            c.same(about, fault, r[3])
+            c.same(about, then, r[4])
+        }
+        assert c.done()
+    }
+}
+
+test "lists and objects can be 10,000 deep" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/json-depth.tsv" }
+        for r in core.samples.rows(c.file) {
+            let n = r[1].to_str()?.parse_u64()?
+            let doc = std.bytes.Bytes.new()
+            for _ in 0..n { doc.push_bytes(r[0]) }
+            doc.push_bytes(r[2])
+            for _ in 0..n { doc.push_bytes(r[3]) }
+            let raw: Raw = Data.blank()
+            let fault = try { fill(mut raw, doc.view_of(), .Whole)?; "" } catch { f => f.text(doc.view_of(), .Whole, "") }
+            c.same(r[1], fault, r[5])
+        }
+        assert c.done()
+    }
+}
+
+priv fn raw(doc: str) -> Sample {
+    let s: Sample = Data.blank()
+    s.raw = Raw { doc: std.bytes.of_str(doc) }
+    s
+}
+
+test "documents are written as Go writes them" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/json-write.tsv" }
+        for r in core.samples.rows(c.file) {
+            let how = std.text.from_utf8_lossy(r[0])
+            let input = core.text.repair_each(r[1])
+            let form: Form = if how == "value-indent-2" { .File } else if how == "string-plain-line" { .PlainLine } else { .Compact }
+            let got = match how {
+                "string" | "string-plain-line" => written(input, form)
+                "map-key" => {
+                    let o: Object<i64> = Data.blank()
+                    o.entries.insert(input.clone(), 1)
+                    written(o, form)
+                }
+                "float64" => written(if input == "NaN" { 0.0 / 0.0 } else if input == "+Inf" { 1.0 / 0.0 } else { std.num.parse_f64(input)? }, form)
+                "value" | "value-indent-2" => match input {
+                    "int64 min" => written(-9223372036854775808i64, form)
+                    "int64 max" => written(9223372036854775807i64, form)
+                    "uint64 max" => written(18446744073709551615u64, form)
+                    "bytes 0 to 4" => written(std.bytes.Bytes.from_vec([0, 1, 2, 3, 4]), form)
+                    "bytes fb ff" => written(std.bytes.Bytes.from_vec([0xfb, 0xff]), form)
+                    "empty bytes" => written(std.bytes.Bytes.new(), form)
+                    "nil bytes" => written(Option<std.bytes.Bytes>.None, form)
+                    "nil list" => written(Option<Vec<str>>.None, form)
+                    "empty list" => written(Vec<str>.new(), form)
+                    "nil map" => written(Option<Object<str>>.None, form)
+                    "empty map" => written(Object<str>.blank(), form)
+                    "map order" => {
+                        let o: Object<i64> = Data.blank()
+                        fill(mut o, std.bytes.of_str("{\"b\":1,\"a\":2,\"B\":3,\"é\":4,\"\\uffff\":5,\"😀\":6,\"\":7,\"10\":8,\"9\":9}"), .Whole)?
+                        assert o.entries.get_view("é") is .Some(4)
+                        assert o.entries.get_view("c") is .None
+                        written(o, form)
+                    }
+                    "zero sample" => written(raw(""), form)
+                    "zero omitting" => written(Omitting.blank(), form)
+                    "omitting with empty but not nil" => {
+                        let o = Omitting.blank()
+                        o.pointer = .Some(Inner.blank())
+                        o.maybe = .Some("")
+                        written(o, form)
+                    }
+                    "raw message with spaces and <" => written(raw(" { \"b\" : [ 1.0 , 1e3 , \"<\\u003c/\\/\" ] , \"a\" : null } "), form)
+                    "raw message with a repeated name" => written(raw("{\"a\":1,\"a\":2}"), form)
+                    "raw message that is broken" => written(raw("{\"a\":}"), form)
+                    "raw message with bad UTF-8" => {
+                        let s = raw("")
+                        s.raw = Raw { doc: [34, 255, 34] }
+                        written(s, form)
+                    }
+                    // Go's empty document isn't one of ours: an empty `Raw` is `null`.
+                    _ => continue
+                }
+                // Nothing in the program reads a document without knowing its type.
+                _ => continue
+            }
+            if form is .File && r[3].len() == 0 { got.truncate(got.len() - 1) }
+            c.same(std.bytes.of_str("$how ${core.text.quote(r[1])}"), got, if r[3].len() > 0 { r[3] } else { r[2] })
+        }
+        assert c.done()
+    }
+}
+
+test "a stored ticket is written as Go writes it" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/ticket-size.tsv" }
+        for r in core.samples.rows(c.file) {
+            // Too large for a ticket. The tickets' own tests have those.
+            if r[4].len() > 0 { continue }
+            let start = core.samples.read("rules/ticket-size.json").to_str()?
+            let times = r[1].to_str()?.parse_u64()?
+            let filler = written("@${core.text.repair_each(r[0]).repeat(times)}", .Compact).to_str()?
+            let ticket = Raw { doc: std.bytes.of_str(start.replace("\"@\"", filler)) }
+            let about = std.bytes.of_str("$times times ${core.text.quote(r[0])}")
+            let file = write(ticket, .File)?
+            c.same(about, "${file.len()}", r[2])
+            c.same(about, std.enc.hex_32(std.crypto.sha256(file.view_of())), r[3])
+        }
+        assert c.done()
+    }
+}
+
+/// Holds itself, so that a document can go as deep as types can.
+@derive(core.json.Data)
+pub struct Nest { next: Vec<Nest>, list: Vec<i64>, map: Object<i64>, bytes: std.bytes.Bytes, after: str }
+
+@derive(core.json.Data)
+pub struct Top { inner: Nest, tail: str }
+
+test "what is too deep for its type is gone past, and all after it is read" {
+    let wrong: Vec<str> = []
+    for value in ["\"bytes\":[1,2,3]", "\"list\":[1,2,3]", "\"map\":{\"a\":1}", "\"next\":[{}]"] {
+        // Fifty of these inside the outer object are a hundred levels.
+        let doc = "{\"inner\":${"{\"next\":[".repeat(49)}{$value,\"after\":\"in\"}${"]}".repeat(49)},\"tail\":\"out\"}"
+        let top: Top = Data.blank()
+        let fault = try { fill(mut top, doc, .Whole)?; "" } catch { f => f.text(doc, .Whole, "Top") }
+        if !fault.starts_with("json: cannot unmarshal ") { wrong.push("$value: $fault") }
+        if top.tail != "out" { wrong.push("$value: the tail is '${top.tail}'") }
+        let inner = top.inner.clone()
+        for _ in 0..49 { inner = inner.next[0].clone() }
+        if inner.after != "in" { wrong.push("$value: after it is '${inner.after}'") }
+    }
+    assert wrong == []
+}
+
+test "a name repeated all through a MiB costs no more than its length" {
+    // Sorting the map again each time took over a minute, which is more than a test may take.
+    let doc = "{"
+    let n: u64 = 0
+    while doc.len() < 1 << 20 {
+        doc.push("\"map\":{\"k${n * 7919 % 100_000}\":$n},")
+        n += 1
+    }
+    doc.push("\"map\":{\"k0\":-1}}")
+    let nest: Nest = Data.blank()
+    fill(mut nest, doc, .Whole)?
+    assert nest.map.entries.len() == n
+    assert nest.map.entries.get_view("k0") is .Some(-1)
+    assert nest.map.entries.get_view("k7919") is .Some(1)
+}
+
+test "numbers of any length and exponent" {
+    let wrong: Vec<str> = []
+    let nines = "9".repeat(400)
+    for (doc, want) in [("1e$nines", "refused"), ("-1e$nines", "refused"), ("1e-$nines", "0"), ("0e$nines", "0"), ("0.${"0".repeat(400)}1e401", "1"), ("1${"0".repeat(400)}e-400", "1"), (nines, "refused")] {
+        let v: f64 = 0.5
+        let got = if try { fill(mut v, doc, .Whole)?; true } catch { f => f.is_syntax() } { core.text.owned(written(v, .Compact)) } else { "refused" }
+        if got != want { wrong.push("${doc[0..std.num.min(doc.len(), 12)]}: $got, not $want") }
+    }
+    assert wrong == []
+}
+
+@core.json.Data(go: "struct { Values []herdr.Value \"json:\\\"values\\\"\" }")
+@derive(core.json.Data)
+struct Unnamed { values: Vec<u64> }
+
+test "a struct without a name of its own has none in what is wrong" {
+    // Go says the same for `var v struct{ Values []uint64 }`.
+    let doc = "{\"values\":\"x\"}"
+    let said = match try read<Unnamed>(doc, .Whole) { .Ok(_) => "", .Err(f) => f.text(doc, .Whole, Unnamed.go()) }
+    assert said.contains("Go struct field .values of type")
+}

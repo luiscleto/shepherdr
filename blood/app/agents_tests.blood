@@ -1,0 +1,13 @@
+/// What the command `shepherdr ticket` has of its surroundings.
+namespace app
+
+priv fn offset(seconds: i64) -> i32 needs { tickets.Zone } { tickets.Zone.offset(core.text.Time { seconds, nanos: 0, offset: 0 }) }
+
+test "a time far from today has an offset too" {
+    provide { std.sys.Host } { provide { Here() } {
+        // The year 1, which is Go's time that nobody set, the last second that a file can have, and
+        // the first and last that the clock knows.
+        assert offset(core.text.NO_TIME.seconds) == offset(-9_223_372_036)
+        assert offset(253_402_300_799) == offset(9_223_372_036)
+    } }
+}

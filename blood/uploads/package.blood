@@ -1,0 +1,8 @@
+/// The files people send to a terminal: a private folder for each space, and the text that tells
+/// the agent where they are. Knows nothing about HTTP or Herdr. README.md is its interface.
+Package {
+    name: "uploads"
+    caps: [.Clock, .Env, .Fs, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Random, .Scheduler, .Stdio]
+    deps: [Dep { name: "core", caps: [] }, Dep { name: "core.folder", caps: [.Fs] }, Dep { name: "core.owner", allow_ffi: true, caps: [] }, Dep { name: "core.private", caps: [.Env, .Fs, .Random] }]
+}

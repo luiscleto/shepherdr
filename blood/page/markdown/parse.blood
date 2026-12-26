@@ -1,0 +1,372 @@
+/// Reads the blocks of a text: paragraphs, headings, lists, quotes, tables and code.
+namespace page.markdown
+
+/// Lists and quotes nest this deep, and this many emphasis marks can be open at once. Anything
+/// deeper stays text, so no text can build a deep page.
+priv const MOST_DEPTH: u64 = 6
+const MOST_OPEN: u64 = 16
+
+@derive(Eq, Show)
+pub enum Block {
+    Paragraph(Vec<Part>),
+    /// 1 to 6.
+    Heading { level: u64, parts: Vec<Part> },
+    Code(str),
+    Rule,
+    Quote(Vec<Block>),
+    /// `start` is `.None` for a list without numbers.
+    List { start: Option<u64>, items: Vec<Entry> },
+    /// The first row is the heading. No row has more cells than `aligns`.
+    Table { aligns: Vec<Align>, rows: Vec<Vec<Vec<Part>>> },
+}
+
+/// `done` is `.None` for an entry that isn't a task.
+@derive(Eq, Show)
+pub struct Entry { done: Option<bool>, blocks: Vec<Block> }
+
+@derive(Copy, Eq, Show)
+pub enum Align { None, Center, Right }
+
+/// Reads a text. It takes time in proportion to the text's length, whatever is in it.
+pub fn read(text: str) -> Vec<Block> { blocks(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), 0) }
+
+fn at_or(text: str, i: u64) -> u8 { if i < text.len() { text.byte(i) } else { 0 } }
+
+/// A part of a text, of its own.
+fn cut(s: str, from: u64, to: u64) -> str {
+    let out = ""
+    out.push(s[from..to])
+    out
+}
+
+fn trimmed(s: str) -> str { core.text.owned(core.text.trim_by(s, |c| is_space(c))) }
+
+priv fn trimmed_end(s: str) -> str {
+    let end: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let c = core.text.char_at(s, at)
+        at += c.width
+        if !is_space(c.cp) { end = at }
+    }
+    cut(s, 0, end)
+}
+
+priv fn is_blank(line: str) -> bool {
+    let at: u64 = 0
+    while at < line.len() {
+        let c = core.text.char_at(line, at)
+        if !is_space(c.cp) { return false }
+        at += c.width
+    }
+    true
+}
+
+/// Turns the tabs a line starts with into spaces.
+priv fn expand(line: str) -> str {
+    let (spaces, at) = (0u64, 0u64)
+    while at_or(line, at) == ' ' || at_or(line, at) == '\t' {
+        spaces += if line.byte(at) == ' ' { 1 } else { 4 - spaces % 4 }
+        at += 1
+    }
+    if !line[0..at].contains("\t") { return line.clone() }
+    let out = " ".repeat(spaces)
+    out.push(line[at..])
+    out
+}
+
+/// How often `c` comes in a row from `at` on.
+fn run_at(text: str, at: u64) -> u64 {
+    let end = at + 1
+    while end < text.len() && text.byte(end) == text.byte(at) { end += 1 }
+    end - at
+}
+
+priv fn indent(line: str) -> u64 { if at_or(line, 0) == ' ' { run_at(line, 0) } else { 0 } }
+
+/// Without its first `n` characters.
+priv fn from(line: str, n: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..n { if at < line.len() { at += core.text.char_at(line, at).width } }
+    cut(line, at, line.len())
+}
+
+/// The mark and the length of a fence that starts code.
+priv fn fence(line: str) -> Option<(u8, u64)> {
+    let at = indent(line)
+    let mark = at_or(line, at)
+    if at > 3 || (mark != '`' && mark != '~') { return .None }
+    let n = run_at(line, at)
+    if n < 3 || (mark == '`' && line[at + n..].contains("`")) { return .None }
+    .Some((mark, n))
+}
+
+priv fn closes(line: str, mark: u8, n: u64) -> bool {
+    if indent(line) > 3 { return false }
+    let whole = trimmed(line)
+    whole.len() >= n && at_or(whole, 0) == mark && run_at(whole, 0) == whole.len()
+}
+
+/// The level of a heading, and where its text starts.
+priv fn heading(line: str) -> Option<(u64, u64)> {
+    let at = indent(line)
+    if at > 3 || at_or(line, at) != '#' { return .None }
+    let n = run_at(line, at)
+    let end = at + n
+    if n > 6 || (end < line.len() && line.byte(end) != ' ' && line.byte(end) != '\t') { return .None }
+    .Some((n, end))
+}
+
+/// Without the marks that may end a heading.
+priv fn heading_text(text: str) -> str {
+    let whole = trimmed(text)
+    let end = whole.len()
+    while end > 0 && whole.byte(end - 1) == '#' { end -= 1 }
+    let short = trimmed_end(cut(whole, 0, end))
+    if end == 0 || short.len() < end { short } else { whole }
+}
+
+priv fn is_rule(line: str) -> bool {
+    let (at, n, mark) = (0u64, 0u64, 0u32)
+    if indent(line) > 3 { return false }
+    while at < line.len() {
+        let c = core.text.char_at(line, at)
+        at += c.width
+        if is_space(c.cp) { continue }
+        if n == 0 { mark = c.cp }
+        if c.cp != mark || (c.cp != '-' && c.cp != '*' && c.cp != '_') { return false }
+        n += 1
+    }
+    n >= 3
+}
+
+priv fn is_quote(line: str) -> bool {
+    let at = indent(line)
+    at < 4 && at_or(line, at) == '>'
+}
+
+/// An entry of a list as its first line says it.
+priv struct Marker {
+    /// The indent from which a line belongs to it.
+    child: u64
+    offset: u64
+    first: str
+    number: Option<u64>
+}
+
+priv fn marker(line: str) -> Option<Marker> {
+    let before = indent(line)
+    let at = before
+    if before > 3 { return .None }
+    let c = at_or(line, at)
+    let number: Option<u64> = .None
+    if c == '-' || c == '+' || c == '*' {
+        at += 1
+    } else {
+        // A longer number, such as a year, is how a sentence starts.
+        let n: u64 = 0
+        while at < before + 3 && std.text.is_ascii_digit(at_or(line, at)) {
+            n = n * 10 + (line.byte(at) - '0').to_u64()
+            at += 1
+        }
+        if at == before || (at_or(line, at) != '.' && at_or(line, at) != ')') { return .None }
+        at += 1
+        number = .Some(n)
+    }
+    if at < line.len() && !is_space(core.text.char_at(line, at).cp) { return .None }
+    let rest = expand(cut(line, at, line.len()))
+    let space = if is_blank(rest) || indent(rest) > 4 { 1 } else { indent(rest) }
+    .Some(Marker { child: std.num.min(at + space, before + 2), offset: at + space, first: from(rest, space), number })
+}
+
+/// Whether a list starts right below a line of text.
+priv fn interrupts(line: str) -> bool { marker(line) is .Some(m) && !is_blank(m.first) && (m.number ?? 1) == 1 }
+
+priv fn starts_block(line: str) -> bool {
+    fence(line).is_some() || heading(line).is_some() || is_rule(line) || is_quote(line) || marker(line).is_some()
+}
+
+/// The cells of a table's row, or of the line below its heading.
+priv fn cells(line: str) -> Vec<str> {
+    let row = trimmed(line)
+    let list: Vec<str> = []
+    let cell = ""
+    let at: u64 = if row.starts_with("|") { 1 } else { 0 }
+    let since = at
+    while at < row.len() {
+        let c = row.byte(at)
+        if c == '\\' && at_or(row, at + 1) == '|' {
+            cell.push(row[since..at])
+            since = at + 1
+            at += 2
+        } else if c == '\\' && at + 1 < row.len() {
+            at += 1 + core.text.char_at(row, at + 1).width
+        } else if c == '|' {
+            cell.push(row[since..at])
+            list.push(trimmed(cell))
+            cell = ""
+            at += 1
+            since = at
+        } else {
+            at += 1
+        }
+    }
+    cell.push(row[since..])
+    if !is_blank(cell) { list.push(trimmed(cell)) }
+    list
+}
+
+priv fn aligns(line: str) -> Option<Vec<Align>> {
+    if !line.contains("-") { return .None }
+    let list: Vec<Align> = []
+    for cell in cells(line) {
+        let (left, right) = (cell.starts_with(":"), cell.len() > 1 && cell.ends_with(":"))
+        let marks = cell[(if left { 1 } else { 0 })..(if right { cell.len() - 1 } else { cell.len() })]
+        if marks == "" || at_or(marks, 0) != '-' || run_at(marks, 0) != marks.len() { return .None }
+        list.push(if !right { Align.None } else if left { Align.Center } else { Align.Right })
+    }
+    .Some(list)
+}
+
+priv fn flush(mut out: Vec<Block>, mut paragraph: str) {
+    if paragraph != "" { out.push(.Paragraph(inline(paragraph, false))) }
+    paragraph = ""
+}
+
+priv fn blocks(source: Vec<str>, depth: u64) -> Vec<Block> {
+    let lines = [expand(l) for l in source]
+    let nests = depth < MOST_DEPTH
+    let out: Vec<Block> = []
+    let paragraph = ""
+    let at: u64 = 0
+    while at < lines.len() {
+        let line = lines[at].clone()
+        if is_blank(line) {
+            flush(mut out, mut paragraph)
+            at += 1
+            continue
+        }
+        if paragraph == "" && indent(line) >= 4 {
+            let code = ""
+            while at < lines.len() && (indent(lines[at]) >= 4 || is_blank(lines[at])) {
+                code.push(from(lines[at], 4))
+                code.push("\n")
+                at += 1
+            }
+            out.push(.Code(trimmed_end(code)))
+            continue
+        }
+        if fence(line) is .Some(f) {
+            flush(mut out, mut paragraph)
+            let (code, before, first) = ("", indent(line), true)
+            at += 1
+            while at < lines.len() && !closes(lines[at], f.0, f.1) {
+                if !first { code.push("\n") }
+                first = false
+                code.push(from(lines[at], std.num.min(indent(lines[at]), before)))
+                at += 1
+            }
+            at += 1
+            out.push(.Code(code))
+            continue
+        }
+        if heading(line) is .Some(h) {
+            flush(mut out, mut paragraph)
+            let text = heading_text(cut(line, h.1, line.len()))
+            // An empty heading shows nothing, so it makes no element: thousands of them would
+            // have no height and all come on screen at once.
+            if text != "" { out.push(.Heading { level: h.0, parts: inline(text, false) }) }
+            at += 1
+            continue
+        }
+        if is_rule(line) {
+            flush(mut out, mut paragraph)
+            out.push(.Rule)
+            at += 1
+            continue
+        }
+        if nests && is_quote(line) {
+            flush(mut out, mut paragraph)
+            let inner: Vec<str> = []
+            while at < lines.len() && is_quote(lines[at]) {
+                let start = indent(lines[at]) + 1
+                inner.push(from(lines[at], if at_or(lines[at], start) == ' ' { start + 1 } else { start }))
+                at += 1
+            }
+            let list = blocks(inner, depth + 1)
+            // An empty quote is dropped for the same reason.
+            if list.len() > 0 { out.push(.Quote(move list)) }
+            continue
+        }
+        if nests && (if paragraph == "" { marker(line).is_some() } else { interrupts(line) }) {
+            flush(mut out, mut paragraph)
+            out.push(read_list(lines, mut at, depth))
+            continue
+        }
+        if line.contains("|") && at + 1 < lines.len() && aligns(lines[at + 1]) is .Some(columns) {
+            let head = cells(line)
+            if head.len() == columns.len() {
+                flush(mut out, mut paragraph)
+                let rows: Vec<Vec<Vec<Part>>> = [row(head, columns.len())]
+                at += 2
+                while at < lines.len() && lines[at].contains("|") && !starts_block(lines[at]) {
+                    rows.push(row(cells(lines[at]), columns.len()))
+                    at += 1
+                }
+                out.push(.Table { aligns: columns, rows })
+                continue
+            }
+        }
+        if paragraph != "" { paragraph.push("\n") }
+        paragraph.push(trimmed(line))
+        at += 1
+    }
+    flush(mut out, mut paragraph)
+    out
+}
+
+/// A short row stays short, so a wide heading can't multiply into cells. Cells past the heading's
+/// columns are left out: a browser lays out such cells far more slowly than ordinary ones.
+priv fn row(list: Vec<str>, most: u64) -> Vec<Vec<Part>> { [inline(list[i], false) for i in 0..std.num.min(list.len(), most)] }
+
+/// The list that starts at a line. `at` goes on to the line after it.
+priv fn read_list(lines: Vec<str>, mut at: u64, depth: u64) -> Block {
+    let items: Vec<Entry> = []
+    let start: Option<u64> = if marker(lines[at]) is .Some(m) { m.number } else { .None }
+    while at < lines.len() {
+        if is_rule(lines[at]) { break }
+        let .Some(item) = marker(lines[at]) else { break }
+        if item.number.is_some() != start.is_some() { break }
+        let first = item.first.clone()
+        let done = task(first)
+        if done.is_some() { first = from(first, 4) }
+        let inner: Vec<str> = [first]
+        at += 1
+        while at < lines.len() {
+            let next = at
+            while next < lines.len() && is_blank(lines[next]) { next += 1 }
+            let before = if next < lines.len() { indent(lines[next]) } else { 0 }
+            // A wrapped line doesn't have to be indented.
+            if next < lines.len() && (before >= item.child || (next == at && !starts_block(lines[next]))) {
+                while at < next {
+                    inner.push("")
+                    at += 1
+                }
+                inner.push(from(lines[next], std.num.min(before, item.offset)))
+                at += 1
+                continue
+            }
+            at = next
+            break
+        }
+        items.push(Entry { done, blocks: blocks(inner, depth + 1) })
+    }
+    .List { start, items }
+}
+
+/// Whether an entry is a task, and done.
+priv fn task(text: str) -> Option<bool> {
+    let c = at_or(text, 1)
+    if at_or(text, 0) != '[' || (c != ' ' && c != 'x' && c != 'X') || at_or(text, 2) != ']' || text.len() < 4 { return .None }
+    if is_space(core.text.char_at(text, 3).cp) { .Some(c != ' ') } else { .None }
+}

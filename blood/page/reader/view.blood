@@ -1,0 +1,599 @@
+/// Reader: a terminal's output as text that wraps and scrolls like any page, and the message box.
+namespace page.reader
+
+const NONE: page.dom.Node = page.dom.NONE
+
+/// Numbers for the browser's answers and timers, and for what a press does. The page around the
+/// terminal has the lower ones.
+pub const READ: u32 = 200
+const WAIT_READ: u32 = 201
+const WAIT_INPUT: u32 = 202
+const WAIT_TYPING: u32 = 203
+const WAIT_FILES: u32 = 206
+const ASK_TEXT: u32 = 204
+const ASK_FILES: u32 = 205
+
+const MORE: u32 = 200
+const SWITCH: u32 = 201
+const MESSAGE: u32 = 202
+const SWITCH_TOUCH: u32 = 216
+const OPEN_TERMINAL: u32 = 203
+const DISMISS_HINT: u32 = 204
+const CLOSE_COMPOSER: u32 = 205
+const SEND: u32 = 206
+const RECOVER: u32 = 207
+const TAKE_OVER: u32 = 208
+const OPEN_SHEET: u32 = 209
+const ADD_FILES: u32 = 212
+const PHOTOS: u32 = 213
+const FILES: u32 = 214
+const REMOVE_FILE: u32 = 215
+const PRESS_KEY: u32 = 210
+const PRESS_COMMAND: u32 = 211
+const INSERT: u32 = 217
+const ATTACH: u32 = 218
+const INSERT_FILES: u32 = 219
+const CLOSE_PANEL: u32 = 239
+
+// What a measurement is for.
+priv const SOON: u32 = 1
+priv const ANSWER: u32 = 2
+priv const DRAWN: u32 = 3
+
+/// Lines asked for at first, and that many more each time, up to the most.
+priv const PAGE: u64 = 500
+priv const MOST: u64 = 20_000
+/// Output is read at most this often.
+priv const DELAY: f64 = 150.0
+/// This close to the end counts as there, and this close to the top as asking for older output.
+priv const AT_END: f64 = 32.0
+priv const AT_TOP: f64 = 160.0
+/// A finger that moves this far means it.
+priv const DRAG: f64 = 16.0
+
+pub const SEARCH_ICON: str = "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14ZM20.5 20.5 16 16"
+pub const CLOSE_ICON: str = "M18 6 6 18M6 6l12 12"
+const CLIP_ICON: str = "m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"
+const SEND_ICON: str = "M22 2 11 13M22 2l-7 20-4-9-9-4 20-7Z"
+const TERMINAL_ICON: str = "M4 4h16v16H4ZM7 8l4 4-4 4m6 0h4"
+const KEYBOARD_ICON: str = "M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1ZM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"
+const MOUSE_ICON: str = "M12 2a6 6 0 0 1 6 6v8a6 6 0 0 1-12 0V8a6 6 0 0 1 6-6ZM12 6v4"
+const PHONE_ICON: str = "M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM11 18h2"
+
+/// What a read brought.
+priv struct Answer { ansi: str, alternate: bool }
+
+/// Why older output isn't asked for any more. Only an older read that brought nothing new is
+/// evidence for the hint.
+@derive(Copy, Eq)
+priv enum Stop { Unchanged, Other }
+
+@derive(Copy, Eq)
+priv enum Opening { FirstRead, Shown, Over }
+
+/// A read to do after the one under way. `older` keeps the text being read in place.
+@derive(Copy)
+priv struct Read { force: bool, older: bool }
+
+/// What to scroll to once new output is laid out.
+@derive(Copy)
+priv enum After { Nothing, Keep { top: f64, height: f64 } }
+
+/// An unsent message with its files, those in the panel for files alone, and which of the two was open.
+@derive(Eq)
+pub struct Draft { text: str, open: bool, files: Vec<page.dom.File>, panel: Vec<page.dom.File>, panel_open: bool }
+
+pub struct View {
+    scroll: page.dom.Node, output: page.dom.Node
+    composer: page.dom.Node, input: page.dom.Node, send: page.dom.Node, close: page.dom.Node
+    /// Puts the message at the cursor without Enter. Only the terminal's view shows it.
+    insert: page.dom.Node
+    feedback: page.dom.Node, feedback_text: page.dom.Node, recover: page.dom.Node, take_over: page.dom.Node
+    notice: page.dom.Node
+    /// It goes where the page shows its notices.
+    pub hint: page.dom.Node, hint_text: page.dom.Node
+    /// The address of a read, without the number of lines.
+    pane: str, rest: str, terminal: str
+    pub visible: bool
+    /// Output arrived that Reader doesn't show yet.
+    pub new_output: bool
+    text: str
+    can_send: bool
+    /// Add files, its menu, and the message's files.
+    add: page.dom.Node, file_menu: page.dom.Node, list: FileList
+    panel: Panel
+    /// An agent runs here that can be given files.
+    takes_files: bool
+    at: page.dom.Scrolled
+    after: After
+    output_text: str
+    /// Rises when the terminal starts anew. Known from the first answer until the connection is lost.
+    generation: Option<u64>
+    alternate: bool
+    lines: u64
+    loading: Option<Read>, queued: Option<Read>, answer: Option<Answer>
+    waiting: bool
+    /// Older output is to be read once nothing is selected.
+    older_waits: bool
+    stop: Option<Stop>
+    /// A full-screen program that the first read finds shows the hint at once, as long as it holds
+    /// the screen.
+    opening: Opening
+    hint_wanted: bool, hint_dismissed: bool
+    finger: Option<(f64, f64)>
+}
+
+/// A button that shows a picture and is named in words.
+pub fn icon_button(mut d: page.dom.Tree, class: str, label: str, path: str, act: u32) -> page.dom.Node {
+    let n = d.button(class, "", act)
+    name(mut d, n, label)
+    icon(mut d, n, path)
+    n
+}
+
+fn name(mut d: page.dom.Tree, n: page.dom.Node, label: str) {
+    d.attr(n, .AriaLabel, label)
+    d.attr(n, .Title, label)
+}
+
+/// Makes a picture all that is in `n`.
+fn icon(mut d: page.dom.Tree, n: page.dom.Node, path: str) { d.fill(n, [d.icon([path.clone()])]) }
+
+/// `escaped_pane` and `rest` are ready for an address. An empty `terminal` is any.
+pub fn View.new(mut d: page.dom.Tree, mount: page.dom.Node, escaped_pane: str, terminal: str, rest: str) -> View {
+    d.class(mount, "terminal-reader-mount reader-surface")
+    let top = d.make(.Div, "reader-top-sentinel", "")
+    d.attr(top, .AriaHidden, "true")
+    let output = d.make(.Div, "reader-output", "")
+    d.attr(output, .AriaLabel, "Terminal output")
+    let scroll = d.make(.Div, "reader-scroll", "")
+    d.add(scroll, [top, output])
+
+    let hint = d.make(.Div, "reader-history-banner", "")
+    d.flag(hint, .Hidden, true)
+    let hint_text = d.make(.Span, "", "More history may be available in Terminal.")
+    d.attr(hint_text, .Role, "status")
+    d.add(hint, [hint_text, d.button("", "Open Terminal", OPEN_TERMINAL)])
+    d.put(icon_button(mut d, "reader-history-close reader-icon-button", "Dismiss history hint", CLOSE_ICON, DISMISS_HINT), hint, NONE)
+
+    let composer = d.make(.Div, "reader-composer", "")
+    d.flag(composer, .Hidden, true)
+    let input = d.make(.Textarea, "", "")
+    d.attr(input, .Rows, "2")
+    d.attr(input, .Placeholder, "Type text to send")
+    d.attr(input, .Autocapitalize, "off")
+    d.attr(input, .Autocomplete, "off")
+    d.attr(input, .Spellcheck, "false")
+    let rail = d.make(.Div, "reader-action-rail", "")
+    let send = icon_button(mut d, "reader-send reader-icon-button", "Send text", SEND_ICON, SEND)
+    let add = icon_button(mut d, "reader-add-files reader-icon-button", "Add files", CLIP_ICON, ADD_FILES)
+    d.attr(add, .AriaExpanded, "false")
+    d.flag(add, .Hidden, true)
+    let insert = d.button("reader-insert", "Insert", INSERT)
+    d.flag(insert, .Hidden, true)
+    d.add(rail, [add, send])
+    let close = icon_button(mut d, "reader-composer-close reader-icon-button", "Close composer", CLOSE_ICON, CLOSE_COMPOSER)
+    let file_menu = d.make(.Div, "reader-file-menu", "")
+    d.flag(file_menu, .Hidden, true)
+    d.attr(file_menu, .Role, "group")
+    d.attr(file_menu, .AriaLabel, "Add files from")
+    for (text, label, act) in [("Photos", "Choose photos", PHOTOS), ("Files", "Choose files", FILES)] {
+        let n = d.button("", text, act)
+        name(mut d, n, label)
+        d.put(n, file_menu, NONE)
+    }
+    d.out.hear(file_menu, .FocusOut, false)
+    let list = FileList.new(mut d, "Pending files")
+    d.add(composer, [input, rail, close, insert, file_menu, list.others, list.photos, list.node])
+    let panel = Panel.new(mut d)
+
+    let feedback = d.make(.Div, "reader-send-feedback", "")
+    d.flag(feedback, .Hidden, true)
+    let feedback_text = d.make(.Span, "", "")
+    let recover = d.button("", "Try again", RECOVER)
+    let take_over = d.button("", "Take over and send", TAKE_OVER)
+    d.add(feedback, [feedback_text, recover, take_over])
+    // Always in the page, so a screen reader hears its text arrive.
+    let notice = d.make(.Div, "reader-draft-notice", "")
+    d.attr(notice, .Role, "status")
+    d.fill(mount, [scroll, composer, panel.node, feedback, notice])
+    d.out.watch_scroll(scroll, output)
+    let v = View {
+        scroll, output, composer, input, send, close, insert, feedback, feedback_text, recover, take_over, notice, hint, hint_text
+        pane: escaped_pane.clone(), rest: rest.clone(), terminal: terminal.clone(), visible: true, new_output: false, text: "", can_send: false
+        add, file_menu, list: move list, panel: move panel, takes_files: false
+        at: page.dom.Scrolled {
+            node: scroll, how: .Scroll, top: 0.0, height: 0.0, room: 0.0, selected: false, held: page.dom.NOT_HELD, buttons: 0, delta: 0.0, touches: 0, x: 0.0, y: 0.0
+        }
+        after: .Nothing, output_text: "", generation: .None, alternate: false, lines: PAGE, loading: .None, queued: .None, answer: .None
+        waiting: false, older_waits: false, stop: .None, opening: .FirstRead, hint_wanted: false, hint_dismissed: false, finger: .None
+    }
+    v.allow(mut d, Allowed { edit: true, ready: false, recover: false, send: false })
+    v
+}
+
+// Reading output
+
+priv fn View.at_end(v: View) -> bool { v.at.height - v.at.top - v.at.room < AT_END }
+
+/// Someone reads or selects here, so what they see must stay.
+priv fn View.busy(v: View) -> bool { !v.at_end() || v.at.selected }
+
+/// The terminal has new output.
+pub fn View.refresh_soon(mut v: View, mut d: page.dom.Tree) {
+    if !v.visible {
+        v.new_output = true
+    } else if !v.waiting {
+        d.out.measure(SOON, v.scroll, v.output)
+    }
+}
+
+/// `force` shows the output although someone reads. `older` asks for more of it.
+pub fn View.refresh(mut v: View, mut d: page.dom.Tree, force: bool, older: bool) {
+    if !v.visible {
+        v.new_output = true
+        return
+    }
+    if v.at.selected {
+        if older { v.older_waits = true } else { v.new_output = true }
+        return
+    }
+    if v.loading.is_some() {
+        let q = v.queued ?? Read { force: false, older: false }
+        v.queued = .Some(Read { force: force || q.force, older: older || q.older })
+        return
+    }
+    if !older { v.hint_wanted = false }
+    v.loading = .Some(Read { force, older })
+    d.out.get(READ, "/api/terminal/read?pane=${v.pane}&lines=${v.lines}&source=recent-unwrapped${v.rest}")
+}
+
+/// An answer that isn't right is as good as none: what shows stays.
+priv fn View.read_answer(mut v: View, text: str) -> Option<Answer> {
+    let o: core.model.terminal.Output = core.json.read(text, .Whole) ?? return .None
+    if o.cols < 2 || o.cols > 1000 || o.rows < 1 || o.rows > 1000 { return .None }
+    if v.terminal != "" {
+        if o.terminal_id != v.terminal || o.generation > core.model.MOST_SAFE { return .None }
+        if v.generation is .Some(g) && g != o.generation { return .None }
+        v.generation = .Some(o.generation)
+    }
+    .Some(Answer { ansi: o.ansi.clone(), alternate: o.alternate_screen })
+}
+
+pub fn View.replied(mut v: View, mut d: page.dom.Tree, status: u32, text: str) {
+    if v.loading.is_none() { return }
+    if status < 200 || status > 299 {
+        v.hint_wanted = false
+        v.finish(mut d)
+        return
+    }
+    v.answer = v.read_answer(text)
+    if v.answer.is_none() {
+        v.hint_wanted = false
+        v.finish(mut d)
+        return
+    }
+    d.out.measure(ANSWER, v.scroll, v.output)
+}
+
+/// Shows the answer, unless that would disturb whoever reads.
+priv fn View.take_answer(mut v: View, mut d: page.dom.Tree) {
+    let .Some(a) = std.mem.replace(mut v.answer, .None) else { return }
+    let .Some(how) = v.loading else { return }
+    v.alternate = a.alternate
+    let first = v.opening == Opening.FirstRead
+    if first || !a.alternate { v.opening = if a.alternate { .Shown } else { .Over } }
+    let same = a.ansi == v.output_text
+    if !same {
+        // Only a fresh older read tells whether there is more.
+        if v.stop == .Some(.Unchanged) { v.stop = .None }
+        if v.opening != Opening.Shown { v.show_hint(mut d, false) }
+    }
+    if first && v.opening == Opening.Shown { v.show_hint(mut d, true) }
+    if how.older && same {
+        v.stop = .Some(.Unchanged)
+        if v.hint_wanted && v.at.top <= AT_TOP && !v.at.selected { v.show_hint(mut d, true) }
+    } else if v.at.selected {
+        if how.older { v.older_waits = true } else { v.new_output = true }
+    } else if !how.force && v.busy() {
+        v.new_output = true
+    } else {
+        v.draw(mut d, a.ansi, how.older)
+    }
+    v.finish(mut d)
+}
+
+priv fn View.draw(mut v: View, mut d: page.dom.Tree, output: str, older: bool) {
+    let l = lines(output)
+    d.out.blocks(v.output, l.count, l.bytes.view_of())
+    v.output_text = output.clone()
+    v.new_output = false
+    if older {
+        v.after = .Keep { top: v.at.top, height: v.at.height }
+    } else {
+        // Past the end is the end.
+        d.out.scroll_to(v.scroll, if v.at_end() { 1.0e9 } else { v.at.top })
+    }
+    d.out.measure(DRAWN, v.scroll, v.output)
+}
+
+/// The read is over, whatever came of it.
+priv fn View.finish(mut v: View, mut d: page.dom.Tree) {
+    let .Some(was) = std.mem.replace(mut v.loading, .None) else { return }
+    if was.older { v.hint_wanted = false }
+    let next = std.mem.replace(mut v.queued, .None)
+    let older_next = next is .Some(q) && q.older
+    // Someone moved up while newer output was being read, so the older is still to come.
+    if !was.older && v.hint_wanted && !older_next { v.read_older(mut d) }
+    if next is .Some(q) { v.refresh(mut d, q.force, q.older) }
+}
+
+/// Stops reading, because the output no longer arrives or shows.
+pub fn View.pause(mut v: View, mut d: page.dom.Tree) {
+    d.out.stop_get(READ)
+    d.out.stop_wait(WAIT_READ)
+    v.waiting = false
+    v.queued = .None
+    v.answer = .None
+    v.finish(mut d)
+}
+
+/// The next connection may be to a terminal that started anew.
+pub fn View.reset(mut v: View, mut d: page.dom.Tree) {
+    v.pause(mut d)
+    v.generation = .None
+}
+
+pub fn View.waited(mut v: View, mut d: page.dom.Tree) {
+    v.waiting = false
+    v.refresh(mut d, false, false)
+}
+
+priv fn View.read_older(mut v: View, mut d: page.dom.Tree) {
+    if !v.visible || v.output_text == "" || v.loading.is_some() || v.stop.is_some() || v.at.selected { return }
+    if v.lines >= MOST {
+        v.stop = .Some(.Other)
+        return
+    }
+    v.lines = std.num.min(MOST, v.lines + PAGE)
+    v.refresh(mut d, true, true)
+}
+
+/// Something scrolled, may scroll, or was measured.
+pub fn View.scrolled(mut v: View, mut d: page.dom.Tree, s: page.dom.Scrolled) {
+    v.at = s
+    match s.how {
+        .Measured { key: SOON } => if v.busy() {
+            v.new_output = true
+        } else if v.visible && !v.waiting {
+            v.waiting = true
+            d.out.wait(WAIT_READ, DELAY)
+        }
+        .Measured { key: ANSWER } => v.take_answer(mut d)
+        .Measured { .. } => if v.after is .Keep { top, height } {
+            v.after = .Nothing
+            v.at.top = top + s.height - height
+            d.out.scroll_to(v.scroll, v.at.top)
+        }
+        .Scroll => {
+            if s.top > AT_TOP { v.hint_wanted = false }
+            v.catch_up(mut d)
+        }
+        .Near => v.read_older(mut d)
+        .Selection => if v.visible && !s.selected {
+            if v.older_waits {
+                v.older_waits = false
+                v.refresh(mut d, true, true)
+            } else {
+                v.catch_up(mut d)
+            }
+        }
+        .Wheel => if !s.held.ctrl && s.buttons == 0 && s.delta < 0.0 { v.want_older(mut d) }
+        .TouchStart => v.finger = if s.touches == 1 { .Some((s.x, s.y)) } else { .None }
+        .TouchMove => v.dragged(mut d, s)
+        .TouchEnd => v.finger = .None
+    }
+}
+
+/// Back at the end with nothing selected, so new output shows again.
+priv fn View.catch_up(mut v: View, mut d: page.dom.Tree) {
+    if !v.new_output || v.busy() { return }
+    v.new_output = false
+    v.refresh_soon(mut d)
+}
+
+// The hint about history
+
+/// Takes one clear move of a finger for a wish to see older output. Scrolling itself is the browser's.
+priv fn View.dragged(mut v: View, mut d: page.dom.Tree, s: page.dom.Scrolled) {
+    if s.touches != 1 { v.finger = .None }
+    let .Some(from) = v.finger else { return }
+    let (across, down) = (std.f64.abs(s.x - from.0), s.y - from.1)
+    if std.f64.abs(down) < DRAG && across < DRAG { return }
+    let up = down >= DRAG && down > across
+    if up && s.top > AT_TOP { return }
+    v.finger = .None
+    if up { v.want_older(mut d) }
+}
+
+/// A key was pressed in the output.
+pub fn View.key(mut v: View, mut d: page.dom.Tree, e: page.dom.Heard) {
+    if e.held.ctrl || e.held.meta || e.held.alt || e.held.shift { return }
+    if e.key == "ArrowUp" || e.key == "PageUp" || e.key == "Home" { v.want_older(mut d) }
+}
+
+/// The person tries to go further up than there is.
+priv fn View.want_older(mut v: View, mut d: page.dom.Tree) {
+    if !v.visible || v.output_text == "" || v.at.top > AT_TOP || v.at.selected { return }
+    v.hint_wanted = true
+    if v.stop == .Some(.Unchanged) { v.show_hint(mut d, true) } else { v.read_older(mut d) }
+}
+
+priv fn View.show_hint(mut v: View, mut d: page.dom.Tree, on: bool) {
+    if on {
+        d.text(v.hint_text, if v.alternate { "This program keeps its own history. Scroll it in Terminal." } else { "More history may be available in Terminal." })
+    } else if v.opening == Opening.Shown {
+        v.opening = .Over
+    }
+    d.flag(v.hint, .Hidden, !on || v.hint_dismissed || !v.visible)
+}
+
+pub fn View.dismiss_hint(mut v: View, mut d: page.dom.Tree) {
+    v.hint_dismissed = true
+    v.hint_wanted = false
+    v.show_hint(mut d, false)
+}
+
+// Showing and hiding
+
+pub fn View.present(mut v: View, mut d: page.dom.Tree, visible: bool) {
+    if visible == v.visible || v.list.sending { return }
+    if visible { v.hide_panel(mut d) }
+    if !visible {
+        d.text(v.notice, "")
+        v.hint_wanted = false
+        v.show_hint(mut d, false)
+        d.out.hold_selection(v.output)
+        v.pause(mut d)
+    }
+    v.visible = visible
+    v.sync_presentation(mut d)
+    if visible {
+        d.out.return_selection()
+        if v.new_output { v.refresh_soon(mut d) }
+    }
+}
+
+fn View.sync_presentation(v: View, mut d: page.dom.Tree) {
+    let reads = v.visible
+    d.flag(v.insert, .Hidden, reads)
+    d.out.style(v.scroll, .Visibility, if reads { "visible" } else { "hidden" })
+    d.out.style(v.scroll, .PointerEvents, if reads { "" } else { "none" })
+    d.attr(v.scroll, .AriaHidden, if reads { "false" } else { "true" })
+    d.out.style(d.parent(v.scroll), .PointerEvents, if reads { "" } else { "none" })
+    d.out.style(v.composer, .PointerEvents, "auto")
+    d.out.style(v.feedback, .PointerEvents, "auto")
+}
+
+// The message box
+
+fn View.open(v: View, d: page.dom.Tree) -> bool { !d.has(v.composer, .Hidden) }
+
+fn View.allow(mut v: View, mut d: page.dom.Tree, a: Allowed) {
+    v.can_send = a.send
+    d.flag(v.input, .Disabled, v.list.sending || (!a.send && !(a.edit && v.open(d))))
+    d.flag(v.add, .Disabled, v.list.sending || !a.send)
+    d.flag(v.close, .Disabled, v.list.sending)
+    d.flag(v.recover, .Disabled, !a.recover)
+    d.flag(v.take_over, .Disabled, !a.recover)
+    d.attr(v.input, .Placeholder, if a.ready { "Type text to send" } else { "Connect to send text" })
+    v.sync(mut d)
+}
+
+fn View.sync(v: View, mut d: page.dom.Tree) {
+    if v.text == "" && !v.has_files() { d.text(v.notice, "") }
+    let what = if !v.has_files() { "text" } else if v.text == "" { "files" } else { "text and files" }
+    for (n, verb) in [(v.send, "Send"), (v.insert, "Insert")] {
+        d.flag(n, .Disabled, !v.can_submit())
+        name(mut d, n, "$verb $what")
+    }
+    v.panel.sync(mut d, v.can_send && v.takes_files)
+}
+
+fn View.can_submit(v: View) -> bool {
+    if v.list.sending || !v.can_send || (v.has_files() && !v.takes_files) { return false }
+    v.has_files() || v.text != ""
+}
+
+fn View.set_text(mut v: View, mut d: page.dom.Tree, text: str) {
+    v.text = text.clone()
+    d.out.value(v.input, text)
+    v.sync(mut d)
+}
+
+/// The person changed the message.
+pub fn View.typed(mut v: View, mut d: page.dom.Tree, text: str) {
+    v.text = text.clone()
+    d.text(v.notice, "")
+    v.sync(mut d)
+}
+
+pub fn View.show_composer(mut v: View, mut d: page.dom.Tree) {
+    if v.list.sending || v.panel.list.sending { return }
+    v.hide_panel(mut d)
+    d.flag(v.composer, .Hidden, false)
+    d.flag(v.input, .Disabled, false)
+    d.focus(v.input)
+}
+
+/// The text and the files stay.
+pub fn View.hide_composer(mut v: View, mut d: page.dom.Tree) {
+    if v.list.sending { return }
+    d.text(v.notice, "")
+    v.close_menu(mut d, false)
+    if d.is_in(d.active, v.composer) { d.out.blur(d.active) }
+    d.flag(v.composer, .Hidden, true)
+    if !v.can_send { d.flag(v.input, .Disabled, true) }
+}
+
+/// Opens the box with a command to add to or send. A message that is there stays as it is.
+pub fn View.fill_command(mut v: View, mut d: page.dom.Tree, command: str) {
+    if v.list.sending { return }
+    v.show_composer(mut d)
+    if v.text != "" || v.has_files() { d.text(v.notice, "Send or clear your message first.") } else { v.set_text(mut d, command) }
+}
+
+/// Adds text after what is there, unsent.
+pub fn View.append(mut v: View, mut d: page.dom.Tree, text: str) {
+    let gap = v.text == "" || ends_blank(v.text)
+    v.set_text(mut d, if gap { "${v.text}$text" } else { "${v.text} $text" })
+    if !d.has(v.input, .Disabled) { d.focus(v.input) }
+}
+
+priv fn ends_blank(text: str) -> bool { core.text.trim("x$text").len() <= text.len() }
+
+pub fn View.draft(v: View, d: page.dom.Tree) -> Draft { Draft { text: v.text.clone(), open: v.open(d), files: v.list.files.clone(), panel: v.panel.list.files.clone(), panel_open: v.panel.open(d) } }
+
+/// Puts back what an earlier visit left, without taking the focus.
+pub fn View.restore(mut v: View, mut d: page.dom.Tree, from: Draft) {
+    if from.open {
+        d.flag(v.composer, .Hidden, false)
+        d.flag(v.input, .Disabled, false)
+    }
+    v.list.files = from.files.clone()
+    v.panel.list.files = from.panel.clone()
+    if from.panel_open && !v.visible { d.flag(v.panel.node, .Hidden, false) }
+    v.set_text(mut d, from.text)
+    v.draw_files(mut d)
+}
+
+// What became of a message
+
+/// `again` and `takes` are the texts of the two buttons, or empty for no button.
+fn View.say(mut v: View, mut d: page.dom.Tree, text: str, again: str, takes: str) {
+    d.text(v.feedback_text, text)
+    if again != "" { d.text(v.recover, again) }
+    if takes != "" { d.text(v.take_over, takes) }
+    d.flag(v.recover, .Hidden, again == "")
+    d.flag(v.take_over, .Hidden, takes == "")
+    d.flag(v.feedback, .Hidden, false)
+}
+
+fn View.say_nothing(mut v: View, mut d: page.dom.Tree) { d.flag(v.feedback, .Hidden, true) }
+
+/// The files are no longer on their way, whatever became of them.
+fn View.sent_files(mut v: View, mut d: page.dom.Tree) {
+    let (box, panel) = (std.mem.replace(mut v.list.sending, false), std.mem.replace(mut v.panel.list.sending, false))
+    if !box && !panel { return }
+    d.flag(v.close, .Disabled, false)
+    v.draw_files(mut d)
+}
+
+/// Everything the browser still does for Reader ends.
+pub fn View.leave(mut v: View, mut d: page.dom.Tree) {
+    d.out.stop_get(SEND_FILES)
+    v.list.drop(mut d)
+    v.panel.list.drop(mut d)
+    d.out.stop_get(READ)
+    d.out.stop_wait(WAIT_READ)
+}

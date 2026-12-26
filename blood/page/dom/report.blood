@@ -1,0 +1,63 @@
+/// What `js/page.js` reports, read from its bytes. Anything malformed reads as nothing.
+namespace page.dom
+
+@derive(Copy)
+pub struct Held { shift: bool, alt: bool, ctrl: bool, meta: bool, alt_graph: bool }
+
+pub const NOT_HELD: Held = Held { shift: false, alt: false, ctrl: false, meta: false, alt_graph: false }
+
+/// The key for maps that things from outside fill, from the two chance numbers `page.js` starts
+/// the module with.
+pub fn key_of(a: u64, b: u64) -> std.crypto.SipKey {
+    let bytes = [0u8; 16]
+    for i in 0..8 {
+        bytes[i] = (a >> (i * 8)).to_u8()
+        bytes[i + 8] = (b >> (i * 8)).to_u8()
+    }
+    std.crypto.SipKey.from_bytes(bytes)
+}
+
+/// Reads values one after another. Past the end it reads zeros and remembers that it did.
+pub struct Reader { at: u64, bad: bool }
+
+pub fn Reader.new() -> Reader { Reader { at: 0, bad: false } }
+
+pub fn Reader.take(mut r: Reader, b: [u8], n: u64) -> [u8] {
+    if r.bad || n > b.len() - r.at {
+        r.bad = true
+        return b[0..0]
+    }
+    let from = r.at
+    r.at += n
+    b[from..from + n]
+}
+
+pub fn Reader.u8(mut r: Reader, b: [u8]) -> u8 {
+    let s = r.take(b, 1)
+    if s.len() == 1 { s[0] } else { 0 }
+}
+
+pub fn Reader.u32(mut r: Reader, b: [u8]) -> u32 {
+    r.wide(b, 4).to_u32()
+}
+
+priv fn Reader.wide(mut r: Reader, b: [u8], n: u64) -> u64 {
+    let s = r.take(b, n)
+    let v: u64 = 0
+    for i in 0..s.len() { v = v | (s[i].to_u64() << (i * 8)) }
+    v
+}
+
+/// Farthest from 0 a number can be. Sums and products of a few such numbers are still numbers.
+priv const FAR: f64 = 1.0e12
+
+pub fn Reader.f64(mut r: Reader, b: [u8]) -> f64 {
+    let x = std.f64.from_bits(r.wide(b, 8))
+    if std.f64.is_finite(x) { std.num.clamp(x, -FAR, FAR) } else { 0.0 }
+}
+
+pub fn Reader.str(mut r: Reader, b: [u8]) -> str {
+    let n = r.u32(b).to_u64()
+    let s = r.take(b, n)
+    std.bytes.to_str(s) ?? ""
+}

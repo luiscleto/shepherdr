@@ -1,0 +1,161 @@
+namespace page.shared
+
+priv const SITE: str = "aaaaaaaaaaaaaaaaaaaaaaaa"
+priv const REVIEW: str = "bbbbbbbbbbbbbbbbbbbbbbbb"
+priv const EPOCH: str = "0123456789abcdef0123456789abcdef"
+
+fn id_of(letter: str) -> str { letter.repeat(32) }
+
+fn from(place: str, tab: str, agent: str, source: str, pane: str) -> page.tickets.From {
+    page.tickets.From {
+        agent: agent.clone(), herdr: .Core, place: place.clone(), source: source.clone(), tab: tab.clone()
+        current: if pane == "" { .None } else { .Some(page.tickets.Target { pane_id: pane.clone(), terminal_id: "core:$pane", workspace_id: "sp1" }) }
+    }
+}
+
+fn file(letter: str, name: str, kind: page.tickets.FileKind, tag: str, size: u64, at: i64, from: Option<page.tickets.From>) -> page.tickets.File {
+    page.tickets.File { from: from.clone(), id: id_of(letter), kind, name: name.clone(), seen: false, shared_at: at, size, tag: tag.clone() }
+}
+
+fn four() -> Vec<page.tickets.File> {
+    let list = [
+        file("a", "a.png", .Image, "PNG", 300, 4000, .Some(from("site", "", "claude-code", SITE, "t3")))
+        file("b", "b.png", .Image, "PNG", 100, 3000, .Some(from("site", "", "claude-code", SITE, "t3")))
+        file("c", "notes.md", .Text, "MD", 200, 2000, .Some(from("billing-api", "review", "codex", REVIEW, "")))
+        file("d", "site.zip", .Other, "ZIP", 50, 1000, .None)
+    ]
+    list[1].seen = true
+    list
+}
+
+fn t3() -> Terminal { Terminal { herdr: .Core, pane: "t3", id: "core:t3" } }
+fn of_terminal(t: Terminal) -> Option<Filter> { .Some(Filter { herdr: .Core, source: "", terminal: .Some(t.clone()) }) }
+fn of_source(s: str) -> Option<Filter> { .Some(Filter { herdr: .Core, source: s.clone(), terminal: .None }) }
+
+priv fn names(files: Vec<page.tickets.File>, list: Vec<u64>) -> str { std.text.join([files[i].name.clone() for i in list], " ") }
+
+test "which files show, how many are new, and in what order" {
+    let l = four()
+    assert unseen(l, .None) == 3 && unseen(l, of_terminal(t3())) == 1
+    assert names(l, shown(l, of_terminal(t3()))) == "a.png b.png"
+    // A later terminal in the same pane is another one.
+    assert shown(l, of_terminal(Terminal { herdr: .Core, pane: "t3", id: "core:t9" })).len() == 0
+    assert names(l, shown(l, of_source(REVIEW))) == "notes.md"
+    let all = shown(l, .None)
+    assert names(l, sorted(l, all, .Newest)) == "a.png b.png notes.md site.zip"
+    assert names(l, sorted(l, all, .Oldest)) == "site.zip notes.md b.png a.png"
+    assert names(l, sorted(l, all, .Largest)) == "a.png notes.md b.png site.zip"
+    assert names(l, sorted(l, all, .Smallest)) == "site.zip b.png notes.md a.png"
+    assert std.text.join(["${g.source}:${g.files.len()}" for g in by_agent(l, all)], " ") == "$SITE:2 $REVIEW:1 :1"
+    assert read_sort("agent") == Sort.Agent && read_sort("") == Sort.Newest && read_sort("<b>") == Sort.Newest
+}
+
+test "names and sizes read as the page shows them" {
+    let l = four()
+    assert from_text(l[0].from, false) == "site · claude-code"
+    assert from_text(l[2].from, true) == "billing-api / review · codex · Herdr Core"
+    assert from_text(.None, true) == "Outside Herdr"
+    assert size_text(650) == "650 B" && size_text(96_000) == "96 KB" && size_text(8_400_000) == "8.4 MB"
+}
+
+priv fn pairs(address: str) -> Vec<(str, str)> {
+    let list: Vec<(str, str)> = []
+    for p in address.split("&") {
+        let pair = p.split_once("=") ?? std.text.Pair { before: p.clone(), after: "" }
+        list.push((pair.before, pair.after))
+    }
+    list
+}
+
+test "an address says the same when it is read again, and nothing wrong in it counts" {
+    let routes: Vec<Route> = [
+        everything()
+        Route { back: .None, file: id_of("a"), filter: .None }
+        Route { back: .Some(t3()), file: "", filter: of_terminal(t3()) }
+        Route { back: .Some(t3()), file: "", filter: .None }
+        Route { back: .Some(t3()), file: id_of("a"), filter: .None }
+        Route { back: .None, file: "", filter: .Some(Filter { herdr: .Tui, source: SITE, terminal: .None }) }
+    ]
+    for r in routes {
+        let to = address(r, |s| s.clone())
+        assert is_shared("#$to") && read_route(pairs(to)) == r
+    }
+    assert address(everything(), |s| s.clone()) == "shared"
+    assert read_route(pairs("shared=../../etc&herdr=x&source=<b>")) == everything()
+    assert !is_shared("#terminal=t3&herdr=core") && !is_shared("#sharedness") && !is_shared("")
+}
+
+fn listed(files: str) -> str { "{\"epoch\":\"$EPOCH\",\"files\":[$files],\"type\":\"shared\"}" }
+priv fn one_listed(more: str) -> str { "{\"id\":\"${id_of("a")}\",\"kind\":\"audio\",\"name\":\"a\\u202e b.mp3\",\"seen\":false,\"shared_at\":5,\"size\":7,\"tag\":\"MP3\"$more}" }
+
+test "a list is read whole or not at all, with every name as it came" {
+    let whole = page.tickets.read_files(listed(one_listed(",\"from\":{\"herdr\":\"tui\",\"place\":\" x \",\"source\":\"$SITE\"}"))) ?? []
+    assert whole.len() == 1 && whole[0].name == "a\u{202e} b.mp3" && whole[0].from is .Some(f) && f.place == " x "
+    let none = page.tickets.read_files(listed("")) ?? whole
+    assert none.len() == 0
+    let good = one_listed("")
+    assert page.tickets.read_files(listed(good)).is_some()
+    // Like today's page, it takes any whole number as the time: -62135596800000 is a file without one.
+    for at in ["-1", "-62135596800000", "-9007199254740991", "9007199254740991"] {
+        let old = page.tickets.read_files(listed("$good,${good.replace("\"shared_at\":5", "\"shared_at\":$at")}")) ?? []
+        assert old.len() == 2 && "${old[1].shared_at}" == at
+    }
+    for at in ["-9007199254740992", "9007199254740992", "-1.5", "null"] {
+        assert page.tickets.read_files(listed(good.replace("\"shared_at\":5", "\"shared_at\":$at"))).is_none()
+    }
+    for (was, now) in [
+        ("\"kind\":\"audio\"", "\"kind\":\"html\""), (id_of("a"), "../x"), ("\"size\":7", "\"size\":-7"), ("\"size\":7", "\"size\":9007199254740992")
+        ("MP3", "MP3456789"), ("\"seen\":false", "\"seen\":0"), ("\"seen\":false", "\"seen\":false,\"more\":1")
+    ] {
+        assert page.tickets.read_files(listed("$good,${good.replace(was, now)}")).is_none()
+    }
+    for from in ["{}", "{\"herdr\":\"tui\",\"place\":\"x\",\"source\":\"short\"}", "{\"herdr\":\"x\",\"place\":\"x\",\"source\":\"$SITE\"}"] {
+        assert page.tickets.read_files(listed(one_listed(",\"from\":$from"))).is_none()
+    }
+    assert page.tickets.read_files("{\"type\":\"shared\"}").is_none() && page.tickets.read_files("").is_none()
+}
+
+test "the server hears which list is in view" {
+    let l = four()
+    assert view_message(l, .None) == LEAVE
+    assert view_message(l, .Some(everything())) == "{\"type\":\"shared.view\",\"all\":true}"
+    let of_t3 = Route { back: .None, file: "", filter: of_terminal(t3()) }
+    assert view_message(l, .Some(of_t3.clone())) == "{\"herdr\":\"core\",\"pane_id\":\"t3\",\"source\":\"$SITE\",\"terminal_id\":\"core:t3\",\"type\":\"shared.view\"}"
+    assert view_message([], .Some(of_t3)).contains("\"source\":\"\"")
+    assert delete_message(["a", "b"], false) == "{\"ids\":[\"a\",\"b\"]}" && delete_message(["a"], true) == "{\"ids\":[\"a\"],\"linked\":true}"
+}
+
+/// A Herdr Core with one space, whose tabs each have one terminal.
+fn home_with(space: str, label: str, terminals: Vec<(str, str, str)>) -> core.model.home.State {
+    let tabs = std.text.join([
+        "{\"current\":false,\"id\":\"tb${t.0}\",\"label\":\"drafts\",\"number\":1,\"terminals\":[{\"actions\":[],${if t.2 == "" { "" } else { "\"agent\":{\"kind\":\"x\",\"name\":\"${t.2}\",\"status\":\"idle\"}," }}\"pane_id\":\"${t.0}\",\"terminal_id\":\"core:${t.0}\",\"title\":\"${t.1}\"}]}"
+        for t in terminals
+    ], ",")
+    let nothing = "{\"can_open_terminals\":false,\"connection\":\"not_running\",\"gap\":0,\"has_home\":false,\"herdr_version\":\"\",\"last_known\":false,\"home\":{\"blocked_count\":0,\"error_count\":0,\"working_count\":0,\"workspaces\":[]}}"
+    let live = "{\"can_open_terminals\":true,\"connection\":\"live\",\"gap\":0,\"has_home\":true,\"herdr_version\":\"0.1.23\",\"last_known\":false,\"home\":{\"blocked_count\":0,\"error_count\":0,\"working_count\":0,\"workspaces\":[{\"actions\":[],\"id\":\"$space\",\"label\":\"$label\",\"number\":1,\"tabs\":[$tabs]}]}}"
+    core.model.home.read_state("{\"core\":$live,\"epoch\":\"$EPOCH\",\"tui\":$nothing}") ?? core.model.home.State { epoch: "", tui: page.home.empty_side(), core: page.home.empty_side() }
+}
+
+priv fn name_in(s: core.model.home.State) -> str { from_text(live_name(s, Terminal { herdr: .Core, pane: "t4", id: "core:t4" }), false) }
+
+test "a terminal goes by its space and tab, or by its own title outside every space" {
+    assert name_in(home_with("other", "Other terminals", [("t4", "site", "")])) == "site"
+    assert name_in(home_with("sp1", "reports", [("t4", "x", "")])) == "reports"
+    assert name_in(home_with("sp1", "reports", [("t4", "x", "codex"), ("t5", "y", "")])) == "reports / drafts · codex"
+    assert name_in(home_with("sp1", "reports", [("t5", "x", "")])) == "Outside Herdr"
+}
+
+test "a file takes its terminal's name now, and keeps its own once that is gone" {
+    let l: Vec<page.tickets.File> = [
+        file("a", "a", .Text, "TXT", 1, 1, .Some(from("claude-code 2", "", "claude-code", SITE, "t11")))
+        file("b", "b", .Text, "TXT", 1, 1, .Some(from("Other terminals", "", "claude-code", REVIEW, "")))
+        file("c", "c", .Text, "TXT", 1, 1, .None)
+    ]
+    let now = named(l, home_with("other", "Other terminals", [("t11", "claude-code", "claude-code")]))
+    // The name shows once when it is the agent's too.
+    assert from_text(now[0].from, false) == "claude-code" && now[0].from is .Some(f) && f.source == SITE && f.current.is_some()
+    assert from_text(now[1].from, false) == "Other terminals · claude-code" && from_text(now[2].from, false) == "Outside Herdr"
+    // An agent that ended leaves its name on its files. Another one shows its own.
+    assert from_text(named(l, home_with("sp1", "delta", [("t11", "x", "")]))[0].from, false) == "delta · claude-code"
+    assert from_text(named(l, home_with("sp1", "delta", [("t11", "x", "codex")]))[0].from, false) == "delta · codex"
+}

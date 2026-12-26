@@ -1,0 +1,323 @@
+/// Gives the readers of Herdr Core's messages damaged ones, and projects made-up states of it to
+/// compare them with today's Go. A fault stops the program, so its result is that it goes on.
+///
+///     fuzz break SEED SECONDS FILE...    damages the messages of recordings
+///     fuzz cases FILE                    see project_side_test.go
+namespace terminal.core.check.fuzz
+
+pub struct Dice { state: u64 }
+
+pub fn Dice.of(seed: u64) -> Dice { Dice { state: seed * 0x9E37_79B9 + 1 } }
+
+priv fn Dice.next(mut d: Dice) -> u64 {
+    let x = d.state
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    d.state = x
+    x >> 11
+}
+
+pub fn Dice.below(mut d: Dice, n: u64) -> u64 { if n == 0 { 0 } else { d.next() % n } }
+
+/// What faults like.
+const ODD: [str; 22] = [
+    "null", "-1", "0", "4294967295", "4294967296", "18446744073709551615", "18446744073709551616", "1e999", "\"", "\\", "{", "}", "[", "]", ",", ":", "\x1b[", "\x1b]7501;", "\n", "\\ud800", "\x1b[?9001l", "true"
+]
+
+/// The same bytes with a few faults in them.
+pub fn Dice.damage(mut d: Dice, good: [u8], others: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(good)
+    for _ in 0..d.below(4) {
+        let n = out.len()
+        let at = d.below(n + 1)
+        let size = d.below(if d.below(4) == 0 { 2000 } else { 9 })
+        let end = std.num.min<u64>(at + size, n)
+        let next = std.bytes.Bytes.new()
+        let old = out.view_of()
+        next.push_bytes(old[0..at])
+        match d.below(6) {
+            0 => {
+                next.push_byte(d.below(256).to_u8())
+                if at < n { next.push_bytes(old[at + 1..n]) }
+            }
+            1 => next.push_bytes(old[end..n])
+            2 => {
+                next.push_bytes(old[at..end])
+                next.push_bytes(old[at..n])
+            }
+            3 => {
+                next.push_bytes(std.bytes.of_str(ODD[d.below(ODD.len())]))
+                next.push_bytes(old[end..n])
+            }
+            4 => {
+                let other: view Vec<u8> = others[d.below(others.len())]
+                let from = d.below(other.len() + 1)
+                next.push_bytes(other[from..std.num.min<u64>(from + size, other.len())])
+                next.push_bytes(old[at..n])
+            }
+            _ => {}
+        }
+        out = next
+    }
+    out.view_of().to_vec()
+}
+
+/// What was recorded from Herdr Core.
+struct Seeds { lines: Vec<Vec<u8>>, control: Vec<Vec<u8>>, output: Vec<Vec<u8>>, pages: Vec<Vec<u8>> }
+
+priv fn plain(cell: str) -> Vec<u8> {
+    let bytes: [u8] = cell
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        if bytes[at] != '\\' || at + 1 >= bytes.len() {
+            out.push(bytes[at])
+            at += 1
+        } else if bytes[at + 1] == '\\' {
+            out.push('\\')
+            at += 2
+        } else {
+            let from = at + 2
+            out.push((bytes[0..std.num.min<u64>(at + 4, bytes.len())].parse_u64(16, mut from) ?? 0).to_u8())
+            at += 4
+        }
+    }
+    out
+}
+
+priv fn Seeds.read(mut s: Seeds, file: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text(file)?.lines() {
+        let c = line.split("\t")
+        if c.len() < 8 || c[6].starts_with("same as") { continue }
+        if c[1] == "page" && c[3] == "page" && c[4] == "message" { s.pages.push(plain(c[7])) }
+        if c[1] != "core" || c[3] != "core" { continue }
+        if c[4] == "line" { s.lines.push(plain(c[7])) }
+        if c[4] == "frame" { if c[5] == "0" || c[5] == "1" { s.control.push(plain(c[7])) } else { s.output.push(plain(c[7])) } }
+    }
+}
+
+/// Looks at a value in every way that the program does. Answers how many of them were right.
+priv fn look(value: [u8]) -> u64 {
+    let right: u64 = 0
+    let r: Result<herdr.core.Response, herdr.core.Failure> = try herdr.core.read<herdr.core.Response>(value, .Whole)
+    if r is .Ok(r) {
+        if (try r.answer<herdr.core.Hello>("hello")) is .Ok(h) { if (try h.check()) is .Ok(_) { right += 1 } }
+        if (try r.answer<herdr.core.List>("terminal.list")) is .Ok(l) {
+            right += 1
+            for t in l.terminals {
+                let _ = herdr.core.program(t)
+                let _ = herdr.core.agent_key(t)
+                let _ = herdr.core.ends_with(l.terminals, t.address)
+            }
+        }
+        if (try r.answer<herdr.core.Followed>("events.subscribe")) is .Ok(f) { if (try herdr.core.Watched.start(f, "t1")) is .Ok(_) { right += 1 } }
+    }
+    let n: Result<herdr.core.Note, herdr.core.Failure> = try herdr.core.read<herdr.core.Note>(value, .Whole)
+    if n is .Ok(n) { if n.changes_home() { right += 1 } }
+    right
+}
+
+/// A connection for state. Some of it comes without line breaks, some in the smallest pieces, and
+/// some of it is longer than an answer may be.
+priv fn values(mut d: Dice, s: Seeds) -> u64 {
+    let limits: [u64; 3] = [64, 5000, 1 << 20]
+    let limit = limits[d.below(3)]
+    let r = herdr.core.Replies.new(limit)
+    let right: u64 = 0
+    let pieces: [u64; 3] = [1, 9, 3000]
+    let piece = pieces[d.below(3)]
+    let no_breaks = d.below(2) == 0
+    for _ in 0..d.below(4) + 1 {
+        let bytes = d.damage(s.lines[d.below(s.lines.len())], s.control)
+        if no_breaks { bytes = [b for b in bytes if b != '\n'] }
+        let at: u64 = 0
+        while at < bytes.len() {
+            let end = std.num.min<u64>(at + 1 + d.below(piece), bytes.len())
+            r.add(bytes[at..end])
+            at = end
+            loop {
+                match try r.next() {
+                    .Ok(.Some(value)) => {
+                        assert value.len() <= limit
+                        right += look(value)
+                    }
+                    .Ok(.None) => break
+                    .Err(_) => return right
+                }
+            }
+            // It is refused as soon as it is too long.
+            assert r.waiting() < limit
+        }
+    }
+    right
+}
+
+/// A whole terminal with a page.
+priv fn terminal(mut d: Dice, s: Seeds, sizes: std.sync.Shared<std.sync.Mutex<terminal.core.Sizes>>) -> u64 {
+    let control = d.below(2) == 0
+    let made: Result<terminal.core.Session, herdr.core.Failure> = try terminal.core.Session.new("t1", control, terminal.core.Size { cols: 80, rows: 24 }, 1, "HANDLE", 0)
+    let .Ok(t) = made else { return 0 }
+    let stream = std.bytes.Bytes.new()
+    // Mostly a right start, so that it comes further.
+    let hello = "{\"id\":0,\"result\":{\"core\":{\"id\":\"c\"},\"generation\":1,\"version\":\"0.1.23\",\"features\":[\"events\",\"framed\",\"attach\"],\"methods\":[\"hello\",\"events.subscribe\",\"terminal.list\",\"doc.get\",\"terminal.attach\",\"terminal.keys\",\"terminal.kill\",\"terminal.run\"]}}\n"
+    let subscribed = "{\"id\":1,\"result\":{\"channel\":1,\"seq\":1,\"terminals\":[]}}"
+    let attached = "{\"id\":2,\"result\":{\"channel\":2,\"terminal\":{\"address\":\"t1\",\"cols\":80,\"rows\":24}}}"
+    let wrong = d.below(8)
+    if wrong == 0 { stream.push_bytes(d.damage(std.bytes.of_str(hello), s.lines)) } else { stream.push_str(hello) }
+    herdr.core.put_frame(mut stream, 0, 0, if wrong == 1 { d.damage(std.bytes.of_str(subscribed), s.control) } else { std.bytes.of_str(subscribed) })
+    herdr.core.put_frame(mut stream, 0, 0, if wrong == 2 { d.damage(std.bytes.of_str(attached), s.control) } else { std.bytes.of_str(attached) })
+    for _ in 0..d.below(30) {
+        let kind = if d.below(20) == 0 { d.below(256).to_u8() } else { 0u8 }
+        if d.below(2) == 0 {
+            herdr.core.put_frame(mut stream, d.below(3).to_u32(), kind, d.damage(s.control[d.below(s.control.len())], s.output))
+        } else {
+            herdr.core.put_frame(mut stream, 2, kind, d.damage(s.output[d.below(s.output.len())], s.output))
+        }
+    }
+    let bytes = if d.below(6) == 0 { d.damage(stream.view_of(), s.control) } else { stream.view_of().to_vec() }
+    let at: u64 = 0
+    let now: u64 = 1
+    let right: u64 = 0
+    while at < bytes.len() && !t.is_done() {
+        let end = std.num.min<u64>(at + 1 + d.below(6000), bytes.len())
+        if t.hears_core() {
+            t.core_said(bytes[at..end])
+            at = end
+        } else {
+            t.page_wrote()
+        }
+        if d.below(400) == 0 {
+            t.signed_out()
+            assert t.stream.out.len() == 0 && t.next_for_page() is .None
+        }
+        if d.below(400) == 0 { t.refused(terminal.core.Facts { now, current: true, signed_in: false }) }
+        if d.below(400) == 0 { t.page_closed() }
+        if t.hears_page() && d.below(3) == 0 { t.page_said(d.damage(s.pages[d.below(s.pages.len())], s.pages)) }
+        now += d.below(1_000_000_000)
+        t.turn(sizes, terminal.core.Facts { now, current: d.below(500) != 0, signed_in: d.below(500) != 0 })
+        t.core_took(d.below(t.stream.out.len() + 1))
+        if t.next_for_page() is .Some(m) {
+            if m.text.len() > 0 { right += 1 }
+            if d.below(4) != 0 { t.page_wrote() }
+        }
+        if t.wakes_at() == 0 { right += 1 }
+    }
+    if d.below(2) == 0 { t.core_left("EOF") } else { t.page_left() }
+    t.turn(sizes, terminal.core.Facts { now, current: true, signed_in: true })
+    t.stream.end()
+    right
+}
+
+priv fn paint(mut d: Dice, s: Seeds) -> u64 {
+    let p = herdr.core.Paint.new()
+    for _ in 0..d.below(4) + 1 {
+        let bytes = d.damage(s.output[d.below(s.output.len())], s.output)
+        if (try p.add(bytes)) is .Err(_) { break }
+    }
+    let alternate = herdr.core.is_alternate(p.bytes.view_of())
+    herdr.core.reader_text(p.bytes.view_of()).len() + if alternate { 1u64 } else { 0u64 }
+}
+
+/// The value of a member of a result, as it is.
+@derive(core.json.Data)
+pub struct Parts { terminals: core.json.Raw, value: core.json.Raw }
+
+priv fn state(mut d: Dice, s: Seeds) -> u64 {
+    let r = herdr.core.Read { id: "c", version: "0.1.23", terminals: [], document: core.json.Raw { doc: [] } }
+    r.window = match d.below(3) { 0 => .Unpaired, 1 => .Closed, _ => .Open { since: d.next() } }
+    for _ in 0..6 {
+        let bytes = d.damage(s.lines[d.below(s.lines.len())], s.lines)
+        let response: herdr.core.Response = herdr.core.read<herdr.core.Response>(bytes, .Whole) ?? continue
+        if (try response.answer<herdr.core.List>("terminal.list")) is .Ok(l) && l.terminals.len() > 0 { r.terminals = l.terminals.clone() }
+        if (try response.answer<herdr.core.Document>("doc.get")) is .Ok(doc) && doc.value.doc.len() > 0 { r.document = core.json.Raw { doc: doc.value.doc.clone() } }
+    }
+    match try herdr.core.project(r, "/home/person", { folder => folder.clone() }) {
+        .Ok(p) => {
+            for pane in p.snapshot.panes { let _ = herdr.core.pane_of(r, pane.space, pane.tab, pane.address) }
+            for space in p.snapshot.spaces { let _ = herdr.core.find_space(r, space.id) }
+            (core.json.write(p.home, .Compact) ?? std.bytes.Bytes.new()).len()
+        }
+        .Err(f) => f.text().len()
+    }
+}
+
+priv fn break_all(seed: u64, seconds: u64, files: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let s = Seeds { lines: [], control: [], output: [], pages: [] }
+    for f in files { s.read(f)? }
+    std.sys.Stdio.eprintln("${s.lines.len()} lines, ${s.control.len()} control frames, ${s.output.len()} of output, ${s.pages.len()} page messages")
+    let d = Dice.of(seed)
+    let sizes = std.sync.Shared.new_mutex(terminal.core.Sizes.new())
+    let end = std.sys.Clock.now() + seconds * 1_000_000_000
+    let rounds: Vec<u64> = [0, 0, 0, 0]
+    let came: Vec<u64> = [0, 0, 0, 0]
+    while std.sys.Clock.now() < end {
+        for _ in 0..50 {
+            for which in 0..4 {
+                let got = match which { 0 => values(mut d, s), 1 => terminal(mut d, s, sizes), 2 => paint(mut d, s), _ => state(mut d, s) }
+                rounds[which] += 1
+                if got > 0 { came[which] += 1 }
+            }
+        }
+    }
+    sizes.release_mutex()
+    std.sys.Stdio.eprintln("seed $seed: lines ${rounds[0]} (${came[0]} came through), terminals ${rounds[1]} (${came[1]}), paints ${rounds[2]} (${came[2]}), states ${rounds[3]} (${came[3]})")
+    0
+}
+
+priv fn row(parts: [str]) -> str {
+    let out = ""
+    for p in parts { out = "$out ${core.text.quote(p)}" }
+    out
+}
+
+/// One line a case: the window, since when it is open, the list of terminals and the layout.
+priv fn cases(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    for line in std.sys.Fs.read_text(file)?.lines() {
+        let c = line.split("\t")
+        let got: Result<str, herdr.core.Failure> = try {
+            let l: herdr.core.List = herdr.core.read<herdr.core.List>(std.bytes.of_str(c[2]), .Whole)?
+            let window: herdr.core.Window = match c[0] {
+                "closed" => .Closed
+                "open" => .Open { since: c[1].parse_u64() ?? 0 }
+                _ => .Unpaired
+            }
+            let r = herdr.core.Read { id: "c", version: "0.1.23", terminals: l.terminals.clone(), document: core.json.Raw { doc: std.bytes.of_str(c[3]) }, window }
+            let p = herdr.core.project(r, "/home/person", { folder => if folder.contains("repo") { "/r$folder" } else { "" } })?
+            let text = core.text.owned((core.json.write(p.home, .Compact) ?? std.bytes.Bytes.new()).view_of())
+            for s in p.snapshot.spaces { text = "$text\tspace${row([s.id, s.label, "${s.number}"])}" }
+            for t in p.snapshot.tabs { text = "$text\ttab${row([t.space, t.id, t.name, "${t.number}", "${t.panes}"])}" }
+            for x in p.snapshot.panes { text = "$text\tpane${row([x.space, x.tab, x.address, x.terminal_id, x.folder, x.title])}" }
+            for a in p.snapshot.agents { text = "$text\tagent${row([a.space, a.tab, a.address, a.terminal_id, "${a.status}"])}" }
+            for t in l.terminals {
+                let end = herdr.core.ends_with(l.terminals, t.address)
+                end.sort()
+                text = "$text\tends${row(end)}"
+            }
+            text
+        }
+        match got {
+            .Ok(text) => out.push_str("$text\n")
+            .Err(f) => out.push_str("error ${core.text.quote(f.text())}\n")
+        }
+        if out.len() > 1 << 20 {
+            std.sys.Stdio.write_out(out.view_of())?
+            out.clear()
+        }
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "cases" {
+            cases(args[1])?
+            return 0
+        }
+        if args.len() < 4 || args[0] != "break" { return 2 }
+        break_all(args[1].parse_u64() ?? 1, args[2].parse_u64() ?? 1, args[3..args.len()])?
+    }
+}

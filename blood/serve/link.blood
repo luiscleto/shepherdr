@@ -1,0 +1,121 @@
+/// One connected socket. It never blocks on reading or writing itself; it waits for both at once,
+/// for a time limit, and for a call from another task.
+namespace serve
+
+pub bundle Wire = { std.sys.Net, std.sys.Poll, std.sys.Clock }
+
+priv const MS: u64 = 1_000_000
+priv const SECOND: u64 = 1_000_000_000
+/// When there is hardly any room left, a connection on which nothing moves for this long ends.
+priv const STILL: u64 = 5 * SECOND
+
+linear struct Link {
+    fd: std.os.Fd,
+    poll: std.sys.Poller,
+    ready: Vec<std.sys.PollEvent>,
+    /// Bytes that came and are not used yet.
+    rx: std.bytes.Bytes,
+    /// Bytes to send, of which `sent` are gone.
+    tx: std.bytes.Bytes,
+    sent: u64,
+    /// How many bytes have been sent since the start.
+    gone: u64,
+    /// The socket took no more, and hasn't said yet that it does again. Trying all the same could
+    /// place a few bytes, which would look as if the other side had read something.
+    full: bool,
+    /// The system says that the connection is lost. Reading and writing find that out as well.
+    lost: bool,
+    /// Sending failed. Nothing more can be sent.
+    broken: bool,
+    /// The task that waited last is cancelled, which ends a wait. The connection itself is fine.
+    stopped: bool,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Got { Bytes { count: u64 }, Nothing, Closed, Lost }
+
+/// Takes over a socket that is already non-blocking.
+fn Link.open(move fd: std.os.Fd) -> Option<Link> needs { Wire } {
+    match try std.sys.Poll.open() {
+        .Ok(poll) => {
+            // Each change is told once, so everybody here tries first and waits only after that.
+            let both = std.sys.Interest.of(.Readable).with(.Writable).with(.Edge)
+            match try std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 0 }, both) {
+                .Ok(_) => .Some(Link {
+                    fd, poll, ready: [], rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent: 0, gone: 0, full: false, lost: false, broken: false, stopped: false,
+                })
+                // Without files to wait with there is no connection. The next one to be accepted
+                // then fails too, and that is told.
+                .Err(_) => { let _ = try std.sys.Poll.close(mut poll); std.sys.Net.close_quiet(move fd); .None }
+            }
+        }
+        .Err(_) => { std.sys.Net.close_quiet(move fd); .None }
+    }
+}
+
+fn Link.close(move l: Link) needs { Wire } {
+    let Link { fd, poll, ready: _, rx: _, tx: _, sent: _, gone: _, full: _, lost: _, broken: _, stopped: _ } = move l
+    // The connection is over; nobody could do anything about a fault here.
+    let _ = try std.sys.Poll.close(mut poll)
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn Link.pending(l: Link) -> u64 { l.tx.len() - l.sent }
+
+/// Reads what is there, at most `most` bytes, without waiting.
+fn Link.take(mut l: Link, most: u64) -> Got needs { Wire } {
+    match try std.sys.Net.recv_upto(l.fd, mut l.rx, most) {
+        .Ok(0) => .Closed
+        .Ok(count) => .Bytes { count }
+        .Err(e) => if e.kind is .WouldBlock { .Nothing } else { .Lost }
+    }
+}
+
+/// Sends what the socket takes, without waiting.
+fn Link.push(mut l: Link) needs { Wire } {
+    if l.full { return }
+    while l.sent < l.tx.len() && !l.broken {
+        match try std.sys.Net.send_from(l.fd, l.tx, l.sent) {
+            .Ok(0) => { return }
+            .Ok(n) => { l.sent += n; l.gone += n }
+            .Err(e) => { if e.kind is .WouldBlock { l.full = true; return }; l.broken = true }
+        }
+    }
+    l.sent = 0
+    // Keep a small buffer, not one that a large answer once needed.
+    if l.tx.cap() > 65_536 { l.tx = std.bytes.Bytes.new() } else { l.tx.clear() }
+}
+
+/// Keeps a small buffer for what comes, not one that a large request once needed.
+fn Link.give_back(mut l: Link) {
+    if l.rx.cap() <= 65_536 || l.rx.len() > 32_768 { return }
+    let small = std.bytes.Bytes.new()
+    small.push_bytes(l.rx)
+    l.rx = small
+}
+
+/// Waits until something may have changed, or `until`.
+fn Link.wait(mut l: Link, until: Option<u64>) needs { Wire } {
+    let limit: Option<u64> = match until {
+        .Some(at) => { let now = std.sys.Clock.now(); .Some(if at > now { at - now } else { 0 }) }
+        .None => .None
+    }
+    if (try std.sys.Poll.wait(mut l.poll, mut l.ready, limit)) is .Err(_) { l.broken = true }
+    l.stopped = std.tasks.scope_cancelled()
+    for e in l.ready {
+        if e.writable || e.hangup || e.error { l.full = false }
+        if e.error { l.lost = true }
+    }
+}
+
+priv fn soonest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (.Some(x), .Some(y)) => .Some(std.num.min(x, y))
+        (.Some(x), .None) => .Some(x)
+        (.None, other) => other
+    }
+}
+
+priv fn passed(until: Option<u64>) -> bool needs { std.sys.Clock } {
+    match until { .Some(at) => std.sys.Clock.now() >= at, .None => false }
+}

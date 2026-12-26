@@ -1,0 +1,8 @@
+/// `core.owner`: whether an open file is ours. Nothing else that the product is made of asks for
+/// `std.os.Libc`, the right to call the system directly.
+Package {
+    name: "core.owner"
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

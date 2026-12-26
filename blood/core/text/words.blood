@@ -1,0 +1,105 @@
+namespace core.text
+
+/// Every character as `change` gives it, without those it gives `.None` for. What isn't UTF-8
+/// becomes U+FFFD, one for each byte, unless `change` turns `BAD` into something else.
+pub fn map(text: [u8], change: |u32| -> Option<u32>) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    let at: u64 = 0
+    while at < text.len() {
+        let c = char_at(text, at)
+        at += c.width
+        if change(c.cp) is .Some(cp) { out.push_scalar(cp) }
+    }
+    out.finish()
+}
+
+pub fn lower(text: [u8]) -> str { map(text, |c| .Some(lower_char(c))) }
+
+pub fn upper(text: [u8]) -> str { map(text, |c| .Some(upper_char(c))) }
+
+/// Whether two texts differ at most in case. ß and ss, or é and e with an accent, differ.
+pub fn same_fold(a: [u8], b: [u8]) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let x = char_at(a, i)
+        let y = char_at(b, j)
+        if x.cp != y.cp && fold_char(x.cp) != fold_char(y.cp) { return false }
+        i += x.width
+        j += y.width
+    }
+    i == a.len() && j == b.len()
+}
+
+/// The text between its first and last characters that `drop` doesn't take.
+pub fn trim_by(text: [u8], drop: |u32| -> bool) -> [u8] from { text } {
+    let start: u64 = 0
+    let end: u64 = 0
+    let begun = false
+    let at: u64 = 0
+    while at < text.len() {
+        let c = char_at(text, at)
+        if !drop(c.cp) {
+            if !begun {
+                start = at
+                begun = true
+            }
+            end = at + c.width
+        }
+        at += c.width
+    }
+    text[start..end]
+}
+
+/// Without the space around it.
+pub fn trim(text: [u8]) -> [u8] from { text } { trim_by(text, |c| is_space(c)) }
+
+/// The words with `between` between them, and no space around them.
+pub fn spaced(text: [u8], between: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let gap = false
+    let at: u64 = 0
+    while at < text.len() {
+        let c = char_at(text, at)
+        if is_space(c.cp) {
+            gap = out.len() > 0
+        } else {
+            if gap { out.push_str(between) }
+            gap = false
+            out.push_bytes(text[at..at + c.width])
+        }
+        at += c.width
+    }
+    out
+}
+
+/// With U+FFFD in place of each run of bytes that aren't UTF-8.
+pub fn repair(text: [u8]) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    let broken = false
+    let at: u64 = 0
+    while at < text.len() {
+        let c = char_at(text, at)
+        if !(broken && c.is_broken()) { out.push_scalar(c.cp) }
+        broken = c.is_broken()
+        at += c.width
+    }
+    out.finish()
+}
+
+/// With U+FFFD in place of each byte that isn't UTF-8.
+pub fn repair_each(text: [u8]) -> str { map(text, |c| .Some(c)) }
+
+/// The first `limit` characters.
+pub fn first(text: [u8], limit: u64) -> [u8] from { text } {
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < text.len() && n < limit {
+        at += char_at(text, at).width
+        n += 1
+    }
+    text[0..at]
+}
+
+/// Bytes that are text, or are made so.
+pub fn owned(text: [u8]) -> str { std.bytes.to_str(text) ?? repair_each(text) }

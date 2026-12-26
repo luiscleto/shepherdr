@@ -1,0 +1,223 @@
+/// Sends a file that never changes, by the rules of Go's `http.ServeContent`: parts of it, and only
+/// what the browser doesn't have yet.
+namespace app
+
+/// More parts than this in one request, and it gets the whole file.
+priv const MOST_PARTS: u64 = 200
+priv const PIECE: u64 = 64 << 10
+
+/// What goes out and what is said about it. `tag` is its ETag with the quotes, or empty.
+struct FileAnswer { size: u64, kind: str, tag: str, changed: core.text.Time }
+
+@derive(Eq, Show)
+struct Part { start: u64, length: u64 }
+
+@derive(Eq, Show)
+enum Ranges { Whole, Parts { all: Vec<Part> }, Outside, Unclear }
+
+/// Each piece goes out only while `v` is signed in.
+fn FileAnswer.send(f: FileAnswer, a: App, v: Visit, mut x: serve.Exchange, file: std.os.Fd) needs { Handler } {
+    let (status, use_range) = f.conditions(x)
+    if status == 304 {
+        if f.tag == "" { x.set("Last-Modified", f.changed.http()) } else { x.set("ETag", f.tag) }
+        x.reply(304, b"")
+        return
+    }
+    let asked: Ranges = if status == 200 && use_range { read_ranges(x.header("Range") ?? b"", f.size) } else { .Whole }
+    match asked {
+        .Outside => { x.set("Content-Range", "bytes */${f.size}"); x.error(416, "invalid range: failed to overlap"); return }
+        .Unclear => { x.error(416, "invalid range"); return }
+        _ => {}
+    }
+    if f.tag != "" { x.set("ETag", f.tag) }
+    x.set("Last-Modified", f.changed.http())
+    if status != 200 { x.reply(status, b""); return }
+    x.set("Accept-Ranges", "bytes")
+    let parts: Vec<Part> = match asked { .Parts { all } => all.clone(), _ => [] }
+    // What stands before each part, and at the end.
+    let between: Vec<std.bytes.Bytes> = []
+    if parts.len() == 0 { parts.push(Part { start: 0, length: f.size }) } else {
+        status = 206
+        if parts.len() == 1 { x.set("Content-Range", parts[0].text(f.size)) } else {
+            let boundary = core.private.random_hex(30) catch { _ => { x.error(500, "Internal Server Error"); return } }
+            x.set("Content-Type", "multipart/byteranges; boundary=$boundary")
+            for p in parts {
+                let line = if between.len() == 0 { "" } else { "\r\n" }
+                between.push(serve.copy("$line--$boundary\r\nContent-Range: ${p.text(f.size)}\r\nContent-Type: ${f.kind}\r\n\r\n"))
+            }
+            between.push(serve.copy("\r\n--$boundary--\r\n"))
+        }
+    }
+    let length: u64 = 0
+    for p in parts { length += p.length }
+    for b in between { length += b.len() }
+    x.set("Content-Length", "$length")
+    x.start(status)
+    if serve.equal(x.method(), b"HEAD") { return }
+    // An answer that ends early is shorter than it said, so its connection ends too.
+    for i in 0..parts.len() {
+        if i < between.len() && !a.send_piece(v, mut x, between[i]) { return }
+        if !a.send_part(v, mut x, file, parts[i]) { return }
+    }
+    if between.len() > 0 { let _ = a.send_piece(v, mut x, between[between.len() - 1]) }
+}
+
+/// Whatever ends the sign-in answers only when the piece is out or broken off. So none of it may be held
+/// back for later.
+priv fn App.send_piece(a: App, v: Visit, mut x: serve.Exchange, piece: [u8]) -> bool needs { Handler } {
+    let sent = false
+    a.guard(v, { => sent = x.write(piece) && x.flush() })
+    sent
+}
+
+priv fn App.send_part(a: App, v: Visit, mut x: serve.Exchange, file: std.os.Fd, p: Part) -> bool needs { Handler } {
+    let piece = std.bytes.Bytes.new()
+    let (at, left) = (p.start, p.length)
+    while left > 0 {
+        piece.clear()
+        let n = std.sys.Fs.read_at(file, at, std.num.min(left, PIECE), mut piece) ?? 0
+        if n == 0 || !a.send_piece(v, mut x, piece) { return false }
+        at += n
+        left -= n
+    }
+    true
+}
+
+priv fn Part.text(p: Part, size: u64) -> str { "bytes ${p.start}-${(p.start + p.length).to_i64() - 1}/$size" }
+
+/// The status, and whether `Range` counts. Only the first header of a name does, as in Go.
+priv fn FileAnswer.conditions(f: FileAnswer, x: serve.Exchange) -> (u16, bool) {
+    let match_ = x.header("If-Match") ?? b""
+    let unless = read_http_time(x.header("If-Unmodified-Since") ?? b"")
+    if match_.len() > 0 {
+        if !serve.lists_tag(match_, f.tag, true) { return (412, false) }
+    } else if unless is .Some(t) && f.changed.seconds > t { return (412, false) }
+    let none = x.header("If-None-Match") ?? b""
+    let since = read_http_time(x.header("If-Modified-Since") ?? b"")
+    if none.len() > 0 {
+        if serve.lists_tag(none, f.tag, false) { return (304, false) }
+    } else if since is .Some(t) && f.changed.seconds <= t { return (304, false) }
+    let only = x.header("If-Range") ?? b""
+    if only.len() == 0 { return (200, true) }
+    if serve.first_tag(only) is .Some((tag, _)) { return (200, serve.equal(tag, f.tag)) }
+    (200, read_http_time(only) is .Some(t) && t == f.changed.seconds)
+}
+
+/// Reads `Range`.
+fn read_ranges(text: [u8], size: u64) -> Ranges {
+    if text.len() == 0 { return .Whole }
+    if !serve.starts(text, b"bytes=") { return .Unclear }
+    let list = text[6..text.len()]
+    let commas: u64 = 0
+    for c in list { if c == ',' { commas += 1 } }
+    if commas >= MOST_PARTS { return .Whole }
+    let all: Vec<Part> = []
+    let outside = false
+    let from: u64 = 0
+    while from <= list.len() {
+        let to = serve.find(list, from, ',') ?? list.len()
+        let one = core.text.trim(list[from..to])
+        from = to + 1
+        if one.len() == 0 { continue }
+        let .Some(dash) = serve.find(one, 0, '-') else { return .Unclear }
+        let (first, last) = (core.text.trim(one[0..dash]), core.text.trim(one[dash + 1..one.len()]))
+        if first.len() == 0 {
+            // The last bytes of the file, as many as it says.
+            if last.len() == 0 || last[0] == '-' { return .Unclear }
+            let n = std.num.min(whole_number(last) ?? return .Unclear, size)
+            all.push(Part { start: size - n, length: n })
+            continue
+        }
+        let start = whole_number(first) ?? return .Unclear
+        if start >= size { outside = true; continue }
+        let end = size - 1
+        if last.len() > 0 {
+            let n = whole_number(last) ?? return .Unclear
+            if start > n { return .Unclear }
+            end = std.num.min(n, end)
+        }
+        all.push(Part { start, length: end - start + 1 })
+    }
+    if outside && all.len() == 0 { return if size == 0 { .Whole } else { .Outside } }
+    let sum: u64 = 0
+    for p in all { sum = sum.saturating_add(p.length) }
+    // More than the file has: somebody is mistaken, or means harm.
+    if sum > size || all.len() == 0 { .Whole } else { .Parts { all } }
+}
+
+/// As Go's `ParseInt` reads it, if it isn't below zero.
+priv fn whole_number(text: [u8]) -> Option<u64> {
+    let signed = text.len() > 0 && (text[0] == '+' || text[0] == '-')
+    let digits = if signed { text[1..text.len()] } else { text }
+    if digits.len() == 0 { return .None }
+    let n: u64 = 0
+    for c in digits {
+        if c < '0' || c > '9' || n > (1 << 63) / 10 { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    if n >= 1 << 63 || (n > 0 && text[0] == '-') { .None } else { .Some(n) }
+}
+
+/// The seconds of a date in one of the three forms that HTTP has.
+fn read_http_time(text: [u8]) -> Option<i64> {
+    if text.len() < 24 || text.len() > 40 { return .None }
+    let word = std.bytes.to_str(text) ?? return .None
+    let parts: Vec<str> = word.split(" ")
+    let day_name = parts[0]
+    let date: (str, str, str, str) = if parts.len() == 6 && parts[5] == "GMT" && day_name.len() == 4 {
+        // Fri, 25 Dec 2026 10:00:00 GMT
+        (parts[3].clone(), parts[2].clone(), parts[1].clone(), parts[4].clone())
+    } else if parts.len() == 4 && parts[3] == "GMT" {
+        // Friday, 25-Dec-26 10:00:00 GMT
+        let d: Vec<str> = parts[1].split("-")
+        if d.len() != 3 || d[2].len() != 2 { return .None }
+        ("${if (d[2].parse_u64() ?? return .None) >= 69 { "19" } else { "20" }}${d[2]}", d[1].clone(), d[0].clone(), parts[2].clone())
+    } else if parts.len() == 5 && text.len() == 24 {
+        // Fri Dec 25 10:00:00 2026
+        (parts[4].clone(), parts[1].clone(), parts[2].clone(), parts[3].clone())
+    } else if parts.len() == 6 && text.len() == 24 && parts[2] == "" && parts[3].len() == 1 {
+        // Fri Dec  5 10:00:00 2026
+        (parts[5].clone(), parts[1].clone(), "0${parts[3]}", parts[4].clone())
+    } else { return .None }
+    let is_day = false
+    for day in ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] {
+        if core.text.same_fold(day_name, if parts.len() == 4 { "$day," } else if parts[parts.len() - 1] == "GMT" { "${day[0..3]}," } else { day[0..3].clone() }) { is_day = true }
+    }
+    if !is_day || date.0.len() != 4 || date.2.len() != 2 || date.3.len() != 8 { return .None }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    for i in 0..12 {
+        if core.text.same_fold(months[i], date.1) {
+            let month = if i < 9 { "0${i + 1}" } else { "${i + 1}" }
+            let t = core.text.parse_time("${date.0}-$month-${date.2}T${date.3}Z") ?? return .None
+            return .Some(t.seconds)
+        }
+    }
+    .None
+}
+
+/// Go's `mime.FormatMediaType` for how a file is to be shown, and its name.
+fn disposition(how: str, name: str) -> str {
+    let bytes = std.bytes.of_str(name)
+    let (plain, token) = (true, bytes.len() > 0)
+    for c in bytes {
+        if (c < 32 || c > 126) && c != 9 { plain = false }
+        if !is_token(c) { token = false }
+    }
+    if plain && token { return "$how; filename=$name" }
+    let out = serve.copy("$how; filename${if plain { "=\"" } else { "*=utf-8''" }}")
+    for c in bytes {
+        if plain {
+            if c == '"' || c == '\\' { out.push_byte('\\') }
+            out.push_byte(c)
+        } else if is_token(c) && c != '*' && c != '\'' && c != '%' {
+            out.push_byte(c)
+        } else {
+            out.push_byte('%')
+            out.push_hex(c.to_u64(), 2, .Upper)
+        }
+    }
+    if plain { out.push_byte('"') }
+    core.text.owned(out)
+}
+
+priv fn is_token(c: u8) -> bool { c > 32 && c < 127 && serve.find(b"()<>@,;:\\\"/[]?=", 0, c) is .None }

@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "public_origin": "https://shepherdr.example",
+  "rp_id": "shepherdr.example",
+  "session_lifetime": "30d",
+  "user_handle": "oij43iyNFJBdOnSPtKFSc-d3UAQeMJHbtSd3Y5hIlll7ghP9VIbO2GX11ModvR2EEZtSIrwcsPOn0xNefiKPIQ",
+  "credentials": [
+    {
+      "trust_id": "Wkle2XDsGvewzV-m5Ec5aA",
+      "label": "Sample",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "zQsBEwbibpOGETCyO6gT7Fil5ksYfIxF6kBcXlSqLps=",
+        "publicKey": "pQECAyYgASFYIJi2zHOwRRctZx3OP923AkCj5fd5yeyD6b2GLsCtpzc2Ilgguv+xRt9LobSVDItP8iRPlQi3Y91Z9r5FjWm3naCZT00=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiR2FOVWlSWDViMXZZRWh1SXQ5M2ZVQXIwemNZTzFUSl9malJnVWRvZHNrRSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "92UwRX31vh0aBcjmHpUokc5dRUH3nxus44s2T7+eObw=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIM0LARMG4m6ThhEwsjuoE+xYpeZLGHyMRepAXF5Uqi6bpQECAyYgASFYIJi2zHOwRRctZx3OP923AkCj5fd5yeyD6b2GLsCtpzc2Ilgguv+xRt9LobSVDItP8iRPlQi3Y91Z9r5FjWm3naCZT00="
+        }
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "digest": "7_X_bsr-Jt1Jz3keAue_S25L5yagSeSNhq10PumYCyg",
+      "trust_id": "Wkle2XDsGvewzV-m5Ec5aA",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "Wkle2XDsGvewzV-m5Ec5aA",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    }
+  ],
+  "invitations": [
+    {
+      "digest": "L-RwdY_6Yr006oiGxgO7hsRafZ_1yN1TXNV2o6x88w8",
+      "issued_at": "2026-12-25T10:00:00Z",
+      "expires_at": "2026-12-25T10:10:00Z",
+      "consumed_at": "2026-12-25T10:01:00Z"
+    }
+  ]
+}

@@ -1,0 +1,234 @@
+/// Shared files as the page lists them: which show, in what order and under whose name. File names
+/// and labels are somebody's own words and show as they came.
+namespace page.shared
+
+priv fn is_source(s: str) -> bool { core.model.is_hex(s, 24) }
+
+@derive(Copy, Eq)
+pub enum Sort { Newest, Oldest, Largest, Smallest, Agent }
+
+pub const SORTS: [Sort; 5] = [.Newest, .Oldest, .Largest, .Smallest, .Agent]
+
+pub fn Sort.label(s: Sort) -> str {
+    match s { .Newest => "Newest first", .Oldest => "Oldest first", .Largest => "Largest first", .Smallest => "Smallest first", .Agent => "By agent" }
+}
+
+/// As this browser remembers it.
+pub fn Sort.word(s: Sort) -> str {
+    match s { .Newest => "newest", .Oldest => "oldest", .Largest => "largest", .Smallest => "smallest", .Agent => "agent" }
+}
+
+pub fn read_sort(word: str) -> Sort {
+    for s in SORTS { if s.word() == word { return s } }
+    .Newest
+}
+
+/// One exact terminal.
+@derive(Eq)
+pub struct Terminal { herdr: page.tickets.Herdr, pane: str, id: str }
+
+/// Only one terminal's files: by its `source` once that is known, else by its IDs now.
+@derive(Eq)
+pub struct Filter { herdr: page.tickets.Herdr, source: str, terminal: Option<Terminal> }
+
+/// The page's place in the address. `back` is the terminal that Back returns to, also when its list
+/// shows whole.
+@derive(Eq)
+pub struct Route { back: Option<Terminal>, file: str, filter: Option<Filter> }
+
+pub fn everything() -> Route { Route { back: .None, file: "", filter: .None } }
+
+/// The filter's exact terminal, or empty while none of its files say which it is.
+pub fn source_of(files: Vec<page.tickets.File>, f: Filter) -> str {
+    if f.source != "" { return f.source.clone() }
+    let .Some(t) = f.terminal else { return "" }
+    for x in files { if is_current(x, t) && x.from is .Some(from) { return from.source.clone() } }
+    ""
+}
+
+/// The places in `files` of those that `f` shows.
+pub fn shown(files: Vec<page.tickets.File>, f: Option<Filter>) -> Vec<u64> {
+    let .Some(filter) = f else { return [i for i in 0..files.len()] }
+    let source = source_of(files, filter)
+    if source == "" { return [] }
+    [i for i in 0..files.len() if files[i].from is .Some(from) && from.source == source]
+}
+
+/// The places in `files` of those that a terminal shared and that are still its own.
+pub fn current_of(files: Vec<page.tickets.File>, t: Terminal) -> Vec<u64> { [i for i in 0..files.len() if is_current(files[i], t)] }
+
+priv fn is_current(f: page.tickets.File, t: Terminal) -> bool {
+    f.from is .Some(from) && from.herdr == t.herdr && from.current is .Some(at) && at.pane_id == t.pane && at.terminal_id == t.id
+}
+
+pub fn unseen(files: Vec<page.tickets.File>, f: Option<Filter>) -> u64 { shown(files, f).count(|i| !files[i].seen) }
+
+priv fn newest(a: page.tickets.File, b: page.tickets.File) -> std.Ordering { b.shared_at.cmp(a.shared_at).then(a.id.cmp(b.id)) }
+
+pub fn sorted(files: Vec<page.tickets.File>, among: Vec<u64>, by: Sort) -> Vec<u64> {
+    let list = among.clone()
+    list.sort_by(|a, b| match by {
+        .Newest | .Agent => newest(files[a], files[b])
+        .Oldest => newest(files[b], files[a])
+        .Largest => files[b].size.cmp(files[a].size).then(newest(files[a], files[b]))
+        .Smallest => files[a].size.cmp(files[b].size).then(newest(files[a], files[b]))
+    })
+    list
+}
+
+/// The files of one terminal, or with no `source`, those from outside Herdr.
+pub struct Group { source: str, files: Vec<u64> }
+
+/// The newest file is first in each group, and the group with the newest file is first.
+pub fn by_agent(files: Vec<page.tickets.File>, among: Vec<u64>) -> Vec<Group> {
+    let groups: Vec<Group> = []
+    for i in sorted(files, among, .Newest) {
+        let source = if files[i].from is .Some(f) { f.source.clone() } else { "" }
+        let at: Option<u64> = .None
+        for g in 0..groups.len() { if groups[g].source == source { at = .Some(g) } }
+        if at is .Some(g) { groups[g].files.push(i) } else { groups.push(Group { source, files: [i] }) }
+    }
+    groups
+}
+
+/// A terminal as Home names it now: its space, with the tab when a Herdr Core space has several, or
+/// its own title when it is in no space.
+pub fn live_name(s: core.model.home.State, t: Terminal) -> Option<page.tickets.From> {
+    let h = page.tickets.home_herdr(t.herdr)
+    let home = page.home.side(s, h).home
+    let spot = page.home.find_terminal(home, t.pane) ?? return .None
+    let .Some(space) = page.home.space(home, spot.space) else { return .None }
+    let .Some(tab) = page.home.tab(home, spot) else { return .None }
+    let .Some(one) = page.home.terminal(home, spot) else { return .None }
+    if one.terminal_id != t.id { return .None }
+    let core = t.herdr == page.tickets.Herdr.Core
+    .Some(page.tickets.From {
+        agent: if one.agent is .Some(a) { a.name.clone() } else { "" }, current: .None, herdr: t.herdr
+        // Home's last group has the terminals that are in no space.
+        place: if core && space.id == "other" { one.title.clone() } else { space.label.clone() }
+        source: "", tab: if core && space.tabs.len() > 1 { tab.label.clone() } else { "" }
+    })
+}
+
+/// Gives each file whose terminal is still there that terminal's name now. The agent it was shared
+/// by stays when the terminal has none any more. Files of a terminal that is gone keep their names.
+pub fn named(files: Vec<page.tickets.File>, s: core.model.home.State) -> Vec<page.tickets.File> {
+    let list = files.clone()
+    for f in mut list {
+        let from = f.from.clone() ?? continue
+        let .Some(at) = from.current else { continue }
+        let name = live_name(s, Terminal { herdr: from.herdr, pane: at.pane_id.clone(), id: at.terminal_id.clone() }) ?? continue
+        let now = keep_agent(name, from.agent)
+        now.source = from.source.clone()
+        now.current = from.current.clone()
+        f.from = .Some(move now)
+    }
+    list
+}
+
+pub fn keep_agent(live: page.tickets.From, saved: str) -> page.tickets.From {
+    let now = live.clone()
+    if now.agent == "" { now.agent = saved.clone() }
+    now
+}
+
+/// The agent beside the place, or empty if there is none or the place says it already.
+pub fn agent_text(f: page.tickets.From) -> str { if f.agent == page.tickets.place_text(f) { "" } else { f.agent.clone() } }
+
+/// Who a file is from. `mark` adds the Herdr.
+pub fn from_text(f: Option<page.tickets.From>, mark: bool) -> str {
+    let .Some(from) = f else { return "Outside Herdr" }
+    let text = page.tickets.place_text(from)
+    let agent = agent_text(from)
+    if agent != "" { text.push(" · $agent") }
+    if mark { text.push(" · ${page.tickets.herdr_name(from.herdr)}") }
+    text
+}
+
+/// As `shepherdr share` prints it, such as 96 KB.
+pub fn size_text(n: u64) -> str { core.text.size(n.to_i64()) }
+
+pub fn total(files: Vec<page.tickets.File>, among: Vec<u64>) -> u64 {
+    let sum = 0u64
+    for i in among { sum = std.u64.saturating_add(sum, files[i].size) }
+    sum
+}
+
+// The address
+
+pub fn is_shared(hash: str) -> bool { hash == "#shared" || hash.starts_with("#shared=") || hash.starts_with("#shared&") }
+
+priv fn part(parts: Vec<(str, str)>, name: str) -> str {
+    for p in parts { if p.0 == name { return p.1.clone() } }
+    ""
+}
+
+/// `parts` are the names and values of an address that `is_shared`. What is wrong in it is left out.
+pub fn read_route(parts: Vec<(str, str)>) -> Route {
+    let r = everything()
+    let (file, source, pane, id) = (part(parts, "shared"), part(parts, "source"), part(parts, "terminal"), part(parts, "terminal_id"))
+    if page.tickets.is_file_id(file) { r.file = file }
+    let herdr: page.tickets.Herdr = match part(parts, "herdr") { "tui" => .Tui, "core" => .Core, _ => return r }
+    if pane != "" && id != "" { r.back = .Some(Terminal { herdr, pane, id }) }
+    let known = if is_source(source) { source } else { "" }
+    if part(parts, "all") != "1" && (r.back.is_some() || known != "") { r.filter = .Some(Filter { herdr, source: known, terminal: r.back.clone() }) }
+    r
+}
+
+priv fn word(h: page.tickets.Herdr) -> str { match h { .Tui => "tui", .Core => "core" } }
+
+/// The address without its `#`. `escaped` writes a value.
+pub fn address(r: Route, escaped: |str| -> str) -> str {
+    let s = if r.file == "" { "shared" } else { "shared=${r.file}" }
+    if r.filter is .Some(f) {
+        s.push("&herdr=${word(f.herdr)}")
+        if f.terminal is .Some(t) { s.push("&terminal=${escaped(t.pane)}&terminal_id=${escaped(t.id)}") }
+        if f.source != "" { s.push("&source=${f.source}") }
+    } else if r.back is .Some(t) {
+        s.push("&herdr=${word(t.herdr)}&terminal=${escaped(t.pane)}&terminal_id=${escaped(t.id)}&all=1")
+    }
+    s
+}
+
+// What the server is told
+
+@derive(core.json.Data)
+priv struct Viewing { herdr: str, pane_id: str, source: str, terminal_id: str, @core.json.Data(name: "type") kind: str }
+
+priv const LEAVE: str = "{\"type\":\"shared.leave\"}"
+
+/// Which list is in view, so that the server marks its files as seen. With no route, none is.
+pub fn view_message(files: Vec<page.tickets.File>, r: Option<Route>) -> str {
+    let .Some(route) = r else { return LEAVE }
+    let .Some(f) = route.filter else { return "{\"type\":\"shared.view\",\"all\":true}" }
+    let (pane, id) = if f.terminal is .Some(t) { (t.pane.clone(), t.id.clone()) } else { ("", "") }
+    json(Viewing { herdr: word(f.herdr), pane_id: pane, source: source_of(files, f), terminal_id: id, kind: "shared.view" })
+}
+
+
+@derive(core.json.Data)
+priv struct Chosen { ids: Vec<str>, @core.json.Data(omit) linked: bool }
+
+/// What asks the server to delete these files. `linked` lets it delete one that a ticket still
+/// needs.
+pub fn delete_message(ids: Vec<str>, linked: bool) -> str { json(Chosen { ids: ids.clone(), linked }) }
+
+priv fn json<T: core.json.Data>(x: T) -> str {
+    let b = core.json.write(x, .Compact) ?? std.bytes.Bytes.new()
+    core.text.owned(b.view_of())
+}
+
+/// A ticket that links to some files. `open`: it is neither finished nor dropped.
+@derive(Eq)
+pub struct Linking { number: u64, open: bool, title: str, files: Vec<str> }
+
+/// The tickets that link to any of these files, lowest number first.
+pub fn linking(tickets: Vec<page.tickets.Ticket>, ids: Vec<str>) -> Vec<Linking> {
+    let list: Vec<Linking> = []
+    for t in tickets {
+        let files = [f.id.clone() for f in t.files if ids.contains(f.id)]
+        if files.len() > 0 { list.push(Linking { number: t.number, open: !page.tickets.is_over(t), title: t.title.clone(), files }) }
+    }
+    list.sort_by(|a, b| a.number.cmp(b.number))
+    list
+}

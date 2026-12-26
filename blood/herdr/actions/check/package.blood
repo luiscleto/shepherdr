@@ -1,0 +1,19 @@
+/// `herdr.actions.check`: the actions on standard input and output, to compare them with today's
+/// Shepherdr. The product doesn't have it.
+Package {
+    name: "herdr.actions.check"
+    entry: "herdr.actions.check.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "access.session", caps: [] }
+        Dep { name: "core", caps: [] }
+        Dep { name: "herdr.actions", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "herdr.tui", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "terminal.core", caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "terminal.core.check", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "terminal.tui.child", caps: [.Process], allow_ffi: true }
+    ]
+}

@@ -1,0 +1,208 @@
+/// Which address leads where, with the rules of Go's `ServeMux`.
+namespace serve
+
+/// How an address is asked. `sends` is the Content-Type that the page must give.
+@derive(Copy)
+pub enum Ask {
+    /// Also answers `HEAD`.
+    Get,
+    Post { sends: view str },
+    Delete { sends: view str },
+}
+
+pub const JSON: str = "application/json"
+
+/// Who may ask an address, and what the program calls it.
+@derive(Copy)
+priv enum Goal<O, S> { Open { to: O }, SignedIn { to: S, socket: bool } }
+
+priv struct Route<O: Copy, S: Copy> { method: str, sends: str, parts: Vec<str>, everything: bool, goal: Goal<O, S> }
+
+/// Where the program registers its addresses, each with who may ask it. `O` is the program's own
+/// enum of those that are open to everyone, `S` of those behind sign-in.
+pub struct RouteList<O: Copy, S: Copy> { priv all: Vec<Route<O, S>> }
+
+/// The finished list, in which no two addresses are the same.
+pub struct Routes<O: Copy, S: Copy> { priv all: Vec<Route<O, S>> }
+
+/// Two addresses that take the same request, and neither is the more exact one.
+@derive(Eq, Show)
+pub struct Clash { method: str, first: str, second: str }
+
+priv enum Found {
+    /// The route's number, and the decoded value of each `{…}` in order.
+    To { at: u64, params: Vec<std.bytes.Bytes> },
+    /// The path is not in its clean form.
+    Moved { to: std.bytes.Bytes },
+    /// Only these methods, as the `Allow` header lists them.
+    WrongMethod { allow: str },
+    Nothing,
+}
+
+pub fn RouteList.new<O: Copy, S: Copy>() -> RouteList<O, S> { RouteList { all: [] } }
+
+pub fn RouteList.done<O: Copy, S: Copy>(move l: RouteList<O, S>) -> Routes<O, S> fails { Clash } {
+    for i in 0..l.all.len() {
+        for k in 0..i {
+            if clash(l.all[k], l.all[i]) { fail Clash { method: l.all[i].method.clone(), first: pattern_of(l.all[k]), second: pattern_of(l.all[i]) } }
+        }
+    }
+    let RouteList { all } = move l
+    Routes { all }
+}
+
+/// Every address behind sign-in, with how it is asked and the `Content-Type` that it takes.
+pub fn Routes.behind_sign_in<O: Copy, S: Copy>(r: Routes<O, S>) -> Vec<(str, str, str)> {
+    [(a.method.clone(), pattern_of(a), a.sends.clone()) for a in r.all if a.goal is .SignedIn { .. }]
+}
+
+priv fn pattern_of<O: Copy, S: Copy>(r: Route<O, S>) -> str { "/${std.text.join(r.parts, "/")}" }
+
+/// Go's rule: both can take the same path, and neither takes only a part of what the other does.
+priv fn clash<O: Copy, S: Copy>(a: Route<O, S>, b: Route<O, S>) -> bool {
+    if a.method != b.method || a.everything != b.everything { return false }
+    if a.everything { return true }
+    if a.parts.len() != b.parts.len() { return false }
+    let (first_wider, second_wider) = (false, false)
+    for i in 0..a.parts.len() {
+        let (x, y) = (is_wild(a.parts[i]), is_wild(b.parts[i]))
+        if !x && !y && a.parts[i] != b.parts[i] { return false }
+        if x && !y { first_wider = true }
+        if y && !x { second_wider = true }
+    }
+    first_wider == second_wider
+}
+
+/// Adds an address that is open to everyone. `{name}` stands for any one part. `/` takes every path
+/// that nothing else takes.
+pub fn RouteList.open<O: Copy, S: Copy>(mut l: RouteList<O, S>, ask: Ask, pattern: str, to: O) { l.add(ask, pattern, .Open { to }) }
+
+/// Adds an address behind sign-in.
+pub fn RouteList.signed_in<O: Copy, S: Copy>(mut l: RouteList<O, S>, ask: Ask, pattern: str, to: S) {
+    l.add(ask, pattern, .SignedIn { to, socket: false })
+}
+
+/// Adds a WebSocket. It is behind sign-in too.
+pub fn RouteList.socket<O: Copy, S: Copy>(mut l: RouteList<O, S>, pattern: str, to: S) { l.add(.Get, pattern, .SignedIn { to, socket: true }) }
+
+priv fn RouteList.add<O: Copy, S: Copy>(mut l: RouteList<O, S>, ask: Ask, pattern: str, goal: Goal<O, S>) {
+    let parts: Vec<str> = []
+    let from: u64 = 1
+    while pattern != "/" && from <= pattern.len() {
+        let slash = find(pattern, from, 47) ?? pattern.len()
+        parts.push(pattern[from..slash].clone())
+        from = slash + 1
+    }
+    let method = match ask { .Get => "GET", .Post { .. } => "POST", .Delete { .. } => "DELETE" }
+    let sends = match ask { .Get => "", .Post { sends } => sends.to_owned(), .Delete { sends } => sends.to_owned() }
+    l.all.push(Route { method, sends, parts, everything: pattern == "/", goal })
+}
+
+priv fn is_wild(part: str) -> bool { part.len() > 1 && part.byte(0) == 123 }
+
+/// The parts of a path in escaped form, each decoded.
+priv fn split_path(path: [u8]) -> Vec<std.bytes.Bytes> { cut(path, true) }
+
+priv fn cut(path: [u8], escaped: bool) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    if !starts(path, b"/") { return out }
+    let from: u64 = 1
+    loop {
+        let to = find(path, from, 47) ?? path.len()
+        out.push(if escaped { unescape(path[from..to]) ?? copy(path[from..to]) } else { copy(path[from..to]) })
+        if to >= path.len() { return out }
+        from = to + 1
+    }
+}
+
+priv fn fits<O: Copy, S: Copy>(route: Route<O, S>, parts: Vec<std.bytes.Bytes>) -> bool {
+    if route.everything { return parts.len() > 0 }
+    if route.parts.len() != parts.len() { return false }
+    for i in 0..parts.len() {
+        if is_wild(route.parts[i]) {
+            // Go doesn't let a wildcard take the empty part after a last slash, or a part that is
+            // nothing but a slash in escaped form.
+            if equal(parts[i], b"/") || (parts[i].len() == 0 && i + 1 == parts.len()) { return false }
+        } else if !equal(parts[i], route.parts[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether `a` is more exact than `b`, when both fit the same path.
+priv fn closer<O: Copy, S: Copy>(a: Route<O, S>, b: Route<O, S>) -> bool {
+    if a.everything || b.everything { return b.everything && !a.everything }
+    for i in 0..std.num.min(a.parts.len(), b.parts.len()) {
+        if is_wild(a.parts[i]) != is_wild(b.parts[i]) { return is_wild(b.parts[i]) }
+    }
+    false
+}
+
+priv fn Routes.best<O: Copy, S: Copy>(r: Routes<O, S>, method: [u8], parts: Vec<std.bytes.Bytes>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..r.all.len() {
+        if !equal(method, r.all[i].method) || !fits(r.all[i], parts) { continue }
+        match best {
+            .Some(b) => { if closer(r.all[i], r.all[b]) { best = .Some(i) } }
+            .None => { best = .Some(i) }
+        }
+    }
+    best
+}
+
+/// The route for exactly this decoded path, before it is brought into its clean form. This is how
+/// today's program tells who may ask. `.None` for all that has no route of its own.
+priv fn known_route<O: Copy, S: Copy>(r: Routes<O, S>, method: [u8], path: [u8]) -> Option<u64> {
+    let head = equal(method, b"HEAD")
+    let parts = cut(path, false)
+    let .Some(at) = (if head { r.best(b"GET", parts) } else { r.best(method, parts) }) else { return .None }
+    let everything = r.all[at].everything && (equal(path, b"/api") || starts(path, b"/api/"))
+    let socket = r.all[at].goal is .SignedIn { socket, .. } && socket
+    if everything || (head && socket) { .None } else { .Some(at) }
+}
+
+/// Looks up a request. `escaped` and `query` are as they were sent.
+priv fn look_up<O: Copy, S: Copy>(r: Routes<O, S>, method: [u8], escaped: [u8], query: [u8]) -> Found {
+    let connect = equal(method, b"CONNECT")
+    let path = if connect { copy(escaped) } else { clean_path(escaped) }
+    let parts = split_path(path)
+    let at = r.best(method, parts)
+    if at is .None && equal(method, b"HEAD") { at = r.best(b"GET", parts) }
+    if !connect && !equal(path, escaped) {
+        if query.len() > 0 { path.push_str("?"); path.push_bytes(query) }
+        return .Moved { to: path }
+    }
+    if at is .Some(i) {
+        let params: Vec<std.bytes.Bytes> = []
+        if !r.all[i].everything {
+            for k in 0..parts.len() { if is_wild(r.all[i].parts[k]) { params.push(parts[k].clone()) } }
+        }
+        return .To { at: i, params }
+    }
+    if parts.len() == 0 { parts = split_path(b"/") }
+    let methods: Vec<str> = []
+    for i in 0..r.all.len() { if fits(r.all[i], parts) { note_method(mut methods, r.all[i].method) } }
+    if methods.len() == 0 { return .Nothing }
+    let get = false
+    for m in methods { if m == "GET" { get = true } }
+    if get { note_method(mut methods, "HEAD") }
+    methods.sort()
+    .WrongMethod { allow: std.text.join(methods, ", ") }
+}
+
+priv fn note_method(mut methods: Vec<str>, method: str) {
+    for m in methods { if m == method { return } }
+    methods.push(method.clone())
+}
+
+/// Go's `cleanPath`: starts with a slash, no empty, `.` or `..` parts, and keeps a last slash.
+priv fn clean_path(path: [u8]) -> std.bytes.Bytes {
+    if path.len() == 0 { return copy(b"/") }
+    let whole = std.bytes.Bytes.new()
+    if path[0] != 47 { whole.push_str("/") }
+    whole.push_bytes(path)
+    let out = clean(whole)
+    if path[path.len() - 1] == 47 && out.len() > 1 { out.push_str("/") }
+    out
+}

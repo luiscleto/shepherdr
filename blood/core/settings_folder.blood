@@ -1,0 +1,29 @@
+namespace core
+
+/// Why there is none, in Go's words.
+@derive(Eq, Show)
+pub struct NoFolder { pub why: str }
+
+/// The user's folder for settings, as Go's `os.UserConfigDir` finds it. `given` is
+/// `XDG_CONFIG_HOME`, which doesn't count on a Mac, and `home` is `HOME`; an empty one isn't set.
+pub fn settings_folder(on_mac: bool, given: str, home: str) -> str fails { NoFolder } {
+    if on_mac {
+        if home == "" { fail NoFolder { why: "$$HOME is not defined" } }
+        return std.path.normalize("$home/Library/Application Support")
+    }
+    if given != "" {
+        if !given.starts_with("/") { fail NoFolder { why: "path in $$XDG_CONFIG_HOME is relative" } }
+        return std.path.normalize(given)
+    }
+    if home == "" { fail NoFolder { why: "neither $$XDG_CONFIG_HOME nor $$HOME are defined" } }
+    std.path.normalize("$home/.config")
+}
+
+test "settings are where Go puts them" {
+    assert (try settings_folder(false, "", "/home/a")) == .Ok("/home/a/.config")
+    assert (try settings_folder(false, "/x//y/", "/home/a")) == .Ok("/x/y")
+    assert (try settings_folder(false, "x", "/home/a")) == .Err(NoFolder { why: "path in $$XDG_CONFIG_HOME is relative" })
+    assert (try settings_folder(false, "", "")) == .Err(NoFolder { why: "neither $$XDG_CONFIG_HOME nor $$HOME are defined" })
+    assert (try settings_folder(true, "/x", "/Users/a")) == .Ok("/Users/a/Library/Application Support")
+    assert (try settings_folder(true, "x", "")) == .Err(NoFolder { why: "$$HOME is not defined" })
+}

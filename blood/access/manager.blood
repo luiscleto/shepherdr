@@ -1,0 +1,408 @@
+namespace access
+
+/// What changes with a trusted device means for notifications, which are another piece. No lock is
+/// held when it is called.
+pub shareable service Notices {
+    /// A device was trusted.
+    fn trusted(label: str);
+    /// A device was revoked: its notifications stop, and the others hear of it. Answers what is
+    /// left to do again.
+    fn revoked(trust_id: str, label: str) -> Option<str>;
+    /// Nobody is trusted any more.
+    fn reset() -> Option<str>;
+}
+
+/// For a program without notifications.
+pub layer NoNotices(): Notices {
+    fn trusted(label: str) {}
+    fn revoked(trust_id: str, label: str) -> Option<str> { .None }
+    fn reset() -> Option<str> { .None }
+}
+
+/// Why something isn't done. The text is for the commands; a browser hears less.
+@derive(Eq, Show)
+priv enum No {
+    SignIn
+    /// The passkey wasn't used in the last five minutes.
+    Stale
+    LastDevice
+    Invitation
+    Full
+    Unknown
+    Broken { text: str }
+}
+
+priv fn text_of(n: No) -> str {
+    match n {
+        .SignIn => "sign in is required"
+        .Stale => "use a passkey before changing trusted sign-ins"
+        .LastDevice => "the final trusted sign-in cannot be revoked; stop Shepherdr and use access reset"
+        .Invitation => "this invitation cannot be used"
+        .Full => "access record limit reached"
+        .Unknown => "trusted sign-in not found"
+        .Broken { text } => text.clone()
+    }
+}
+
+priv linear struct Live { store: Store, runs: Runs, is_closed: bool }
+
+/// All of it, for every thread to borrow. `close` gives it back.
+///
+/// Locks are taken in this order: `tries`, `change`, `live`. `live` is held only for moments.
+pub struct Manager {
+    priv origin: core.Origin
+    /// Set by `stop`.
+    priv stops: std.sync.WaitFlag
+    /// One change at a time, from reading the state to writing it. Nobody waits in it for a step, a
+    /// stream or a page: one person's slow page would hold up everybody else.
+    priv change: std.sync.Mutex<()>
+    priv live: std.sync.Mutex<Live>
+    priv tries: std.sync.Mutex<Tries>
+}
+
+/// Opens the state for a start with sign-in, or makes it. With it comes the link of an invitation
+/// while nobody is trusted, which only this start knows.
+pub fn Manager.open(set: Settings) -> (Manager, Option<str>) needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let Opened { store, origin, token } = open_store(set)?
+    let m = manager_of(move store)?
+    (move m, if token is .Some(t) { .Some(invitation_link(origin, t)) } else { .None })
+}
+
+priv fn manager_of(move store: Store) -> Manager needs { core.owner.Owner, std.sys.Clock, std.sys.Fs } fails { Broken } {
+    let origin = core.Origin.read(store.state.public_origin)
+    let fits = if origin is .Some(o) { o.takes_passkeys() } else { false }
+    let .Some(site) = origin else {
+        close_store(move store)
+        fail broken(ORIGIN_WORDS)
+    }
+    if !fits {
+        close_store(move store)
+        fail broken("configure WebAuthn: ${site.name()} is not a name that passkeys can be used on")
+    }
+    let m = Manager {
+        origin: site, stops: std.sync.WaitFlag.new(), change: std.sync.Mutex.new(()), live: std.sync.Mutex.new(Live { store, runs: new_runs(), is_closed: false })
+        tries: std.sync.Mutex.new(new_tries())
+    }
+    provide { NoPages() } {
+        let expired: Result<(), Broken> = try m.expire()
+        match move expired {
+            .Ok(_) => m
+            .Err(e) => {
+                end_manager(move m)
+                fail e
+            }
+        }
+    }
+}
+
+/// The address that people open. After the first start it comes from the file.
+pub fn Manager.origin(m: Manager) -> core.Origin { m.origin.clone() }
+
+/// Says that a `Manager` was stopped. Only `stop` makes one, and only `close` takes it.
+pub linear struct Stopped { priv ended: u64 }
+
+/// Ends `keep_expiring` and every stream and page, and waits for the streams and pages. Nobody is
+/// signed in from here on.
+pub fn Manager.stop(m: Manager) -> Stopped needs { Pages } {
+    m.stops.notify_all()
+    let e = new_ending()
+    m.live.with { mut l =>
+        l.is_closed = true
+        end_runs(mut l.runs, mut e) { _ => true }
+    }
+    finish_ending(move e)
+    Stopped { ended: 1 }
+}
+
+/// Gives the lock on the files back. Every thread that borrows `m` has ended by then.
+pub fn Manager.close(move m: Manager, move stopped: Stopped) needs { std.sys.Fs } {
+    let Stopped { ended: _ } = move stopped
+    let Manager { origin: _, stops, change, live, tries } = move m
+    stops.close()
+    std.sync.Mutex.into_inner(move change)
+    let _ = std.sync.Mutex.into_inner(move tries)
+    let Live { store, runs, is_closed: _ } = std.sync.Mutex.into_inner(move live)
+    close_runs(move runs)
+    close_store(move store)
+}
+
+/// Both in one, where no other thread is.
+priv fn end_manager(move m: Manager) needs { Pages, std.sys.Fs } {
+    let stopped = m.stop()
+    m.close(move stopped)
+}
+
+// Who is signed in
+
+/// The sign-in that a cookie's token belongs to.
+pub fn Manager.authenticate(m: Manager, token: str) -> Option<Identity> needs { std.sys.Clock } {
+    if token.len() < 40 || token.len() > 128 { return .None }
+    let digest = digest(token)
+    let now = now()
+    m.live.with { mut l =>
+        let s = session_of(l.store.state, digest, now)
+        if s is .Some(x) && !l.is_closed { .Some(Identity { digest: x.digest.clone(), trust_id: x.trust_id.clone() }) } else { .None }
+    }
+}
+
+/// The gate of a sign-in that counts.
+priv fn Live.gate(mut l: Live, who: Identity) -> std.sync.Shared<Gate> { gate_of(mut l.runs, who, l.ends(who)) }
+
+/// When it ends by itself.
+priv fn Live.ends(l: Live, who: Identity) -> Option<core.text.Time> {
+    for s in l.store.state.sessions { if same(s.digest, who.digest) { return s.expires_at } }
+    .None
+}
+
+priv fn Live.has(l: Live, who: Identity, now: core.text.Time) -> bool {
+    if l.is_closed { return false }
+    if session_of(l.store.state, who.digest, now) is .Some(x) { x.trust_id == who.trust_id } else { false }
+}
+
+/// Whether somebody is still signed in. The answer can be old the next moment: what must not
+/// happen after a sign-out goes into `guard`.
+priv fn is_valid(m: Manager, who: Identity) -> bool needs { std.sys.Clock } {
+    let now = now()
+    m.live.with { mut l => l.has(who, now) }
+}
+
+/// Runs `step` only if `who` is signed in, and answers whether it did. Whatever ends the sign-in
+/// answers only when the step has ended. So a step must end soon, or when its page's connection
+/// does, and must not call anything that ends a sign-in: that would wait for itself.
+///
+/// It looks the sign-in up behind a lock that everybody shares. An open page has `Seat.guard`,
+/// which takes none.
+pub fn Manager.guard(m: Manager, who: Identity, step: || -> ()) -> bool needs { std.sys.Clock } {
+    let now = now()
+    let gate: Option<std.sync.Shared<Gate>> = m.live.with { mut l => if l.has(who, now) { .Some(l.gate(who)) } else { .None } }
+    pass(move gate, step)
+}
+
+/// Whether a step of `guard` goes on for `who` at this moment, also after their sign-in has ended.
+/// Only a test needs to know.
+pub fn Manager.is_in_step(m: Manager, who: Identity) -> bool { m.live.with { mut l => has_step(l.runs, who) } }
+
+/// `guard` for what belongs to a device and not to one of its sign-ins, such as sending it a
+/// notification.
+pub fn Manager.guard_device(m: Manager, trust_id: str, step: || -> ()) -> bool needs { std.sys.Clock } {
+    let gate: Option<std.sync.Shared<Gate>> = m.live.with { mut l =>
+        if !l.is_closed && is_trusted(l.store.state, trust_id) { .Some(gate_of(mut l.runs, device_itself(trust_id), .None)) } else { .None }
+    }
+    pass(move gate, step)
+}
+
+priv fn pass(move gate: Option<std.sync.Shared<Gate>>, step: || -> ()) -> bool needs { std.sys.Clock } {
+    match move gate {
+        .Some(g) => {
+            defer g.release()
+            g.with { x => pass_gate(x, now(), step) }
+        }
+        .None => false
+    }
+}
+
+/// Notes a stream that is open for `who`. The signal comes when the sign-in is over, at once if
+/// it is over already. Answers a number for `leave`.
+pub fn Manager.join(m: Manager, who: Identity, move signal: std.sync.InboxSignal) -> u64 needs { std.sys.Clock } {
+    let now = now()
+    m.live.with { mut l =>
+        if l.has(who, now) {
+            let id = next_number(mut l.runs)
+            join_run(mut l.runs, who, l.ends(who), id, .Some(move signal))
+            return id
+        }
+        let _ = signal.signal()
+        signal.release()
+        0
+    }
+}
+
+/// A number for a page's connection.
+priv fn new_page(m: Manager) -> u64 { m.live.with { mut l => next_number(mut l.runs) } }
+
+/// Notes a page that is open for `who`, and gives its gate. `.None` if the sign-in is over already.
+priv fn enroll(m: Manager, who: Identity, page: u64) -> Option<std.sync.Shared<Gate>> needs { std.sys.Clock } {
+    let now = now()
+    m.live.with { mut l =>
+        if !l.has(who, now) { return .None }
+        join_run(mut l.runs, who, l.ends(who), page, .None)
+        .Some(l.gate(who))
+    }
+}
+
+/// That stream has ended. Whatever ended the sign-in answers only after every stream has left.
+pub fn Manager.leave(m: Manager, id: u64) { m.live.with { mut l => leave_run(mut l.runs, id) } }
+
+// Changes
+
+/// Writes a new state and makes it the one that counts. If that fails, the old one goes on. The
+/// sign-ins and devices that `over` names end: when this returns, nothing begins for them any more.
+/// What goes on still is in `e`. Only within `change`, which has to be over before anyone waits for
+/// `e`.
+priv fn commit(m: Manager, new: State, mut e: Ending, over: |Identity| -> bool) needs { core.owner.Owner, std.sys.Fs } fails { No } {
+    let path = m.live.with { mut l => l.store.path.clone() }
+    write_state(path, new) catch { Broken { text } => fail .Broken { text } }
+    m.live.with { mut l =>
+        l.store.state = new.clone()
+        end_runs(mut l.runs, mut e, over)
+    }
+}
+
+/// For a commit that ends nothing.
+priv fn nobody(who: Identity) -> bool { false }
+
+/// Whether it is one of these sign-ins.
+priv fn is_one_of(who: Identity, digests: Vec<str>) -> bool {
+    for d in digests { if same(d, who.digest) { return true } }
+    false
+}
+
+/// For what is over already, by something else that may still be waiting: nobody hears that it is
+/// over while something of it goes on.
+priv fn end_again(m: Manager, mut e: Ending, over: |Identity| -> bool) { m.live.with { mut l => end_runs(mut l.runs, mut e, over) } }
+
+priv fn state_of(m: Manager) -> State { m.live.with { mut l => l.store.state.clone() } }
+
+/// The trust IDs of the devices that are trusted now, for what belongs to them elsewhere.
+pub fn Manager.trust_ids(m: Manager) -> Vec<str> { [d.trust_id.clone() for d in devices(m)] }
+
+/// The trusted devices, the oldest first.
+priv fn devices(m: Manager) -> Vec<core.model.sign_in.Device> {
+    let all = m.live.with { mut l => [
+        core.model.sign_in.Device {
+            trust_id: t.trust_id.clone(), label: t.label.clone(), created_at: t.created_at, last_used_at: t.last_used_at
+            backup_eligible: t.credential.passkey.flags.can_back_up, backup_state: t.credential.passkey.flags.backed_up
+            backup_observed_at: t.backup_observed_at
+        } for t in l.store.state.credentials if t.revoked_at is .None
+    ] }
+    all.sort_by { a, b => if is_before(a.created_at, b.created_at) { .Less } else if is_before(b.created_at, a.created_at) { .Greater } else { .Equal } }
+    all
+}
+
+/// The same for a browser, whose sign-in has to count still.
+priv fn devices_for(m: Manager, who: Identity) -> Vec<core.model.sign_in.Device> needs { std.sys.Clock } fails { No } {
+    if !is_valid(m, who) { fail .SignIn }
+    devices(m)
+}
+
+/// Whether `who` used a passkey a short time ago, so that it may change who is trusted.
+priv fn State.check_fresh(s: State, who: Identity, now: core.text.Time) -> Session fails { No } {
+    let x = session_of(s, who.digest, now) ?? fail .SignIn
+    if x.trust_id != who.trust_id { fail .SignIn }
+    if is_before(later(x.fresh_at, FRESH_LASTS), now) || !is_trusted(s, x.fresh_trust_id) { fail .Stale }
+    x
+}
+
+/// Makes an invitation, by a browser or, without `who`, on this machine. Gives its link and when
+/// it ends.
+priv fn invite(m: Manager, who: Option<Identity>) -> (str, core.text.Time) needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { No } {
+    m.change.with { mut _ =>
+        let now = now()
+        let state = state_of(m)
+        let issuer = if who is .Some(w) { state.check_fresh(w, now)?.fresh_trust_id.clone() } else { "" }
+        prune_invitations(mut state, now)
+        let own: u64 = 0
+        for i in state.invitations { if i.issuer_trust_id == issuer { own += 1 } }
+        if state.invitations.len() >= MOST_INVITATIONS || issuer != "" && own >= MOST_OWN_INVITATIONS { fail .Full }
+        let (token, invitation) = new_invitation(now, issuer) catch { Broken { text } => fail .Broken { text } }
+        state.invitations.push(invitation.clone())
+        let e = new_ending()
+        defer drop_ending(move e)
+        commit(m, state, mut e, nobody)?
+        (invitation_link(m.origin, token), invitation.expires_at)
+    }
+}
+
+/// What a revoked device was called, and what notifications have to do again.
+priv struct Revoked { label: str, unfinished: Option<str> }
+
+/// Ends the trust in a device, by a browser or, without `who`, on this machine. When it answers,
+/// nothing of that device goes on any more.
+priv fn revoke(m: Manager, who: Option<Identity>, trust_id: str) -> Revoked needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Fs } fails { No } {
+    let e = new_ending()
+    defer finish_ending(move e)
+    let label = m.change.with { mut _ =>
+        let now = now()
+        let state = state_of(m)
+        if who is .Some(w) { state.check_fresh(w, now)? }
+        if !is_trusted(state, trust_id) { end_again(m, mut e) { w => w.trust_id == trust_id } }
+        if trusted_count(state) <= 1 { fail .LastDevice }
+        let label: Option<str> = .None
+        for i in 0..state.credentials.len() {
+            if state.credentials[i].trust_id == trust_id && state.credentials[i].revoked_at is .None {
+                state.credentials[i].revoked_at = .Some(now)
+                label = .Some(state.credentials[i].label.clone())
+                break
+            }
+        }
+        let name = label ?? fail .Unknown
+        state.sessions = [s.clone() for s in state.sessions if s.trust_id != trust_id]
+        state.invitations = [i.clone() for i in state.invitations if i.issuer_trust_id != trust_id]
+        commit(m, state, mut e) { w => w.trust_id == trust_id }?
+        name
+    }
+    // By now no notification is on its way to the device.
+    settle_ending(mut e)
+    Revoked { label: label.clone(), unfinished: Notices.revoked(trust_id, label) }
+}
+
+/// Ends one sign-in. When it answers, nothing of it goes on any more.
+priv fn sign_out(m: Manager, who: Identity) needs { core.owner.Owner, Pages, std.sys.Fs } fails { No } {
+    let e = new_ending()
+    defer finish_ending(move e)
+    m.change.with { mut _ =>
+        let state = state_of(m)
+        let before = state.sessions.len()
+        state.sessions = [s.clone() for s in state.sessions if !same(s.digest, who.digest) || s.trust_id != who.trust_id]
+        if state.sessions.len() == before {
+            end_again(m, mut e) { w => same(w.digest, who.digest) }
+            fail .SignIn
+        }
+        commit(m, state, mut e) { w => same(w.digest, who.digest) }?
+    }
+}
+
+/// Forgets every device, sign-in and invitation. Only the address and the setting stay.
+priv fn reset(m: Manager) needs { core.owner.Owner, Pages, Notices, std.sys.Fs, std.sys.Random } fails { No } {
+    let e = new_ending()
+    defer finish_ending(move e)
+    m.change.with { mut _ =>
+        let state = state_of(m)
+        state.user_handle = new_token(64) catch { Broken { text } => fail .Broken { text } }
+        state.credentials = []
+        state.sessions = []
+        state.invitations = []
+        commit(m, state, mut e) { _ => true }?
+    }
+    settle_ending(mut e)
+    let _ = Notices.reset()
+}
+
+/// Ends the sign-ins whose time is over. They count for nothing even before that. It doesn't wait
+/// for their pages and streams: nobody waits for an answer here, and `stop` does.
+pub fn Manager.expire(m: Manager) needs { core.owner.Owner, Pages, std.sys.Clock, std.sys.Fs } fails { Broken } {
+    let e = new_ending()
+    defer drop_ending(move e)
+    m.change.with { mut _ =>
+        let now = now()
+        let over = m.live.with { mut l =>
+            sweep(mut l.runs)
+            [s.digest.clone() for s in l.store.state.sessions if has_ended(s, now)]
+        }
+        if over.len() == 0 { return }
+        let state = state_of(m)
+        state.sessions = [s.clone() for s in state.sessions if !has_ended(s, now)]
+        commit(m, state, mut e, { w => is_one_of(w, over) }) catch { n => fail broken(text_of(n)) }
+    }
+    hang_up(mut e)
+}
+
+priv fn has_ended(s: Session, now: core.text.Time) -> bool { if s.expires_at is .Some(end) { !is_before(now, end) } else { false } }
+
+/// Calls `expire` every second until `stop` is called. It takes a thread.
+pub fn Manager.keep_expiring(m: Manager) needs { core.owner.Owner, Pages, std.sys.Clock, std.sys.Fs } {
+    while !m.stops.wait_timeout(1_000_000_000) {
+        // What can't be written now is tried again, and counts for nothing meanwhile.
+        let _ = try m.expire()
+    }
+}

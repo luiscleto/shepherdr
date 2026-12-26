@@ -1,0 +1,230 @@
+namespace access
+
+priv const MOST_DEVICES: u64 = 32
+priv const MOST_INVITATIONS: u64 = 32
+/// Open invitations that one device made.
+priv const MOST_OWN_INVITATIONS: u64 = 8
+priv const MOST_SESSIONS: u64 = 256
+priv const MOST_OWN_SESSIONS: u64 = 32
+
+/// In seconds
+priv const INVITATION_LASTS: i64 = 600
+priv const RESERVATION_LASTS: i64 = 300
+/// How long after using a passkey a device may invite and revoke others.
+priv const FRESH_LASTS: i64 = 300
+
+/// `access.json`, in the order and with the names that it has on disk.
+@core.json.Data(go: "access.State")
+@derive(core.json.Data)
+pub struct State {
+    version: i64
+    public_origin: str
+    rp_id: str
+    session_lifetime: str
+    user_handle: str
+    credentials: Vec<Trusted>
+    sessions: Vec<Session>
+    invitations: Vec<Invitation>
+}
+
+/// A device that is trusted, or was until `revoked_at`.
+@core.json.Data(go: "access.CredentialRecord")
+@derive(core.json.Data)
+priv struct Trusted {
+    trust_id: str
+    label: str
+    created_at: core.text.Time
+    last_used_at: core.text.Time
+    backup_observed_at: core.text.Time
+    @core.json.Data(omit) revoked_at: Option<core.text.Time>
+    credential: Kept
+}
+
+/// A sign-in, by the digest of its token.
+@core.json.Data(go: "access.SessionRecord")
+@derive(core.json.Data)
+priv struct Session {
+    digest: str
+    trust_id: str
+    created_at: core.text.Time
+    lifetime: str
+    @core.json.Data(omit) expires_at: Option<core.text.Time>
+    fresh_trust_id: str
+    fresh_at: core.text.Time
+}
+
+/// An invitation, by the digest of its token. The browser that opened it has it for itself until
+/// `reserved_until`.
+@core.json.Data(go: "access.InvitationRecord")
+@derive(core.json.Data)
+priv struct Invitation {
+    digest: str
+    /// The device that made it, or empty for one made on this machine.
+    @core.json.Data(omit) issuer_trust_id: str
+    issued_at: core.text.Time
+    expires_at: core.text.Time
+    @core.json.Data(omit) reserved_client_digest: str
+    @core.json.Data(omit) reserved_until: Option<core.text.Time>
+    @core.json.Data(omit) consumed_at: Option<core.text.Time>
+}
+
+/// A passkey, which unlike the rest of the file may have fields that nobody knows. They are
+/// dropped on the next write.
+priv struct Kept { passkey: access.passkey.Passkey }
+
+impl core.json.Data for Kept {
+    fn write(x: Kept, mut w: core.json.Writer) { x.passkey.write(mut w) }
+    fn read(mut x: Kept, doc: [u8], mut r: core.json.Reader) -> bool {
+        r.peek(doc)
+        let start = r.at
+        r.skip(doc)
+        let part = doc[start..r.at]
+        let passkey: access.passkey.Passkey = core.json.read(part, .Whole) catch {
+            f => {
+                r.note(.Own { text: f.text(part, .Whole, "webauthn.credentialAlias") })
+                return true
+            }
+        }
+        passkey.modernise()
+        x.passkey = passkey
+        true
+    }
+    fn is_blank(x: Kept) -> bool { false }
+    fn blank() -> Kept { Kept { passkey: core.json.Data.blank() } }
+    fn go() -> str { "webauthn.Credential" }
+}
+
+/// Why something can't be done, in the words that the commands and the log show.
+@derive(Eq, Show)
+pub struct Broken { pub text: str }
+
+priv fn broken(text: str) -> Broken { Broken { text: text.clone() } }
+
+// Times
+
+priv fn is_before(a: core.text.Time, b: core.text.Time) -> bool { a.seconds < b.seconds || (a.seconds == b.seconds && a.nanos < b.nanos) }
+
+priv fn is_same(a: core.text.Time, b: core.text.Time) -> bool { a.seconds == b.seconds && a.nanos == b.nanos }
+
+priv fn is_never(t: core.text.Time) -> bool { is_same(t, core.text.NO_TIME) }
+
+priv fn later(t: core.text.Time, seconds: i64) -> core.text.Time {
+    core.text.Time { seconds: t.seconds.saturating_add(seconds), nanos: t.nanos, offset: t.offset }
+}
+
+/// `expires_at`, for a sign-in that starts at `t`.
+priv fn end_of(l: Lifetime, t: core.text.Time) -> Option<core.text.Time> {
+    if l.days is .Some(n) { .Some(later(t, n * 86400)) } else { .None }
+}
+
+// Digests and IDs
+
+/// Compares digests in the same time wherever they differ.
+priv fn same(a: str, b: str) -> bool { std.crypto.ct_eq(a, b) }
+
+/// What is kept of a token instead of the token.
+priv fn digest(token: str) -> str { core.text.Base64.write(.RawUrl, std.crypto.sha256(token)) }
+
+priv fn has_bytes(text: str, count: u64) -> bool { (core.text.Base64.read(.RawUrl, text) ?? return false).len() == count }
+
+priv fn is_digest(text: str) -> bool { has_bytes(text, 32) }
+
+// Asking
+
+priv fn is_trusted(s: State, trust_id: str) -> bool {
+    for t in s.credentials { if t.trust_id == trust_id { return t.revoked_at is .None } }
+    false
+}
+
+priv fn trusted_count(s: State) -> u64 {
+    let n: u64 = 0
+    for t in s.credentials { if t.revoked_at is .None { n += 1 } }
+    n
+}
+
+/// The sign-in with this digest, if it hasn't ended.
+priv fn session_of(s: State, digest: str, now: core.text.Time) -> Option<Session> {
+    for x in s.sessions {
+        if !same(x.digest, digest) { continue }
+        if x.expires_at is .Some(end) && !is_before(now, end) { continue }
+        if is_trusted(s, x.trust_id) { return .Some(x.clone()) }
+    }
+    .None
+}
+
+/// Drops invitations that nobody can use any more.
+priv fn prune_invitations(mut s: State, now: core.text.Time) {
+    s.invitations = [i.clone() for i in s.invitations if i.consumed_at is .None && is_before(now, i.expires_at)]
+}
+
+/// Refuses a state that Shepherdr never writes. It is checked after each read and before each
+/// write.
+priv fn check_state(s: State) fails { Broken } {
+    if s.version != 1 { fail broken("unsupported access state version ${s.version}") }
+    let origin = core.Origin.read(s.public_origin)
+    let fits = if origin is .Some(o) { o.name() == s.rp_id } else { false }
+    if !fits { fail broken("access state has an invalid canonical origin") }
+    if Lifetime.read(s.session_lifetime) is .None { fail broken("access state has an invalid session lifetime") }
+    if !has_bytes(s.user_handle, 64) { fail broken("access state has an invalid operator handle") }
+    if s.credentials.len() > MOST_DEVICES || s.invitations.len() > MOST_INVITATIONS || s.sessions.len() > MOST_SESSIONS {
+        fail broken("access state exceeds its record limits")
+    }
+    for i in 0..s.credentials.len() {
+        let t: view Trusted = s.credentials[i]
+        let revoked_early = if t.revoked_at is .Some(at) { is_before(at, t.created_at) } else { false }
+        let again = false
+        for j in 0..i { if s.credentials[j].trust_id == t.trust_id { again = true } }
+        if !has_bytes(t.trust_id, 16) || again || t.label.len() > 160 || is_never(t.created_at) || is_never(t.last_used_at)
+            || is_never(t.backup_observed_at) || is_before(t.last_used_at, t.created_at) || is_before(t.backup_observed_at, t.created_at)
+            || revoked_early || t.credential.passkey.id.is_empty() || t.credential.passkey.key.is_empty() {
+            fail broken("access state has an invalid credential record")
+        }
+        for j in 0..i {
+            if s.credentials[j].credential.passkey.id.view_of() == t.credential.passkey.id.view_of() { fail broken("access state has duplicate credential IDs") }
+        }
+    }
+    for i in 0..s.sessions.len() {
+        let x: view Session = s.sessions[i]
+        let again = false
+        let own: u64 = 1
+        for j in 0..i {
+            if same(s.sessions[j].digest, x.digest) { again = true }
+            if s.sessions[j].trust_id == x.trust_id { own += 1 }
+        }
+        if !is_digest(x.digest) || again || !is_trusted(s, x.trust_id) || is_never(x.created_at) || !is_same(x.fresh_at, x.created_at)
+            || !is_trusted(s, x.fresh_trust_id) {
+            fail broken("access state has an invalid session record")
+        }
+        let lifetime = Lifetime.read(x.lifetime) ?? fail broken("access state has an invalid session expiry")
+        match (end_of(lifetime, x.created_at), x.expires_at) {
+            (.Some(end), .Some(at)) => { if !is_same(end, at) { fail broken("access state has a mismatched session expiry") } }
+            (.None, .None) => {}
+            _ => fail broken("access state has an invalid session expiry")
+        }
+        if own > MOST_OWN_SESSIONS { fail broken("access state exceeds the per-passkey session limit") }
+    }
+    for i in 0..s.invitations.len() {
+        let x: view Invitation = s.invitations[i]
+        let again = false
+        let own: u64 = 1
+        for j in 0..i {
+            if same(s.invitations[j].digest, x.digest) { again = true }
+            if s.invitations[j].issuer_trust_id == x.issuer_trust_id && s.invitations[j].consumed_at is .None { own += 1 }
+        }
+        if !is_digest(x.digest) || again || is_never(x.issued_at) || !is_same(x.expires_at, later(x.issued_at, INVITATION_LASTS)) {
+            fail broken("access state has an invalid invitation record")
+        }
+        if x.issuer_trust_id != "" && !is_trusted(s, x.issuer_trust_id) { fail broken("access state has an inactive invitation issuer") }
+        let reserved = match x.reserved_until {
+            .None => x.reserved_client_digest == ""
+            .Some(until) => is_digest(x.reserved_client_digest) && is_before(x.issued_at, until) && !is_before(x.expires_at, until)
+        }
+        if !reserved { fail broken("access state has an invalid invitation reservation") }
+        if x.consumed_at is .Some(at) && (is_before(at, x.issued_at) || is_before(x.expires_at, at) || x.reserved_until is .Some(_)) {
+            fail broken("access state has an invalid invitation consumption")
+        }
+        if x.consumed_at is .None && x.issuer_trust_id != "" && own > MOST_OWN_INVITATIONS {
+            fail broken("access state exceeds the per-passkey invitation limit")
+        }
+    }
+}

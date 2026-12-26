@@ -1,0 +1,198 @@
+/// Home among the other pages: its connection, which Herdr it shows, and the places in its list to
+/// come back to.
+namespace page.shell
+
+/// A place in Home's list, to come back to.
+struct Place { scroll: f64, top: Option<f64>, pane: Option<str>, space: Option<str>, focus: bool }
+
+fn no_place() -> Place { Place { scroll: 0.0, top: .None, pane: .None, space: .None, focus: false } }
+
+fn Page.on_home(p: Page) -> bool { p.may_enter() && read_route(p.hash).is_none() && !is_tickets(p.hash) && !page.shared.is_shared(p.hash) }
+
+// The live connection
+
+fn Page.plan_check(mut p: Page) { p.d.out.wait(WAIT_HOME, p.live.next_check(p.a.now)) }
+
+fn Page.hang_up_home(mut p: Page) {
+    let old = p.live.clear()
+    p.shared.told = .None
+    if old != 0 { p.d.out.hang_up(old, 0, "") }
+}
+
+fn Page.upkeep(mut p: Page, how: Reopen) {
+    if p.access == Access.Checking || (p.access == Access.Active && !p.ready) { p.probe() }
+    match p.live.upkeep(p.a.now, how, p.access == Access.SignInOff || (p.access == Access.Active && p.ready)) {
+        .Stopped => p.hang_up_home()
+        .Waiting => p.plan_check()
+        .Connected | .Replaced => {
+            p.hang_up_home()
+            p.a.sockets += 1
+            p.live.socket = p.a.sockets
+            p.live.active = true
+            p.live.started = p.a.now
+            p.d.out.connect(p.a.sockets, "/api/home?tickets=5")
+            p.plan_check()
+        }
+    }
+}
+
+fn Page.check(mut p: Page) {
+    if p.live.reach(p.a.now) != page.home.Reach.Current && p.on_home() { p.draw_home() }
+    p.upkeep(.WhenNeeded)
+}
+
+/// The page is in view or online again.
+fn Page.resume(mut p: Page) {
+    let how: Reopen = if p.live.away { .Now } else { .AfterWindow }
+    p.live.away = false
+    if p.on_home() { p.draw_home() }
+    p.upkeep(how)
+}
+
+fn Page.home_wire(mut p: Page, wire: page.dom.Wire) {
+    let bad = match wire {
+        .Open => {
+            p.shared.told = .Some("")
+            false
+        }
+        .Text(text) => !p.home_text(text)
+        .NotText => true
+        .Closed { .. } => {
+            // It is closed already, so its number is of no more use.
+            let _ = p.live.clear()
+            p.shared.told = .None
+            if p.access == Access.Active && !p.changes_session() {
+                p.ready = false
+                p.probe()
+            } else if p.access == Access.SignInOff {
+                p.plan_check()
+            }
+            return
+        }
+    }
+    if bad {
+        p.live.active = false
+        p.d.out.hang_up(p.live.socket, 0, "")
+    } else {
+        p.plan_check()
+    }
+}
+
+/// Gives whether the message is right.
+priv fn Page.home_text(mut p: Page, text: str) -> bool {
+    let was = p.live.reach(p.a.now) == page.home.Reach.Current
+    let same = p.raw != "" && text == p.raw
+    if !same {
+        if core.model.home.read_heartbeat(text).is_some() {
+            p.live.valid(p.a.now)
+            if !was { p.draw() }
+            return true
+        }
+        let .Some(sides) = core.model.home.read_state(text) else {
+            let other = p.take_list(text)
+            if other { p.live.valid(p.a.now) }
+            return other
+        }
+        p.sides = move sides
+        p.raw = text.clone()
+        p.settings.meet(mut p.d, page.home.is_present(p.sides.tui), page.home.is_present(p.sides.core))
+    }
+    p.live.valid(p.a.now)
+    let moved = p.settle_side()
+    if !same || moved || !was { p.draw() }
+    true
+}
+
+// Which Herdr shows
+
+/// Picks the Herdr that Home shows, and again only if it is gone. Gives whether it changed.
+priv fn Page.settle_side(mut p: Page) -> bool {
+    if p.side is .Some(h) && page.home.is_present(page.home.side(p.sides, h)) { return false }
+    let next = page.home.choose(p.sides, p.kept)
+    if next == p.side { return false }
+    p.show_side(next)
+    true
+}
+
+/// The two are different lists, so Home returns to all terminals and forgets the places in the
+/// other one.
+fn Page.show_side(mut p: Page, h: Option<page.home.Herdr>) {
+    p.side = h
+    p.mode = .All
+    p.all = no_place()
+    p.last_pane = .None
+    p.last_space = .None
+}
+
+fn Page.switch_side(mut p: Page, h: page.home.Herdr) {
+    if p.side == .Some(h) { return }
+    p.kept = .Some(h)
+    p.d.out.save("shepherdr.home.herdr", match h { .Tui => "tui", .Core => "core" })
+    p.show_side(.Some(h))
+    p.place = no_place()
+    p.restores = true
+    p.draw_home()
+}
+
+fn Page.draw_home(mut p: Page) {
+    p.close_terminal()
+    p.forget_drafts()
+    let home = side_of(p.sides, p.side, p.blank).home
+    if p.mode != page.home.Mode.All && page.home.view_count(p.mode, home) == 0 { p.to_all() }
+    p.set_body(false)
+    let place = std.mem.replace(mut p.place, no_place())
+    p.place.scroll = place.scroll
+    let restore: Option<page.home.Restore> = if p.restores {
+        .Some(page.home.Restore { scroll: place.scroll, top: place.top, pane: place.pane, space: place.space, focus: place.focus })
+    } else {
+        .None
+    }
+    p.restores = false
+    let how = page.home.How {
+        herdr: p.side ?? .Tui, both: p.side.is_some() && page.home.is_present(p.sides.tui) && page.home.is_present(p.sides.core)
+        mode: p.mode, reach: p.live.reach(p.a.now), sign_in_off: p.access == Access.SignInOff
+        usable: p.side is .Some(h) && p.usable(h), restore: move restore
+    }
+    p.home.folders = page.home.folders(p.sides)
+    p.home.draw(mut p.d, side_of(p.sides, p.side, p.blank), move how)
+}
+
+/// Goes back to where all terminals were left.
+priv fn Page.to_all(mut p: Page) {
+    p.mode = .All
+    p.place = Place { scroll: p.all.scroll, top: p.place.top, pane: p.all.pane.clone(), space: p.all.space.clone(), focus: p.place.focus }
+    p.restores = true
+}
+
+fn Page.show_all(mut p: Page) {
+    p.to_all()
+    p.draw_home()
+}
+
+fn Page.show_only(mut p: Page, mode: page.home.Mode, scroll: f64) {
+    let (pane, space) = if p.d.active == page.dom.NONE { ("", "") } else { (p.d.value_of(p.d.active, .PaneId), p.d.value_of(p.d.active, .WorkspaceKey)) }
+    p.all = Place {
+        scroll, top: .None, pane: if pane != "" { .Some(pane) } else { p.last_pane.clone() }
+        space: if space != "" { .Some(space) } else { p.last_space.clone() }, focus: false
+    }
+    p.mode = mode
+    p.place = no_place()
+    let home = side_of(p.sides, p.side, p.blank).home
+    for s in page.home.terminals(home) {
+        let .Some(t) = page.home.terminal(home, s) else { continue }
+        if !page.home.in_view(t, mode) { continue }
+        // Pinned lists each agent as its own row.
+        if mode == page.home.Mode.Pinned {
+            p.place.pane = .Some(t.pane_id.clone())
+        } else {
+            match page.home.row_of(home, s, p.side ?? .Tui) {
+                .Some(.Pane(id)) => p.place.pane = .Some(id.clone())
+                .Some(.Picker(key)) => p.place.space = .Some(key.clone())
+                .None => {}
+            }
+        }
+        break
+    }
+    p.restores = true
+    p.draw_home()
+}

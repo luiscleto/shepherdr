@@ -1,0 +1,337 @@
+/// One page at one terminal of the Herdr TUI, without a process, a socket or a clock: it is told
+/// what each side said and what time it is, and it has what is to be sent to each. `run.blood`
+/// moves the bytes.
+namespace terminal.tui
+
+/// How often the page is told that all is well.
+pub const HEARTBEAT_NS: u64 = 2_000_000_000
+/// How long `herdr` may take for the input of one message.
+pub const INPUT_NS: u64 = 1_000_000_000
+/// How much output may wait for a slow page before no more is read: so many lines, and so many
+/// bytes in them.
+const MOST_WAITING: u64 = 32
+const MOST_HELD: u64 = 16 << 20
+
+/// What became of a key.
+@derive(Copy, Eq, Show)
+pub enum Outcome { Accepted, NotSent, Unknown }
+
+/// What the page asked for last, until that is done. The next one waits for it.
+priv enum Busy {
+    No
+    /// Input, of which `lines` still have to go to `herdr`, the first one from `at` on.
+    Input { request_id: u64, lines: Vec<Vec<u8>>, at: u64, release: bool }
+    Key { request_id: u64 }
+    /// Somebody sends a file through this page.
+    Lent
+}
+
+/// What else is true at the moment.
+@derive(Copy)
+pub struct Facts {
+    now: u64
+    /// Home still has this very terminal, at the same place.
+    current: bool
+    signed_in: bool
+}
+
+/// A message for the page. The next command waits for one that `answers`.
+priv struct Message { m: terminal.core.ToPage, answers: bool }
+
+pub struct Session {
+    priv control: bool
+    /// Proves to other parts of Shepherdr that this page controls.
+    priv handle: str
+
+    priv check: Lines
+    /// What `herdr` said, until the page has room.
+    priv lines: std.VecDeque<Vec<u8>>
+    priv held: u64
+    /// The first output came. From then on it controls the terminal, if it is to.
+    priv begun: bool
+    /// `herdr` said that the stream ended, or it writes nothing more.
+    priv closed: bool
+    /// `herdr` is gone: with this failure, and this complaint.
+    priv gone: Option<(Option<str>, str)>
+
+    priv said: std.VecDeque<Vec<u8>>
+    priv busy: Busy
+    /// The key that is to be pressed, for who presses it. It is taken from here.
+    key: Option<str>
+    /// When the last input has to be with `herdr`. This is never taken back, so once it has passed
+    /// nothing is written until the next input, not even that the page lets go (ODD-11).
+    priv until: Option<u64>
+    /// Nothing that the page says is heard any more. Input ends that for a page that only
+    /// watches, although it goes on watching.
+    priv deaf: bool
+
+    priv for_page: std.VecDeque<Message>
+    /// The message that the page hasn't written yet.
+    priv writing: Option<Message>
+    priv beat_at: u64
+    /// Nobody hears what is said to the page: it left, or its session is over.
+    priv unheard: bool
+    priv over: bool
+    /// Something for the log.
+    log: Option<(str, str, str)>
+}
+
+/// `handle` is a secret.
+pub fn Session.new(control: bool, handle: str, now: u64) -> Session {
+    Session {
+        control, handle: handle.clone(), check: Lines {}, lines: std.VecDeque.new(), held: 0, begun: false, closed: false, gone: .None, said: std.VecDeque.new(), busy: .No, key: .None, until: .None
+        deaf: false, for_page: std.VecDeque.new(), writing: .None, beat_at: now + HEARTBEAT_NS, unheard: false, over: false, log: .None
+    }
+}
+
+/// Whether the page is one that types.
+pub fn Session.control(s: Session) -> bool { s.control }
+
+pub fn Session.is_over(s: Session) -> bool { s.over }
+
+/// Whether it ended and the page has all it was to be told.
+pub fn Session.is_done(s: Session) -> bool { s.over && s.for_page.len() == 0 && s.writing is .None }
+
+/// Whether more of the output is wanted.
+pub fn Session.hears_herdr(s: Session) -> bool { !s.over && s.lines.len() < MOST_WAITING && s.held < MOST_HELD }
+
+/// Whether it wants the page's next message.
+pub fn Session.hears_page(s: Session) -> bool { !s.over && (s.deaf || s.said.len() == 0 && s.takes_command()) }
+
+priv fn Session.takes_command(s: Session) -> bool {
+    if s.deaf || !(s.busy is .No) { return false }
+    if s.writing is .Some(w) && w.answers { return false }
+    for i in 0..s.for_page.len() { if s.for_page.get(i) is .Some(each) && each.answers { return false } }
+    true
+}
+
+/// Whether it controls the terminal now. A batch for the terminal can only go out then.
+pub fn Session.controls(s: Session) -> bool { s.control && s.begun && !s.over && !s.deaf }
+
+/// Whether a key can be pressed now.
+pub fn Session.presses(s: Session, facts: Facts) -> bool { s.controls() && !s.closed && facts.current }
+
+/// Whether `herdr` can be told at the end that the page lets go.
+pub fn Session.says_goodbye(s: Session, now: u64) -> bool { s.control && if s.until is .Some(until) { now < until } else { true } }
+
+/// When it has to look again even if nothing happens.
+pub fn Session.wakes_at(s: Session) -> u64 {
+    if s.over { return std.u64.MAX }
+    // While the page is slow there is nothing to tell it.
+    let beat = if s.is_free() { s.beat_at } else { std.u64.MAX }
+    if s.busy is .Input { .. } && s.until is .Some(until) { std.num.min<u64>(beat, until) } else { beat }
+}
+
+/// `herdr` wrote a line.
+pub fn Session.herdr_said(mut s: Session, move line: Vec<u8>) {
+    if says_closed(line) { s.closed = true }
+    s.held += line.len()
+    s.lines.push_back(line)
+}
+
+/// `herdr` writes nothing more.
+pub fn Session.herdr_ended(mut s: Session) { s.closed = true }
+
+pub fn Session.herdr_left(mut s: Session, failure: Option<str>, complaint: str) {
+    s.closed = true
+    if s.gone is .None { s.gone = .Some((failure.clone(), complaint.clone())) }
+}
+
+pub fn Session.page_said(mut s: Session, move message: Vec<u8>) { if !s.deaf { s.said.push_back(message) } }
+
+/// The page's connection wrote the message that it got last.
+pub fn Session.page_wrote(mut s: Session) { s.writing = .None }
+
+/// Nobody reads any more. What the page said before still counts.
+pub fn Session.page_closed(mut s: Session) {
+    s.unheard = true
+    s.for_page.clear()
+    s.writing = .None
+}
+
+/// The page is gone, or its session is over. Nothing more goes to anybody.
+pub fn Session.leave(mut s: Session) {
+    s.page_closed()
+    s.said.clear()
+    s.end()
+}
+
+/// What is to be written to `herdr` now.
+pub fn Session.input(s: Session) -> Option<[u8]> from { s } {
+    if s.over { return .None }
+    match s.busy {
+        .Input { lines, at, .. } => .Some(lines[0].view_of()[at..lines[0].len()])
+        _ => .None
+    }
+}
+
+/// `herdr` took so many bytes of that.
+pub fn Session.input_took(mut s: Session, bytes: u64, facts: Facts) {
+    let .Input { request_id, lines, at, release } = s.busy.clone() else { return }
+    at += bytes
+    if at == lines[0].len() {
+        let _ = lines.try_remove(0)
+        at = 0
+    }
+    if lines.len() > 0 {
+        s.busy = .Input { request_id, lines, at, release }
+        return
+    }
+    s.busy = .No
+    s.input_done(request_id, true, release, facts)
+}
+
+/// `herdr` takes no more input, or the page may send none.
+pub fn Session.input_failed(mut s: Session, facts: Facts) {
+    s.busy = .No
+    s.input_done(0, false, false, facts)
+}
+
+/// Lets somebody send a file in the page's place, if it controls the terminal. The page's own input
+/// waits until `returned`. Answers until when that may take, or nothing if it can't be.
+pub fn Session.lend(mut s: Session, facts: Facts) -> Option<u64> {
+    if !s.controls() || !s.is_idle() || !facts.current { return .None }
+    s.busy = .Lent
+    s.until = .Some(facts.now + INPUT_NS)
+    s.until
+}
+
+pub fn Session.returned(mut s: Session) { if s.busy is .Lent { s.busy = .No } }
+
+/// Whether nothing that was asked for is being done.
+pub fn Session.is_idle(s: Session) -> bool { s.busy is .No }
+
+pub fn Session.is_lent(s: Session) -> bool { s.busy is .Lent }
+
+/// Ends the stream before there is one.
+pub fn Session.could_not_start(mut s: Session, message: str, facts: Facts) { s.end_with(message, facts) }
+
+pub fn Session.key_done(mut s: Session, outcome: Outcome, facts: Facts) {
+    if s.busy.clone() is .Key { request_id } {
+        s.busy = .No
+        s.tell_key(request_id, outcome, facts)
+    }
+}
+
+/// The next message for the page, if it has written the one before.
+pub fn Session.next_for_page(mut s: Session) -> Option<terminal.core.ToPage> {
+    if s.writing is .Some(_) { return .None }
+    let next = s.for_page.pop_front() ?? return .None
+    let m = next.m.clone()
+    s.writing = .Some(next)
+    .Some(m)
+}
+
+priv fn Session.is_free(s: Session) -> bool { s.writing is .None && s.for_page.len() == 0 }
+
+priv fn Session.end(mut s: Session) {
+    s.over = true
+    s.busy = .No
+    s.key = .None
+    s.lines.clear()
+    s.held = 0
+}
+
+priv fn Session.give(mut s: Session, move m: terminal.core.ToPage, answers: bool) { if !s.unheard { s.for_page.push_back(Message { m, answers }) } }
+
+priv fn Session.tell(mut s: Session, e: core.model.terminal.Event, answers: bool) { s.give(terminal.core.ToPage.new(e.write()), answers) }
+
+/// Tells the page why the stream ends, if it still may know.
+priv fn Session.end_with(mut s: Session, message: str, facts: Facts) {
+    if s.over { return }
+    if facts.signed_in { s.tell(.Status { message: message.clone() }, false) }
+    s.end()
+}
+
+/// Does all that can be done now.
+pub fn Session.turn(mut s: Session, facts: Facts) {
+    if s.over { return }
+    // Before any input goes anywhere.
+    if !facts.current { return s.end_with("This terminal is no longer current", facts) }
+    if s.busy is .Input { .. } && s.until is .Some(until) && facts.now >= until { s.input_failed(facts) }
+    // The sign that all is well comes before the rest, output before the next command, and that
+    // command before more output. So none of them can keep the others waiting.
+    if !s.over && s.is_free() && facts.now >= s.beat_at {
+        if !facts.signed_in { return s.end() }
+        s.beat_at = facts.now + HEARTBEAT_NS
+        let beat = terminal.core.ToPage.new(core.model.terminal.Event.Heartbeat.write())
+        beat.ping = true
+        s.give(beat, false)
+    }
+    s.show_next(facts)
+    if !s.over && s.takes_command() && s.said.pop_front() is .Some(message) { s.command(message, facts) }
+    s.show_next(facts)
+    if s.over || !s.is_free() { return }
+    if s.gone.clone() is .Some((failure, complaint)) {
+        if failure is .None && complaint == "" { return s.end() }
+        s.log = .Some(("terminal stream ended", failure ?? "", complaint.clone()))
+        s.end_with(if complaint == "" { "Herdr terminal stream exited" } else { complaint }, facts)
+    }
+}
+
+/// Passes on what `herdr` said, up to the next message for the page.
+priv fn Session.show_next(mut s: Session, facts: Facts) {
+    if s.over || !s.is_free() { return }
+    let line = s.lines.pop_front() ?? return
+    s.held -= line.len()
+    let read = s.check.read(line) catch {
+        Bad { why } => {
+            s.log = .Some(("invalid Herdr terminal frame", why, ""))
+            return s.end_with("Herdr emitted an invalid terminal frame", facts)
+        }
+    }
+    if read is .Closed { reason } { return s.end_with(reason, facts) }
+    if !facts.signed_in { return s.end() }
+    if !s.begun && s.control { s.tell(.Controller { handle: s.handle.clone() }, false) }
+    s.begun = true
+    s.give(terminal.core.ToPage.new(core.text.owned(line)), false)
+}
+
+priv fn Session.tell_key(mut s: Session, request_id: u64, outcome: Outcome, facts: Facts) {
+    if s.over { return }
+    if !facts.signed_in { return s.end() }
+    let result: core.model.terminal.KeyResult = match outcome {
+        .Accepted => .Accepted
+        .NotSent => .NotSent
+        .Unknown => .Unknown
+    }
+    s.tell(.KeyDone { request_id, result }, true)
+}
+
+/// Every command but a key. One that wasn't done ends the stream, unless the page only watches.
+priv fn Session.input_done(mut s: Session, request_id: u64, done: bool, release: bool, facts: Facts) {
+    if s.over { return }
+    if !done || release { s.deaf = true }
+    if !s.control {
+        if facts.signed_in { s.tell(.Status { message: "An observing terminal cannot send input" }, false) }
+        return
+    }
+    if !facts.signed_in {
+        let last = terminal.core.ToPage.new(core.model.terminal.Event.Status { message: "Sign in again" }.write())
+        last.signed_out = true
+        s.give(last, false)
+        return s.end()
+    }
+    if !done { return s.end_with("Herdr input stream closed", facts) }
+    if request_id > 0 { s.tell(.InputForwarded { request_id }, true) }
+    if release { s.end() }
+}
+
+/// Starts to do what the page says.
+priv fn Session.command(mut s: Session, message: [u8], facts: Facts) {
+    let r = core.model.commands.read(message) catch {
+        refusal => return if refusal.key { s.tell_key(refusal.request_id, .NotSent, facts) } else { s.input_done(refusal.request_id, false, false, facts) }
+    }
+    if r.command is .Key { key } {
+        let name = key.name() ?? ""
+        if name == "" || !s.presses(facts) || !facts.signed_in { return s.tell_key(r.request_id, .NotSent, facts) }
+        s.busy = .Key { request_id: r.request_id }
+        s.key = .Some(name)
+        return
+    }
+    if !s.controls() { return s.input_done(r.request_id, false, false, facts) }
+    // This counts even if nothing can be written.
+    s.until = .Some(facts.now + INPUT_NS)
+    if !facts.signed_in { return s.input_done(r.request_id, false, false, facts) }
+    s.busy = .Input { request_id: r.request_id, lines: lines_of(r.command), at: 0, release: r.command is .Release }
+}

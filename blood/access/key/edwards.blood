@@ -1,0 +1,142 @@
+/// Ed25519 signatures and public keys, as crypto/ed25519 of today's version takes them. Blood's
+/// own check refuses some keys and signatures that one accepts, so the tests compare the two only
+/// where they should agree.
+namespace access.key
+
+pub enum Trouble {
+    /// Anyone can sign for this key.
+    Forgeable
+    /// No signature fits this key.
+    Unusable
+}
+
+/// The curve -x^2 + y^2 = 1 + d x^2 y^2 around 2^255 - 19.
+priv struct Edwards { f: Around, d: Vec<u64>, root: Vec<u64>, base: Spot }
+
+/// A point (x / z, y / z) with t = x y / z, entered into the field.
+priv struct Spot { x: Vec<u64>, y: Vec<u64>, z: Vec<u64>, t: Vec<u64> }
+
+priv fn edwards() -> Option<Edwards> {
+    let f = Around.new(hex("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed", 4)) ?? return .None
+    let d = f.enter(hex("52036cee2b6ffe738cc740797779e89800700a4d4141d8ab75eb4dca135978a3", 4))
+    let root = f.enter(hex("2b8324804fc1df0b2b4d00993dfbd7a72f431806ad2fe478c4ee1b274a0ea0b0", 4))
+    let x = f.enter(hex("216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a", 4))
+    let y = f.enter(hex("6666666666666666666666666666666666666666666666666666666666666658", 4))
+    let base = Spot { t: f.mul(x, y), x, y, z: f.one.clone() }
+    .Some(Edwards { d, root, base, f })
+}
+
+/// Bytes with the lowest first, without the highest bit. The number may be the prime or above it.
+priv fn Edwards.read(c: Edwards, bytes: [u8]) -> Option<Vec<u64>> {
+    if bytes.len != 32 { return .None }
+    let turned: Vec<u8> = [bytes[31 - i] for i in 0..32]
+    turned[0] = turned[0] & 0x7F
+    let y = from_bytes(turned, 4) ?? return .None
+    .Some(c.f.enter(below(y, c.f)))
+}
+
+/// The point that 32 bytes stand for: its y, and the sign of its x. Like today's version it also
+/// takes a y above the prime, and a sign where x is 0.
+priv fn Edwards.spot(c: Edwards, bytes: [u8]) -> Option<Spot> {
+    let f: view Around = c.f
+    let y = c.read(bytes) ?? return .None
+    let y2 = f.mul(y, y)
+    let u = f.sub(y2, f.one)
+    let v = f.add(f.mul(c.d, y2), f.one)
+    // The root of u / v is u v^3 (u v^7)^((p - 5) / 8), or that times the root of -1.
+    let v3 = f.mul(f.mul(v, v), v)
+    let v7 = f.mul(f.mul(v3, v3), v)
+    let times = hex("0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd", 4)
+    let x = f.mul(f.mul(u, v3), f.power(f.mul(u, v7), times))
+    let found = f.mul(v, f.mul(x, x))
+    if !same(found, u) {
+        if !is_zero(f.add(found, u)) { return .None }
+        x = f.mul(x, c.root)
+    }
+    if (f.leave(x)[0] & 1 == 1) != (bytes[31] >= 0x80) { x = f.sub(small(0, 4), x) }
+    .Some(Spot { t: f.mul(x, y), x, y, z: f.one.clone() })
+}
+
+/// Works for all pairs of points, also equal ones and the neutral one.
+priv fn Edwards.add(c: Edwards, p: Spot, q: Spot) -> Spot {
+    let f: view Around = c.f
+    let a = f.mul(f.sub(p.y, p.x), f.sub(q.y, q.x))
+    let b = f.mul(f.add(p.y, p.x), f.add(q.y, q.x))
+    let t = f.mul(f.mul(p.t, q.t), c.d)
+    let z = f.mul(p.z, q.z)
+    let e = f.sub(b, a)
+    let g = f.sub(f.add(z, z), f.add(t, t))
+    let h = f.add(f.add(z, z), f.add(t, t))
+    let k = f.add(b, a)
+    Spot { x: f.mul(e, g), y: f.mul(h, k), z: f.mul(g, h), t: f.mul(e, k) }
+}
+
+/// Whether `sig` is right for a message and the public key, both as bytes: [s]B - [k]A must be
+/// written exactly like the signature's first half.
+pub fn verify_ed25519(key: [u8], message: [u8], sig: [u8]) -> bool {
+    if key.len != 32 || sig.len != 64 || sig[63] & 224 != 0 { return false }
+    let c = edwards() ?? return false
+    let f: view Around = c.f
+    let a = c.spot(key) ?? return false
+    let order = hex("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed", 4)
+    let s_bytes: Vec<u8> = [sig[63 - i] for i in 0..32]
+    let s = from_bytes(s_bytes, 4) ?? return false
+    if !less(s, order) { return false }
+
+    let hash = std.crypto.Sha512.new()
+    hash.update(sig[0..32])
+    hash.update(key)
+    hash.update(message)
+    let k = remainder(hash.finish(), order)
+
+    let zero = small(0, 4)
+    let minus_a = Spot { x: f.sub(zero, a.x), y: a.y.clone(), z: a.z.clone(), t: f.sub(zero, a.t) }
+    let both = c.add(c.base, minus_a)
+    let sum = Spot { x: zero.clone(), y: f.one.clone(), z: f.one.clone(), t: zero }
+    let i = std.num.max(bits(s), bits(k))
+    while i > 0 {
+        i -= 1
+        sum = c.add(sum, sum)
+        if bit(s, i) && bit(k, i) {
+            sum = c.add(sum, both)
+        } else if bit(s, i) {
+            sum = c.add(sum, c.base)
+        } else if bit(k, i) {
+            sum = c.add(sum, minus_a)
+        }
+    }
+    let z = f.invert(sum.z)
+    let y = to_bytes(f.leave(f.mul(sum.y, z)), 32)
+    if f.leave(f.mul(sum.x, z))[0] & 1 == 1 { y[0] = y[0] | 0x80 }
+    for i in 0..32 { if y[31 - i] != sig[i] { return false } }
+    true
+}
+
+/// What is left of a hash, with its lowest byte first, after dividing by the order.
+priv fn remainder(hash: [u8], order: [u64]) -> Vec<u64> {
+    let out = small(0, order.len)
+    let i = hash.len * 8
+    while i > 0 {
+        i -= 1
+        let (twice, _) = plus(out, out)
+        twice[0] = twice[0] | ((hash[i / 8] >> (i % 8).to_u8()) & 1).to_u64()
+        let (lower, under) = minus(twice, order)
+        out = if under == 0 { lower } else { twice }
+    }
+    out
+}
+
+/// Refuses the points whose order divides 8. For them the neutral point with 0 is a signature of
+/// at least every eighth message. Also refuses bytes that are no point.
+///
+/// The order is 1 or 2 where y is 1 or -1, 4 where y is 0, and 8 where x^2 = -y^2, which makes
+/// d y^4 + 2 y^2 = 1.
+pub fn check_ed25519(key: [u8]) fails { Trouble } {
+    let c = edwards() ?? fail .Unusable
+    let f: view Around = c.f
+    let y = c.read(key) ?? fail .Unusable
+    let y2 = f.mul(y, y)
+    let sum = f.mul(y2, f.add(f.mul(c.d, y2), f.add(f.one, f.one)))
+    if is_zero(y2) || same(y2, f.one) || same(sum, f.one) { fail .Forgeable }
+    if c.spot(key) is .None { fail .Unusable }
+}

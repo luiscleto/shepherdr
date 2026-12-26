@@ -1,0 +1,824 @@
+{
+  "version": 1,
+  "public_origin": "https://shepherdr.example",
+  "rp_id": "shepherdr.example",
+  "session_lifetime": "30d",
+  "user_handle": "oij43iyNFJBdOnSPtKFSc-d3UAQeMJHbtSd3Y5hIlll7ghP9VIbO2GX11ModvR2EEZtSIrwcsPOn0xNefiKPIQ",
+  "credentials": [
+    {
+      "trust_id": "cfngra61dH8OBTZ-xu_C9A",
+      "label": "ES512 key: the opposite point",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "4ucQ5Whj4T6Zf85NQC1X6DaU9AeEPLDOJHiSCeooVIg=",
+        "publicKey": "pQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEIAlU/91DwW6L7CK01nx6CoOJ7sOVw4d4Fs91QTFwahish4aCXpcUz1fCu3lkcmrw0NytGTJsJH0buY8L+fbGwu7cE=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiLVk3LVllcHhaVHBaaDZ4aFVFNTZDLWtQaDFyNWJSME9OeHlESGtSMVZRTSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "bS7XKTUxH+txB502Yd9u44izqNRkye0LSe8pibYdIBs=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIOLnEOVoY+E+mX/OTUAtV+g2lPQHhDywziR4kgnqKFSIpQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEIAlU/91DwW6L7CK01nx6CoOJ7sOVw4d4Fs91QTFwahish4aCXpcUz1fCu3lkcmrw0NytGTJsJH0buY8L+fbGwu7cE="
+        }
+      }
+    },
+    {
+      "trust_id": "K4urSPbYUnbWQ16uIt6hcw",
+      "label": "ES512 key: x and y swapped",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "FJswC1cR+cHM55HK+BreaHtFh9Ep1iEAYhTaTH3ZWkM=",
+        "publicKey": "pQECAzgjIAMhWEIBarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj4iWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJU=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiZm04Z2F1cXFSdV9lWUlKeWxvdHhMcV9ubWhOaUpwcHlyTkNmV05pOTU0ayIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "O69TXU6B95/4lwzSVse4zKJM9qqDpPu7CdoI2zta0Lc=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIBSbMAtXEfnBzOeRyvga3mh7RYfRKdYhAGIU2kx92VpDpQECAzgjIAMhWEIBarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj4iWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJU="
+        }
+      }
+    },
+    {
+      "trust_id": "bj8g2D6bJhrDxwkfRbjrRg",
+      "label": "ES512 key: a point of the curve, its x written above the field's prime",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "E2CFkqoBqh62SCJo9n6DFY8Mlyw5zNeX51vw450MxxQ=",
+        "publicKey": "pQECAzgjIAMhWEIB//////////////////////////////////////////////////////////////////////////////////////8iWEIBLfE2AVlKiD7y2TXkS7kL9NZhm3TlKvdVL5d2kBHAcZ60Oc+rKojUD+WaK+0fQ1VxaaLQoszSgMYHuSu/Uf/gsHg=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiUlNnLUg0MnlzSFpoUGtvT2hWRWFMc0QwejJXOGxDd1pjSWpZNWo2aHlrNCIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "M65L/IUsRowu93pBecFQaqTY2F3t1vlzI44M3eaeNTQ=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIBNghZKqAaoetkgiaPZ+gxWPDJcsOczXl+db8OOdDMcUpQECAzgjIAMhWEIB//////////////////////////////////////////////////////////////////////////////////////8iWEIBLfE2AVlKiD7y2TXkS7kL9NZhm3TlKvdVL5d2kBHAcZ60Oc+rKojUD+WaK+0fQ1VxaaLQoszSgMYHuSu/Uf/gsHg="
+        }
+      }
+    },
+    {
+      "trust_id": "areuiA-zbo-9DzEdMi3bmg",
+      "label": "ES512 key: x and y are the field's prime",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "83Vb5S6OD93hIy1ZW8LU7ghNDOrA7Vuohq0hF3E/vD8=",
+        "publicKey": "pQECAzgjIAMhWEIB//////////////////////////////////////////////////////////////////////////////////////8iWEIB//////////////////////////////////////////////////////////////////////////////////////8=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiUkt1TWlHbjdURFhicEZTVmRBSThFdE9DUEZzTzdMQ0d1SFFGWWxnOEdlTSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "J5Fdu9QSziEb1YcwbGMlaUnBlSXU5jbT0VTtOiKchKM=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIPN1W+Uujg/d4SMtWVvC1O4ITQzqwO1bqIatIRdxP7w/pQECAzgjIAMhWEIB//////////////////////////////////////////////////////////////////////////////////////8iWEIB//////////////////////////////////////////////////////////////////////////////////////8="
+        }
+      }
+    },
+    {
+      "trust_id": "ReWHnpxXTmjSs6nWU5BJ5Q",
+      "label": "ES512 key: all bits set",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "hcbslhr6IVRou/nwMKHAmZeh/gJ3t43zxHs7ZVrR2jQ=",
+        "publicKey": "pQECAzgjIAMhWEL///////////////////////////////////////////////////////////////////////////////////////8iWEL///////////////////////////////////////////////////////////////////////////////////////8=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiX0xpRjdqaFNLaG9ick45R04teEdmcWFtRnQwS2lXY3R0N1NubE1fdlNQMCIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "rzz7jFKO1zCoQ1ZTKFuQQtCQYkdyVdIY03fxLjW6q3g=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIIXG7JYa+iFUaLv58DChwJmXof4Cd7eN88R7O2Va0do0pQECAzgjIAMhWEL///////////////////////////////////////////////////////////////////////////////////////8iWEL///////////////////////////////////////////////////////////////////////////////////////8="
+        }
+      }
+    },
+    {
+      "trust_id": "142z0TRvx9MZnC41yCIuBQ",
+      "label": "ES512 key: x plus the field's prime",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "bonHCtTugD0nR+qmoFseIF2aK7zxozbpwoBWIF4qYME=",
+        "publicKey": "pQECAzgjIAMhWEIDhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJQiWEIBarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj4=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiS3FMM1ctampUX1RmZ2llRUV2Mm9mRnlRS2RRUmpMWl9DSzNkeHZaT2Q4RSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "aaCnl0mnz7q2NfSsx0AXB8qL63EHvgJQkiFKgFiLf3o=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIG6JxwrU7oA9J0fqpqBbHiBdmiu88aM26cKAViBeKmDBpQECAzgjIAMhWEIDhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJQiWEIBarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj4="
+        }
+      }
+    },
+    {
+      "trust_id": "YwGdop74e8uEFLa8cARx6w",
+      "label": "ES512 key: y plus the field's prime",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "UR8IvRc45Qi5tr61FmL4vbRNB5ZJ5GQOd0C/x3I3aWE=",
+        "publicKey": "pQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEIDarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj0=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoibEZ4dElCc3ZFWEs2cEtFTnFubXB2T0ticE00aVd6NEN6bzdXaWRDMkh1VSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "Vmq8P9zBzrC+2VqoneTi/u6HKMkjlVJExVkd50jc/m0=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIFEfCL0XOOUIuba+tRZi+L20TQeWSeRkDndAv8dyN2lhpQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEIDarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj0="
+        }
+      }
+    },
+    {
+      "trust_id": "p82EMkHjUpdllKQDrOSBJQ",
+      "label": "ES512 key: x with a bit above the field's size",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "dREYm5uVSQVVldkey8VzRrNIU423x+nyAvjWxZCUFE8=",
+        "publicKey": "pQECAzgjIAMhWEIDhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEIBarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj4=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiSHIyMGxuTXo3a2s2S0FuTVFWR2VjMUVfRU5lQ1c2MFE5SUpEU3ctaWRhUSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "Ju4qQxs0mv4jrN95MNySzm0m44IhjvZuxvjUqNCZgCA=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIHURGJublUkFVZXZHsvFc0azSFONt8fp8gL41sWQlBRPpQECAzgjIAMhWEIDhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEIBarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj4="
+        }
+      }
+    },
+    {
+      "trust_id": "nPYUHQ34zzPqjNXr1FBTCA",
+      "label": "ES512 key: y with its first bit set",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "GVGedsfMyUUAZC82ZzWuxz74177Q1Y4ASpFEcNYZ0Hc=",
+        "publicKey": "pQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEKBarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj4=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiUFhrdGo5R2RoekZRTGZ1cURuazFoZXYyS0VZbk1FTXpxS3ZOTmFvR0NlTSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "KKvYZEDoZEyIpCGJ1OOgkLiJu7wf7vEYCkbWHFSwswU=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIBlRnnbHzMlFAGQvNmc1rsc++Ne+0NWOAEqRRHDWGdB3pQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEKBarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj4="
+        }
+      }
+    },
+    {
+      "trust_id": "3HPBRcXJafBDkIgStt15FQ",
+      "label": "ES512 key: x of 65 bytes",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "H3rAQx4qgFJbOVmk7t+dFcYXSzncopnQ82eYvhEiAiY=",
+        "publicKey": "pQECAzgjIAMhWEGGGs/H2o/QKejglhl7LJpksxlC3XTMiCh6prxHZO7Yi9rr61C7YrvxvcOGax4I5Xun62Ur8qLRV+xqIi8EEqQQlSJYQgFqsAIrw+kXQT3Uspg4X1fHYRPGo8eIfpMIq+zo+V51N4eX2haOswqD1EhpuNlQ8vI1LmzZPbguRGcPQGCTk9ESPg==",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiV0l6MHc4aTRmTU5qNFJaX29QeTBmMXM0RzFtZlZmcjU2Sy00UXhfcEctWSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "NcOR7DtPQVMimmh+lYniXxnSMFg+wjPKsC/dRapQHJ8=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjoNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIB96wEMeKoBSWzlZpO7fnRXGF0s53KKZ0PNnmL4RIgImpQECAzgjIAMhWEGGGs/H2o/QKejglhl7LJpksxlC3XTMiCh6prxHZO7Yi9rr61C7YrvxvcOGax4I5Xun62Ur8qLRV+xqIi8EEqQQlSJYQgFqsAIrw+kXQT3Uspg4X1fHYRPGo8eIfpMIq+zo+V51N4eX2haOswqD1EhpuNlQ8vI1LmzZPbguRGcPQGCTk9ESPg=="
+        }
+      }
+    },
+    {
+      "trust_id": "FDh2MyHhdgIe04we9pKTig",
+      "label": "ES512 key: y of 65 bytes",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "j229OCM50lyH2vauDI1wvZbAkQkspQaFdvVOXTOpeb4=",
+        "publicKey": "pQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEFqsAIrw+kXQT3Uspg4X1fHYRPGo8eIfpMIq+zo+V51N4eX2haOswqD1EhpuNlQ8vI1LmzZPbguRGcPQGCTk9ESPg==",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiLWlxYVhCOUVmLUFzb04waWVGMk91bk1yQ0s5dHlMcm4xOEdzLWRWNEtmNCIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "pdupm1vW74T6/pS6W5weUiNw+yusN5yCKpG9EduJ8/0=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjoNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAII9tvTgjOdJch9r2rgyNcL2WwJEJLKUGhXb1Tl0zqXm+pQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEFqsAIrw+kXQT3Uspg4X1fHYRPGo8eIfpMIq+zo+V51N4eX2haOswqD1EhpuNlQ8vI1LmzZPbguRGcPQGCTk9ESPg=="
+        }
+      }
+    },
+    {
+      "trust_id": "I3CCnH0gZNYWUKxtzKD8sg",
+      "label": "ES512 key: x of 67 bytes, with a zero in front",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "YjeoMRb//qzLeaNfPKCc/UCLkHyGJ9NFkBDi2hR1cPQ=",
+        "publicKey": "pQECAzgjIAMhWEMAAYYaz8faj9Ap6OCWGXssmmSzGULddMyIKHqmvEdk7tiL2uvrULtiu/G9w4ZrHgjle6frZSvyotFX7GoiLwQSpBCVIlhCAWqwAivD6RdBPdSymDhfV8dhE8ajx4h+kwir7Oj5XnU3h5faFo6zCoPUSGm42VDy8jUubNk9uC5EZw9AYJOT0RI+",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoieUZNVlhUUHVXXzdyM1NqbGIzSDcxdXQtdk1iTURLdks3cDlicmVWYXJGYyIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "2UGIz65Y61sNtf3yUPdK5EpQF9FzUTRoq+f/DxrhJ+A=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjqNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIGI3qDEW//6sy3mjXzygnP1Ai5B8hifTRZAQ4toUdXD0pQECAzgjIAMhWEMAAYYaz8faj9Ap6OCWGXssmmSzGULddMyIKHqmvEdk7tiL2uvrULtiu/G9w4ZrHgjle6frZSvyotFX7GoiLwQSpBCVIlhCAWqwAivD6RdBPdSymDhfV8dhE8ajx4h+kwir7Oj5XnU3h5faFo6zCoPUSGm42VDy8jUubNk9uC5EZw9AYJOT0RI+"
+        }
+      }
+    },
+    {
+      "trust_id": "nnhrKa2Nq85OIcvfsNYubQ",
+      "label": "ES512 key: y of 67 bytes, with a zero in front",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "ZNypAi5Z7atm5FZ7vRhNis9YU0UnT4As7lWItLr7yfw=",
+        "publicKey": "pQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEMAAWqwAivD6RdBPdSymDhfV8dhE8ajx4h+kwir7Oj5XnU3h5faFo6zCoPUSGm42VDy8jUubNk9uC5EZw9AYJOT0RI+",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiclFGZlFCRGZCbXpGSmZZcTRUUnJFR2w3RnpHcmJndl9QUlV3YUdoREpQMCIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "Ly4aA9uhVIruO+as/pEeL9gdsrfS+r91IZ5JJk9QD4c=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjqNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIGTcqQIuWe2rZuRWe70YTYrPWFNFJ0+ALO5ViLS6+8n8pQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEMAAWqwAivD6RdBPdSymDhfV8dhE8ajx4h+kwir7Oj5XnU3h5faFo6zCoPUSGm42VDy8jUubNk9uC5EZw9AYJOT0RI+"
+        }
+      }
+    },
+    {
+      "trust_id": "1LlNyIo1kXY-Fn_SEpEHVg",
+      "label": "ES512 key: x and y of no bytes",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "EYDBJTEeksUZNoPIj3fIi1/yvqld7Do/cjPw8UBeXqo=",
+        "publicKey": "pQECAzgjIAMhQCJA",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiVllGcFNIWThFU1M5SXRDUlpQNWc3UjBGSEN4T0lXajJUY3FiczNwODNIayIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "Fd2te/LQEI6+QOQKx0PeyM+2b2usepX9JnBUpbV+4H0=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVhjNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIBGAwSUxHpLFGTaDyI93yItf8r6pXew6P3Iz8PFAXl6qpQECAzgjIAMhQCJA"
+        }
+      }
+    },
+    {
+      "trust_id": "HCdUSIh0H264kjpaEMxNnQ",
+      "label": "ES512 key: y as a sign only",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "LPSN0sSzoQsTE3chD8S6VoW51l31zbIpL7/fXF37PoM=",
+        "publicKey": "pQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUi9A==",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiYmtwUGphZkRBX0FPaVFSTzVILUIzaTZ6em1kQzRDZ0pmU29xUUVhQzRGMCIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "xGSBIdPY8ryWe3IwNJvvSTnKsXQW5RXYS3U21hINwYc=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVimNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAICz0jdLEs6ELExN3IQ/EulaFudZd9c2yKS+/31xd+z6DpQECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUi9A=="
+        }
+      }
+    },
+    {
+      "trust_id": "c0LqmQOGp5Pw1Xjw8M-bVQ",
+      "label": "ES512 key: no y",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "ritYP3/wg2ITpub/g7uvBF694/0zBI7/+U1UQBU2X84=",
+        "publicKey": "pAECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJU=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiOHZNMnJzelVJcXpGV3NCWFQtN1lFRHJvanlzVFd4YTNkSlZVcXItM19PMCIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "cEvyPPyW7VASaAum/rc7dhaLd7RtSHJYmlpwVW7IO/Y=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIK4rWD9/8INiE6bm/4O7rwReveP9MwSO//lNVEAVNl/OpAECAzgjIAMhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJU="
+        }
+      }
+    },
+    {
+      "trust_id": "xg8k0ONl3BIBF3Huz8UXzQ",
+      "label": "ES512 key: no curve",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "dGnunbre7cXICfkyryrWX4DNcMI8QH8qGQZ+etWdveE=",
+        "publicKey": "pAECAzgjIVhCAYYaz8faj9Ap6OCWGXssmmSzGULddMyIKHqmvEdk7tiL2uvrULtiu/G9w4ZrHgjle6frZSvyotFX7GoiLwQSpBCVIlhCAWqwAivD6RdBPdSymDhfV8dhE8ajx4h+kwir7Oj5XnU3h5faFo6zCoPUSGm42VDy8jUubNk9uC5EZw9AYJOT0RI+",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiMmxXRzY3NUxCUkpocDFJLUNyOU96cWFCU1NYMEpMX0J6UjdCWEF4RnFQTSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "VgVlV1NFQGIDV9ylYLXniqOy/6Ri7leTcGHaJmTWB6Q=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjnNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIHRp7p263u3FyAn5Mq8q1l+AzXDCPEB/KhkGfnrVnb3hpAECAzgjIVhCAYYaz8faj9Ap6OCWGXssmmSzGULddMyIKHqmvEdk7tiL2uvrULtiu/G9w4ZrHgjle6frZSvyotFX7GoiLwQSpBCVIlhCAWqwAivD6RdBPdSymDhfV8dhE8ajx4h+kwir7Oj5XnU3h5faFo6zCoPUSGm42VDy8jUubNk9uC5EZw9AYJOT0RI+"
+        }
+      }
+    },
+    {
+      "trust_id": "7AJYSLxRlcaBtYumcTflQg",
+      "label": "ES512 key: the number of P-256",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "IuASkKAVX100jTTOMyPJ0VFS6QcW7lpXVRKYpYbb+lM=",
+        "publicKey": "pQECAzgjIAEhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEIBarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj4=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiaGdBRzgyb2gzeGJsaVlYUnphTlZoc3A2M0E2WGtacmFwQXF6cWlrcEcwZyIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "/Y7SVDnhPRemqWVaGJtOHLa4xns0CUzzxxeHm/7lxWc=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjpNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAICLgEpCgFV9dNI00zjMjydFRUukHFu5aV1USmKWG2/pTpQECAzgjIAEhWEIBhhrPx9qP0Cno4JYZeyyaZLMZQt10zIgoeqa8R2Tu2Iva6+tQu2K78b3DhmseCOV7p+tlK/Ki0VfsaiIvBBKkEJUiWEIBarACK8PpF0E91LKYOF9Xx2ETxqPHiH6TCKvs6PledTeHl9oWjrMKg9RIabjZUPLyNS5s2T24LkRnD0Bgk5PREj4="
+        }
+      }
+    },
+    {
+      "trust_id": "180h0AgileXkiF8y7nzsUg",
+      "label": "ES512 key: named as ES256",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "FudzyfnF0RxWiLDT76hurUOpEQGdzZAGW4EVPfc0VmA=",
+        "publicKey": "pQECAyYgAyFYQgGGGs/H2o/QKejglhl7LJpksxlC3XTMiCh6prxHZO7Yi9rr61C7YrvxvcOGax4I5Xun62Ur8qLRV+xqIi8EEqQQlSJYQgFqsAIrw+kXQT3Uspg4X1fHYRPGo8eIfpMIq+zo+V51N4eX2haOswqD1EhpuNlQ8vI1LmzZPbguRGcPQGCTk9ESPg==",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiM0RQLUtRR3hoUUx5SHJFYWpoeGJSd3FCbFJaa2ZWcVhwU2JkSmFYNTJINCIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "nk/nUKOd1uG50y2Xlusgd8lL8vQRPa8Ve7A2YGMGRaI=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjoNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIBbnc8n5xdEcVoiw0++obq1DqREBnc2QBluBFT33NFZgpQECAyYgAyFYQgGGGs/H2o/QKejglhl7LJpksxlC3XTMiCh6prxHZO7Yi9rr61C7YrvxvcOGax4I5Xun62Ur8qLRV+xqIi8EEqQQlSJYQgFqsAIrw+kXQT3Uspg4X1fHYRPGo8eIfpMIq+zo+V51N4eX2haOswqD1EhpuNlQ8vI1LmzZPbguRGcPQGCTk9ESPg=="
+        }
+      }
+    },
+    {
+      "trust_id": "KmMdTtGXEc_oFwqTFYeOWg",
+      "label": "ES512 key: named as ES256, and the number of P-256",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:01:00Z",
+      "backup_observed_at": "2026-12-25T10:01:00Z",
+      "credential": {
+        "id": "DajzSwiKQKzDNFC4iqPn9Go4gNTeKYYvCPm+ts9HMjg=",
+        "publicKey": "pQECAyYgASFYQgGGGs/H2o/QKejglhl7LJpksxlC3XTMiCh6prxHZO7Yi9rr61C7YrvxvcOGax4I5Xun62Ur8qLRV+xqIi8EEqQQlSJYQgFqsAIrw+kXQT3Uspg4X1fHYRPGo8eIfpMIq+zo+V51N4eX2haOswqD1EhpuNlQ8vI1LmzZPbguRGcPQGCTk9ESPg==",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 5
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiTkFYZlNObDlIOVMtaUh4QmJfclV2US1RQXV5d1JPQnZJc1M0VVB0d1NnbyIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "15hyMaFs5eykDJGzOuHewSpdU++vyfa6NhDg9V17xbA=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjoNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIA2o80sIikCswzRQuIqj5/RqOIDU3imGLwj5vrbPRzI4pQECAyYgASFYQgGGGs/H2o/QKejglhl7LJpksxlC3XTMiCh6prxHZO7Yi9rr61C7YrvxvcOGax4I5Xun62Ur8qLRV+xqIi8EEqQQlSJYQgFqsAIrw+kXQT3Uspg4X1fHYRPGo8eIfpMIq+zo+V51N4eX2haOswqD1EhpuNlQ8vI1LmzZPbguRGcPQGCTk9ESPg=="
+        }
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "digest": "SnBsIaejxwJz5k1qZD2TxNKaJ5e5d_86nEiTPumZBsA",
+      "trust_id": "cfngra61dH8OBTZ-xu_C9A",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "cfngra61dH8OBTZ-xu_C9A",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "rC1tP8Vrr54hQ-zmd0yNnab-8p6jU-Qj9n2NXq-dbrg",
+      "trust_id": "K4urSPbYUnbWQ16uIt6hcw",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "K4urSPbYUnbWQ16uIt6hcw",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "Cw2qGI3y1UVot4Sn61z4hPucVSWgZSfSZBdFTlAjhWQ",
+      "trust_id": "bj8g2D6bJhrDxwkfRbjrRg",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "bj8g2D6bJhrDxwkfRbjrRg",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "dB0Gz0vjCDRVjJ0TjaDa0EnY0KwnpvOY-cPGit0nc2s",
+      "trust_id": "areuiA-zbo-9DzEdMi3bmg",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "areuiA-zbo-9DzEdMi3bmg",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "3JpppWvqHY76VMT6ZRBUAxVpZEyhjXeQN17Tbz0Mesk",
+      "trust_id": "ReWHnpxXTmjSs6nWU5BJ5Q",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "ReWHnpxXTmjSs6nWU5BJ5Q",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "GPIaha2jRytO7gHhb8GUh6laXr3kzliTC4Zg5eqSjDE",
+      "trust_id": "142z0TRvx9MZnC41yCIuBQ",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "142z0TRvx9MZnC41yCIuBQ",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "b0EYSaVVejtYlN-bxI6g6xiZB1Ll17eByuEEwutHNcY",
+      "trust_id": "YwGdop74e8uEFLa8cARx6w",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "YwGdop74e8uEFLa8cARx6w",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "LkOscszphHknvqcox72zuKdqE_8LfPwqSh63AAb4NWE",
+      "trust_id": "p82EMkHjUpdllKQDrOSBJQ",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "p82EMkHjUpdllKQDrOSBJQ",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "TC7LxAH3jsGLBnZMsSt4sd-fQHltwZ_p6jYMOqJnRbo",
+      "trust_id": "nPYUHQ34zzPqjNXr1FBTCA",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "nPYUHQ34zzPqjNXr1FBTCA",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "1vd8OpcLa737tMdWrYH0P_yk1fQ2jJLtgGgWYD0VO04",
+      "trust_id": "3HPBRcXJafBDkIgStt15FQ",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "3HPBRcXJafBDkIgStt15FQ",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "ys3EvyY2iNHTG2mWX_LG1yQQ3J6emQcpjzfYiMIFGHQ",
+      "trust_id": "FDh2MyHhdgIe04we9pKTig",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "FDh2MyHhdgIe04we9pKTig",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "DG3ggUyUWsJdYXJuTHygyd0c7uyyrnlXm-LlwDmIsjg",
+      "trust_id": "I3CCnH0gZNYWUKxtzKD8sg",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "I3CCnH0gZNYWUKxtzKD8sg",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "GqoX9QJgzqhQ4e5Wn_rAT0J2cLIwJPXbqqHjWxzYmuo",
+      "trust_id": "nnhrKa2Nq85OIcvfsNYubQ",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "nnhrKa2Nq85OIcvfsNYubQ",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "QeAWA-9NiH5AB8y1mBiyAyvmmHcY2RSyBy-jrK0yuLk",
+      "trust_id": "1LlNyIo1kXY-Fn_SEpEHVg",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "1LlNyIo1kXY-Fn_SEpEHVg",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "sTInBFSLBLkMrRln7nqhofs92W-AyQeivkK8hEtJ_x4",
+      "trust_id": "HCdUSIh0H264kjpaEMxNnQ",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "HCdUSIh0H264kjpaEMxNnQ",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "dFDJxaIkUm2xbb0Wr6X6zxssL5C3IlbfhMDF_t0ju_Y",
+      "trust_id": "c0LqmQOGp5Pw1Xjw8M-bVQ",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "c0LqmQOGp5Pw1Xjw8M-bVQ",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "IW418PAuDr1PbZRtNQY3Ta_hLn1-OIObDWEVCe2GYwA",
+      "trust_id": "xg8k0ONl3BIBF3Huz8UXzQ",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "xg8k0ONl3BIBF3Huz8UXzQ",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "Ga4Pfsmhm_MEGZBjXi8TWccEEesQ9mdQTJpxWr7-xus",
+      "trust_id": "7AJYSLxRlcaBtYumcTflQg",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "7AJYSLxRlcaBtYumcTflQg",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "uFrkBgHa566pqeSXv7fYc3AUsQwBH6T2auVdcD9Vswo",
+      "trust_id": "180h0AgileXkiF8y7nzsUg",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "180h0AgileXkiF8y7nzsUg",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "OwP9ln7agz2LnSIhoftaKVY6nT9rzusnW0JMXHg9rus",
+      "trust_id": "KmMdTtGXEc_oFwqTFYeOWg",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "KmMdTtGXEc_oFwqTFYeOWg",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    }
+  ],
+  "invitations": [
+    {
+      "digest": "L-RwdY_6Yr006oiGxgO7hsRafZ_1yN1TXNV2o6x88w8",
+      "issued_at": "2026-12-25T10:00:00Z",
+      "expires_at": "2026-12-25T10:10:00Z"
+    },
+    {
+      "digest": "Zpj0Rbsf2cqBNtk99aJG0dp2nT0_Y7KpY8puF4NvlbY",
+      "issued_at": "2026-12-25T10:01:00Z",
+      "expires_at": "2026-12-25T10:11:00Z",
+      "consumed_at": "2026-12-25T10:01:00Z"
+    }
+  ]
+}

@@ -1,0 +1,237 @@
+/// Counts what open connections cost. Each has a thread and a few open files, and there is a
+/// fixed number of both.
+namespace serve
+
+/// Threads that only ordinary requests may use, with the files that go with them.
+priv const KEPT_FOR_REQUESTS: u64 = 32
+/// Files that a connection may have open: its socket, and two to wait on it.
+pub const CONNECTION_FILES: u64 = 3
+
+/// Room for so few connections left that those nobody uses are closed.
+priv const TIGHT: u64 = 8
+/// Workers that stay without a connection.
+priv const SPARE_WORKERS: u64 = 8
+
+/// What the program may use, and what it needs of that beside connections.
+@derive(Copy)
+pub struct Allowance { threads: u64, own_threads: u64, files: u64, own_files: u64 }
+
+/// Threads and files in use.
+priv struct Used {
+    /// Waiting workers included.
+    threads: u64,
+    files: u64,
+    waiting_workers: u64,
+    /// The part of WebSockets.
+    socket_threads: u64,
+    socket_files: u64,
+    /// Somebody waits outside because there is no room.
+    wanted: bool,
+    /// Connections that nobody uses should make room, and have been told.
+    tight: bool,
+}
+
+/// Who has to hear when room gets short or free, or when the server stops.
+priv struct Waiter { id: u64, waker: std.sys.Waker }
+priv struct Waiters { next: u64, all: Vec<Waiter> }
+
+pub struct Room {
+    priv threads: u64,
+    priv files: u64,
+    /// The most that WebSockets may hold of them.
+    priv socket_threads: u64,
+    priv socket_files: u64,
+    priv used: std.sync.Mutex<Used>,
+    priv waiters: std.sync.Mutex<Waiters>,
+    /// Requests being answered.
+    priv busy: std.sync.Atomic<u64>,
+    priv stopping: std.sync.Atomic<bool>,
+    /// Set once the server stops and the last request is answered.
+    priv quiet: std.sync.WaitFlag,
+}
+
+pub fn Room.new(a: Allowance) -> Room {
+    let threads = std.num.max(rest(a.threads, a.own_threads), 2)
+    let files = std.num.max(rest(a.files, a.own_files), 2 * CONNECTION_FILES)
+    Room {
+        threads, files,
+        socket_threads: threads - std.num.min(KEPT_FOR_REQUESTS, threads / 2),
+        socket_files: files - std.num.min(KEPT_FOR_REQUESTS * CONNECTION_FILES, files / 2),
+        used: std.sync.Mutex.new(Used { threads: 0, files: 0, waiting_workers: 0, socket_threads: 0, socket_files: 0, wanted: false, tight: false }),
+        busy: std.sync.Atomic.new<u64>(0), stopping: std.sync.Atomic.new<bool>(false), quiet: std.sync.WaitFlag.new(),
+        waiters: std.sync.Mutex.new(Waiters { next: 1, all: Vec.new_linear<Waiter>() }),
+    }
+}
+
+/// Gives back one hold on a shared room.
+pub fn release_room(move room: std.sync.Shared<Room>) { room.release_with { move r => close_room(move r) } }
+
+priv fn close_room(move r: Room) {
+    let Room { used, waiters, quiet, .. } = move r
+    let _ = std.sync.Mutex.into_inner(move used)
+    quiet.close()
+    let Waiters { next: _, all } = std.sync.Mutex.into_inner(move waiters)
+    all.drain_with { move w => { let Waiter { id: _, waker } = move w; waker.release() } }
+}
+
+priv fn rest(all: u64, part: u64) -> u64 { if all > part { all - part } else { 0 } }
+
+/// How many connections there is room for at once.
+pub fn Room.connections(r: Room) -> u64 { std.num.min(r.threads, r.files / CONNECTION_FILES) }
+
+/// How many WebSockets with this cost there is room for, when nothing else is open.
+pub fn Room.sockets(r: Room, threads: u64, files: u64) -> u64 {
+    std.num.min(r.socket_threads / std.num.max(threads, 1), r.socket_files / std.num.max(files, CONNECTION_FILES))
+}
+
+priv enum Space { Full, WorkerWaits, NewWorker }
+
+/// Takes a place for one more connection.
+priv fn let_in(r: Room) -> Space {
+    let (space, news) = r.used.with { mut u => { let space = take_place(r, mut u); (space, gets_tight(r, mut u)) } }
+    if news { rouse(r) }
+    space
+}
+
+priv fn take_place(r: Room, mut u: Used) -> Space {
+    let worker = u.waiting_workers > 0
+    if u.files + CONNECTION_FILES > r.files || (!worker && u.threads + 1 > r.threads) {
+        u.wanted = true
+        return .Full
+    }
+    u.files += CONNECTION_FILES
+    if worker { u.waiting_workers -= 1; .WorkerWaits } else { u.threads += 1; .NewWorker }
+}
+
+/// Gives that place back, because nobody came. Then nobody waits outside either.
+priv fn nobody_came(r: Room, space: Space) {
+    r.used.with { mut u =>
+        u.wanted = false
+        match space {
+            .Full => { return }
+            .WorkerWaits => { u.waiting_workers += 1 }
+            .NewWorker => { u.threads -= 1 }
+        }
+        u.files -= CONNECTION_FILES
+        let _ = gets_tight(r, mut u)
+    }
+}
+
+/// A connection has been closed. Answers whether its worker stays to wait for another one.
+priv fn has_left(r: Room) -> bool {
+    let (stays, wanted) = r.used.with { mut u =>
+        u.files -= CONNECTION_FILES
+        let stays = u.waiting_workers < SPARE_WORKERS
+        if stays { u.waiting_workers += 1 } else { u.threads -= 1 }
+        let _ = gets_tight(r, mut u)
+        (stays, u.wanted)
+    }
+    // There is a place for who waits outside.
+    if wanted { rouse(r) }
+    stays
+}
+
+/// Lets a connection become a WebSocket that costs this much, what it has already included.
+priv fn take_socket(r: Room, threads: u64, files: u64) -> bool {
+    let (taken, news) = r.used.with { mut u =>
+        let more_threads = rest(threads, 1)
+        let more_files = rest(files, CONNECTION_FILES)
+        if u.socket_threads + 1 + more_threads > r.socket_threads || u.threads + more_threads > r.threads { return (false, false) }
+        if u.socket_files + CONNECTION_FILES + more_files > r.socket_files || u.files + more_files > r.files { return (false, false) }
+        u.socket_threads += 1 + more_threads
+        u.threads += more_threads
+        u.socket_files += CONNECTION_FILES + more_files
+        u.files += more_files
+        (true, gets_tight(r, mut u))
+    }
+    if news { rouse(r) }
+    taken
+}
+
+priv fn give_socket(r: Room, threads: u64, files: u64) {
+    r.used.with { mut u =>
+        let more_threads = rest(threads, 1)
+        let more_files = rest(files, CONNECTION_FILES)
+        u.socket_threads -= 1 + more_threads
+        u.threads -= more_threads
+        u.socket_files -= CONNECTION_FILES + more_files
+        u.files -= more_files
+    }
+}
+
+/// Whether connections that nobody uses should make room.
+priv fn is_tight(r: Room) -> bool { r.used.with { mut u => leaves_little(r, u) } }
+
+priv fn leaves_little(r: Room, u: Used) -> bool {
+    let by_thread = r.threads - u.threads + u.waiting_workers
+    let by_file = (r.files - u.files) / CONNECTION_FILES
+    u.wanted || std.num.min(by_thread, by_file) <= std.num.min(TIGHT, r.connections() / 4)
+}
+
+/// Notes whether room is short now. Answers whether that is news, so that those who wait hear it.
+priv fn gets_tight(r: Room, mut u: Used) -> bool {
+    let before = u.tight
+    u.tight = leaves_little(r, u)
+    u.tight && !before
+}
+
+/// `waker` wakes from now on when room gets short, when a place gets free for one who found none,
+/// and when the server stops. Look at those after this, and only then wait.
+priv fn join_room(r: Room, waker: std.sys.Waker) -> u64 {
+    let own = waker.share()
+    r.waiters.with { mut w =>
+        let id = w.next
+        w.next += 1
+        w.all.push_linear(Waiter { id, waker: own })
+        id
+    }
+}
+
+priv fn leave_room(r: Room, id: u64) {
+    let left: Option<Waiter> = r.waiters.with { mut w =>
+        let found: Option<u64> = .None
+        for i in 0..w.all.len() { if w.all[i].id == id { found = .Some(i) } }
+        match found { .Some(at) => w.all.try_remove(at), .None => .None }
+    }
+    match move left { .Some(gone) => { let Waiter { id: _, waker } = move gone; waker.release() }, .None => {} }
+}
+
+/// Wakes them all. That may not be done while a lock is held.
+priv fn rouse(r: Room) {
+    let wakers = r.waiters.with { mut w =>
+        let out = Vec.new_linear<std.sys.Waker>()
+        for i in 0..w.all.len() { out.push_linear(w.all[i].waker.share()) }
+        out
+    }
+    wakers.drain_with { move w => { w.wake(); w.release() } }
+}
+
+priv fn is_stopping(r: Room) -> bool { r.stopping.load(.SeqCst) }
+
+/// Counts a request that is about to be answered. Look at `is_stopping` only after this, so that a
+/// stop either sees the request or refuses it.
+priv fn begin_answer(r: Room) { let _ = r.busy.fetch_add(1, .SeqCst) }
+
+priv fn end_answer(r: Room) { if r.busy.fetch_sub(1, .SeqCst) == 1 && is_stopping(r) { r.quiet.notify_all() } }
+
+/// Threads that WebSockets hold.
+pub fn Room.sockets_open(r: Room) -> u64 { r.used.with { mut u => u.socket_threads } }
+
+/// Files that connections are counted with.
+pub fn Room.files_open(r: Room) -> u64 { r.used.with { mut u => u.files } }
+
+/// Requests that are being answered now. WebSockets don't count.
+pub fn Room.answering(r: Room) -> u64 { r.busy.load(.SeqCst) }
+
+/// No new request is answered from now on.
+pub fn Room.stop(r: Room) {
+    r.stopping.store(true, .SeqCst)
+    if r.answering() == 0 { r.quiet.notify_all() }
+    rouse(r)
+}
+
+/// After `stop`, waits until all requests are answered or `give_up` was called. `false` when that
+/// takes longer than `ns`.
+pub fn Room.wait_until_quiet(r: Room, ns: u64) -> bool { r.quiet.wait_cancel(.Some(ns)) }
+
+pub fn Room.give_up(r: Room) { r.quiet.notify_all() }

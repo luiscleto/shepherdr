@@ -1,0 +1,380 @@
+/// JSON read and written exactly as the Go version did it, bugs included: stored files, the
+/// `--json` output and older pages depend on that.
+///
+/// A message is a struct with `@derive(core.json.Data)`, whose fields are read and written in
+/// their order. A field's own settings are in `Field`.
+///
+///     @derive(core.json.Data)
+///     pub struct Bell { terminal_id: str, @core.json.Data(name: "type", omit) kind: str }
+///
+///     let bell: Bell = core.json.read(bytes, .Strict)?
+///     let answer = core.json.write(bell, .Line)?
+///
+/// How Go's types translate:
+///
+/// | Go | Blood |
+/// |---|---|
+/// | a pointer | `Option`; `null` is `.None` |
+/// | a slice | `Vec`, which writes `[]`; `Option<Vec>` where Go can write `null` |
+/// | a map with text names | `Object`; `Option<Object>` where Go can write `null` |
+/// | `[]byte` | `std.bytes.Bytes`, as base64 |
+/// | `time.Time` | `core.text.Time` |
+/// | `json.RawMessage` | `Raw` |
+/// | text with a few known values | an enum without data; other texts are refused |
+///
+/// Three things differ from Go, all of them accidents of its memory:
+/// - Its `Decoder` reads in pieces. Where a piece ends within a wrong character or escape, its
+///   message shows only the first part.
+/// - A list that shrank and grew again within one document, by a name written three times, finds
+///   old elements there. Here they start empty.
+/// - Base64 that is broken, for a name that had some already, leaves a mix of both. Here the
+///   first stays. The fault is the same.
+namespace core.json
+
+/// Settings of a field, or of an enum's variant.
+pub struct Field {
+    /// Its name in JSON, if that isn't its own. A variant's own name is in lower case, with `_`
+    /// between words.
+    pub name: str = ""
+    /// Left out if it is zero, empty or missing, like `omitempty`. A struct is left out if all
+    /// in it is, like `omitzero`: Go's `omitempty` never leaves one out, so don't set it there.
+    pub omit: bool = false
+    /// Not in JSON at all.
+    pub skip: bool = false
+    /// On a type: what Go called it, for messages about faults, such as `herdr.Home`.
+    pub go: str = ""
+}
+
+@deriver(core.json.derive_data, attrs: core.json.Field)
+pub trait Data {
+    fn write(x: Self, mut w: Writer)
+    /// Reads the next value into `x`. What it can't use it notes and goes past. Gives whether an
+    /// `Option` that had nothing now has `x`: not if Go would still have a nil list, map or bytes.
+    fn read(mut x: Self, doc: [u8], mut r: Reader) -> bool
+    /// Whether it is zero, empty or missing.
+    fn is_blank(x: Self) -> bool
+    fn blank() -> Self
+    /// What Go calls the type.
+    fn go() -> str
+}
+
+impl Data for str {
+    fn write(x: str, mut w: Writer) { w.string(x) }
+    fn read(mut x: str, doc: [u8], mut r: Reader) -> bool {
+        if r.string(doc, "string") is .Some(v) { x = v.clone() }
+        true
+    }
+    fn is_blank(x: str) -> bool { x.is_empty() }
+    fn blank() -> str { "" }
+    fn go() -> str { "string" }
+}
+
+impl Data for bool {
+    fn write(x: bool, mut w: Writer) { w.raw(if x { "true" } else { "false" }) }
+    fn read(mut x: bool, doc: [u8], mut r: Reader) -> bool {
+        if r.null(doc, "bool") { return true }
+        let b = r.peek(doc)
+        if b == 't' || b == 'f' {
+            x = b == 't'
+            r.skip(doc)
+        } else {
+            r.unfit(doc, "bool")
+        }
+        true
+    }
+    fn is_blank(x: bool) -> bool { !x }
+    fn blank() -> bool { false }
+    fn go() -> str { "bool" }
+}
+
+impl Data for u64 {
+    fn write(x: u64, mut w: Writer) { w.out.push_u64(x) }
+    fn read(mut x: u64, doc: [u8], mut r: Reader) -> bool {
+        if r.whole(doc, "uint64", 0, 0xFFFF_FFFF_FFFF_FFFF) is .Some((_, v)) { x = v }
+        true
+    }
+    fn is_blank(x: u64) -> bool { x == 0 }
+    fn blank() -> u64 { 0 }
+    fn go() -> str { "uint64" }
+}
+
+impl Data for u32 {
+    fn write(x: u32, mut w: Writer) { w.out.push_u64(x.to_u64()) }
+    fn read(mut x: u32, doc: [u8], mut r: Reader) -> bool {
+        if r.whole(doc, "uint32", 0, 0xFFFF_FFFF) is .Some((_, v)) { x = v.to_u32() }
+        true
+    }
+    fn is_blank(x: u32) -> bool { x == 0 }
+    fn blank() -> u32 { 0 }
+    fn go() -> str { "uint32" }
+}
+
+impl Data for i64 {
+    fn write(x: i64, mut w: Writer) { w.out.push_i64(x) }
+    fn read(mut x: i64, doc: [u8], mut r: Reader) -> bool {
+        if r.whole(doc, "int", 1 << 63, (1 << 63) - 1) is .Some((negative, v)) {
+            x = if !negative { v.to_i64() } else if v == 0 { 0 } else { 0 - (v - 1).to_i64() - 1 }
+        }
+        true
+    }
+    fn is_blank(x: i64) -> bool { x == 0 }
+    fn blank() -> i64 { 0 }
+    fn go() -> str { "int" }
+}
+
+impl Data for f64 {
+    fn write(x: f64, mut w: Writer) {
+        if x != x || x - x != 0.0 {
+            w.refuse("json: unsupported value: ${if x != x { "NaN" } else if x > 0.0 { "+Inf" } else { "-Inf" }}")
+            return
+        }
+        push_float(mut w.out, x)
+    }
+    fn read(mut x: f64, doc: [u8], mut r: Reader) -> bool {
+        let .Some(digits) = r.number(doc, "float64") else { return true }
+        let v = std.num.parse_f64_bytes(digits) ?? 0.0
+        if v - v == 0.0 {
+            x = v
+        } else {
+            r.note(.Unfit { at: r.at - digits.len(), go: "float64", spelled: true, more: "" })
+        }
+        true
+    }
+    fn is_blank(x: f64) -> bool { x == 0.0 }
+    fn blank() -> f64 { 0.0 }
+    fn go() -> str { "float64" }
+}
+
+/// The shortest digits that read back the same, with an exponent only below 1e-6 and from 1e21.
+priv fn push_float(mut out: std.bytes.Bytes, x: f64) {
+    if x < 0.0 || (x == 0.0 && 1.0 / x < 0.0) { out.push_byte('-') }
+    if x == 0.0 {
+        out.push_byte('0')
+        return
+    }
+    // The digits, and how many of them stand before the point.
+    let spelled = ""
+    spelled.push_f64_shortest_compact(x.abs())
+    let digits: Vec<u8> = []
+    let point: i64 = 0
+    let seen_point = false
+    let at: u64 = 0
+    while at < spelled.len() && spelled.byte(at) != 'e' {
+        let b = spelled.byte(at)
+        at += 1
+        if b == '.' {
+            seen_point = true
+            continue
+        }
+        if digits.len() == 0 && b == '0' {
+            if seen_point { point -= 1 }
+            continue
+        }
+        digits.push(b)
+        if !seen_point { point += 1 }
+    }
+    if at < spelled.len() { point += spelled[at + 1..spelled.len()].parse_i64() ?? 0 }
+    while digits.len() > 1 && digits[digits.len() - 1] == '0' { digits.truncate(digits.len() - 1) }
+    if point > -6 && point <= 0 {
+        out.push_str("0.")
+        for _ in point..0 { out.push_byte('0') }
+        out.push_bytes(digits)
+    } else if point > 0 && point <= 21 {
+        let whole = std.num.min(point.to_u64(), digits.len())
+        out.push_bytes(digits[0..whole])
+        for _ in whole..point.to_u64() { out.push_byte('0') }
+        if whole < digits.len() {
+            out.push_byte('.')
+            out.push_bytes(digits[whole..digits.len()])
+        }
+    } else {
+        out.push_byte(digits[0])
+        if digits.len() > 1 {
+            out.push_byte('.')
+            out.push_bytes(digits[1..digits.len()])
+        }
+        out.push_str(if point > 0 { "e+" } else { "e" })
+        out.push_i64(point - 1)
+    }
+}
+
+impl<T: Data> Data for Option<T> {
+    fn write(x: Option<T>, mut w: Writer) { if x is .Some(v) { v.write(mut w) } else { w.raw("null") } }
+    fn read(mut x: Option<T>, doc: [u8], mut r: Reader) -> bool {
+        if !(r.how is .Exact) && r.null(doc, "") {
+            x = .None
+            return false
+        }
+        let had = x is .Some(_)
+        let v: T = match move x { .Some(old) => old, .None => Data.blank() }
+        let has = Data.read(mut v, doc, mut r)
+        x = if had || has { .Some(move v) } else { .None }
+        has
+    }
+    fn is_blank(x: Option<T>) -> bool { x is .None }
+    fn blank() -> Option<T> { .None }
+    fn go() -> str { "*${T.go()}" }
+}
+
+impl<T: Data> Data for Vec<T> {
+    fn write(x: Vec<T>, mut w: Writer) {
+        w.open('[')
+        for each in x {
+            w.item()
+            each.write(mut w)
+        }
+        w.close(']')
+    }
+    fn read(mut x: Vec<T>, doc: [u8], mut r: Reader) -> bool {
+        if r.peek(doc) == 'n' || r.how is .Exact { x.clear() }
+        if !r.open(doc, '[', "[]${T.go()}") { return false }
+        let n: u64 = 0
+        while r.next_item(doc) {
+            if n == x.len() { x.push(Data.blank()) }
+            Data.read(mut x[n], doc, mut r)
+            n += 1
+        }
+        x.truncate(n)
+        true
+    }
+    fn is_blank(x: Vec<T>) -> bool { x.len() == 0 }
+    fn blank() -> Vec<T> { [] }
+    fn go() -> str { "[]${T.go()}" }
+}
+
+/// Values by name, in the order of the names' bytes, which is how Go writes a map. A tree, so
+/// that a document can add to it any number of times without sorting it again.
+@derive(Eq, Show)
+pub struct Object<T> { entries: std.BTreeMap<str, T> }
+
+impl<T: Data> Data for Object<T> {
+    fn write(x: Object<T>, mut w: Writer) {
+        w.open('{')
+        x.entries.for_each(|name, value| {
+            w.name(name)
+            value.write(mut w)
+        })
+        w.close('}')
+    }
+    fn read(mut x: Object<T>, doc: [u8], mut r: Reader) -> bool {
+        if r.peek(doc) == 'n' || r.how is .Exact { x.entries.clear() }
+        if !r.open(doc, '{', "map[string]${T.go()}") { return false }
+        let entries = match move x { Object { entries: old } => old }
+        while r.next_name(doc) {
+            let name = core.text.owned(r.name.view_of())
+            let value: T = Data.blank()
+            Data.read(mut value, doc, mut r)
+            entries.insert(move name, move value)
+        }
+        x = Object { entries: move entries }
+        true
+    }
+    fn is_blank(x: Object<T>) -> bool { x.entries.is_empty() }
+    fn blank() -> Object<T> { Object { entries: std.BTreeMap.new() } }
+    fn go() -> str { "map[string]${T.go()}" }
+}
+
+/// A part of a document that is kept as it is written. Empty stands for `null`.
+@derive(Eq, Show)
+pub struct Raw { doc: Vec<u8> }
+
+impl Data for Raw {
+    fn write(x: Raw, mut w: Writer) { if x.doc.len() == 0 { w.raw("null") } else { w.document(x.doc) } }
+    fn read(mut x: Raw, doc: [u8], mut r: Reader) -> bool {
+        r.peek(doc)
+        let start = r.at
+        r.skip(doc)
+        x.doc = doc[start..r.at].to_vec()
+        true
+    }
+    fn is_blank(x: Raw) -> bool { x.doc.len() == 0 }
+    fn blank() -> Raw { Raw { doc: [] } }
+    fn go() -> str { "jsontext.Value" }
+}
+
+impl Data for std.bytes.Bytes {
+    fn write(x: std.bytes.Bytes, mut w: Writer) { w.raw("\"${core.text.Base64.write(.Standard, x.view_of())}\"") }
+    fn read(mut x: std.bytes.Bytes, doc: [u8], mut r: Reader) -> bool {
+        // Go also takes a list of numbers.
+        if r.peek(doc) == '[' {
+            if !r.open(doc, '[', "[]uint8") { return false }
+            let old = x.view_of().to_vec()
+            x.clear()
+            while r.next_item(doc) {
+                let before = if x.len() < old.len() { old[x.len()] } else { 0 }
+                x.push_byte(if r.whole(doc, "uint8", 0, 255) is .Some((_, v)) { v.to_u8() } else { before })
+            }
+            return true
+        }
+        if r.peek(doc) == 'n' { x.clear() }
+        let start = r.at
+        let .Some(text) = r.string(doc, "[]uint8") else { return false }
+        let data = core.text.Base64.read(.Standard, text) catch {
+            e => {
+                r.note(.Unfit { at: start, go: "[]uint8", spelled: false, more: e.text() })
+                return false
+            }
+        }
+        x = std.bytes.Bytes.from_vec(move data)
+        true
+    }
+    fn is_blank(x: std.bytes.Bytes) -> bool { x.is_empty() }
+    fn blank() -> std.bytes.Bytes { std.bytes.Bytes.new() }
+    fn go() -> str { "[]uint8" }
+}
+
+impl Data for core.text.Time {
+    fn write(x: core.text.Time, mut w: Writer) {
+        let text = x.json() catch {
+            core.text.BadTime { text } => {
+                w.refuse("json: error calling MarshalJSON for type *time.Time: $text")
+                return
+            }
+        }
+        w.string(text)
+    }
+    fn read(mut x: core.text.Time, doc: [u8], mut r: Reader) -> bool {
+        let .Some(text) = r.string(doc, "time.Time") else { return true }
+        x = core.text.parse_time(text) catch {
+            core.text.BadTime { text } => {
+                r.note(.Own { text })
+                return true
+            }
+        }
+        true
+    }
+    fn is_blank(x: core.text.Time) -> bool { x == core.text.NO_TIME }
+    fn blank() -> core.text.Time { core.text.NO_TIME }
+    fn go() -> str { "time.Time" }
+}
+
+/// Bytes as base64 with `-` and `_` and no `=` at the end, which passkeys use. Reading takes any
+/// number of `=`.
+@derive(Eq, Show)
+pub struct UrlBytes { bytes: Vec<u8> }
+
+impl Data for UrlBytes {
+    fn write(x: UrlBytes, mut w: Writer) { w.raw("\"${core.text.Base64.write(.RawUrl, x.bytes)}\"") }
+    fn read(mut x: UrlBytes, doc: [u8], mut r: Reader) -> bool {
+        if r.null(doc, "protocol.URLEncodedBase64") { return false }
+        if r.peek(doc) != '"' {
+            r.skip(doc)
+            r.note(.Own { text: "error unmarshalling url encoded base64: expected a JSON string" })
+            return false
+        }
+        let text = r.string(doc, "protocol.URLEncodedBase64") ?? ""
+        let end = text.len()
+        while end > 0 && text.byte(end - 1) == '=' { end -= 1 }
+        let bytes: [u8] = text
+        x.bytes = core.text.Base64.read(.RawUrl, bytes[0..end]) catch {
+            e => {
+                r.note(.Own { text: e.text() })
+                return false
+            }
+        }
+        true
+    }
+    fn is_blank(x: UrlBytes) -> bool { x.bytes.len() == 0 }
+    fn blank() -> UrlBytes { UrlBytes { bytes: [] } }
+    fn go() -> str { "protocol.URLEncodedBase64" }
+}

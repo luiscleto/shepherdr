@@ -1,0 +1,287 @@
+/// WebSockets: turning a request into one, and its messages.
+///
+/// What a handler calls is named `serve.socket…`. The work is done by private functions of `serve`,
+/// because only those may change an `Exchange`.
+namespace serve
+
+@derive(Copy)
+pub struct serve.socket.Options {
+    /// Longest message a browser may send.
+    most_bytes: u64,
+    /// Ends the connection when no answer to a ping has come for this long.
+    pong_within: Option<u64> = .None,
+    /// Threads and open files that this connection has when it has most, its own included.
+    threads: u64 = 1,
+    files: u64 = CONNECTION_FILES,
+}
+
+pub enum serve.socket.Event {
+    Text(std.bytes.Bytes),
+    Binary(std.bytes.Bytes),
+    /// Someone called `wake` on a post.
+    Woken,
+    TimedOut,
+    Closed,
+}
+
+/// How long one message may take to be sent.
+priv const SEND_TIME: u64 = 10 * SECOND
+/// With this much waiting to be sent, nothing more is read.
+priv const MOST_WAITING: u64 = 262_144
+
+/// What a connection knows as a WebSocket.
+struct Talk {
+    on: bool,
+    /// Nothing more comes and nothing more is sent.
+    over: bool,
+    frames: Frames,
+    threads: u64,
+    files: u64,
+    pong_within: Option<u64>,
+    /// When the connection ends without a pong.
+    silent_at: Option<u64>,
+    /// Where each message that is waiting to be sent ends, counted from the first byte of the
+    /// connection, and when the first of them must be gone.
+    ends: Vec<u64>,
+    send_by: Option<u64>,
+    /// Messages from the browser and calls from others take turns.
+    browser_first: bool,
+}
+
+fn Talk.none() -> Talk {
+    Talk {
+        on: false, over: true, frames: Frames.new(0), threads: 0, files: 0, pong_within: .None,
+        silent_at: .None, ends: [], send_by: .None, browser_first: true,
+    }
+}
+
+/// Go's websocket package reads lists of words more strictly than its server does.
+priv fn names_token(h: Head, name: [u8], word: [u8]) -> bool {
+    for i in 0..h.count(name) {
+        let text = h.nth(name, i) ?? b""
+        let at: u64 = 0
+        while true {
+            while at < text.len() && is_space(text[at]) { at += 1 }
+            let from = at
+            while at < text.len() && is_token_byte(text[at]) { at += 1 }
+            let to = at
+            if to == from { break }
+            while at < text.len() && is_space(text[at]) { at += 1 }
+            if at < text.len() && text[at] != 44 { break }
+            if same(text[from..to], word) { return true }
+            if at >= text.len() { break }
+            at += 1
+        }
+    }
+    false
+}
+
+priv fn refuse_socket(mut x: Exchange, status: u16) -> bool needs { Wire } {
+    x.set("Sec-Websocket-Version", "13")
+    x.error(status, status_text(status))
+    false
+}
+
+/// Whether the page that asks belongs to this host. No Origin at all is not a browser.
+priv fn is_own_page(h: Head) -> bool {
+    let .Some(origin) = h.get(b"origin") else { return true }
+    match try read_target(origin, false) {
+        .Ok(t) => equal(core.text.lower(t.host), core.text.lower(h.host()))
+        .Err(_) => false
+    }
+}
+
+/// Turns the request into a WebSocket. `false` when it can't be one; then this has answered.
+/// The request itself is gone after this, so read before it what is still needed.
+pub fn serve.socket.open(mut x: Exchange, move permit: Permit, options: serve.socket.Options) -> bool needs { Wire } {
+    permit.release()
+    open_socket(mut x, options)
+}
+
+priv fn open_socket(mut x: Exchange, options: serve.socket.Options) -> bool needs { Wire } {
+    if x.started() || x.socket.on { return false }
+    if !names_token(x.head, b"connection", b"upgrade") { return refuse_socket(mut x, 400) }
+    if !names_token(x.head, b"upgrade", b"websocket") {
+        x.set("Upgrade", "websocket")
+        return refuse_socket(mut x, 426)
+    }
+    if !equal(x.head.method, b"GET") { return refuse_socket(mut x, 405) }
+    if !names_token(x.head, b"sec-websocket-version", b"13") { return refuse_socket(mut x, 400) }
+    if !is_own_page(x.head) { return refuse_socket(mut x, 403) }
+    let key = copy(x.head.get(b"sec-websocket-key") ?? b"")
+    let nonce = core.text.Base64.Standard.read(key) ?? []
+    if nonce.len() != 16 { return refuse_socket(mut x, 400) }
+
+    if !x.room.with({ r => take_socket(r, options.threads, options.files) }) {
+        x.error(503, "Too many open connections")
+        return false
+    }
+    match try x.link.poll.waker(std.sys.WAKE_TOKEN) {
+        .Ok(waker) => {
+            match std.mem.replace(mut x.mail, .Some(Mail.new(move waker))) { .Some(old) => old.close(), .None => {} }
+        }
+        .Err(_) => {
+            x.room.with { r => give_socket(r, options.threads, options.files) }
+            x.error(503, "Too many open connections")
+            return false
+        }
+    }
+    // Neither short room nor a stop means a WebSocket.
+    x.stand_down()
+    x.room.with { r => end_answer(r) }
+    let now = std.sys.Clock.now()
+    x.socket = Talk {
+        on: true, over: false, frames: Frames.new(options.most_bytes), threads: options.threads, files: options.files,
+        pong_within: options.pong_within, silent_at: .None, ends: [], send_by: .None, browser_first: true,
+    }
+    if options.pong_within is .Some(ns) { x.socket.silent_at = .Some(now + ns) }
+    // Go ends a connection whose client doesn't wait for the answer.
+    // A connection that is gone shows at the next look.
+    let _ = x.link.take(1)
+    if x.link.rx.len() > 0 {
+        x.socket.over = true
+        x.link.broken = true
+        return false
+    }
+
+    key.push_str("258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    x.link.tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+    x.link.tx.push_str(core.text.Base64.Standard.write(std.crypto.sha1(key)))
+    x.link.tx.push_str("\r\n\r\n")
+    x.queued(5 * SECOND)
+    x.push_messages()
+    // Up to a megabyte of headers would stay for as long as the connection is open.
+    x.head = Head.new()
+    x.params = []
+    x.link.give_back()
+    true
+}
+
+/// A handle that any task may use to reach this connection. `.None` before `open` has worked.
+pub fn serve.socket.post(x: Exchange) -> Option<Post> {
+    match x.mail { .Some(m) => .Some(m.own.share()), .None => .None }
+}
+
+/// Queues one text message. `false` once the connection has ended.
+pub fn serve.socket.send(mut x: Exchange, text: [u8]) -> bool needs { Wire } { put_message(mut x, 1, text) }
+
+/// Queues a ping. The answer counts for `pong_within`.
+pub fn serve.socket.ping(mut x: Exchange) -> bool needs { Wire } { put_message(mut x, 9, b"") }
+
+priv fn put_message(mut x: Exchange, opcode: u8, data: [u8]) -> bool needs { Wire } {
+    if x.socket.over || x.link.broken { return false }
+    push_frame(mut x.link.tx, opcode, data)
+    x.queued(SEND_TIME)
+    x.push_messages()
+    !x.link.broken
+}
+
+/// Notes the end of what was just queued. As in Go, a message's time starts when the one before it
+/// is gone. `time` is for this one, if none is before it.
+priv fn Exchange.queued(mut x: Exchange, time: u64) needs { Wire } {
+    if x.socket.ends.len() == 0 { x.socket.send_by = .Some(std.sys.Clock.now() + time) }
+    x.socket.ends.push(x.link.gone + x.link.pending())
+}
+
+/// Sends what the connection takes, and starts the time of the next message for each that is gone.
+priv fn Exchange.push_messages(mut x: Exchange) needs { Wire } {
+    x.link.push()
+    let gone: u64 = 0
+    while gone < x.socket.ends.len() && x.socket.ends[gone] <= x.link.gone { gone += 1 }
+    if gone == 0 { return }
+    x.socket.ends = x.socket.ends[gone..].to_vec()
+    x.socket.send_by = if x.socket.ends.len() > 0 { .Some(std.sys.Clock.now() + SEND_TIME) } else { .None }
+}
+
+/// Waits for the next thing that happens, at most until `until` on `std.sys.Clock.now()`.
+/// Messages that were queued are sent meanwhile. `.Woken` and `.TimedOut` come only when all of
+/// them are gone.
+pub fn serve.socket.next(mut x: Exchange, until: Option<u64>) -> serve.socket.Event needs { Wire } { next_event(mut x, until, true) }
+
+/// The same without reading, for a handler that has no place for another message now. The browser
+/// then waits, as soon as the system's own buffers are full. A lost connection still answers
+/// `.Closed`; a browser that has only ended its side is noticed when `next` has read what it sent.
+/// `Options.pong_within` counts on, but only `next` looks at it, because pongs aren't read here.
+pub fn serve.socket.wait(mut x: Exchange, until: Option<u64>) -> serve.socket.Event needs { Wire } { next_event(mut x, until, false) }
+
+priv fn next_event(mut x: Exchange, until: Option<u64>, reads: bool) -> serve.socket.Event needs { Wire } {
+    loop {
+        if x.socket.over || x.link.broken { return .Closed }
+        if x.mail is .Some(m) { if m.hung_up() { return break_off(mut x) } }
+        // The handler may have been away for long. What happened meanwhile counts before the time does.
+        if passed(x.socket.send_by) { x.link.wait(.Some(0)) }
+        x.push_messages()
+        if x.link.broken { return .Closed }
+        let idle = x.link.pending() == 0
+        if passed(x.socket.send_by) || (reads && passed(x.socket.silent_at)) || (!reads && x.link.lost) { return break_off(mut x) }
+
+        if idle && (!reads || !x.socket.browser_first) {
+            x.socket.browser_first = true
+            if x.mail is .Some(m) { if m.woken() { return .Woken } }
+            if passed(until) { return .TimedOut }
+            let posted: Option<std.bytes.Bytes> = match x.mail { .Some(m) => m.take(), .None => .None }
+            if posted is .Some(text) {
+                // If this breaks the link, the loop starts with seeing that.
+                let _ = put_message(mut x, 1, text)
+                continue
+            }
+            x.socket.browser_first = false
+        }
+        if !reads { x.link.wait(if idle { until } else { x.socket.send_by }); continue }
+
+        if x.link.pending() < MOST_WAITING {
+            let waiting = x.link.gone + x.link.pending()
+            match x.socket.frames.step(mut x.link.rx, mut x.link.tx) {
+                .Text(text) => { x.socket.browser_first = false; return .Text(move text) }
+                .Binary(data) => { x.socket.browser_first = false; return .Binary(move data) }
+                .Pong => {
+                    x.socket.browser_first = false
+                    if x.socket.pong_within is .Some(ns) { x.socket.silent_at = .Some(std.sys.Clock.now() + ns) }
+                    continue
+                }
+                .Closed => {
+                    // The closing message gets a second to go out, with all that is before it.
+                    x.socket.over = true
+                    x.socket.ends = []
+                    x.socket.send_by = .Some(std.sys.Clock.now() + SECOND)
+                    return .Closed
+                }
+                .More => {}
+            }
+            // The answer to a ping.
+            if x.link.gone + x.link.pending() > waiting { x.queued(SEND_TIME); if idle { continue } }
+            match x.link.take(16_384) {
+                .Bytes { .. } => { x.socket.browser_first = false; continue }
+                .Closed | .Lost => return break_off(mut x)
+                .Nothing => x.link.give_back()
+            }
+        }
+        if idle && x.socket.browser_first { x.socket.browser_first = false; continue }
+        x.link.wait(soonest(x.socket.silent_at, if idle { until } else { x.socket.send_by }))
+    }
+}
+
+priv fn break_off(mut x: Exchange) -> serve.socket.Event {
+    x.socket.over = true
+    x.link.broken = true
+    .Closed
+}
+
+/// Ends the queue of posts: a task that waits in `send` gets `false`. A handler with a second task
+/// calls this before it joins that task.
+pub fn serve.socket.end(mut x: Exchange) { if x.mail is .Some(m) { m.texts.close() } }
+
+/// Ends the WebSocket after its handler: sends what is still queued and frees its place.
+priv fn finish_socket(mut x: Exchange) needs { Wire } {
+    // Whatever is still queued has its time, see `queued`, so this ends.
+    while !x.link.broken {
+        x.push_messages()
+        if x.link.pending() == 0 || passed(x.socket.send_by) { break }
+        x.link.wait(x.socket.send_by)
+    }
+    x.drop_mail()
+    x.socket.over = true
+    let threads = x.socket.threads
+    let files = x.socket.files
+    x.room.with { r => give_socket(r, threads, files) }
+}

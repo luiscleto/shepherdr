@@ -1,0 +1,246 @@
+/// Turns one complete read of the Herdr TUI into Home.
+namespace herdr.tui
+
+priv fn incoherent(detail: str) -> herdr.core.Failure { .Wrong { text: "Herdr returned an incoherent snapshot: $detail" } }
+
+/// Where things are in a snapshot, by their ids.
+priv struct Index { workspaces: std.BTreeMap<str, u64>, tabs: std.BTreeMap<str, u64>, panes: std.BTreeMap<str, u64> }
+
+/// Refuses a snapshot whose parts don't belong together.
+priv fn check(s: Snapshot) -> Index fails { herdr.core.Failure } {
+    let i = Index { workspaces: std.BTreeMap.new(), tabs: std.BTreeMap.new(), panes: std.BTreeMap.new() }
+    for n in 0..s.workspaces.len() {
+        let w: view Workspace = s.workspaces[n]
+        if w.workspace_id == "" { fail incoherent("workspace has an empty id") }
+        if i.workspaces.contains(w.workspace_id) { fail incoherent("workspace id is duplicated") }
+        i.workspaces.insert(w.workspace_id.clone(), n)
+    }
+    for n in 0..s.tabs.len() {
+        let t: view Tab = s.tabs[n]
+        if t.tab_id == "" { fail incoherent("tab has an empty id") }
+        if i.tabs.contains(t.tab_id) { fail incoherent("tab id is duplicated") }
+        if !i.workspaces.contains(t.workspace_id) { fail incoherent("tab references an unknown workspace") }
+        i.tabs.insert(t.tab_id.clone(), n)
+    }
+    for w in s.workspaces {
+        if w.active_tab_id == "" { continue }
+        let there = if i.tabs.get_cloned(w.active_tab_id) is .Some(n) { s.tabs[n].workspace_id == w.workspace_id } else { false }
+        if !there { fail incoherent("workspace active tab is unknown or mismatched") }
+    }
+    let terminals: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for n in 0..s.panes.len() {
+        let p: view Pane = s.panes[n]
+        if p.pane_id == "" || p.terminal_id == "" { fail incoherent("pane has an empty pane or terminal id") }
+        if i.panes.contains(p.pane_id) { fail incoherent("pane id is duplicated") }
+        if terminals.contains(p.terminal_id) { fail incoherent("terminal id is duplicated") }
+        // A tab's workspace is known.
+        let there = if i.tabs.get_cloned(p.tab_id) is .Some(t) { s.tabs[t].workspace_id == p.workspace_id } else { false }
+        if !there { fail incoherent("pane references an unknown or mismatched tab") }
+        i.panes.insert(p.pane_id.clone(), n)
+        terminals.insert(p.terminal_id.clone(), true)
+    }
+    let (workspace, tab) = (s.focused_workspace_id.clone(), s.focused_tab_id.clone())
+    if workspace != "" && !i.workspaces.contains(workspace) { fail incoherent("focused workspace is unknown") }
+    if tab != "" {
+        let there = if i.tabs.get_cloned(tab) is .Some(n) { workspace == "" || s.tabs[n].workspace_id == workspace } else { false }
+        if !there { fail incoherent("focused tab is unknown or mismatched") }
+    }
+    if s.focused_pane_id != "" {
+        let there = false
+        if i.panes.get_cloned(s.focused_pane_id) is .Some(n) {
+            there = (workspace == "" || s.panes[n].workspace_id == workspace) && (tab == "" || s.panes[n].tab_id == tab)
+        }
+        if !there { fail incoherent("focused pane is unknown or mismatched") }
+    }
+    i
+}
+
+/// An agent, and the key of its shortcuts.
+@derive(Eq, Show)
+priv struct Shown { agent: core.model.home.Agent, key: str }
+
+/// The agents by their panes.
+priv fn read_agents(s: Snapshot, i: Index) -> std.BTreeMap<str, Shown> fails { herdr.core.Failure } {
+    let agents: std.BTreeMap<str, Shown> = std.BTreeMap.new()
+    for a in s.agents {
+        let .Some(status) = read_status(a.agent_status.text) else { fail .Wrong { text: "Herdr returned unsupported agent status ${core.text.quote(a.agent_status.text)}" } }
+        let there = false
+        if i.panes.get_cloned(a.pane_id) is .Some(n) {
+            let p: view Pane = s.panes[n]
+            there = p.workspace_id == a.workspace_id && p.tab_id == a.tab_id && p.terminal_id == a.terminal_id
+        }
+        if !there { fail incoherent("agent references an unknown or mismatched terminal") }
+        if agents.contains(a.pane_id) { fail incoherent("pane has duplicate agent decoration") }
+        let kind = first([a.display_agent.clone(), a.agent.clone()])
+        let name = first([a.name.clone(), a.title.clone(), .Some(kind.clone()), .Some("Agent")])
+        agents.insert(a.pane_id.clone(), Shown {
+            agent: core.model.home.Agent { kind, name, status, pinned: .None }
+            // The agent that the Herdr TUI found. `display_agent` can be any text.
+            key: herdr.core.known_agent(a.agent ?? "")
+        })
+    }
+    agents
+}
+
+/// The first text that isn't empty.
+priv fn first(texts: [Option<str>]) -> str {
+    let found = ""
+    for text in texts {
+        if found == "" { found = text.clone() ?? "" }
+    }
+    found
+}
+
+pub fn project(s: Snapshot) -> core.model.home.Home fails { herdr.core.Failure } {
+    let index = check(s)?
+    let agents = read_agents(s, index)?
+    let checkouts = s.checkouts()
+    let manages = manages_terminals(s.version)
+
+    // Each in the order of the snapshot.
+    let tabs: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    for n in 0..s.tabs.len() { put(mut tabs, s.tabs[n].workspace_id, n) }
+    let panes: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    for n in 0..s.panes.len() { put(mut panes, s.panes[n].tab_id, n) }
+    let layouts: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    for n in 0..s.layouts.len() { put(mut layouts, s.layouts[n].tab_id, n) }
+
+    let home = core.model.home.Home { actions: .None, app_window: .None, blocked_count: 0, error_count: 0, working_count: 0, workspaces: [] }
+    for w in s.workspaces {
+        let actions = s.actions(checkouts, w.workspace_id)
+        let order = tabs.get_cloned(w.workspace_id) ?? []
+        order.sort_by(|a, b| if s.tabs[a].number.n != s.tabs[b].number.n { s.tabs[a].number.n.cmp(s.tabs[b].number.n) } else { s.tabs[a].tab_id.cmp(s.tabs[b].tab_id) })
+        let shown: Vec<core.model.home.Tab> = []
+        let count: u64 = 0
+        for n in order {
+            let t: view Tab = s.tabs[n]
+            let here = panes.get_cloned(t.tab_id) ?? []
+            count += here.len()
+            let terminals = [terminal(s.panes[p], agents.get_cloned(s.panes[p].pane_id), manages) for p in in_order(s, here, layouts.get_cloned(t.tab_id) ?? [], t)]
+            shown.push(core.model.home.Tab { current: t.tab_id == w.active_tab_id, id: t.tab_id.clone(), label: if t.label == "" { "Tab" } else { t.label.clone() }, manual_name: .None, number: t.number.n, terminals: move terminals })
+        }
+        let closes = actions.contains(.CloseWorkspace) || actions.contains(.CloseGroup)
+        if manages && (count > 1 || closes) {
+            for t in 0..shown.len() { for n in 0..shown[t].terminals.len() { shown[t].terminals[n].actions.push(.CloseTerminal) } }
+        }
+        let checkout_path: Option<str> = if s.target(checkouts, .CreateWorktree, w.workspace_id) is .Some(t) && t.checkout_path != "" { .Some(t.checkout_path.clone()) } else { .None }
+        let one = core.model.home.Workspace {
+            agent_counts: .None, actions, checkout_path, group_agent_counts: .None, id: w.workspace_id.clone()
+            label: if w.label == "" { "Workspace" } else { w.label.clone() }, manual_name: .None, number: w.number.n, tabs: move shown, worktrees: .None
+        }
+        let counts = core.model.home.NO_AGENTS
+        counts.add(one)
+        home.working_count += counts.working
+        home.blocked_count += counts.blocked
+        if counts != core.model.home.NO_AGENTS { one.agent_counts = .Some(counts) }
+        title_terminals(mut one, count)
+        home.workspaces.push(move one)
+    }
+    home.workspaces = group_worktrees(move home.workspaces, checkouts)
+    home
+}
+
+priv fn put(mut lists: std.BTreeMap<str, Vec<u64>>, name: str, n: u64) {
+    let list = lists.remove(name) ?? []
+    list.push(n)
+    lists.insert(name.clone(), move list)
+}
+
+priv fn terminal(p: Pane, shown: Option<Shown>, manages: bool) -> core.model.home.Terminal {
+    let actions: Vec<core.model.home.TerminalAction> = []
+    // A split needs a folder to start in.
+    if manages && p.cwd != "" { actions.push(.SplitTerminal) }
+    if manages { actions.push(.RenameTerminal) }
+    let manual_name: Option<str> = if p.label is .Some(label) && label != "" { .Some(label.clone()) } else { .None }
+    let agent: Option<core.model.home.Agent> = .None
+    let agent_key = ""
+    let title = first([.Some(p.terminal_title_stripped.clone()), .Some(p.terminal_title.clone()), .Some("Terminal")])
+    if shown is .Some(a) {
+        agent = .Some(a.agent.clone())
+        agent_key = a.key.clone()
+        if a.agent.name != "Agent" { title = a.agent.name.clone() }
+    }
+    if manual_name is .Some(name) { title = name.clone() }
+    core.model.home.Terminal { actions, agent, agent_key, manual_name, pane_id: p.pane_id.clone(), terminal_id: p.terminal_id.clone(), title }
+}
+
+/// A tab's panes as they stand on the screen, from the top and then from the left. Where that
+/// isn't completely known, they go by their ids.
+priv fn in_order(s: Snapshot, panes: Vec<u64>, layouts: Vec<u64>, t: Tab) -> Vec<u64> {
+    let by_id = panes.clone()
+    by_id.sort_by(|a, b| s.panes[a].pane_id.cmp(s.panes[b].pane_id))
+    if layouts.len() != 1 { return by_id }
+    let layout: view Layout = s.layouts[layouts[0]]
+    if layout.workspace_id != t.workspace_id || layout.zoomed || layout.panes.len() != panes.len() { return by_id }
+    // By their ids, so that this decides where two stand at the same place.
+    let placed: Vec<(i64, i64, u64)> = []
+    for n in by_id {
+        let at: Option<Rectangle> = .None
+        for shown in layout.panes {
+            if shown.pane_id != s.panes[n].pane_id { continue }
+            if at is .Some(_) { return by_id }
+            at = .Some(shown.rect)
+        }
+        let .Some(r) = at else { return by_id }
+        if r.width <= 0 || r.height <= 0 { return by_id }
+        placed.push((r.y, r.x, n))
+    }
+    placed.sort_by(|a, b| if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) })
+    [each.2 for each in placed]
+}
+
+/// A workspace's lone terminal has the workspace's name. Where several in one tab have the same
+/// title, each gets a number that makes a title nobody has. A name that a person gave stays.
+priv fn title_terminals(mut w: core.model.home.Workspace, count: u64) {
+    for t in 0..w.tabs.len() {
+        if count != 1 { number_titles(mut w.tabs[t].terminals) }
+        if count == 1 && w.tabs[t].terminals.len() == 1 && w.tabs[t].terminals[0].manual_name is .None { w.tabs[t].terminals[0].title = w.label.clone() }
+    }
+}
+
+priv fn number_titles(mut terminals: Vec<core.model.home.Terminal>) {
+    // How many had each title, and which numbered ones were made.
+    let titles: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for each in terminals { titles.insert(each.title.clone(), (titles.get_cloned(each.title) ?? 0) + 1) }
+    let numbers: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for n in 0..terminals.len() {
+        let base = terminals[n].title.clone()
+        if terminals[n].manual_name is .Some(_) || (titles.get_cloned(base) ?? 0) < 2 { continue }
+        let number = numbers.get_cloned(base) ?? 0
+        loop {
+            number += 1
+            if !titles.contains("$base $number") { break }
+        }
+        numbers.insert(base.clone(), number)
+        titles.insert("$base $number", 1)
+        terminals[n].title = "$base $number"
+    }
+}
+
+/// Puts linked checkouts under the workspace that has their repository, if exactly one does.
+priv fn group_worktrees(move all: Vec<core.model.home.Workspace>, c: Checkouts) -> Vec<core.model.home.Workspace> {
+    let linked: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    let out: Vec<core.model.home.Workspace> = []
+    for n in 0..all.len() {
+        if c.places.get_view(all[n].id) is .Some(.In { checkout }) && checkout.linked && c.roots.get_cloned(checkout.repository) == .Some(1) { put(mut linked, checkout.repository, n) }
+    }
+    for w in all {
+        let .Some(.In { checkout }) = c.places.get_view(w.id) else {
+            out.push(w.clone())
+            continue
+        }
+        let .Some(children) = linked.get_cloned(checkout.repository) else {
+            out.push(w.clone())
+            continue
+        }
+        if checkout.linked { continue }
+        let counts = core.model.home.NO_AGENTS
+        counts.add(w)
+        for n in children { counts.add(all[n]) }
+        let parent = w.clone()
+        parent.worktrees = .Some([all[n].clone() for n in children])
+        if counts != core.model.home.NO_AGENTS { parent.group_agent_counts = .Some(counts) }
+        out.push(move parent)
+    }
+    out
+}

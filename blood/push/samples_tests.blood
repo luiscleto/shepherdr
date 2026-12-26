@@ -1,0 +1,97 @@
+/// What `push/check/_go/samples_test.go` recorded of today's Shepherdr.
+namespace push
+
+
+test "addresses as recorded" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "public.tsv" }
+        for r in core.samples.rows("push/public.tsv") { c.same(r[0], "${is_public(std.sys.IpAddr.parse(r[0].to_str()?)?)}", r[1]) }
+        assert c.done()
+    }
+}
+
+test "encryption as recorded" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "seal.tsv" }
+        for r in core.samples.rows("push/seal.tsv") {
+            let to = BrowserKeys { auth: core.text.owned(r[1]), p256dh: core.text.owned(r[2]) }
+            c.same(r[0], seal(r[0], to, scalar(r[3]).get()?, r[4], PADDED)?, r[5])
+        }
+        assert c.done()
+    }
+}
+
+/// Keeps the log as lines.
+priv layer Lines(all: std.sync.Mutex<Vec<str>>): std.Log {
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let line = "${if level is .Debug { "DEBUG" } else { "INFO" }} $msg"
+        for f in fields { if f is .Str(name, value) { line = "$line $name=$value" } }
+        all.with { mut all => all.push(line) }
+    }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+
+/// The same snapshot as Herdr Core's own type.
+priv fn of_core(s: herdr.tui.Snapshot, no_layout: bool) -> herdr.core.Snapshot {
+    herdr.core.Snapshot {
+        no_layout
+        spaces: [herdr.core.OpenSpace { id: w.workspace_id.clone(), label: w.label.clone(), number: 1 } for w in s.workspaces]
+        tabs: [herdr.core.OpenTab { id: t.tab_id.clone(), space: t.workspace_id.clone(), name: t.label.clone(), number: 1, panes: 1 } for t in s.tabs]
+        panes: [herdr.core.Pane { address: p.pane_id.clone(), terminal_id: p.terminal_id.clone(), space: p.workspace_id.clone(), tab: p.tab_id.clone(), folder: "", title: "", own_name: "" } for p in s.panes]
+        agents: [herdr.core.Reported { address: a.pane_id.clone(), terminal_id: a.terminal_id.clone(), space: a.workspace_id.clone(), tab: a.tab_id.clone(), status: if a.agent_status.text == "error" { .Error } else { herdr.tui.read_status(a.agent_status.text) ?? .Unknown } } for a in s.agents]
+    }
+}
+
+priv fn terminal(words: [str]) -> Option<Terminal> {
+    if words.len() < 4 { return .None }
+    .Some(Terminal { herdr: words[0].clone(), pane_id: words[1].clone(), terminal_id: words[2].clone(), place: words[3].clone() })
+}
+
+priv fn steps(json: str) -> Vec<Step> fails { core.json.Fault } {
+    let lines: Vec<Vec<str>> = core.json.read(json, .Strict)?
+    [Step { what: w[0].clone(), to: w[1].clone(), whom: w[2].clone(), who: w[3].clone(), terminal: terminal(w[4..w.len()]) } for w in lines]
+}
+
+priv fn happened(m: Manager, log: std.sync.Mutex<Vec<str>>, r: Vec<str>) fails { core.json.Fault, std.Malformed, std.Overflow } {
+    provide { Lines(log) } {
+        match r[0] {
+            "heard tui" => m.heard_tui(core.json.read(r[1], .Whole)?, r[2] == "true")
+            "heard core" => m.heard_core(of_core(core.json.read(r[1], .Whole)?, r[3] == "true"), r[2] == "true")
+            "shared" => { let words: Vec<str> = core.json.read(r[1], .Whole)?; m.shared(terminal(words), r[2]) }
+            "trusted" => m.trusted(r[1])
+            "stopped" => m.ticket_stopped(r[1].parse_i64()?, steps(r[2])?)
+            _ => m.ticket_changed(r[1].parse_i64()?, steps(r[2])?)
+        }
+    }
+}
+
+test "events as recorded" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "events.tsv" }
+        let log = std.sync.Mutex.new<Vec<str>>([])
+        defer { let _ = std.sync.Mutex.into_inner(move log) }
+        let m = Manager.new(Store.unavailable(""))
+        defer m.close()
+        for r in core.samples.rows("push/events.tsv") {
+            let cells = [core.text.owned(each) for each in r]
+            if cells[0] == "new" {
+                m.core.with { mut w => w = new_watched(CORE) }
+                m.tui.with { mut w => w = new_watched(TUI) }
+                continue
+            }
+            happened(m, log, cells)?
+            let lines = log.with { mut all => let now = std.text.join(all, "\n"); all = []; now }
+            c.same("${cells[0]} ${cells[1]} ${cells[2]}: log", lines, r[4])
+
+            let choices: Choices = core.json.read(cells[5], .Strict)?
+            let messages: Vec<str> = []
+            while m.waiting.try_recv() is .Ok(e) {
+                messages.push(if narrowed(e, choices) is .Some(mine) { core.text.owned(payload_of(mine)?.view_of()) } else { "not chosen" })
+            }
+            c.same("${cells[0]} ${cells[1]} ${cells[2]}: messages", std.text.join(messages, "\n"), r[6])
+        }
+        assert c.done()
+    }
+}

@@ -1,0 +1,49 @@
+/// Herdr Core's framed mode: several streams on one connection, each piece with a short head.
+namespace herdr.core
+
+pub const DATA: u8 = 0
+pub const CREDIT: u8 = 1
+pub const CLOSE: u8 = 2
+pub const RESIZE: u8 = 3
+
+const HEAD: u64 = 9
+pub const MOST_IN_FRAME: u64 = 16 << 20
+
+@derive(Eq, Show)
+pub struct Frame { channel: u32, kind: u8, payload: Vec<u8> }
+
+/// The next whole frame at the start of `got`, which loses it.
+pub fn take_frame(mut got: std.bytes.Bytes) -> Option<Frame> fails { Failure } {
+    let f = first_frame(got.view_of())?
+    if f is .Some(f) { got.consume(f.size()) }
+    f
+}
+
+/// How long it was, with its head.
+fn Frame.size(f: Frame) -> u64 { HEAD + f.payload.len() }
+
+/// The whole frame that `bytes` begin with.
+fn first_frame(bytes: [u8]) -> Option<Frame> fails { Failure } {
+    let r = std.bytes.Reader.new(bytes)
+    let channel = r.u32_le() ?? return .None
+    let kind = r.u8() ?? return .None
+    let length = r.u32_le() ?? return .None
+    if length.to_u64() > MOST_IN_FRAME { fail .Wrong { text: "Herdr Core frame of ${length} bytes exceeds the protocol limit" } }
+    let payload = r.take(length.to_u64()) ?? return .None
+    .Some(Frame { channel, kind, payload: payload.to_vec() })
+}
+
+pub fn put_frame(mut out: std.bytes.Bytes, channel: u32, kind: u8, payload: [u8]) {
+    out.push_u32_le(channel)
+    out.push_byte(kind)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_bytes(payload)
+}
+
+/// Tells Herdr Core that so many bytes of a stream were used, so that it may send as many more.
+pub fn put_credit(mut out: std.bytes.Bytes, channel: u32, bytes: u64) {
+    out.push_u32_le(channel)
+    out.push_byte(CREDIT)
+    out.push_u32_le(4)
+    out.push_u32_le(bytes.to_u32())
+}

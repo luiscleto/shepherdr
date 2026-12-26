@@ -1,0 +1,4 @@
+namespace core
+
+/// The variable that Shepherdr's first process gives its server. It stays between those two.
+pub const SERVER_MARK: str = "SHEPHERDR_SERVER"

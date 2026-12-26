@@ -1,0 +1,6 @@
+/// `page.sheets`: the sheets about tickets that open over the pages, and the notice of a new ticket.
+Package {
+    name: "page.sheets"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "page.dom" }, Dep { name: "page.home" }, Dep { name: "page.tickets" }]
+}

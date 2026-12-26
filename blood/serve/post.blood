@@ -1,0 +1,105 @@
+/// Reaching a connection from another task: an open WebSocket, or an answer that is on its way.
+namespace serve
+
+/// How many messages may wait for one connection before `send` waits too.
+priv const POST_ROOM: u64 = 32
+
+priv const WOKEN: u64 = 1
+priv const HUNG_UP: u64 = 2
+
+/// A handle to one connection. It may outlive the connection: then `send` answers `false` and the
+/// rest does nothing.
+pub struct Post {
+    priv texts: std.sync.Sink<std.bytes.Bytes>,
+    priv waker: std.sys.Waker,
+    priv flags: std.sync.Shared<std.sync.Atomic<u64>>,
+}
+
+/// Makes the connection's `next` return `.Woken`.
+pub fn Post.wake(p: Post) {
+    let _ = p.flags.with { f => f.fetch_or(WOKEN, .AcqRel) }
+    p.waker.wake()
+}
+
+/// Queues one text message, waiting while the queue is full. `false` once the connection has ended.
+pub fn Post.send(p: Post, move text: std.bytes.Bytes) -> bool {
+    match p.texts.send(move text) {
+        .Ok(_) => { p.waker.wake(); true }
+        .Err(_) => false
+    }
+}
+
+/// Ends the connection at once.
+pub fn Post.hang_up(p: Post) {
+    let _ = p.flags.with { f => f.fetch_or(HUNG_UP, .AcqRel) }
+    p.waker.wake()
+}
+
+/// Another handle to the same connection.
+pub fn Post.share(p: Post) -> Post {
+    Post { texts: p.texts.share(), waker: p.waker.share(), flags: p.flags.share() }
+}
+
+/// Gives the handle back.
+pub fn Post.release(move p: Post) {
+    let Post { texts, waker, flags } = move p
+    texts.release()
+    waker.release()
+    flags.release()
+}
+
+/// A handle with which another task can `hang_up` on this request: on an answer that the browser doesn't
+/// take, and on a body that doesn't come. It does nothing to the next request on the connection. Of a
+/// WebSocket it is what `serve.socket.post` gives. Without it the connection ends.
+pub fn Exchange.post(mut x: Exchange) -> Option<Post> needs { Wire } {
+    if x.mail is .None {
+        match try x.link.poll.waker(std.sys.WAKE_TOKEN) {
+            .Ok(waker) => { match std.mem.replace(mut x.mail, .Some(Mail.new(move waker))) { .Some(old) => old.close(), .None => {} } }
+            .Err(_) => x.link.broken = true
+        }
+    }
+    match x.mail { .Some(m) => .Some(m.own.share()), .None => .None }
+}
+
+/// Ends the connection if somebody has hung up on this request.
+fn Exchange.hear(mut x: Exchange) { if x.mail is .Some(m) { if m.hung_up() { x.link.broken = true } } }
+
+/// Whoever still has a post reaches nothing with it any more.
+fn Exchange.drop_mail(mut x: Exchange) { match Option.take(mut x.mail) { .Some(m) => m.close(), .None => {} } }
+
+/// The connection's own end of its posts.
+struct Mail {
+    texts: std.sync.Channel<std.bytes.Bytes>,
+    own: Post,
+}
+
+fn Mail.new(move waker: std.sys.Waker) -> Mail {
+    let texts = std.sync.Channel.new<std.bytes.Bytes>(POST_ROOM)
+    let own = Post {
+        texts: texts.sink(),
+        waker,
+        flags: std.sync.Shared.new(std.sync.Atomic.new<u64>(0)),
+    }
+    Mail { texts, own }
+}
+
+/// The next queued message.
+fn Mail.take(m: Mail) -> Option<std.bytes.Bytes> {
+    match m.texts.try_recv() {
+        .Ok(text) => .Some(text)
+        .Err(_) => .None
+    }
+}
+
+fn Mail.hung_up(m: Mail) -> bool { m.own.flags.with { f => f.load(.Acquire) & HUNG_UP != 0 } }
+
+/// Whether anyone called `wake` since the last look.
+fn Mail.woken(m: Mail) -> bool { m.own.flags.with { f => f.fetch_and(~WOKEN, .AcqRel) & WOKEN != 0 } }
+
+/// Ends the queue: waiting senders get `false`.
+fn Mail.close(move m: Mail) {
+    let Mail { texts, own } = move m
+    texts.close()
+    own.release()
+    texts.release()
+}

@@ -1,0 +1,21 @@
+sequenceDiagram
+  accTitle: From a key to the terminal and back
+  accDescr: A key goes from the page through Shepherdr and Herdr Core to the program, and its output comes back the same way. Shepherdr checks the sign-in in both directions.
+
+  actor you as You
+  participant page as The page
+  participant server as Shepherdr
+  participant core as Herdr Core
+  participant program as Program in the terminal
+
+  you->>page: press a key
+  page->>server: what the key means to a terminal
+  Note over server: Still signed in?<br>Does this page have control?
+  server->>core: the same bytes
+  core->>program: types them
+  program->>core: output
+  core->>server: output for this page
+  Note over server: Still signed in?
+  server->>page: the same output
+  Note over page: Works out the screen
+  page->>you: draws the rows that changed

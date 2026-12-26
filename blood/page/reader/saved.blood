@@ -1,0 +1,97 @@
+/// What this browser keeps for all terminals: which view shows, the saved keys, and the agents'
+/// rows that the person changed.
+namespace page.reader
+
+/// The numbers of the browser's answers. The page around the terminal has the lower ones.
+priv const VIEW: u32 = 200
+priv const KEYS: u32 = 201
+priv const ROWS: u32 = 202
+
+priv const VIEW_NAME: str = "shepherdr.terminal.view"
+priv const KEYS_NAME: str = "shepherdr.terminal.shortcuts"
+priv const ROWS_NAME: str = "shepherdr.terminal.agent-shortcuts"
+
+/// The browser doesn't say when it can't store something, so everything stored is read back. If
+/// that failed, what the page has counts until something can be stored again.
+struct Store { wrote: Option<str> = .None, failed: bool = false }
+
+/// Whether what came is news.
+priv fn Store.takes(mut s: Store, value: Option<str>) -> bool {
+    if std.mem.replace(mut s.wrote, .None) is .Some(text) {
+        s.failed = !(value is .Some(x) && x == text)
+        return false
+    }
+    !s.failed
+}
+
+pub struct Saved {
+    /// Reader shows, and not the terminal.
+    reader: bool
+    keys: Vec<core.model.keys.Key>
+    rows: Vec<(str, Vec<Item>)>
+    priv key_store: Store, priv row_store: Store
+}
+
+pub fn Saved.new() -> Saved { Saved { reader: true, keys: default_keys(), rows: [], key_store: Store {}, row_store: Store {} } }
+
+/// Reads all of it, because another tab may have changed it.
+pub fn Saved.load(mut d: page.dom.Tree) {
+    d.out.load(VIEW, VIEW_NAME)
+    d.out.load(KEYS, KEYS_NAME)
+    load_rows(mut d)
+}
+
+fn load_rows(mut d: page.dom.Tree) { d.out.load(ROWS, ROWS_NAME) }
+
+/// What the browser had stored.
+pub fn Saved.stored(mut s: Saved, key: u32, value: Option<str>) {
+    match key {
+        // It was called `blood` while there were two terminals.
+        VIEW => s.reader = !(value is .Some(x) && (x == "terminal" || x == "blood"))
+        KEYS => if s.key_store.takes(value) {
+            let .Some(text) = value else {
+                s.keys = default_keys()
+                return
+            }
+            let .Some(list) = read_list(text) else { return }
+            s.keys = []
+            for x in list { if read_key(x.doc) is .Some(k) { s.keys.push(k) } }
+        }
+        ROWS => if s.row_store.takes(value) && read_rows(value ?? "{}") is .Some(rows) { s.rows = rows }
+        _ => {}
+    }
+}
+
+fn Saved.save_view(mut s: Saved, mut d: page.dom.Tree, reader: bool) {
+    s.reader = reader
+    d.out.save(VIEW_NAME, if reader { "reader" } else { "terminal" })
+}
+
+fn Saved.save_keys(mut s: Saved, mut d: page.dom.Tree, items: Vec<Item>) {
+    s.keys = []
+    for i in items { if i is .Key(k) { s.keys.push(k.clone()) } }
+    let text = write_items(items)
+    s.key_store.wrote = .Some(text.clone())
+    d.out.save(KEYS_NAME, text)
+    d.out.load(KEYS, KEYS_NAME)
+}
+
+/// The agent's row: the person's, or else the shipped one.
+fn Saved.row(s: Saved, a: Agent) -> Vec<Item> {
+    for x in s.rows { if x.0 == a.key { return x.1.clone() } }
+    a.row.clone()
+}
+
+/// Without `items` the row is the shipped one again, also as that changes later.
+fn Saved.save_row(mut s: Saved, mut d: page.dom.Tree, a: Agent, items: Option<Vec<Item>>) {
+    let at = for i in 0..s.rows.len() { if s.rows[i].0 == a.key { break i } } else { s.rows.len() }
+    if items is .Some(list) {
+        if at < s.rows.len() { s.rows[at].1 = list.clone() } else { s.rows.push((a.key.clone(), list.clone())) }
+    } else {
+        s.rows.retain { x => x.0 != a.key }
+    }
+    let text = write_rows(s.rows)
+    s.row_store.wrote = .Some(text.clone())
+    d.out.save(ROWS_NAME, text)
+    load_rows(mut d)
+}

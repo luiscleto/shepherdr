@@ -1,0 +1,57 @@
+/// What Reader shows: a terminal's output so far, as `herdr` prints it.
+namespace terminal.tui
+
+/// The most that is read.
+const MOST_OUTPUT: u64 = 16 << 20
+
+/// Reads up to `r.lines` of history. `herdr` has five seconds for it, as Herdr
+/// Core has.
+pub fn read(b: Bridge, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, target: Target, r: core.model.terminal.Reading) -> core.model.terminal.Output needs { herdr.core.Log, access.session.SignIn, std.sys.Poll, terminal.tui.child.Children, std.tasks.Tasks } fails { terminal.core.Unread } {
+    let slot = std.sync.IoSlot.new()
+    let (over, joined) = access.session.join(mut slot)
+    let (changed, watcher) = watch_home(board, mut slot)
+    let children = Vec.new_linear<Child>()
+    let e = Ears {}
+    let got: Result<std.bytes.Bytes, Halt> = try print(b, board, target, r, mut slot, [over, changed], mut children, mut e)
+    e.close(mut slot)
+    children.drain_with { move c => c.kill() }
+    if watcher is .Some(id) { herdr.tui.Board.leave(board, id) }
+    let _ = try std.sync.IoSlot.close(move slot)
+    if joined is .Some(id) { access.session.SignIn.leave(id) }
+    match got {
+        .Ok(bytes) => core.model.terminal.Output {
+            ansi: core.text.owned(bytes.view_of()), cols: target.place.cols, rows: target.place.rows, generation: target.connection, terminal_id: target.terminal_id.clone(), alternate_screen: false
+        }
+        .Err(.Gone) => fail .Gone { text: "Terminal unavailable" }
+        .Err(.Stopped) => fail .Stopped
+        .Err(.Failed { why }) => {
+            herdr.core.Log.write(.Info, "terminal reader failed", [herdr.core.fact("pane", target.pane), herdr.core.fact("terminal", target.terminal_id), herdr.core.fact("error", why)])
+            fail .Failed { text: "Could not read this Herdr terminal" }
+        }
+    }
+}
+
+/// Why it ended early.
+priv enum Halt { Gone, Stopped, Failed { why: str } }
+
+priv fn print(b: Bridge, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, target: Target, r: core.model.terminal.Reading, mut slot: std.sync.IoSlot, stops: [std.sync.WaitSource], mut children: Vec<Child>, mut e: Ears) -> std.bytes.Bytes needs { access.session.SignIn, std.sys.Poll, terminal.tui.child.Children } fails { Halt } {
+    let started: Result<(), std.sys.IoError> = .Ok(())
+    if !access.session.SignIn.guard({ || started = try { children.push_linear(b.program.print(r)?) } }) { fail .Stopped }
+    if started is .Err(e) { fail .Failed { why: e.kind.message() } }
+    let until = std.sync.wait_clock_ns() + terminal.core.PATIENCE_NS
+    while !children[0].is_gone() {
+        if std.sync.wait_clock_ns() >= until { fail .Failed { why: "herdr printed no whole answer in time" } }
+        if !target.is_current(board) { fail .Gone }
+        e.tune(mut slot, children[0], true, true, false) catch { why => fail .Failed { why: why.kind.message() } }
+        let sources = stops.to_vec()
+        e.add_to(mut sources)
+        match try herdr.core.wait(mut slot, sources, .Some(std.num.min<u64>(children[0].wakes_at(std.sync.wait_clock_ns()), until))) {
+            .Ok(.Some(0)) | .Err(_) => fail .Stopped
+            .Ok(.Some(i)) => children[0].listen(e, .Some(sources[i.to_u64()]))
+            .Ok(.None) => children[0].listen(e, .None)
+        }
+        if children[0].output.bytes.len() > MOST_OUTPUT { fail .Failed { why: "Herdr terminal history exceeded the reader limit" } }
+    }
+    if children[0].failure() is .Some(why) { fail .Failed { why: "Herdr command failed: $why: ${children[0].complaint()}" } }
+    std.mem.replace(mut children[0].output.bytes, std.bytes.Bytes.new())
+}

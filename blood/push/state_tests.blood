@@ -1,0 +1,79 @@
+namespace push
+
+priv fn contact(text: str) -> Option<str> { try { .Some(Contact.read(text)?.text()) } catch { Broken { .. } => .None } }
+
+test "who to write to" {
+    for good in ["mailto:operator@example.com", "https://operator.example/contact", "mailto:a.b+c@d", "mailto:a@[1.2.3.4]", "mailto:a@[IPv6:::1]"] { assert contact(good) == .Some(good.clone()) }
+    assert contact("HTTPS://h/ä?ä#") == .Some("https://h/%C3%A4?ä")
+    assert contact("https://ä.example:443") == .Some("https://%C3%A4.example:443")
+    assert contact("https://[fe80::1%25a%20b]") == .Some("https://[fe80::1%25a%20b]")
+    for bad in ["", " https://h", "operator@example.com", "mailto:", "mailto:a", "mailto:a@", "mailto:a@b@c", "mailto:Name <a@b>", "mailto:\"a\"@b", "mailto:a..b@c", "mailto:a@b?subject=x", "mailto:a@[1.2.3]", "mailto:a@[::1]"
+        "http://operator.example", "https://user@operator.example", "https://operator.example/#fragment", "https://", "https://:443", "https:h", "https://h:x", "https://h/%zz", "https://a%41", "https://a b", "https://[1.2.3.4]", "https://[::1", "https://a[::1]", "https://a:1:2"] {
+        assert contact(bad) is .None
+    }
+    let long = "https://h/${std.text.repeat("a", 2038)}"
+    assert contact(long) == .Some(long.clone())
+    assert contact("${long}a") is .None
+}
+
+priv fn choices(text: str) -> Choices fails { core.json.Fault } { core.json.read(std.bytes.of_str(text), .Whole)? }
+
+test "what a browser chose" {
+    assert choices("{\"blocked\":true,\"done\":true}")? == Choices.usual()
+    assert choices("null")? == unsaid()
+    assert choices("{\"ERROR\":false,\"ticket_for_you\":null,\"working\":true}")? == Choices.of([.Working, .TrustedSignInAdded, .TrustedSignInRemoved, .TicketForYou, .TicketAssigned, .TicketStopped])
+    for bad in ["{\"later\":true}", "{\"done\":1}", "[]"] { assert (try choices(bad)) is .Err(_) }
+    let all = Choices.of([which for (which, _) in NAMES])
+    assert choices(core.text.owned(core.json.write(all, .Compact)?.view_of()))? == all
+    // A name of the file is that of the choice.
+    for (which, name) in NAMES { assert core.text.owned(core.json.write(which, .Compact)?.view_of()) == "\"$name\"" }
+}
+
+priv const POINT: str = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+
+priv fn browser(endpoint: str) -> FromBrowser {
+    FromBrowser { endpoint: endpoint.clone(), expiration_time: .None, keys: BrowserKeys { auth: "BTBZMqHH6r4Tts7J_aSIgg", p256dh: POINT } }
+}
+
+priv fn why(b: FromBrowser) -> str { try { Subscription.new(b, Choices.none())?; "" } catch { Broken { text } => text } }
+
+test "what a browser sends" {
+    let good = browser("https://push.example/x")
+    assert why(good) == ""
+    let b = good.clone()
+    b.keys = BrowserKeys { auth: "BTBZMqHH6r4Tts7J_aSIgg==", p256dh: "$POINT=" }
+    assert why(b) == ""
+    b.keys.auth = "BTBZMqHH6r4Tts7J_aSI"
+    assert why(b) == "invalid authentication key"
+    b = good.clone()
+    b.keys.p256dh = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw5"
+    assert why(b) == ""
+    b.keys.p256dh = "BDVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+    assert why(b) == "p256dh key is not on P-256"
+    b.keys.p256dh = "AAAA"
+    assert why(b) == "invalid p256dh key"
+    b = good.clone()
+    b.expiration_time = .Some(-1.0)
+    assert why(b) == "expiration time must be a non-negative finite number"
+    assert why(browser("https://h/?${std.text.repeat("a", 1024)}")) == ""
+    assert why(browser("https://h/?${std.text.repeat("a", 1025)}")) == "subscription endpoint query is too large"
+    assert why(browser("https://h/${std.text.repeat("a", 2039)}")) == "invalid subscription endpoint"
+    assert why(browser("http://h/")) == "subscription endpoint must be an HTTPS URL without credentials or a fragment"
+}
+
+test "the page's messages" {
+    let ask: AskSave = read_request(std.bytes.of_str("{\"events\":{\"done\":true,\"error\":false},\"subscription\":{\"endpoint\":\"https://a\",\"expirationTime\":null,\"keys\":{\"auth\":\"b\",\"p256dh\":\"c\"}}} "))?
+    assert ask.subscription.endpoint == "https://a" && ask.events.has(.Done) && !ask.events.has(.Error)
+    let bare: AskSave = read_request(std.bytes.of_str("{}"))?
+    assert bare.events == Choices.none()
+    for bad in ["", "{} {}", "{\"endpoint\":\"a\",\"later\":1}", "{\"endpoint\":1}", "\"${std.text.repeat("a", 16384)}\""] {
+        let r: Result<AskAbout, Broken> = try read_request(std.bytes.of_str(bad))
+        assert r is .Err(_)
+    }
+    assert setup_answer(.None) == "{\"setup\":false}\n"
+    assert setup_answer(.Some(Setup { contact: "mailto:a@b", public_key: "BA" })) == "{\"contact\":\"mailto:a@b\",\"public_key\":\"BA\",\"setup\":true}\n"
+    assert unavailable() == "{\"setup\":false,\"unavailable\":true}\n" && removed_answer() == "{\"enabled\":false}\n"
+    assert look_answer(.None).starts_with("{\"enabled\":false,\"events\":{\"working\":false,\"blocked\":true,\"error\":true,\"idle\":false,\"done\":true,")
+    assert saved_answer(ask.events).starts_with("{\"enabled\":true,\"events\":{\"working\":false,\"blocked\":false,\"error\":false,\"idle\":false,\"done\":true,")
+    assert refused_answer() == "{\"error\":\"The notification request could not be completed.\"}\n"
+}

@@ -1,0 +1,83 @@
+message	view	core bytes, or size and hold	Herdr TUI commands	request id	refusal
+				0	invalid JSON
+{}				0	unsupported type ""
+null				0	unsupported type ""
+[]				0	invalid JSON
+{"type":"x"}				0	unsupported type "x"
+{"type":"terminal.input"				0	invalid JSON
+{"TYPE":"terminal.release"}			[{"type":"terminal.release"}]	0	
+{"type":"terminal.release"} x				0	invalid JSON
+{"type":"terminal.release"}{}				0	invalid JSON
+{"type":"terminal.input","request_id":1,"text":""}		1:	[{"text":"","type":"terminal.input"}]	1	
+{"type":"terminal.input","request_id":1,"text":"a\\u001b[A\\u00e9\\ud83d"}		1:YRtbQcOp77+9	[{"text":"a\\u001b[A\xc3\xa9\xef\xbf\xbd","type":"terminal.input"}]	1	
+{"type":"terminal.input","request_id":1,"text":"\xff"}		1:77+9	[{"text":"\xef\xbf\xbd","type":"terminal.input"}]	1	
+{"type":"terminal.input","request_id":1,"text":null}				0	input fields are invalid
+{"type":"terminal.input","request_id":1}				0	input fields are invalid
+{"type":"terminal.input","request_id":0,"text":"a"}				0	input fields are invalid
+{"type":"terminal.input","request_id":9007199254740991,"text":"a"}		1:YQ==	[{"text":"a","type":"terminal.input"}]	9007199254740991	
+{"type":"terminal.input","request_id":9007199254740992,"text":"a"}				0	input fields are invalid
+{"type":"terminal.input","request_id":1.0,"text":"a"}				0	invalid JSON
+{"type":"terminal.input","request_id":-1,"text":"a"}				0	invalid JSON
+{"type":"terminal.input","request_id":"1","text":"a"}				0	invalid JSON
+{"type":"terminal.input","request_id":1,"bytes":"/wA="}		1:/wA=	[{"bytes":"/wA=","type":"terminal.input"}]	1	
+{"type":"terminal.input","request_id":1,"bytes":""}		1:	[{"bytes":"","type":"terminal.input"}]	1	
+{"type":"terminal.input","request_id":1,"bytes":"/wA"}				0	bytes must be valid base64 within the size limit
+{"type":"terminal.input","request_id":1,"bytes":"_wA="}				0	bytes must be valid base64 within the size limit
+{"type":"terminal.input","request_id":1,"bytes":"/wA=","text":"a"}				0	input fields are invalid
+{"type":"terminal.input","request_id":1,"text":"a","cols":1}				0	input fields are invalid
+{"type":"terminal.input","request_id":1,"text":"a","cols":0,"rows":null}		1:YQ==	[{"text":"a","type":"terminal.input"}]	1	
+{"type":"terminal.input","request_id":1,"text":"a","chunks":[]}		1:YQ==	[{"text":"a","type":"terminal.input"}]	1	
+{"type":"terminal.input","request_id":1,"text":"a","chunks":["b"]}				0	input fields are invalid
+{"type":"terminal.input","request_id":1,"text":"a","row":0}				0	input fields are invalid
+{"type":"terminal.input-batch","request_id":1,"chunks":["a","b"]}		1:YQ== 2:Yg==	[{"text":"a","type":"terminal.input"},{"text":"b","type":"terminal.input"}]	1	
+{"type":"terminal.input-batch","request_id":1,"chunks":[]}				0	input batch fields are invalid
+{"type":"terminal.input-batch","request_id":1,"chunks":["a",""]}				0	input batch is empty or too large
+{"type":"terminal.input-batch","request_id":1,"chunks":["a",null]}				0	input batch is empty or too large
+{"type":"terminal.input-batch","request_id":1,"chunks":["a"],"text":"b"}				0	input batch fields are invalid
+{"type":"terminal.input-batch","request_id":1,"chunks":["a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a"]}		256 chunks		1	
+{"type":"terminal.input-batch","request_id":1,"chunks":["a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a","a"]}				0	input batch fields are invalid
+{"type":"terminal.resize","cols":2,"rows":1}		2 by 1	[{"cols":2,"rows":1,"type":"terminal.resize"}]	0	
+{"type":"terminal.resize","cols":1000,"rows":1000,"keep":true}		1000 by 1000, hold true	[{"cols":1000,"rows":1000,"type":"terminal.resize"}]	0	
+{"type":"terminal.resize","cols":80,"rows":24,"keep":false}		80 by 24, hold false	[{"cols":80,"rows":24,"type":"terminal.resize"}]	0	
+{"type":"terminal.resize","cols":80,"rows":24,"keep":null}		80 by 24	[{"cols":80,"rows":24,"type":"terminal.resize"}]	0	
+{"type":"terminal.resize","cols":1,"rows":24}				0	resize fields are invalid
+{"type":"terminal.resize","cols":1001,"rows":24}				0	resize fields are invalid
+{"type":"terminal.resize","cols":80,"rows":0}				0	resize fields are invalid
+{"type":"terminal.resize","cols":80,"rows":1001}				0	resize fields are invalid
+{"type":"terminal.resize","cols":80,"rows":24,"request_id":1}				0	resize fields are invalid
+{"type":"terminal.resize","cols":80,"rows":24,"keep":1}				0	invalid JSON
+{"type":"terminal.scroll","direction":"up","lines":3,"source":"wheel","column":0,"row":0,"modifiers":0}			[{"column":0,"direction":"up","lines":3,"modifiers":0,"row":0,"source":"wheel","type":"terminal.scroll"}]	0	
+{"type":"terminal.scroll","direction":"down","lines":1000,"source":"wheel","column":999,"row":999,"modifiers":13}			[{"column":999,"direction":"down","lines":1000,"modifiers":13,"row":999,"source":"wheel","type":"terminal.scroll"}]	0	
+{"type":"terminal.scroll","direction":"left","lines":3,"source":"wheel","column":0,"row":0,"modifiers":0}				0	scroll fields are invalid
+{"type":"terminal.scroll","direction":"up","lines":0,"source":"wheel","column":0,"row":0,"modifiers":0}				0	scroll fields are invalid
+{"type":"terminal.scroll","direction":"up","lines":1001,"source":"wheel","column":0,"row":0,"modifiers":0}				0	scroll fields are invalid
+{"type":"terminal.scroll","direction":"up","lines":3,"source":"key","column":0,"row":0,"modifiers":0}				0	scroll fields are invalid
+{"type":"terminal.scroll","direction":"up","lines":3,"column":0,"row":0,"modifiers":0}				0	scroll fields are invalid
+{"type":"terminal.scroll","direction":"up","lines":3,"source":"wheel","column":1000,"row":0,"modifiers":0}				0	scroll fields are invalid
+{"type":"terminal.scroll","direction":"up","lines":3,"source":"wheel","column":0,"row":0,"modifiers":14}				0	scroll fields are invalid
+{"type":"terminal.scroll","direction":"up","lines":3,"source":"wheel","column":0,"row":0}				0	scroll fields are invalid
+{"type":"terminal.release"}			[{"type":"terminal.release"}]	0	
+{"type":"terminal.release","request_id":1}				0	release fields are invalid
+{"type":"terminal.release","keep":false}				0	release fields are invalid
+{"type":"terminal.view","visible":true}	true			0	invalid JSON
+{"type":"terminal.view","visible":false}	false			0	invalid JSON
+{"type":"terminal.view","visible":null}				0	invalid JSON
+{"type":"terminal.view"}				0	unsupported type "terminal.view"
+{"type":"terminal.view","visible":true,"extra":1}				0	invalid JSON
+{"type":"terminal.view","visible":1}				0	invalid JSON
+{"Type":"terminal.view","VISIBLE":true}	true			0	invalid JSON
+{"type":"terminal.send-key","request_id":1,"key":{"base":"a","ctrl":false,"alt":false,"shift":false,"super":false}}		a	a	1	
+{"type":"terminal.send-key","request_id":1,"key":{"base":"a"}}		a	a	1	
+{"type":"terminal.send-key","request_id":1,"key":{"base":"a","ctrl":null}}				1	invalid key field
+{"type":"terminal.send-key","request_id":1,"key":{"base":null}}				1	invalid key field
+{"type":"terminal.send-key","request_id":1,"key":{}}				1	unsupported key
+{"type":"terminal.send-key","request_id":1,"key":{"base":"a","extra":1}}				1	invalid key command
+{"type":"terminal.send-key","request_id":1,"key":{"base":"\\ud800"}}				1	invalid Unicode key character
+{"type":"terminal.send-key","request_id":1,"key":{"base":"\\ufffd"}}		not on Herdr Core: Herdr Core has no such key	\xef\xbf\xbd	1	
+{"type":"terminal.send-key","request_id":1,"key":{"base":"\\uFFFD"}}		not on Herdr Core: Herdr Core has no such key	\xef\xbf\xbd	1	
+{"type":"terminal.send-key","request_id":1,"key":{"base":"\xef\xbf\xbd"}}		not on Herdr Core: Herdr Core has no such key	\xef\xbf\xbd	1	
+{"type":"terminal.send-key","request_id":1,"key":{"base":"\xff"}}				1	invalid key command
+{"type":"terminal.send-key","request_id":1,"key":{"BASE":"a"}}		a	a	1	
+{"type":"terminal.send-key","request_id":1,"key":null}				1	invalid key command
+{"type":"terminal.send-key","request_id":0,"key":{"base":"a"}}				0	invalid key command
+{"type":"terminal.send-key","request_id":1,"key":{"base":"a"},"text":"b"}				1	invalid key command

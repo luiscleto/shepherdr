@@ -1,0 +1,65 @@
+/// Takes one order a line and answers each with one line. Words are apart by a tab, and each is in
+/// hexadecimal digits. `push/check/_go` has the orders and compares the answers.
+namespace push.check
+
+priv struct Lines { held: std.bytes.Bytes }
+
+priv fn Lines.next(mut l: Lines) -> Option<Vec<str>> needs { std.sys.Stdio } {
+    loop {
+        if std.bytes.find_byte_opt(l.held.view_of(), 10) is .Some(end) {
+            let line = core.text.owned(l.held.view_of()[0..end])
+            l.held.consume(end + 1)
+            return .Some([core.text.owned(std.enc.hex_decode_vec(w) ?? []) for w in line.split("\t")])
+        }
+        if (std.sys.Stdio.read_in(mut l.held) ?? 0u64) == 0 { return .None }
+    }
+}
+
+/// No owner is written as `-`.
+priv fn owner(word: str) -> Option<str> { if word == "-" { .None } else { .Some(word.clone()) } }
+
+priv fn json<T: core.json.Data>(x: T) -> str { core.text.owned((core.json.write(x, .Compact) ?? std.bytes.Bytes.new()).view_of()) }
+
+priv fn answer(mut store: push.Store, words: Vec<str>) -> str
+    needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { push.Broken } {
+    match words[0] {
+        "contact" => push.Contact.read(words[1])?.text()
+        "open" => {
+            let contact: Option<push.Contact> = .None
+            if words[2] != "" { contact = .Some(push.Contact.read(words[2])?) }
+            let old = move store
+            store = push.Store.open(words[1], contact)
+            old.close()
+            if store.problem() is .Some(text) { "error: $text" } else { "" }
+        }
+        "setup" => if store.setup()? is .Some(s) { "${s.contact} ${s.public_key}" } else { "none" }
+        "look" => if store.look(words[1], owner(words[2]))? is .Some(c) { json(c) } else { "none" }
+        "save" => {
+            let choices: push.Choices = core.json.read(words[2], .Strict) catch { f => fail push.Broken { text: "choices: ${f.text(words[2], .Strict, "notifications.EventSettings")}" } }
+            let from: push.FromBrowser = core.json.read(words[1], .Strict) catch { f => fail push.Broken { text: "browser: ${f.text(words[1], .Strict, "notifications.BrowserSubscription")}" } }
+            store.save(push.Subscription.new(from, choices)?, owner(words[3]))?
+            json(choices)
+        }
+        "remove" => "${store.remove(words[1], owner(words[2]))?}"
+        "device" => { store.remove_device(words[1])?; "" }
+        "all" => { store.remove_all()?; "" }
+        "keep" => { store.keep_devices(words[1..words.len()])?; "" }
+        "send" => send(words)
+        "reset" => { push.reset(words[1])?; "" }
+        _ => "error: no such order"
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, core.folder.System, core.owner.System } {
+        let lines = Lines { held: std.bytes.Bytes.new() }
+        let store = push.Store.unavailable("not open")
+        while lines.next() is .Some(words) {
+            let text = answer(mut store, words) catch { push.Broken { text } => "error: $text" }
+            say(text)
+        }
+        store.close()
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${std.enc.hex_str(std.bytes.of_str(text))}\n") ?? {} }

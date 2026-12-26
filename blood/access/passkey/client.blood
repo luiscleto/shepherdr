@@ -1,0 +1,130 @@
+/// Checks what a browser says about a passkey, as WebAuthn asks: that it is for this site and this
+/// challenge, and that a person was there.
+namespace access.passkey
+
+/// Why a passkey isn't taken. The person only hears that it can't be used.
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    /// The message isn't in the form that browsers send.
+    Unreadable
+    /// It was made for something else.
+    Purpose
+    Challenge
+    Origin
+    /// It says that a page of another site asked.
+    CrossOrigin
+    Binding
+    Site
+    /// Nobody touched the device, or it didn't check who did.
+    Person
+    /// It can move to other devices, and says it can't.
+    Backup
+    Algorithm
+    /// Only `none` and `packed` statements, signed by the key itself, are known.
+    Statement
+    Signature
+    Key
+    /// It is for another passkey than it says, or for one that isn't trusted.
+    Unknown
+}
+
+@derive(core.json.Data, Eq, Show)
+priv struct Binding { status: str, id: str }
+
+/// What the browser saw, which the passkey signs.
+@derive(core.json.Data, Eq, Show)
+priv struct Client {
+    @core.json.Data(name: "type") kind: str
+    challenge: str
+    origin: str
+    @core.json.Data(name: "topOrigin") top_origin: str
+    @core.json.Data(name: "crossOrigin") cross_origin: bool
+    @core.json.Data(name: "tokenBinding") binding: Option<Binding>
+    new_keys_may_be_added_here: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum Purpose { Make, Use }
+
+/// `authority` is this site's name, with its port if that isn't 443.
+priv fn check_client(c: Client, purpose: Purpose, challenge: [u8], authority: str) fails { Refusal } {
+    if c.kind != (match purpose { .Make => "webauthn.create", .Use => "webauthn.get" }) { fail .Purpose }
+    if !std.crypto.ct_eq(c.challenge, core.text.Base64.write(.RawUrl, challenge)) { fail .Challenge }
+    if !is_from(c.origin, authority) { fail .Origin }
+    if c.cross_origin || c.top_origin != "" { fail .CrossOrigin }
+    if c.binding is .Some(b) && b.status != "present" && b.status != "supported" && b.status != "not-supported" { fail .Binding }
+}
+
+/// Whether an address is on `https://` and this site. As today a browser's origin may have a path,
+/// a query, a user's name, port 443 and capitals, which no real browser sends.
+pub fn is_from(origin: [u8], authority: str) -> bool {
+    let host = https_host(origin) ?? return false
+    core.text.same_fold(host, authority)
+}
+
+/// The host and port of an `https://` address that Go can read, without `%` and port 443.
+priv fn https_host(address: [u8]) -> Option<Vec<u8>> {
+    if address.len < 8 || !core.text.same_fold(address[0..8], "https://") { return .None }
+    let fragment = std.bytes.find_byte_opt(address, '#') ?? address.len
+    if fragment < address.len { plain(address[fragment + 1..address.len], .Any) ?? return .None }
+    for b in address[0..fragment] { if b < 32 || b == 127 { return .None } }
+    let rest = address[8..fragment]
+    let query = std.bytes.find_byte_opt(rest, '?') ?? rest.len
+    let path = std.bytes.find_byte_opt(rest[0..query], '/') ?? query
+    plain(rest[path..query], .Any) ?? return .None
+    let at: u64 = 0
+    for i in 0..path { if rest[i] == '@' { at = i + 1 } }
+    if at > 0 {
+        let user = rest[0..at - 1]
+        for b in user { if !is_user_byte(b) { return .None } }
+        plain(user, .Any) ?? return .None
+    }
+    let host = rest[at..path]
+    let colon = std.bytes.find_byte_opt(host, ':') ?? host.len
+    if colon < host.len { for b in host[colon + 1..host.len] { if !std.text.is_ascii_digit(b) { return .None } } }
+    // An address in brackets is no name, so it can't be this site.
+    for b in host { if b == '[' { return .None } }
+    let name = plain(host, .Host) ?? return .None
+    let end = name.len()
+    if end >= 4 && name[end - 4] == ':' && name[end - 3] == '4' && name[end - 2] == '4' && name[end - 1] == '3' { name.truncate(end - 4) }
+    .Some(name)
+}
+
+priv fn is_user_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || std.bytes.find_byte_opt("-._:~!$$&'()*+,;=%@", b) is .Some(_) }
+
+@derive(Copy, Eq)
+priv enum Part { Any, Host }
+
+/// The bytes that a part of an address stands for, or `.None` if it can't be read.
+priv fn plain(text: [u8], part: Part) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < text.len {
+        let b = text[at]
+        if b == '%' {
+            if text.len - at < 3 { return .None }
+            let high = hex(text[at + 1]) ?? return .None
+            let low = hex(text[at + 2]) ?? return .None
+            let is_percent = high == 2 && low == 5
+            if part == .Host && high < 8 && !is_percent { return .None }
+            out.push(high * 16 + low)
+            at += 3
+            continue
+        }
+        if part == .Host && b < 128 && !is_host_byte(b) { return .None }
+        out.push(b)
+        at += 1
+    }
+    .Some(out)
+}
+
+priv fn is_host_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || std.bytes.find_byte_opt("-_.~!$$&'()*+,;=:[]<>\"", b) is .Some(_) }
+
+priv fn hex(b: u8) -> Option<u8> {
+    match b {
+        x if x >= '0' && x <= '9' => .Some(b - '0')
+        x if x >= 'a' && x <= 'f' => .Some(b - 'a' + 10)
+        x if x >= 'A' && x <= 'F' => .Some(b - 'A' + 10)
+        _ => .None
+    }
+}

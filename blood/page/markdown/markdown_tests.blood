@@ -1,0 +1,168 @@
+namespace page.markdown
+
+/// An element as the browser would have it.
+priv struct Seen { tag: str, attrs: Vec<str>, kids: Vec<Kid> }
+priv enum Kid { Words(str), Element(u32) }
+
+priv const TAGS: [str; 48] = [
+    "div", "span", "textarea", "header", "main", "section", "aside", "nav", "h1", "h2", "h3", "p", "strong", "small", "ul", "li", "label", "input"
+    "button", "dialog", "svg", "path", "circle", "form", "code", "pre", "h4", "img", "#text", "output", "i", "h5", "h6", "hr", "ol", "blockquote"
+    "em", "s", "table", "thead", "tbody", "tr", "th", "td", "bdi", "q", "audio", "time"
+]
+priv fn attribute(code: u8) -> str { match code { 0 => "role", 6 => "tabindex", 8 => "dir", 42 => "start", _ => "?" } }
+
+priv fn number(b: [u8], mut at: u64) -> u32 {
+    let n = b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+    at += 4
+    n
+}
+priv fn words(b: [u8], mut at: u64) -> str {
+    let n = number(b, mut at).to_u64()
+    at += n
+    core.text.owned(b[at - n..at])
+}
+
+/// Carries out the commands as `page.js` does.
+priv fn carried_out(b: [u8]) -> std.Map<u32, Seen> {
+    let all: std.Map<u32, Seen> = std.Map.new()
+    let at: u64 = 0
+    while at < b.len() {
+        let op = b[at]
+        at += 1
+        let id = number(b, mut at)
+        if op == 1 {
+            all.insert(id, Seen { tag: TAGS[b[at]].clone(), attrs: [], kids: [] })
+            at += 1
+            continue
+        }
+        let n = if op == 2 { number(b, mut at) } else { id }
+        let one = all.remove(n) ?? Seen { tag: "missing", attrs: [], kids: [] }
+        match op {
+            2 => {
+                assert number(b, mut at) == 0
+                one.kids.push(.Element(id))
+            },
+            4 => one.kids = [.Words(words(b, mut at))],
+            5 => {
+                at += 1
+                one.attrs.push(" ${attribute(b[at - 1])}=${words(b, mut at)}")
+            },
+            7 => one.attrs.push(" class=${words(b, mut at)}"),
+            80 => one.kids.push(.Words(words(b, mut at))),
+            _ => assert false
+        }
+        all.insert(n, move one)
+    }
+    all
+}
+
+priv fn shape(d: page.dom.Tree, all: std.Map<u32, Seen>, id: u32) -> str {
+    let Some(x) = all.get_view(id) else { return "missing" }
+    let attrs = x.attrs.clone()
+    let opens = d.item(page.dom.Node { id }).of.clone()
+    if opens != "" { attrs.push(" opens=$opens") }
+    attrs.sort_by { a, b => a.cmp(b) }
+    let out = "<${x.tag}${std.text.join(attrs, "")}>"
+    for k in x.kids { match k { .Words(text) => out.push(text), .Element(inner) => out.push(shape(d, all, inner)) } }
+    out.push("</>")
+    out
+}
+
+/// The recording's own idea of an address: it has a dot, and shows in lower case.
+priv fn drawn(text: str) -> str {
+    let blocks = read(text)
+    let a = Addresses.new(page.dom.key_of(1, 2))
+    if a.want(blocks) {
+        let asked = a.wanted.clone()
+        a.learn(asked, [if x.contains(".") { core.text.lower(x) } else { "" } for x in asked])
+    }
+    let d = page.dom.Tree.new()
+    let n = draw(mut d, blocks, a, 5)
+    shape(d, carried_out(d.out.bytes.view_of()), n.id)
+}
+
+test "every sample shows as today" {
+    provide { std.sys.Host } {
+        let folder = std.sys.Env.var("MARKDOWN_SAMPLES") ?? "page/markdown/check"
+        let data = std.sys.Fs.read("$folder/samples.tsv")?
+        let c = core.samples.Check { file: "samples.tsv" }
+        let head = true
+        for line in (data.to_str()?).lines() {
+            let cells = line.split("\t")
+            if !head {
+                let text = core.text.owned(core.samples.plain(cells[0]))
+                c.same(text, drawn(text), core.samples.plain(cells[1]))
+            }
+            head = false
+        }
+        assert c.rows >= 400
+        assert c.done()
+    }
+}
+
+test "only a press opens an address, and only one that the browser knows" {
+    let blocks = read("[good](https://a.example) [bad](javascript:alert(1)) <script>x</script> ![p](https://b.example/x.png) https://c.example")
+    let a = Addresses.new(page.dom.key_of(1, 2))
+    assert a.want(blocks) && a.wanted == ["https://a.example", "https://c.example"]
+    // Before the browser has answered, and when it gives anything but a web address, nothing can be pressed.
+    let d = page.dom.Tree.new()
+    let _ = draw(mut d, blocks, a, 5)
+    a.learn(["https://a.example", "https://c.example"], ["javascript:alert(1)", ""])
+    assert !a.want(read("https://c.example"))
+    let _ = draw(mut d, blocks, a, 5)
+    for i in d.items { assert i.act == 0 }
+}
+
+/// The texts that cost a careless reader most.
+test "hostile texts stay quick and shallow" {
+    let shapes: [str; 14] = ["\\", "[", "](", "**a ", "`a` ", "*a _b ", "```\n", "![", "- a\n", "- ", "> - ", "1. ", "[](", "~~a "]
+    for s in shapes {
+        let text = s.repeat(200_000 / s.len())
+        text.push("](x)".repeat(1000))
+        text.push("b** _ ".repeat(1000))
+        let _ = read(text)
+    }
+    let ticks = ""
+    for i in 1..700 {
+        ticks.push("`".repeat(i))
+        ticks.push("a")
+    }
+    let _ = read(ticks)
+    let _ = read("${"|a".repeat(5000)}\n${"|-".repeat(5000)}\n${"|\n".repeat(5000)}")
+}
+
+priv const BITS: [str; 64] = [
+    "\\", "[", "]", "(", ")", "](", "**", "*", "_", "__", "~~", "`", "``", "```", "\n", "\n\n", "- ", "* ", "+ ", "1. ", "999999999999999999999. ", "> ", "    ", "\t"
+    "|", "|-", ":-:", "---", "===", "#", "## ", "###### ", "![", "<", ">", "http://a.b", "https://", "www.x.y", "a", " ", "é", "e\u{301}", "日本", "👨‍👩‍👧"
+    "\u{200d}", "\u{202e}", "[x] ", "[ ] ", "javascript:", "<script>", "&amp;", "&#", "\r", "0", "<https://a.b>", "[a]: x", "~", "=", ":", "!"
+    "4294967296. ", "\u{feff}", "\u{2028}", "://"
+]
+
+priv fn below(mut x: u64, n: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    (x >> 11) % n
+}
+
+/// Marks, words and odd characters in any order.
+priv fn made_up(seed: u64) -> str {
+    let x = seed
+    let text = ""
+    for _ in 0..below(mut x, 300) {
+        let bit = BITS[below(mut x, 64)]
+        match below(mut x, 20) {
+            0 => text.push(bit.repeat(below(mut x, 40) + 1))
+            1 => {
+                let c = below(mut x, 0x110000 - 0x800)
+                let _ = text.push_scalar((if c >= 0xd800 { c + 0x800 } else { c }).to_u32())
+            }
+            _ => text.push(bit)
+        }
+    }
+    text
+}
+
+test "any text can be read and drawn, element by element" (seed: u64) {
+    assert !drawn(made_up(seed | 1)).contains("missing")
+}

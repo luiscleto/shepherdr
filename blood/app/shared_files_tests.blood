@@ -1,0 +1,90 @@
+namespace app
+
+/// `start+length` of each part, or what else becomes of the request.
+fn ranges(text: str, size: u64) -> str {
+    match read_ranges(text, size) {
+        .Whole => "whole"
+        .Outside => "outside"
+        .Unclear => "unclear"
+        .Parts { all } => std.text.join(["${p.start}+${p.length}" for p in all], " ")
+    }
+}
+
+test "a range is read as Go reads it" {
+    let cases: Vec<(str, u64, str)> = [
+        ("", 10, "whole"), ("bytes=0-3", 10, "0+4"), ("bytes=2-", 10, "2+8"), ("bytes=-3", 10, "7+3"), ("bytes=-30", 10, "0+10"), ("bytes=9-99", 10, "9+1")
+        ("bytes=0-1,3-4", 10, "0+2 3+2"), ("bytes= 0 - 1 ,, 3-4 ", 10, "0+2 3+2"), ("bytes=10-", 10, "outside"), ("bytes=10-,0-0", 10, "0+1"), ("bytes=0-", 0, "whole")
+        ("bytes=-5", 0, "0+0"), ("bytes=-0", 10, "10+0"), ("bytes=0-9,0-9", 10, "whole"), ("bytes=0-9,-1", 10, "whole"), ("bytes=", 10, "whole"), ("bytes=,", 10, "whole")
+        ("bytes=3-2", 10, "unclear"), ("bytes=a-", 10, "unclear"), ("bytes=5", 10, "unclear"), ("bytes=--1", 10, "unclear"), ("bytes=-", 10, "unclear"), ("bits=0-1", 10, "unclear")
+        ("bytes=+1-+2", 10, "1+2"), ("bytes=0--0", 10, "0+1"), ("bytes=9223372036854775807-", 10, "outside"), ("bytes=9223372036854775808-", 10, "unclear"), ("bytes=0-99999999999999999999", 10, "unclear")
+    ]
+    for (text, size, want) in cases {
+        assert "$text $size ${ranges(text, size)}" == "$text $size $want"
+    }
+    let many = "bytes=0-0"
+    for _ in 1..200 { many.push(",0-0") }
+    assert ranges(many, 1000).starts_with("0+1 0+1")
+    assert ranges("$many,0-0", 1000) == "whole"
+}
+
+test "the three forms of a date" {
+    for text in ["Fri, 25 Dec 2026 10:00:00 GMT", "fri, 25 dec 2026 10:00:00 GMT", "Friday, 25-Dec-26 10:00:00 GMT", "Fri Dec 25 10:00:00 2026"] { assert read_http_time(text) == .Some(1798192800) }
+    assert read_http_time("Sat Dec  5 10:00:00 2026") == .Some(1796464800)
+    for text in ["", "now", "Fri, 25 Dec 2026 10:00:00 CET", "Fri, 32 Dec 2026 10:00:00 GMT", "Fri, 25 Foo 2026 10:00:00 GMT", "Fry, 25 Dec 2026 10:00:00 GMT", "2026-12-25T10:00:00Z          ", "Fri, 25 Dec 2026 25:00:00 GMT"] {
+        assert read_http_time(text) is .None
+    }
+}
+
+test "a file's name in Content-Disposition" {
+    for (name, want) in [
+        ("x.txt", "inline; filename=x.txt"), ("a b.txt", "inline; filename=\"a b.txt\""), ("a\"b\\c", "inline; filename=\"a\\\"b\\\\c\""), ("é*'%(.txt", "inline; filename*=utf-8''%C3%A9%2A%27%25%28.txt")
+        ("a*b", "inline; filename=a*b"), ("[1].md", "inline; filename=\"[1].md\"")
+    ] {
+        assert disposition("inline", name) == want
+    }
+}
+
+test "what a page says it shows" {
+    assert read_shown("{\"type\":\"shared.leave\"}") is .Some(.Nothing)
+    assert read_shown("{\"type\":\"shared.view\",\"all\":true}") is .Some(.Now { view: .All })
+    let of = "{\"type\":\"shared.view\",\"herdr\":\"core\",\"pane_id\":\"p\",\"terminal_id\":\"t\"}"
+    assert read_shown(of) is .Some(.Now { view: .Of { .. } })
+    for text in ["", "null", "[]", "{}", "{\"type\":\"shared.view\"}", "{\"type\":\"shared.view\",\"herdr\":\"core\",\"pane_id\":\"p\"}", "{\"type\":\"shared.view\",\"herdr\":\"x\",\"source\":\"s\"}", "{\"type\":\"shared.leave\",\"more\":1}"] {
+        assert read_shown(text) is .None
+    }
+}
+
+test "a request to delete" {
+    let id = "0123456789abcdef0123456789abcdef"
+    assert read_delete("{\"ids\":[\"$id\"]}") is .Some(_)
+    assert read_delete("{\"ids\":[\"$id\",\"$id\"],\"linked\":true} \n") is .Some(ask) && ask.linked && ask.ids.len() == 2
+    for text in ["", "null", "{}", "{\"ids\":[]}", "{\"ids\":[\"x\"]}", "{\"ids\":[\"$id\"]}x", "{\"ids\":[\"$id\"],\"all\":true}", "{\"ids\":[\"$id\",\"\"]}"] { assert read_delete(text) is .None }
+    let many = "\"$id\""
+    for _ in 1..4096 { many.push(",\"$id\"") }
+    assert read_delete("{\"ids\":[$many]}") is .Some(_)
+    assert read_delete("{\"ids\":[$many,\"$id\"]}") is .None
+}
+
+/// Text from bits of what these readers look for, and any bytes between.
+fn made_up(seed: u64) -> std.bytes.Bytes {
+    let r = std.rand.seeded(seed)
+    let bits = ["bytes=", "-", ",", "0", "9", "18446744073709551615", "9223372036854775807", " ", "\"", "W/", "*", "Fri, ", "25 ", "Dec ", "2026 ", "10:00:00 ", "GMT", "{", "}", "\"type\":", "\"shared.view\"", "\"ids\":[", "]", "\\u00", "+", "Friday, 25-Dec-", "é"]
+    let out = std.bytes.Bytes.new()
+    for _ in 0..r.below(24) { if r.below(8) == 0 { out.push_byte(r.below(256).to_u8()) } else { out.push_str(bits[r.below(bits.len())]) } }
+    out
+}
+
+test "no text from outside stops the readers" (seed: u64) {
+    let text = made_up(seed)
+    let size = seed % 1000
+    if read_ranges(text, size) is .Parts { all } {
+        let sum: u64 = 0
+        for p in all { assert p.start + p.length <= size; sum += p.length }
+        assert sum <= size
+    }
+    let _ = read_http_time(text)
+    let _ = serve.lists_tag(text, "\"x\"", false)
+    let _ = disposition("inline", core.text.owned(text))
+    let _ = read_shown(text)
+    let _ = read_delete(text)
+}

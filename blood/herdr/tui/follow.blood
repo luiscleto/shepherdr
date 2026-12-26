@@ -1,0 +1,261 @@
+/// Keeps Home current: it subscribes, reads everything once, and reads everything again after each
+/// event. After a break it starts over; nothing is replayed.
+namespace herdr.tui
+
+/// Who wants to know what happened. It is called on the thread that follows the Herdr TUI and must
+/// not wait. The order for one read is `heard`, `changed`, `published`.
+pub shareable service Listener {
+    /// A complete read, before the page gets it. `first` for the first one of a subscription: what
+    /// differs from before then isn't something that just happened. If there is a pane that isn't
+    /// subscribed to yet, the page doesn't get this read but the next one.
+    fn heard(s: Snapshot, first: bool);
+    /// The state that the page has is another one now.
+    fn changed();
+    /// The same read, once the page can have it.
+    fn published(s: Snapshot, first: bool);
+}
+
+priv linear struct Watcher { id: u64, signal: std.sync.InboxSignal }
+
+/// The state and who watches it, for every thread as `Shared<Mutex<Board>>`. `follow` changes it.
+/// The functions below are all there is to do with it, and they are the same as Herdr Core's.
+pub linear struct Board {
+    priv side: core.model.home.Side
+    priv snapshot: Snapshot
+    priv last_id: u64
+    priv watchers: Vec<Watcher>
+    /// What wakes the thread that follows the Herdr TUI, once there is one.
+    priv wake: Vec<std.sync.InboxSignal>
+}
+
+/// `opens_terminals` tells the page whether it can open terminals here.
+pub fn Board.new(opens_terminals: bool) -> std.sync.Shared<std.sync.Mutex<Board>> {
+    let side = core.model.home.Side {
+        connection: .Reconnecting, detail: "", gap: 0, has_home: false, herdr_version: "", last_known: false, can_open_terminals: opens_terminals
+        home: core.model.home.Home { actions: .None, app_window: .None, blocked_count: 0, error_count: 0, working_count: 0, workspaces: [] }
+    }
+    std.sync.Shared.new_mutex(Board { side, snapshot: Snapshot.new(), last_id: 0, watchers: Vec.new_linear<Watcher>(), wake: Vec.new_linear<std.sync.InboxSignal>() })
+}
+
+/// Gives a handle back.
+pub fn Board.release(move b: std.sync.Shared<std.sync.Mutex<Board>>) {
+    b.release_mutex_with { move gone =>
+        let Board { side: _, snapshot: _, last_id: _, watchers, wake } = move gone
+        watchers.drain_with { move w => release(move w) }
+        wake.drain_with { move w => w.release() }
+    }
+}
+
+priv fn release(move w: Watcher) {
+    let Watcher { id: _, signal } = move w
+    signal.release()
+}
+
+/// What the page is told about the Herdr TUI now.
+pub fn Board.side(b: std.sync.Shared<std.sync.Mutex<Board>>) -> core.model.home.Side { b.with_mutex { mut s => s.side.clone() } }
+
+pub fn Board.snapshot(b: std.sync.Shared<std.sync.Mutex<Board>>) -> Snapshot { b.with_mutex { mut s => s.snapshot.clone() } }
+
+/// If this terminal is there now, its place and the number of the connection it is known from. Each
+/// break in following the Herdr TUI starts another one.
+pub fn Board.place(b: std.sync.Shared<std.sync.Mutex<Board>>, pane: str, terminal: str) -> Option<(Place, u64)> {
+    b.with_mutex { mut s =>
+        if s.side.connection is .Live && !s.side.last_known {
+            if s.snapshot.place(pane, terminal) is .Some(p) { .Some((p, s.side.gap)) } else { .None }
+        } else { .None }
+    }
+}
+
+/// Reads again soon, as after everything that Shepherdr itself changed.
+pub fn Board.refresh(b: std.sync.Shared<std.sync.Mutex<Board>>) { b.with_mutex { mut s => if s.wake.len() > 0 { let _ = s.wake[0].signal() } } }
+
+/// Signals an inbox each time the state changes, until `leave` with the answered number.
+pub fn Board.join(b: std.sync.Shared<std.sync.Mutex<Board>>, move signal: std.sync.InboxSignal) -> u64 {
+    b.with_mutex { mut s =>
+        s.last_id += 1
+        let id = s.last_id
+        s.watchers.push_linear(Watcher { id, signal })
+        id
+    }
+}
+
+pub fn Board.leave(b: std.sync.Shared<std.sync.Mutex<Board>>, id: u64) {
+    let gone: Option<Watcher> = b.with_mutex { mut s =>
+        let at: Option<u64> = .None
+        for i in 0..s.watchers.len() { if s.watchers[i].id == id { at = .Some(i) } }
+        match at {
+            .Some(i) => s.watchers.try_remove(i)
+            .None => .None
+        }
+    }
+    match move gone {
+        .Some(w) => release(move w)
+        .None => {}
+    }
+}
+
+/// Changes what is known, and tells if the page has to know. Not everything in a snapshot is in
+/// Home.
+priv fn Board.publish(b: std.sync.Shared<std.sync.Mutex<Board>>, change: |mut Board| -> ()) needs { Listener } {
+    let differs = b.with_mutex { mut s =>
+        let before = s.side.clone()
+        change(mut s)
+        let differs = before != s.side
+        if differs { for i in 0..s.watchers.len() { let _ = s.watchers[i].signal.signal() } }
+        differs
+    }
+    if differs { Listener.changed() }
+}
+
+/// The subscription ended. The last Home stays while it reconnects.
+priv fn Board.lost(b: std.sync.Shared<std.sync.Mutex<Board>>) needs { Listener } {
+    Board.publish(b) { mut s =>
+        s.side.connection = .Reconnecting
+        s.side.detail = ""
+        s.side.gap += 1
+        s.side.last_known = s.side.has_home
+    }
+}
+
+priv fn Board.failed(b: std.sync.Shared<std.sync.Mutex<Board>>, why: herdr.core.Failure) needs { Listener } {
+    Board.publish(b) { mut s =>
+        if s.side.connection is .Live { s.side.gap += 1 }
+        s.side.last_known = s.side.has_home
+        let away = why is .Away { .. }
+        s.side.connection = if away { .NotRunning } else { .Incompatible }
+        s.side.detail = if away { "" } else { why.text() }
+    }
+}
+
+priv fn Board.live(b: std.sync.Shared<std.sync.Mutex<Board>>, s: Snapshot, home: core.model.home.Home, first: bool) needs { Listener } {
+    Listener.heard(s, first)
+    Board.publish(b) { mut b =>
+        b.side.connection = .Live
+        b.side.detail = ""
+        b.side.has_home = true
+        b.side.herdr_version = s.version.clone()
+        b.side.home = home.clone()
+        b.side.last_known = false
+        b.snapshot = s.clone()
+    }
+    Listener.published(s, first)
+}
+
+priv enum End {
+    Stopped
+    Lost
+    Failed { why: herdr.core.Failure }
+    /// There is a pane that the subscription doesn't have. The next one starts from this read.
+    NewPane { from: Snapshot }
+}
+
+/// The one thread that follows the Herdr TUI.
+priv linear struct Runner {
+    slot: std.sync.IoSlot
+    refresh: std.sync.WaitSource
+    /// Something happened that the last read doesn't have.
+    dirty: bool
+    lost: bool
+    /// A failed wait was written down, and none for news went well since.
+    told: bool
+}
+
+/// Follows the Herdr TUI until its scope is cancelled. One thread does this for a board.
+pub fn follow(b: std.sync.Shared<std.sync.Mutex<Board>>, c: Client) needs { Listener, herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    let slot = std.sync.IoSlot.new()
+    let refresh = slot.inbox()
+    if slot.inbox_signal(refresh) is .Some(signal) { b.with_mutex { mut s => s.wake.push_linear(signal) } }
+    let r = Runner { slot, refresh, dirty: false, lost: false, told: false }
+    r.run(b, c)
+    let wake = b.with_mutex { mut s => std.mem.replace(mut s.wake, Vec.new_linear<std.sync.InboxSignal>()) }
+    wake.drain_with { move w => w.release() }
+    let Runner { slot, refresh: _, dirty: _, lost: _, told: _ } = move r
+    let _ = try std.sync.IoSlot.close(move slot)
+}
+
+priv fn Runner.run(mut r: Runner, b: std.sync.Shared<std.sync.Mutex<Board>>, c: Client) needs { Listener, herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+    let basis: Option<Snapshot> = .None
+    loop {
+        // Only to know which panes there are.
+        let end: End = try {
+            let from = basis ?? (c.snapshot(mut r.slot) catch { why => fail End.Failed { why } })
+            let l = c.subscribe(mut r.slot, from) catch { why => fail End.Failed { why } }
+            let end = r.follow(b, c, mut l, from) catch { end => end }
+            l.close(mut r.slot)
+            end
+        } catch { end => end }
+        basis = .None
+        match end {
+            .Stopped | .Failed { why: .Stopped } => return
+            .NewPane { from } => {
+                basis = .Some(from.clone())
+                continue
+            }
+            .Lost => Board.lost(b)
+            .Failed { why } => Board.failed(b, why)
+        }
+        if !herdr.core.pause(mut r.slot) { return }
+    }
+}
+
+/// Follows one subscription until it ends. It has the panes in `from`.
+priv fn Runner.follow(mut r: Runner, b: std.sync.Shared<std.sync.Mutex<Board>>, c: Client, mut l: herdr.core.Link, from: Snapshot) -> End needs { Listener, herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { End } {
+    let panes: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for p in from.panes { panes.insert(p.pane_id.clone(), true) }
+    r.lost = false
+    let first = true
+    loop {
+        // What was already told is in the read that comes now.
+        r.catch_up(mut l)?
+        r.dirty = false
+        let s = c.snapshot(mut r.slot) catch { why => fail .Failed { why } }
+        r.catch_up(mut l)?
+        if r.lost { return .Lost }
+        let covered = true
+        for p in s.panes { if !panes.contains(p.pane_id) { covered = false } }
+        if !covered {
+            Listener.heard(s, first)
+            return .NewPane { from: s }
+        }
+        Board.live(b, s, project(s) catch { why => fail .Failed { why } }, first)
+        first = false
+        while !r.dirty {
+            if r.lost { return .Lost }
+            let _ = r.wait_once(mut l, .None)?
+            r.told = false
+        }
+    }
+}
+
+priv fn Runner.ended(mut r: Runner, why: herdr.core.Failure) -> End needs { herdr.core.Log } { if herdr.core.is_stop(why, "tui", mut r.told) { .Stopped } else { .Lost } }
+
+/// Takes what is there already. A Herdr TUI that never stops telling doesn't keep Home waiting.
+priv fn Runner.catch_up(mut r: Runner, mut l: herdr.core.Link) needs { herdr.core.Log, std.sys.Net, std.sys.Poll } fails { End } {
+    for _ in 0..100 { if r.lost || !r.wait_once(mut l, .Some(0))? { break } }
+}
+
+/// Waits for one thing to happen and notes it. Answers whether anything did.
+priv fn Runner.wait_once(mut r: Runner, mut l: herdr.core.Link, until: Option<u64>) -> bool needs { herdr.core.Log, std.sys.Net, std.sys.Poll } fails { End } {
+    match herdr.core.wait(mut r.slot, [r.refresh, l.ready], until) catch { why => fail r.ended(why) } {
+        .Some(0) => r.dirty = true
+        .Some(_) => if (try r.hear(mut l)) is .Err(_) { r.lost = true }
+        .None => return false
+    }
+    true
+}
+
+/// Takes events. After each of them everything is read again.
+priv fn Runner.hear(mut r: Runner, mut l: herdr.core.Link) needs { std.sys.Net } fails { herdr.core.Failure } {
+    l.receive()?
+    while l.next()? is .Some(value) {
+        check_event(value)?
+        r.dirty = true
+    }
+}
+
+/// Refuses anything that isn't an event that was asked for.
+pub fn check_event(value: [u8]) fails { herdr.core.Failure } {
+    let e: Event = read(value)?
+    if e.event == "" { fail .Wrong { text: "Herdr subscription returned a non-event message" } }
+    if !is_event(e.event) { fail .Wrong { text: "Herdr subscription returned an unexpected event" } }
+}

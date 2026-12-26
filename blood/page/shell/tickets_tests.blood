@@ -1,0 +1,189 @@
+namespace page.shell
+
+test "an address opens the same tickets as today" {
+    provide { std.sys.Host } {
+        let folder = std.sys.Env.var("TICKET_SAMPLES") ?? "page/tickets/check"
+        let data = std.sys.Fs.read("$folder/routes.tsv")?
+        let c = core.samples.Check { file: "routes.tsv" }
+        let head = true
+        for line in (data.to_str()?).lines() {
+            let cells = line.split("\t")
+            if !head {
+                let hash = core.text.owned(core.samples.plain(cells[1]))
+                c.same(hash, if is_tickets(hash) { "#${tickets_address(tickets_route(hash))}" } else { "none" }, core.samples.plain(cells[2]))
+            }
+            head = false
+        }
+        assert c.rows >= 300 && c.done()
+    }
+}
+
+priv const WHO: str = "{\"kind\":\"terminal\",\"from\":{\"herdr\":\"core\",\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaa\",\"place\":\"lantern\",\"agent\":\"pi\",\"current\":{\"workspace_id\":\"w\",\"pane_id\":\"t1\",\"terminal_id\":\"e:t1\"}}}"
+priv const KINDS: [str; 3] = ["decision", "review", "task"]
+priv const TICKET_STATES: [str; 6] = ["open", "started", "paused", "for_you", "finished", "dropped"]
+priv const TEXTS: [str; 4] = ["", "a *b* https://a.example", "[x](https://b.example) <b>", "- [ ] x\\n\\n> y"]
+priv const PLACES: [str; 10] = ["#ticket=1&file=11111111111111111111111111111111", "#ticket=3&file=33333333333333333333333333333333", "#tickets", "#tickets", "#ticket=1", "#ticket=2", "#ticket=3&project=2222222222222222", "#tickets&assigned=nobody", "", "#terminal=t1&herdr=core"]
+
+/// A ticket with some of its parts. The whole one also has its text and trail.
+fn Chance.ticket(mut c: Chance, number: u64, whole: bool) -> str {
+    let more = ""
+    if c.below(2) == 0 { more.push(",\"assignee\":{\"who\":$WHO,\"by\":{\"kind\":\"person\"},\"at\":${c.below(9)}}") }
+    if c.below(3) == 0 { more.push(",\"review\":{\"by\":$WHO,\"written_by\":$WHO,\"at\":3,\"text\":\"${TEXTS[c.below(4)]}\"}") }
+    if c.below(3) == 0 { more.push(",\"answer\":{\"kind\":\"changes\",\"note\":\"no\",\"at\":4}") }
+    if c.below(2) == 0 { more.push(",\"options\":[\"A\",\"B. Lit windows\"]") }
+    if c.below(2) == 0 { more.push(",\"reply\":{\"form\":\"${["whole", "notice", "nothing"][c.below(3)]}\"}") }
+    let files = ["{\"id\":\"${"$i".repeat(32)}\",\"name\":\"f$i.png\",\"size\":9,\"kind\":\"${if i == 3 { "text" } else { "image" }}\",\"tag\":\"PNG\",\"by\":$WHO,\"round\":${i / 2}}" for i in 1..=c.below(5)]
+    if whole { more.push(",\"body\":\"${TEXTS[c.below(4)]}\",\"trail\":[{\"at\":1,\"who\":$WHO,\"what\":\"asked\"},{\"at\":2,\"who\":{\"kind\":\"person\"},\"what\":\"commented\",\"text\":\"${TEXTS[c.below(4)]}\"}]") }
+    let what = "\"number\":$number,\"kind\":\"${KINDS[c.below(3)]}\",\"state\":\"${TICKET_STATES[c.below(6)]}\",\"title\":\"T$number\",\"projects\":[${if number == 3 { "\"2222222222222222\"" } else { "" }}]"
+    let watch = if c.below(2) == 0 { "" } else { "{\"from\":{\"herdr\":\"tui\",\"source\":\"bbbbbbbbbbbbbbbbbbbbbbbb\",\"place\":\"harbour\"},\"why\":\"asked\",\"since\":2}" }
+    "{$what,\"asked_by\":$WHO,\"written_by\":$WHO,\"asked_at\":${c.below(9)},\"changed_at\":${c.below(9)},\"watchers\":[$watch],\"files\":[${std.text.join(files, ",")}],\"waits_on\":[${if number > 1 { "1" } else { "" }}],\"revision\":${1 + c.below(8) / 7},\"changes\":${c.below(4)}$more}"
+}
+
+priv fn Chance.lists(mut c: Chance) -> str {
+    let epoch = "\"epoch\":\"0123456789abcdef0123456789abcdef\""
+    if c.below(3) == 0 {
+        let files = ["{\"id\":\"${"$i".repeat(32)}\",\"name\":\"f$i\",\"size\":9,\"shared_at\":5,\"seen\":true,\"kind\":\"${if i == 3 { "text" } else { "image" }}\",\"tag\":\"PNG\"}" for i in 1..=c.below(5)]
+        return "{\"type\":\"shared\",$epoch,\"files\":[${std.text.join(files, ",")}]}"
+    }
+    let project = if c.below(4) == 0 { "" } else { "{\"id\":\"2222222222222222\",\"name\":\"Boats\",\"spaces\":[],\"by\":{\"kind\":\"person\"},\"revision\":1}" }
+    let tickets = [c.ticket(i, false) for i in 1..=4u64 if i != 2]
+    "{\"type\":\"tickets\",$epoch,\"tickets\":[${std.text.join(tickets, ",")}],\"projects\":[$project],\"spaces\":[],\"latest\":[],\"gone\":[${if c.below(3) > 0 { "\"aaaaaaaaaaaaaaaaaaaaaaaa\"" } else { "" }}]${if c.below(2) == 0 { ",\"waking\":true" } else { "" }}}"
+}
+
+/// Answers what the tickets asked of the browser and the server. The browser's own answers come at once.
+fn Browser.answer_tickets(mut b: Browser, mut c: Chance) {
+    for _ in 0..3 {
+        let times = b.p.tickets.zones.asked().len()
+        if times > 0 {
+            let r = b.head(128)
+            put32(mut r, times)
+            for _ in 0..times { put64(mut r, 60.0) }
+            b.p.event(r)
+        }
+        let links = b.p.tickets.asked_links.clone()
+        if links.len() > 0 {
+            let r = b.head(127)
+            put32(mut r, links.len())
+            for x in links { put_str(mut r, "$x/") }
+            b.p.event(r)
+        }
+    }
+    let marks = b.p.tickets.marks.asked.clone()
+    if marks.len() > 0 {
+        let r = b.head(133)
+        put32(mut r, marks.len())
+        for x in marks {
+            put32(mut r, 1)
+            r.push(0)
+            put_str(mut r, x)
+        }
+        b.p.event(r)
+    }
+    if b.p.tickets.going.len() > 0 && c.below(3) > 0 {
+        let g = b.p.tickets.going[0].clone()
+        let how = c.below(5)
+        let r = b.head(132)
+        put32(mut r, g.ask.to_u64())
+        put32(mut r, match how { 0 => 0, 1 => 409, _ => 200 })
+        r.push(if c.below(2) == 0 && how == 0 { 1 } else { 0 })
+        put_str(mut r, match how { 0 => "", 1 => "{\"reason\":\"stale\",\"text\":\"this ticket changed\"}", _ => "{\"ticket\":${c.ticket(g.sent.body.number, true)}}" })
+        b.p.event(r)
+        assert !b.p.tickets.going.any(|x| x.ask == g.ask)
+        b.answer_tickets(mut c)
+    }
+    if b.p.tickets.moving is .Some(m) && m.ask is .Some(ask) && c.below(3) > 0 {
+        let how = c.below(5)
+        let r = b.head(132)
+        put32(mut r, ask.to_u64())
+        put32(mut r, [200u64, 200, 409, 409, 0][how])
+        r.push(0)
+        put_str(mut r, ["{\"moved\":[1],\"skipped\":[{\"number\":3,\"why\":\"changed\"}]}", "[]", "{\"moved\":[],\"skipped\":[],\"reason\":\"target_gone\"}", "{\"moved\":[],\"skipped\":[],\"reason\":\"other_agent\"}", ""][how])
+        b.p.event(r)
+        assert !(b.p.tickets.moving is .Some(m) && m.ask.is_some())
+        b.answer_tickets(mut c)
+    }
+    if b.p.tickets.loading is .Some(l) && c.below(3) > 0 {
+        let good = c.below(5) > 0
+        let r = b.head(132)
+        put32(mut r, l.0.to_u64())
+        put32(mut r, if good { 200 } else { 404 })
+        r.push(0)
+        put_str(mut r, if good { "{\"ticket\":${c.ticket(l.1, true)}}" } else { "" })
+        b.p.event(r)
+        b.answer_tickets(mut c)
+    }
+}
+
+test "no order of taps, lists and answers stops the tickets" {
+    let (opened, links, pressed, typed, sent, sheets, over) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    for seed in 1..=6u64 {
+        let c = Chance { state: seed * 104_729 }
+        let b = started("#tickets")
+        b.p.access = .SignInOff
+        for _ in 0..1500 {
+            b.now += c.below(900).to_f64()
+            let hash = b.p.hash.clone()
+            match c.below(14) {
+                0 | 1 => if b.p.live.active { b.said(1, c.lists()) }
+                2 => if b.p.live.active { b.said(1, one_terminal().replace("\"title\":", "\"agent\":{\"kind\":\"pi\",\"name\":\"pi\",\"status\":\"idle\"},\"title\":")) }
+                3 | 4 => {
+                    hash = PLACES[c.below(10)].clone()
+                    b.heard(12, page.dom.WINDOW, 0, "", "", hash)
+                }
+                5 => {
+                    b.now += 30_000.0
+                    let r = b.head(112)
+                    put32(mut r, page.tickets.WAIT.to_u64())
+                    b.p.event(r)
+                }
+                6 => if b.p.live.socket != 0 { b.said(3, "") }
+                7 => if c.below(12) == 0 {
+                    b.p.signed_out()
+                    assert !b.p.board.loaded && b.p.d.find(b.p.tickets.list, [.Button]).len() == 0
+                    b.p.access = .SignInOff
+                }
+                8 => {
+                    let list = b.p.d.find(page.dom.ROOT, [.Textarea, .Input])
+                    if list.len() > 0 {
+                        b.heard(10, list[c.below(list.len())], 0, "", ["", "Keep the moon.\nFewer windows.", " ", "on"][c.below(4)], hash)
+                        typed += 1
+                    }
+                }
+                12 => b.heard(1, b.p.tickets.page, 0, "Escape", "", hash)
+                13 => {
+                    let form = b.p.d.find(b.p.tickets.layer, [.Form])
+                    if form.len() > 0 { b.heard(19, form[0], 0, "", "", hash) }
+                }
+                _ => {
+                    // What is over the page comes first, as only that can be pressed.
+                    let list = b.p.d.find(b.p.tickets.layer, [.Button])
+                    if list.len() > 0 { sheets += 1 } else { list = b.p.d.find(page.dom.ROOT, [.Button, .Span]) }
+                    let some = [n for n in list if b.p.d.actor(n) != page.dom.NONE]
+                    if some.len() > 0 {
+                        b.heard(0, some[c.below(some.len())], 0, "", "", hash)
+                        pressed += 1
+                    }
+                }
+            }
+            b.answer(mut c, b.p.hash.clone())
+            sent += b.p.tickets.going.len()
+            b.answer_tickets(mut c)
+            if b.p.links.href != "" {
+                links += 1
+                assert b.p.links.href.starts_with("https://")
+            }
+            if b.p.tickets.open is .Some(o) && o.detail is .Some(t) {
+                opened += 1
+                assert t.number == o.number && b.p.tickets.at.route.number == .Some(o.number)
+            }
+            if b.p.shared.over {
+                over += 1
+                assert b.p.shared.view.viewer.file() == tickets_route(b.p.hash).file
+            }
+            b.p.d.out.bytes.clear()
+        }
+        // What went out of view is forgotten.
+        assert b.p.d.items.len() < 3000
+    }
+    assert opened > 300 && pressed > 1000 && typed > 100 && sent > 20 && sheets > 50 && over > 2
+}

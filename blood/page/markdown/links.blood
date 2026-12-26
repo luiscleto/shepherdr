@@ -1,0 +1,126 @@
+/// Finds `[label](address)`. Text full of `](` costs no more than any other text: where an address
+/// or title ends is worked out once for every place in the text.
+namespace page.markdown
+
+/// `close` is where the label ends, `end` is after the link.
+struct Destination { address: str, close: u64, end: u64 }
+
+/// Every link of a text, by where its label starts. `place` is 0 where none does.
+struct Links { list: Vec<Destination>, place: Vec<u32> }
+
+fn Links.at(l: Links, start: u64) -> Option<Destination> {
+    if start >= l.place.len() || l.place[start] == 0 { return .None }
+    .Some(l.list[l.place[start].to_u64() - 1].clone())
+}
+
+fn links_in(text: str) -> Links {
+    let found = Links { list: [], place: [] }
+    if !text.contains("](") { return found }
+    found.place = Vec.filled<u32>(text.len(), 0)
+    let stops = stops_in(text)
+    let ticks = Ticks.new()
+    let open: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text.byte(at)
+        if c == '\\' {
+            at += 1
+        } else if c == '`' {
+            let n = run_at(text, at)
+            at = (ticks.end(text, at, n) ?? (at + n)) - 1
+        } else if c == '[' {
+            open.push(at)
+        } else if c == ']' && open.try_pop() is .Some(start) && at_or(text, at + 1) == '(' && destination(text, at, stops) is .Some(link) {
+            found.list.push(link)
+            found.place[start] = found.list.len().to_u32()
+        }
+        at += 1
+    }
+    found
+}
+
+/// For each place in a text, where something that starts there ends, or the text's length.
+priv struct Stops {
+    /// The next `>` or line end.
+    angle: Vec<u32>
+    /// The next `)` that no `(` after the place opened.
+    closing: Vec<u32>
+    double: Vec<u32>
+    single: Vec<u32>
+    space: Vec<u32>
+    /// How many units of the browser are before the place.
+    units: Vec<u32>
+}
+
+priv fn stops_in(text: str) -> Stops {
+    let n = text.len()
+    let end = n.to_u32()
+    let s = Stops {
+        angle: Vec.filled<u32>(n + 1, end), closing: Vec.filled<u32>(n + 1, end), double: Vec.filled<u32>(n + 1, end)
+        single: Vec.filled<u32>(n + 1, end), space: Vec.filled<u32>(n + 1, end), units: Vec.filled<u32>(n + 1, 0)
+    }
+    // A backslash keeps the mark after it as written. A destination only starts after `(`, a space
+    // or `<`, so it reads backslashes as the text does. `depth` starts at `n`, so it stays above 0.
+    let escaped = Vec.filled<bool>(n + 1, false)
+    let depth = Vec.filled<u32>(n + 1, end)
+    for at in 0..n {
+        let c = text.byte(at)
+        if c == '\\' && !escaped[at] && is_mark(at_or(text, at + 1)) { escaped[at + 1] = true }
+        depth[at + 1] = if escaped[at] { depth[at] } else if c == '(' { depth[at] + 1 } else if c == ')' { depth[at] - 1 } else { depth[at] }
+        s.units[at + 1] = s.units[at] + (if c >= 0xF0 { 2 } else if c & 0xC0 == 0x80 { 0 } else { 1 })
+    }
+    let nearest = Vec.filled<u32>(2 * n + 1, end)
+    for i in 0..n {
+        let at = n - 1 - i
+        let c = text.byte(at)
+        let here = at.to_u32()
+        if c == ')' && !escaped[at] { nearest[depth[at].to_u64()] = here }
+        s.closing[at] = nearest[depth[at].to_u64()]
+        s.angle[at] = if c == '\n' || (c == '>' && !escaped[at]) { here } else { s.angle[at + 1] }
+        s.double[at] = if c == '"' { here } else { s.double[at + 1] }
+        s.single[at] = if c == '\'' { here } else { s.single[at + 1] }
+        s.space[at] = if c & 0xC0 != 0x80 && is_space(core.text.char_at(text, at).cp) { here } else { s.space[at + 1] }
+    }
+    s
+}
+
+priv fn skip_space(text: str, at: u64) -> u64 {
+    let end = at
+    while at_or(text, end) == ' ' || at_or(text, end) == '\t' { end += 1 }
+    end
+}
+
+priv fn destination(text: str, close: u64, stops: Stops) -> Option<Destination> {
+    let first = skip_space(text, close + 2)
+    if first >= text.len() { return .None }
+    let bracket = text.byte(first) == '<'
+    let at = if bracket { stops.angle[first + 1] } else { std.num.min(stops.space[first], stops.closing[first]) }.to_u64()
+    if at == text.len() || (stops.units[at] - stops.units[first]).to_u64() > MOST_ADDRESS + 2 || text.byte(at) == '\n' { return .None }
+    let start = if bracket { first + 1 } else { first }
+    if start == at { return .None }
+    let end = skip_space(text, if bracket { at + 1 } else { at })
+    let quote = at_or(text, end)
+    if quote == '"' || quote == '\'' {
+        let last = if quote == '"' { stops.double[end + 1] } else { stops.single[end + 1] }.to_u64()
+        if last == text.len() || (stops.units[last] - stops.units[end]).to_u64() > MOST_ADDRESS { return .None }
+        end = skip_space(text, last + 1)
+    }
+    if at_or(text, end) != ')' { return .None }
+    .Some(Destination { address: unescaped(cut(text, start, at)), close, end: end + 1 })
+}
+
+priv fn unescaped(text: str) -> str {
+    if !text.contains("\\") { return text.clone() }
+    let out = ""
+    let (at, since) = (0u64, 0u64)
+    while at < text.len() {
+        if text.byte(at) == '\\' && is_mark(at_or(text, at + 1)) {
+            out.push(text[since..at])
+            since = at + 1
+            at += 1
+        }
+        at += 1
+    }
+    out.push(text[since..])
+    out
+}

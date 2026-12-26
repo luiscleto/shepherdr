@@ -1,0 +1,268 @@
+namespace core.json
+
+/// How a caller takes a document.
+@derive(Copy, Eq, Show)
+pub enum How {
+    /// All of it is one value, like Go's `json.Unmarshal`.
+    Whole
+    /// One value, and what follows is for the caller, like Go's `Decoder`.
+    First
+    /// `First`, and names nobody knows are refused, like `DisallowUnknownFields`.
+    Strict
+    /// All of it is one value, as the page checks messages: names are spelled exactly, all have
+    /// to be there and no others, and `null` is no value. JavaScript's numbers are all of one
+    /// kind, so `1.0` is a whole one. Unlike there, a repeated name is checked each time.
+    Exact
+}
+
+/// Reads a value into `x` and gives where it ends. As in Go, names match in any case, the last
+/// of a repeated name counts, and `null` and missing names leave what was there.
+///
+/// If the document isn't JSON, `x` stays as it was. After any other fault everything that could
+/// be read has been: some callers answer with it.
+pub fn fill<T: Data>(mut x: T, doc: [u8], how: How) -> u64 fails { Fault } {
+    let end = scan(doc, 0)?
+    if how is .Whole || how is .Exact {
+        let rest = after_gap(doc, end)
+        if rest < doc.len() { fail strange(doc, rest, move .Rest) }
+    }
+    let r = Reader { how }
+    Data.read(mut x, doc, mut r)
+    if r.fault is .Some(f) { fail f.clone() }
+    end
+}
+
+/// Reads a value. See `fill`.
+pub fn read<T: Data>(doc: [u8], how: How) -> T fails { Fault } {
+    let x: T = Data.blank()
+    fill(mut x, doc, how)?
+    x
+}
+
+/// Whether only space follows, which many callers of `First` and `Strict` ask for.
+pub fn ends(doc: [u8], at: u64) -> bool { after_gap(doc, at) == doc.len() }
+
+/// Where the reading of a document stands. The document has been scanned, so it is JSON.
+pub struct Reader {
+    how: How
+    at: u64 = 0
+    /// The last name read, without escapes.
+    name: std.bytes.Bytes = std.bytes.Bytes.new()
+    name_at: u64 = 0
+    depth: u64 = 0
+    /// The first thing that was wrong.
+    fault: Option<Fault> = .None
+}
+
+/// How deep types can hold themselves. Go has no limit of its own here, but it has a stack that
+/// grows. No message comes near.
+priv const DEEPEST_TYPE: u64 = 100
+
+pub fn Reader.note(mut r: Reader, f: Fault) { if r.fault is .None { r.fault = .Some(f.clone()) } }
+
+/// The first byte of the next value.
+pub fn Reader.peek(mut r: Reader, doc: [u8]) -> u8 {
+    r.at = after_gap(doc, r.at)
+    byte_at(doc, r.at)
+}
+
+/// Goes past the next value.
+pub fn Reader.skip(mut r: Reader, doc: [u8]) { r.at = scan(doc, r.at) ?? doc.len() }
+
+/// Notes that the next value isn't a `go`, and goes past it.
+pub fn Reader.unfit(mut r: Reader, doc: [u8], go: str) {
+    r.at = after_gap(doc, r.at)
+    r.note(.Unfit { at: r.at, go: go.clone(), spelled: false, more: "" })
+    r.skip(doc)
+}
+
+/// Whether the next value is `null`, which most types take as nothing to read.
+pub fn Reader.null(mut r: Reader, doc: [u8], go: str) -> bool {
+    if r.peek(doc) != 'n' { return false }
+    if r.how is .Exact { r.unfit(doc, go) } else { r.at += 4 }
+    true
+}
+
+/// Steps into a list or an object, if one is next. If not, the value has been dealt with.
+pub fn Reader.open(mut r: Reader, doc: [u8], start: u8, go: str) -> bool {
+    if r.null(doc, go) { return false }
+    if r.peek(doc) != start || r.depth == DEEPEST_TYPE {
+        r.unfit(doc, go)
+        return false
+    }
+    r.at += 1
+    r.depth += 1
+    true
+}
+
+/// Steps to the next name of an object, or out of the object.
+pub fn Reader.next_name(mut r: Reader, doc: [u8]) -> bool {
+    if !r.next(doc, '}') { return false }
+    r.name_at = r.at
+    r.name.clear()
+    push_string(mut r.name, doc, mut r.at)
+    r.at = after_gap(doc, r.at) + 1
+    true
+}
+
+/// Steps to the next element of a list, or out of the list.
+pub fn Reader.next_item(mut r: Reader, doc: [u8]) -> bool { r.next(doc, ']') }
+
+priv fn Reader.next(mut r: Reader, doc: [u8], end: u8) -> bool {
+    let b = r.peek(doc)
+    if b == end || b == 0 {
+        r.at += 1
+        r.depth = r.depth.saturating_sub(1)
+        return false
+    }
+    if b == ',' {
+        r.at += 1
+        r.peek(doc)
+    }
+    true
+}
+
+/// Whether the last name is this one: in any case, but `Exact` wants it as it is.
+pub fn Reader.is(r: Reader, name: str) -> bool {
+    let have = r.name.view_of()
+    have.eq(name) || (!(r.how is .Exact) && core.text.same_fold(have, name))
+}
+
+/// Whether an object replaces what was there. JavaScript does that where Go adds to it.
+pub fn Reader.starts_blank(r: Reader) -> bool { r.how is .Exact }
+
+/// Where the next value starts.
+pub fn Reader.here(mut r: Reader, doc: [u8]) -> u64 {
+    r.peek(doc)
+    r.at
+}
+
+/// The next string for one of a few known texts. It is empty if there was none, and an empty
+/// string is noted as wrong here, as no known text is empty.
+pub fn Reader.text(mut r: Reader, doc: [u8], go: str) -> str {
+    let start = r.here(doc)
+    let .Some(text) = r.string(doc, go) else { return "" }
+    if text == "" { r.unfit_text(start, go) }
+    text
+}
+
+/// Notes that the string at `at` isn't one of the known texts.
+pub fn Reader.unfit_text(mut r: Reader, at: u64, go: str) {
+    r.note(.Unfit { at, go: go.clone(), spelled: true, more: "" })
+}
+
+/// Goes past the value of a name nobody knows.
+pub fn Reader.unknown(mut r: Reader, doc: [u8]) {
+    if r.how is .Strict || r.how is .Exact { r.note(.Unknown { at: r.name_at }) }
+    r.skip(doc)
+}
+
+/// Checks that an object had all it needs: `seen` and `needed` have a bit for each field.
+pub fn Reader.close(mut r: Reader, seen: u64, needed: u64) {
+    if r.how is .Exact && seen & needed != needed { r.note(.Missing { at: r.at }) }
+}
+
+/// Appends the string at `at` without its escapes and goes past it. Half of a surrogate pair,
+/// and each byte that isn't UTF-8, becomes U+FFFD.
+priv fn push_string(mut out: std.bytes.Bytes, doc: [u8], mut at: u64) {
+    at += 1
+    while at < doc.len() && doc[at] != '"' {
+        let start = at
+        while at < doc.len() && doc[at] != '"' && doc[at] != '\\' && doc[at] < 128 { at += 1 }
+        out.push_bytes(doc[start..at])
+        if at >= doc.len() || doc[at] == '"' { break }
+        if doc[at] != '\\' {
+            let c = core.text.char_at(doc, at)
+            out.push_scalar(c.cp)
+            at += c.width
+            continue
+        }
+        let e = byte_at(doc, at + 1)
+        if e != 'u' {
+            out.push_byte(match e { 'b' => 8, 'f' => 12, 'n' => 10, 'r' => 13, 't' => 9, _ => e })
+            at += 2
+            continue
+        }
+        let unit = hex4(doc, at + 2)
+        at += 6
+        if unit < 0xD800 || unit > 0xDFFF {
+            out.push_scalar(unit)
+            continue
+        }
+        let low = if byte_at(doc, at) == '\\' && byte_at(doc, at + 1) == 'u' { hex4(doc, at + 2) } else { 0 }
+        if unit < 0xDC00 && low >= 0xDC00 && low <= 0xDFFF {
+            out.push_scalar(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
+            at += 6
+        } else {
+            out.push_scalar(core.text.BAD)
+        }
+    }
+    at += 1
+}
+
+priv fn hex4(doc: [u8], at: u64) -> u32 {
+    let v: u32 = 0
+    for i in at..at + 4 {
+        let b = byte_at(doc, i) | 32
+        v = v << 4 | (if b >= 'a' { b.wrapping_sub(87) } else { b.wrapping_sub(48) } & 15).to_u32()
+    }
+    v
+}
+
+/// The next string, or `.None` if it was `null` or something else.
+pub fn Reader.string(mut r: Reader, doc: [u8], go: str) -> Option<str> {
+    if r.null(doc, go) { return .None }
+    if r.peek(doc) != '"' {
+        r.unfit(doc, go)
+        return .None
+    }
+    let out = std.bytes.Bytes.new()
+    push_string(mut out, doc, mut r.at)
+    .Some(core.text.owned(out.view_of()))
+}
+
+/// The next number as it is written, or `.None` if it was `null` or something else.
+pub fn Reader.number(mut r: Reader, doc: [u8], go: str) -> Option<[u8]> from { doc } {
+    if r.null(doc, go) { return .None }
+    let b = r.peek(doc)
+    if b != '-' && !std.text.is_ascii_digit(b) {
+        r.unfit(doc, go)
+        return .None
+    }
+    let start = r.at
+    r.skip(doc)
+    .Some(doc[start..r.at])
+}
+
+/// The next whole number, if it is from `-below` to `most`. Go takes `-0` only where there are
+/// negative numbers, and no point or exponent. The page takes any spelling of a whole number.
+pub fn Reader.whole(mut r: Reader, doc: [u8], go: str, below: u64, most: u64) -> Option<(bool, u64)> {
+    let .Some(digits) = r.number(doc, go) else { return .None }
+    let start = r.at - digits.len()
+    if r.how is .Exact {
+        let v = std.num.parse_f64_bytes(digits) ?? 0.5
+        let size = v.abs()
+        if size <= 9007199254740991.0 && size == size.floor() && size.to_u64() <= (if v < 0.0 { below } else { most }) {
+            return .Some((v < 0.0, size.to_u64()))
+        }
+    } else {
+        let negative = digits[0] == '-'
+        let n: Option<u64> = .Some(0)
+        let from: u64 = if negative { 1 } else { 0 }
+        for i in from..digits.len() { n = appended(n, digits[i]) }
+        if n is .Some(v) {
+            if !negative && v <= most || negative && below > 0 && v <= below { return .Some((negative, v)) }
+        }
+    }
+    r.note(.Unfit { at: start, go: go.clone(), spelled: true, more: "" })
+    .None
+}
+
+/// `n` with one more digit, if it still is a whole number that fits.
+priv fn appended(n: Option<u64>, b: u8) -> Option<u64> {
+    let .Some(v) = n else { return .None }
+    if !std.text.is_ascii_digit(b) { return .None }
+    let digit = (b - '0').to_u64()
+    if v > (0xFFFF_FFFF_FFFF_FFFF - digit) / 10 { return .None }
+    .Some(v * 10 + digit)
+}

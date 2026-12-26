@@ -1,0 +1,131 @@
+namespace herdr.core
+
+@derive(core.json.Data)
+pub struct TodaysProgram { name: str, @core.json.Data(name: "match") also: Vec<str> }
+@derive(core.json.Data)
+pub struct TodaysPrograms { shells: Vec<str>, interpreters: Vec<str>, programs: core.json.Object<TodaysProgram> }
+
+test "the table of programs is today's" {
+    provide { std.sys.Host } {
+        let t: TodaysPrograms = core.json.read(std.sys.Fs.read("oracle/go/app_programs.json")?, .Whole)?
+        assert t.shells == [name.clone() for name in SHELLS]
+        assert t.interpreters == [name.clone() for name in INTERPRETERS]
+        let theirs: Vec<str> = []
+        t.programs.entries.for_each(|key, p| { theirs.push("$key|${p.name}|${std.text.join(p.also, " ")}") })
+        assert theirs == ["${p.key}|${p.name}|${p.also}" for p in PROGRAMS]
+    }
+}
+
+test "the page has the same agents" {
+    provide { std.sys.Host } {
+        let agents: core.json.Object<core.json.Raw> = core.json.read(std.sys.Fs.read("oracle/go/agent-shortcuts.json")?, .Whole)?
+        let page: Vec<str> = []
+        agents.entries.for_each(|key, _| { page.push(key.clone()) })
+        let ours: Vec<str> = [names.split(" ")[0].clone() for names in AGENTS]
+        ours.sort()
+        assert page == ours
+    }
+}
+
+/// A terminal from JSON, as Herdr Core would send it.
+priv fn terminal(doc: str) -> Terminal { core.json.read<Terminal>(doc, .Whole) ?? core.json.Data.blank() }
+
+test "a program is named as the app names it" {
+    let cases = [
+        ("{'argv':['/bin/zsh'],'status':{'app':'claude-code'}}", "claude|Claude Code|true")
+        ("{'argv':['/bin/zsh'],'status':{'app':'newagent'}}", "agent|newagent|true")
+        ("{'status':{'app':'agent'}}", "cursor|Cursor|true")
+        ("{'argv':['/bin/sh'],'status':{'app':''}}", "shell|sh|false")
+        ("{'argv':['-bash']}", "shell|bash|false")
+        ("{'argv':['/bin/sh'],'foreground':{'argv':['less','notes.txt']}}", "less|Pager|false")
+        ("{'argv':['/bin/sh'],'foreground':{'argv':[]}}", "shell|sh|false")
+        ("{'argv':['/bin/zsh','-ic','\\\"$$@\\\"; exec \\\"$$0\\\" -i','/bin/zsh','vi','x']}", "vim|Vim|false")
+        ("{'argv':['node','/x/node_modules/.bin/vite','dev']}", "vite|Vite|false")
+        ("{'argv':['python3','-m','http.server']}", "python|Python|false")
+        ("{'argv':['/usr/bin/sleep','300']}", "program|sleep|false")
+        ("{}", "shell|Shell|false")
+    ]
+    for (doc, want) in cases {
+        let p = program(terminal(doc.replace("'", "\"")))
+        assert "${p.key}|${p.name}|${p.agent}" == want
+    }
+}
+
+test "a tab is named as in the app's tab bar" {
+    let shell = "{'address':'t2','argv':['/bin/bash'],'title':'user@host:~/work'}"
+    let claude = "{'address':'t4','argv':['/bin/sh'],'status':{'app':'claude-code','state':'working'},'title':'TITLE'}"
+    let cases = [
+        ("", false, "", "bash"), ("Build", false, "", "Build")
+        ("", true, "✳ Fix the login tests", "Fix the login tests")
+        ("", true, "⠐ Fix the login tests", "Fix the login tests")
+        ("", true, "Claude Code", "Claude Code"), ("", true, "claude", "Claude Code"), ("", true, "t4", "Claude Code")
+        ("", true, "~/work/repo", "Claude Code"), ("", true, "user@host: repo", "Claude Code"), ("", true, "", "Claude Code")
+        ("Claude Code", true, "Fix the login tests", "Fix the login tests"), ("Review", true, "Fix the login tests", "Review")
+        ("", true, "[ ! ] Allow it?", "Allow it?"), ("", true, "OC ⠙ Read all", "OC Read all"), ("", true, "- C:\\\\work", "Claude Code")
+        ("", true, "Ⅷ parts", "Ⅷ parts"), ("", true, "… (draft)", "(draft)")
+    ]
+    for (name, agent, title, want) in cases {
+        let doc = if agent { claude.clone() } else { shell.clone() }
+        assert tab_label(name, .Some(terminal(doc.replace("'", "\"").replace("TITLE", title)))) == want
+    }
+    assert tab_label("", .None) == "Terminal" && tab_label("Notes", .None) == "Notes"
+}
+
+test "only a name that nobody gave is made shorter" {
+    let p = terminal("{\"argv\":[\"/bin/sh\"],\"foreground\":{\"argv\":[\"${"é".repeat(100_000)}\",\"600\"]}}")
+    assert tab_label("", .Some(p.clone())) == "é".repeat(256)
+    assert tab_label("n".repeat(300), .Some(p)) == "n".repeat(300)
+    let a = terminal("{\"address\":\"t2\",\"status\":{\"app\":\"codex\",\"state\":\"idle\"},\"title\":\"${"x".repeat(1024)}\"}")
+    assert tab_label("", .Some(a)) == "x".repeat(256)
+}
+
+test "an agent's key is what it reports, or else the program that runs" {
+    let cases = [
+        ("claude-code", "/bin/zsh", "claude"), ("codex", "", "codex"), ("omp", "", "omp"), ("agy", "", "antigravity"), ("droid", "", "droid")
+        ("codex", "gemini", "codex"), ("newagent", "gemini", ""), ("claude\\u001b[31m", "", ""), ("vim", "", "")
+        ("", "/usr/bin/gemini", "gemini"), ("", "node /usr/lib/node_modules/.bin/gemini", "gemini"), ("", "grok", "grok")
+        ("", "agy", "antigravity"), ("", "qwen", "qwen"), ("", "cat claude", ""), ("", "-bash", ""), ("", "", "")
+    ]
+    for (app, argv, want) in cases {
+        let list = if argv == "" { "" } else { "\"${argv.replace(" ", "\",\"")}\"" }
+        let status = if app == "" { "null" } else { "{\"app\":\"$app\",\"state\":\"idle\"}" }
+        assert agent_key(terminal("{\"argv\":[\"/bin/bash\"],\"foreground\":{\"argv\":[$list]},\"status\":$status}")) == want
+    }
+}
+
+test "the shown status follows the app's rule for what was seen" {
+    let cases: [(str, str, u64, str); 26] = [
+        ("done", "-", 3, "Done"), ("done", "2", 3, "Done"), ("done", "3", 3, "Idle"), ("done", "9", 3, "Idle"), ("done", "+3", 3, "Idle")
+        ("done", "03", 3, "Idle"), ("done", " 3", 3, "Done"), ("done", "3 ", 3, "Done"), ("done", "++3", 3, "Done"), ("done", "+", 0, "Done")
+        ("done", "", 0, "Done"), ("done", "-1", 0, "Done"), ("done", "abc", 0, "Done"), ("done", "18446744073709551616", 1, "Done")
+        ("done", "18446744073709551615", 1, "Idle"), ("idle", "1", 3, "Done"), ("idle", "3", 3, "Idle"), ("idle", "0", 0, "Idle")
+        ("idle", "-", 3, "Idle"), ("idle", "junk", 3, "Idle"), ("working", "0", 3, "Working"), ("working", "9", 3, "Working")
+        ("blocked", "0", 3, "Blocked"), ("blocked", "9", 3, "Blocked"), ("error", "0", 3, "Error"), ("error", "9", 3, "Error")
+    ]
+    for (state, seen, turn, want) in cases {
+        let labels = if seen == "-" { "{}" } else { "{\"herdr.seen\":\"$seen\"}" }
+        let t = terminal("{\"status\":{\"state\":\"$state\"},\"turn\":${turn},\"labels\":$labels}")
+        assert "${shown_status(t)}" == "Option.Some { value: Status.$want }"
+    }
+    assert shown_status(terminal("{\"labels\":{\"herdr.seen\":\"9\"}}")) is .None
+}
+
+test "what was seen is written only to raise it or when it is missing" {
+    let cases: [(str, u64, bool); 5] = [("-", 0, true), ("junk", 2, true), ("1", 2, true), ("2", 2, false), ("5", 2, false)]
+    for (seen, turn, want) in cases {
+        let labels = if seen == "-" { "{}" } else { "{\"herdr.seen\":\"$seen\"}" }
+        assert needs_seen(terminal("{\"turn\":${turn},\"labels\":$labels}")) == want
+    }
+}
+
+test "a version is checked as today" {
+    assert check_version("0.1.15")? is .None && check_version("0.1.23+build.5")? is .None
+    for early in ["0.1.23-rc.1", "0.1.24", "1.0.0", "0.10.1"] { assert (check_version(early)? ?? "").contains("is outside Shepherdr's supported") }
+    for odd in ["", "0.1", "0.1.x", "0.01.2", "v0.1.15", "0.1.15-01", "0.1.15-", "0.1.15+", "0.1.15.1"] {
+        assert (check_version(odd)? ?? "").contains("could not verify")
+    }
+    for old in ["0.1.14", "0.0.99", "0.1.15-rc.1"] {
+        let refused = try check_version(old)
+        assert refused is .Err(.Unfit { text }) && text == "Herdr Core $old is older than the supported range; Shepherdr supports Herdr Core 0.1.15 through 0.1.23."
+    }
+}

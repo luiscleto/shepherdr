@@ -1,0 +1,281 @@
+/// A small Herdr TUI for the tests: a socket with one terminal, and a `herdr` that is a shell
+/// script. It notes the keys that it is asked to press.
+namespace terminal.tui.check
+
+struct Fake {
+    stop: std.sync.Atomic<bool>
+    /// It answers no key.
+    mute: std.sync.Atomic<bool>
+    /// The size of the terminal's pane, and whether the pane has another terminal now.
+    cols: std.sync.Atomic<u64>
+    other: std.sync.Atomic<bool>
+    /// Whether there is a second terminal.
+    more: std.sync.Atomic<bool>
+    /// How often it was asked for everything, and for its events.
+    reads: std.sync.Atomic<u64>
+    follows: std.sync.Atomic<u64>
+    /// Counts up to have it tell of a change.
+    changes: std.sync.Atomic<u64>
+    keys: std.sync.Mutex<Vec<str>>
+}
+
+fn Fake.new() -> Fake {
+    Fake {
+        stop: std.sync.Atomic.new(false), mute: std.sync.Atomic.new(false), cols: std.sync.Atomic.new(80), other: std.sync.Atomic.new(false), more: std.sync.Atomic.new(false), reads: std.sync.Atomic.new(0), follows: std.sync.Atomic.new(0)
+        changes: std.sync.Atomic.new(0), keys: std.sync.Mutex.new([])
+    }
+}
+
+fn Fake.release(move f: Fake) {
+    let Fake { stop: _, mute: _, cols: _, other: _, more: _, reads: _, follows: _, changes: _, keys } = move f
+    let _ = keys.into_inner()
+}
+
+/// Its terminal has that many columns now, or is another one. It tells of the change.
+fn Fake.change(f: Fake, cols: u64, other: bool) {
+    f.cols.store(cols, .Release)
+    f.other.store(other, .Release)
+    let _ = f.changes.fetch_add(1, .AcqRel)
+}
+
+/// The keys so far.
+fn Fake.pressed(f: Fake) -> Vec<str> { f.keys.with { mut all => all.clone() } }
+
+@derive(core.json.Data)
+struct Question { id: str, method: str, params: Wish }
+@derive(core.json.Data)
+struct Wish { keys: Vec<str> }
+
+priv fn Fake.snapshot(f: Fake) -> str {
+    let terminal = if f.other.load(.Acquire) { "term2" } else { "term1" }
+    let pane = "{\"pane_id\":\"p1\",\"tab_id\":\"t1\",\"terminal_id\":\"$terminal\",\"workspace_id\":\"w1\",\"cwd\":\"/\",\"revision\":${f.reads.load(.Acquire)}}"
+    let panes = if f.more.load(.Acquire) { "$pane,${pane.replace("\"p1\"", "\"p2\"").replace(terminal, "term3")}" } else { pane }
+    let layout = "{\"tab_id\":\"t1\",\"workspace_id\":\"w1\",\"focused_pane_id\":\"p1\",\"panes\":[{\"pane_id\":\"p1\",\"focused\":true,\"rect\":{\"x\":0,\"y\":0,\"width\":${f.cols.load(.Acquire)},\"height\":24}}]}"
+    "{\"version\":\"0.9.5\",\"protocol\":22,\"focused_workspace_id\":\"w1\",\"focused_tab_id\":\"t1\",\"focused_pane_id\":\"p1\",\"agents\":[],\"panes\":[$panes],\"tabs\":[{\"tab_id\":\"t1\",\"workspace_id\":\"w1\",\"number\":1}],\"workspaces\":[{\"workspace_id\":\"w1\",\"active_tab_id\":\"t1\",\"label\":\"one\",\"number\":1}],\"layouts\":[$layout]}"
+}
+
+priv linear struct Asker { fd: std.os.Fd, got: std.bytes.Bytes, follows: bool, ended: bool }
+
+priv fn Asker.say(a: Asker, text: str) needs { std.sys.Net } { let _ = try std.sys.Net.send(a.fd, std.bytes.of_str("$text\n")) }
+
+priv fn Asker.take(mut a: Asker, f: Fake) needs { std.sys.Net } {
+    loop {
+        match try std.sys.Net.recv_upto(a.fd, mut a.got, 64 << 10) {
+            .Ok(0) => {
+                a.ended = true
+                return
+            }
+            .Ok(_) => {}
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { a.ended = true }
+                break
+            }
+        }
+    }
+    let end = std.bytes.find_byte_opt(a.got.view_of(), '\n') ?? return
+    let q: Question = core.json.read(a.got.view_of()[0..end], .Whole) ?? return
+    a.got.consume(end + 1)
+    let result = match q.method {
+        "session.snapshot" => {
+            let _ = f.reads.fetch_add(1, .AcqRel)
+            "{\"type\":\"session_snapshot\",\"snapshot\":${f.snapshot()}}"
+        }
+        "events.subscribe" => {
+            let _ = f.follows.fetch_add(1, .AcqRel)
+            a.follows = true
+            "{\"type\":\"subscription_started\"}"
+        }
+        _ => {
+            f.keys.with { mut all => for k in q.params.keys { all.push(k.clone()) } }
+            if f.mute.load(.Acquire) { return }
+            "{\"type\":\"ok\"}"
+        }
+    }
+    a.say("{\"id\":\"${q.id}\",\"result\":$result}")
+}
+
+/// Serves until `stop`.
+fn Fake.serve(f: Fake, path: str) needs { std.sys.Net, std.sys.Unix, std.tasks.Tasks } {
+    let made: Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.listen(path, 64)
+    let listener = match move made {
+        .Ok(fd) => move fd
+        .Err(_) => return
+    }
+    std.sys.Net.set_nonblocking(listener, true) ?? ()
+    let askers = Vec.new_linear<Asker>()
+    let told: u64 = 0
+    while !f.stop.load(.Acquire) {
+        let came: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept_nonblocking(listener)
+        match move came {
+            .Ok(fd) => {
+                std.sys.Net.set_nonblocking(fd, true) ?? ()
+                askers.push_linear(Asker { fd, got: std.bytes.Bytes.new(), follows: false, ended: false })
+            }
+            .Err(_) => std.tasks.sleep(std.time.nanos(100_000)) ?? break
+        }
+        let news = f.changes.load(.Acquire)
+        for i in 0..askers.len() {
+            askers[i].take(f)
+            if news > told && askers[i].follows { askers[i].say("{\"event\":\"pane_updated\",\"data\":{}}") }
+        }
+        told = news
+        let i: u64 = 0
+        while i < askers.len() {
+            if !askers[i].ended {
+                i += 1
+                continue
+            }
+            if askers.try_remove(i) is .Some(a) { hang_up(move a) }
+        }
+    }
+    askers.drain_with { move a => hang_up(move a) }
+    std.sys.Net.close_quiet(move listener)
+}
+
+priv fn hang_up(move a: Asker) needs { std.sys.Net } {
+    let Asker { fd, got: _, follows: _, ended: _ } = move a
+    std.sys.Net.close_quiet(move fd)
+}
+
+const FRAME: str = "{\"bytes\":\"eA==\",\"encoding\":\"ansi\",\"full\":true,\"height\":24,\"seq\":1,\"type\":\"terminal.frame\",\"width\":80}"
+/// Writes down its input, and prints something again and again.
+const BUSY: str = "( i=1; while :; do i=$$((i+1)); printf '{\"bytes\":\"eA==\",\"encoding\":\"ansi\",\"full\":true,\"height\":24,\"seq\":%d,\"type\":\"terminal.frame\",\"width\":80}\\n' $$i; $$SLEEP 0.002; done ) &\nexec $$CAT >> \"$$LOG\"\n"
+
+/// Makes a `herdr` that shows one frame and then does what `script` says. Its output stays open
+/// although the script writes to a file. `$LOG` is a file of its
+/// own.
+fn herdr_with(folder: str, name: str, script: str) -> terminal.tui.Program needs { std.sys.Fs } {
+    script_at("$folder/$name", "#!/bin/sh\nCAT=/bin/cat\nSLEEP=/bin/sleep\nexec 3>&1\necho $$$$ > \"$$LOG.pid\"\nprintf '%s\\n' '$FRAME'\n$script")
+}
+
+/// A `herdr` that is this script.
+fn script_at(path: str, script: str) -> terminal.tui.Program needs { std.sys.Fs } {
+    let made: Result<(), std.sys.IoError> = try {
+        let f = std.sys.AtomicFile.create(path, 0o700)?
+        let written = try f.write_all(std.bytes.of_str(script))
+        f.commit()?
+        written?
+    }
+    assert made is .Ok(_)
+    terminal.tui.Program { path: path.clone(), env: ["LOG=$path.log"] }
+}
+
+layer Quiet(): herdr.core.Log { fn write(level: herdr.core.Level, text: str, facts: [herdr.core.Fact]) {} }
+
+layer Nobody(): herdr.tui.Listener {
+    fn heard(s: herdr.tui.Snapshot, first: bool) {}
+    fn changed() {}
+    fn published(s: herdr.tui.Snapshot, first: bool) {}
+}
+
+/// One page, as `serve` has it: a thread that writes, and somebody who says something.
+struct Visit {
+    from_page: std.sync.Channel<Vec<u8>>
+    wrote: std.sync.Channel<()>
+    to_page: std.sync.Channel<terminal.core.ToPage>
+    hung_up: std.sync.Atomic<bool>
+    got: std.sync.Mutex<Vec<str>>
+}
+
+fn Visit.new() -> Visit {
+    Visit {
+        from_page: std.sync.Channel.new<Vec<u8>>(terminal.core.PAGE_ROOM), wrote: std.sync.Channel.new<()>(1), to_page: std.sync.Channel.new<terminal.core.ToPage>(1), hung_up: std.sync.Atomic.new(false)
+        got: std.sync.Mutex.new([])
+    }
+}
+
+fn Visit.release(move v: Visit) {
+    let Visit { from_page, wrote, to_page, hung_up: _, got } = move v
+    from_page.release()
+    wrote.release()
+    to_page.release()
+    let _ = got.into_inner()
+}
+
+fn Visit.write(v: Visit, door: std.sync.Shared<std.sync.Mutex<terminal.core.check.Door>>) needs { std.tasks.Tasks } {
+    while (try v.to_page.recv()) is .Ok(m) {
+        if v.hung_up.load(.Acquire) || !terminal.core.check.Door.guard(door, { || v.got.with { mut all => all.push(m.text.clone()) } }) { break }
+        let _ = v.wrote.try_send(())
+    }
+    v.wrote.close()
+}
+
+fn Visit.hang_up(v: Visit) { v.hung_up.store(true, .Release) }
+
+fn Visit.say(v: Visit, text: str) { let _ = v.from_page.try_send(std.bytes.of_str(text)) }
+
+/// The page leaves.
+fn Visit.leave(v: Visit) { v.wrote.close() }
+
+fn Visit.heard(v: Visit) -> Vec<str> { v.got.with { mut all => all.clone() } }
+
+fn Visit.last(v: Visit) -> str {
+    let all = v.heard()
+    all.pop() ?? ""
+}
+
+/// The secret of a page that controls.
+fn Visit.handle(v: Visit) -> str {
+    for m in v.heard() {
+        let at = m.find("\"handle\":\"") ?? continue
+        return m[at + 10..at + 74].clone()
+    }
+    ""
+}
+
+fn Visit.has(v: Visit, text: str) -> bool {
+    for m in v.heard() { if m.contains(text) { return true } }
+    false
+}
+
+/// Whether the page gets a message with this text within five seconds.
+fn Visit.gets(v: Visit, text: str) -> bool needs { std.tasks.Tasks } {
+    for _ in 0..2500 {
+        if v.has(text) { return true }
+        std.tasks.sleep(std.time.millis(2)) ?? break
+    }
+    false
+}
+
+/// Whether Home has the terminal with that many columns within five seconds.
+fn has_cols(board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, cols: u64) -> bool needs { std.tasks.Tasks } {
+    for _ in 0..2500 {
+        if terminal.tui.find(board, "p1", "term1") is .Some(t) && t.place.cols == cols { return true }
+        std.tasks.sleep(std.time.millis(2)) ?? break
+    }
+    false
+}
+
+fn log_of(p: terminal.tui.Program) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${p.path}.log") ?? "" }
+
+/// Whether the script's process is still there.
+fn is_running(p: terminal.tui.Program) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let pid = (std.sys.Fs.read_text("${p.path}.log.pid") ?? "").trim().parse_u64() ?? return false
+    (try std.sys.Process.kill(pid, 0)) is .Ok(_)
+}
+
+/// Runs `body` beside a fake that Home knows, with a folder of its own.
+@inline
+fn beside_a_fake(body: |str, std.sync.Shared<Fake>, std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>| -> ()) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let here = std.sys.Env.var("TMPDIR") ?? ""
+    assert here != ""
+    let folder = "$here/t-${(terminal.core.new_handle() ?? "x")[0..8]}"
+    std.sys.Fs.make_dir_all(folder) ?? ()
+    let fake = std.sync.Shared.new(Fake.new())
+    let board = herdr.tui.Board.new(true)
+    provide { Quiet(), Nobody() } {
+        scope {
+            let server = fork { fake.with { f => f.serve("$folder/h") } }
+            let follower = fork { herdr.tui.follow(board, herdr.tui.Client.new("$folder/h", herdr.core.REPLY_LIMIT)) }
+            let known = has_cols(board, 80)
+            if known { body(folder, fake, board) }
+            fake.with { f => f.stop.store(true, .Release) }
+            follower.cancel()
+            server.join_ok()
+            assert known
+        }
+    }
+    herdr.tui.Board.release(move board)
+    fake.release_with { move f => f.release() }
+    std.sys.Fs.remove_tree(folder) ?? ()
+}

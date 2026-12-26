@@ -1,0 +1,83 @@
+/// Files that older versions of Shepherdr stored, and a recorded session with a real browser.
+namespace access
+
+/// What comes after `mark` up to the next quotation mark.
+priv fn after(text: str, mark: str) -> str {
+    let parts = text.split(mark)
+    if parts.len() < 2 { return "" }
+    parts[1].split("\"")[0].clone()
+}
+
+priv fn compare_stored() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let same = core.samples.Check { file: "passkeys/stored.tsv" }
+    for r in core.samples.rows("passkeys/stored.tsv") {
+        let name = core.text.owned(r[0])
+        let read: Result<State, Broken> = try State.read(r[1])
+        match move read {
+            .Ok(s) => {
+                same.same("$name: the error", "", r[2])
+                same.same("$name: what is stored", (core.json.write(s.credentials[0].credential, .Compact) ?? std.bytes.Bytes.new()).view_of(), r[3])
+            }
+            .Err(e) => same.same("$name: the error", e.text, r[2])
+        }
+    }
+    same.done()
+}
+
+test "passkeys that older versions stored are read as today's version reads them" {
+    provide { std.sys.Host, Owners(true) } { assert compare_stored() }
+}
+
+/// Finishes each ceremony of the recorded session again, from the state before it.
+priv fn compare_browser() -> (bool, u64) needs { core.owner.Owner, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Broken } {
+    let same = core.samples.Check { file: "passkeys/browser.tsv" }
+    let rows = core.samples.rows("passkeys/browser.tsv")
+    let state: Vec<u8> = []
+    let invitation = ""
+    let challenge = ""
+    let finished: u64 = 0
+    for i in 0..rows.len() {
+        let what = core.text.owned(rows[i][1])
+        let text = core.text.owned(rows[i][2])
+        if what == "access.json" { state = rows[i][2].clone() }
+        if text.starts_with("POST /api/auth/trust/begin") { invitation = after(text, "\"token\":\"") }
+        if after(text, "\"challenge\":\"") != "" { challenge = after(text, "\"challenge\":\"") }
+        let head = text.split("\n\n")[0].clone()
+        if !head.starts_with("POST ") || !head.contains("/finish") { continue }
+        // The state after it has the passkey as it was stored then.
+        let after_it: Vec<u8> = []
+        for j in i..rows.len() { if after_it.len() == 0 && rows[j][1][..].eq("access.json") { after_it = rows[j][2].clone() } }
+        let now = State.read(after_it)?
+        let id = core.text.Base64.read(.RawUrl, after(text, "\"rawId\":\"")) ?? []
+        for t in now.credentials {
+            if !t.credential.passkey.id.view_of().eq(id) { continue }
+            let kind = if head.contains("/trust/") { "trust" } else { "sign-in" }
+            let had = State.read(state)?
+            let digest_of = digest(invitation)
+            let has = false
+            for x in had.invitations { if x.digest == digest_of { has = true } }
+            if kind == "trust" && !has {
+                // It was made after the last recorded state.
+                let issued = later(t.created_at, -60)
+                had.invitations.push(Invitation { digest: digest_of, issuer_trust_id: "", issued_at: issued, expires_at: later(issued, INVITATION_LASTS), reserved_client_digest: "", reserved_until: .None, consumed_at: .None })
+            }
+            let before = (core.json.write(had, .File) ?? std.bytes.Bytes.new()).view_of().to_vec()
+            let body = text[head.len() + 2..text.len()].clone()
+            let at = t.last_used_at
+            let secret = core.text.Base64.read(.RawUrl, challenge) ?? []
+            let (got, stored) = provide { At(at.seconds, at.nanos.to_i64()), Given(secret), NoPages() } { answer(before, kind, invitation, body)? }
+            same.same("line ${i + 2}: the answer", got, "accepted")
+            same.same("line ${i + 2}: what is stored", stored, (core.json.write(t.credential, .Compact) ?? std.bytes.Bytes.new()).view_of())
+            finished += 1
+        }
+    }
+    (same.done(), finished)
+}
+
+
+test "a real browser's passkeys are trusted and used as today's version did" {
+    let (same, finished) = provide { std.sys.Host, Owners(true) } { compare_browser()? }
+    assert same
+    // Without the recording there is nothing to finish.
+    assert finished == 13 || finished == 0
+}

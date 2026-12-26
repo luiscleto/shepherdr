@@ -1,0 +1,11 @@
+/// Spaces and projects by their IDs.
+namespace page.sheets
+
+/// The space Home lists with this ID.
+pub fn open_space(l: page.tickets.List, h: page.tickets.Herdr, id: str) -> Option<page.tickets.Space> {
+    for s in l.spaces { if s.herdr == h && s.id == id && id != "" { return .Some(s.clone()) } }
+    .None
+}
+
+/// The same ID, or nothing once that project is deleted.
+fn known_project(l: page.tickets.List, id: str) -> str { if l.projects.any(|p| p.id == id) { id.clone() } else { "" } }

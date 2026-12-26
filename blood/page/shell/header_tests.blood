@@ -1,0 +1,130 @@
+/// A terminal's header, and what closes and keeps the terminal's page.
+namespace page.shell
+
+priv const CLICK: u8 = 0
+priv const KEYDOWN: u8 = 1
+priv const POINTER_DOWN: u8 = 5
+priv const PAGE_SHOW: u8 = 16
+priv const PAGE_HIDE: u8 = 17
+
+priv const TICKET_LIST: str = "{\"type\":\"tickets\",\"epoch\":\"0123456789abcdef0123456789abcdef\",\"tickets\":[],\"projects\":[{\"id\":\"2222222222222222\",\"name\":\"<b>Boats\",\"spaces\":[\"1111111111111111\"],\"by\":{\"kind\":\"person\"},\"revision\":1}],\"spaces\":[{\"key\":\"1111111111111111\",\"herdr\":\"core\",\"id\":\"w\",\"name\":\"a space\"}],\"latest\":[],\"gone\":[]}"
+
+priv fn Browser.menu(b: Browser) -> (page.dom.Node, page.dom.Node, page.dom.Node) {
+    if b.p.term is .Some(t) { (t.strip.more, t.tickets.trigger, t.tickets.root) } else { (page.dom.NONE, page.dom.NONE, page.dom.NONE) }
+}
+
+/// Whether the strip and the menu are open.
+priv fn Browser.opened(b: Browser) -> (bool, bool) { if b.p.term is .Some(t) { (t.strip.is_open(), t.tickets.is_open(b.p.d)) } else { (false, false) } }
+
+priv fn Browser.lines(b: Browser) -> str {
+    if b.p.term is .Some(t) { std.text.join(["${i.own}${if i.name == "" { "" } else { " ${i.name}" }}" for i in t.tickets.items ?? []], " | ") } else { "" }
+}
+
+/// New ticket is the first.
+priv fn Browser.line(b: Browser, i: u64) -> page.dom.Node { if b.p.term is .Some(t) { b.p.d.item(t.tickets.popover).kids[i] } else { page.dom.NONE } }
+
+/// A tap, as the browser reports it.
+priv fn Browser.tap(mut b: Browser, n: page.dom.Node, after: f64) {
+    b.now += after
+    let hash = b.p.hash.clone()
+    b.heard(POINTER_DOWN, n, 0, "", "", hash)
+    b.heard(CLICK, n, 0, "", "", hash)
+}
+
+priv fn Browser.escape(mut b: Browser) {
+    let (on, hash) = (b.p.d.active, b.p.hash.clone())
+    b.heard(KEYDOWN, on, 0, "Escape", "", hash)
+}
+
+priv fn Browser.asks_for(b: Browser) -> str {
+    for one in b.p.asked { if one.1 is .Open { hash, .. } { return hash.clone() } }
+    ""
+}
+
+test "a terminal's header opens the tickets of its space, and shows only what is there" {
+    let b = controlling()
+    let (_, button, node) = b.menu()
+    assert b.p.d.has(node, .Hidden) && b.lines() == ""
+    b.said(1, TICKET_LIST)
+    assert !b.p.d.has(node, .Hidden)
+    assert b.lines() == "Assigned to this terminal | Tickets for this space | Tickets in <b>Boats"
+    b.tap(button, 1000.0)
+    assert b.opened() == (false, true) && b.p.d.active == b.line(0)
+    b.tap(b.line(3), 1000.0)
+    assert b.opened() == (false, false) && b.asks_for() == "tickets&project=2222222222222222"
+    let own = controlling()
+    own.said(1, TICKET_LIST)
+    let (_, own_button, _) = own.menu()
+    own.tap(own_button, 1000.0)
+    own.tap(own.line(1), 1000.0)
+    assert own.asks_for() == "tickets&assigned=core&pane=t1&terminal_id=e%3At1&list=all"
+    // The space is gone.
+    b.said(1, TICKET_LIST.replace("\"id\":\"w\"", "\"id\":\"x\""))
+    assert b.p.d.has(node, .Hidden) && b.lines() == ""
+}
+
+test "Escape and a press outside close the menus of a terminal's header" {
+    let b = controlling()
+    b.said(1, TICKET_LIST)
+    let (more, button, _) = b.menu()
+    let title = if b.p.term is .Some(t) { t.title } else { page.dom.NONE }
+    b.tap(button, 1000.0)
+    b.escape()
+    assert b.opened() == (false, false) && b.p.d.active == button
+    b.tap(button, 1000.0)
+    b.tap(title, 1000.0)
+    assert b.opened() == (false, false)
+    b.tap(more, 1000.0)
+    assert b.opened() == (true, false)
+    b.tap(title, 1000.0)
+    assert b.opened() == (false, false)
+    // From behind More, the focus goes back there, and the rest of a double tap chooses nothing.
+    b.tap(more, 1000.0)
+    b.tap(button, 1000.0)
+    assert b.opened() == (false, true)
+    b.tap(b.line(1), 100.0)
+    assert b.opened() == (false, true) && b.asks_for() == ""
+    b.escape()
+    assert b.opened() == (false, false) && b.p.d.active == more
+}
+
+test "Settings opens from a terminal's header" {
+    let b = controlling()
+    let (more, _, _) = b.menu()
+    let settings = [n for n in b.p.d.find(page.dom.ROOT, [page.dom.Tag.Button]) if b.p.d.value_of(n, .AriaLabel) == "Settings"]
+    assert settings.len() == 1
+    b.tap(more, 1000.0)
+    b.tap(settings[0], 1000.0)
+    assert b.opened() == (false, false) && b.p.settings.shows(b.p.d) && b.p.term.is_some()
+}
+
+test "an unsent message outlasts Tickets and Shared files" {
+    for page_of in ["#tickets", "#shared"] {
+        let b = started("")
+        b.fetched(404)
+        b.matches(TOUCH.to_u64(), true)
+        b.p.hash = "#terminal=t1&herdr=core"
+        b.said(1, one_terminal())
+        b.p.draw()
+        b.p.with_term { t, d, a => t.fill(mut d, mut a, "hello") }
+        b.p.hash = page_of.clone()
+        b.p.draw()
+        assert b.p.term.is_none() && !b.p.in_term
+        b.p.hash = "#terminal=t1&herdr=core"
+        b.p.draw()
+        assert b.p.term is .Some(t) && t.desk.view is .Some(v) && v.draft(b.p.d).text == "hello"
+    }
+}
+
+test "a page that the browser keeps for Back lets its terminal go, and opens it again" {
+    let b = controlling()
+    let hash = b.p.hash.clone()
+    b.heard(PAGE_HIDE, page.dom.WINDOW, 0, "", "", hash)
+    assert b.p.term.is_some()
+    b.heard(PAGE_HIDE, page.dom.WINDOW, 64, "", "", hash)
+    assert b.p.term.is_none()
+    b.heard(PAGE_SHOW, page.dom.WINDOW, 64, "", "", hash)
+    b.fetched(404)
+    b.said(1, one_terminal())
+    assert b.p.term is .Some(t) && t.at.pane == "t1"
+}

@@ -1,0 +1,120 @@
+/// Feeds broken data to everything here that reads what an agent, a file or another program gives.
+/// It starts from good data, in FOLDER, and spoils it. Build it with `--asan`.
+namespace shares.check
+
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+@overflow(wrap)
+priv fn Dice.next(mut d: Dice) -> u64 {
+    d.state = d.state + 0x9E37_79B9_7F4A_7C15
+    let z = d.state
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z ^ (z >> 31)
+}
+
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 { if n == 0 { 0 } else { d.next() % n } }
+
+/// Changes a few places: bytes, lengths, ends and repeats, more often near the start.
+priv fn Dice.spoil(mut d: Dice, data: [u8]) -> Vec<u8> {
+    let out = data.to_vec()
+    for _ in 0..1 + d.below(6) {
+        if out.len() == 0 { out.push((d.next() & 0xFF).to_u8()); continue }
+        let reach = if d.below(2) == 0 { std.num.min<u64>(out.len(), 700) } else { out.len() }
+        let at = d.below(reach)
+        match d.below(8) {
+            0 => out.truncate(at)
+            1 => out[at] = 0
+            2 => out[at] = 0xFF
+            3 => {
+                let n = std.num.min<u64>(d.below(40), out.len() - at)
+                let again = out[at..out.len()].to_vec()
+                out.truncate(at + n)
+                out.push_bytes(again)
+            }
+            4 => {
+                let n = std.num.min<u64>(1 + d.below(12), out.len() - at)
+                let tail = out[at + n..out.len()].to_vec()
+                out.truncate(at)
+                out.push_bytes(tail)
+            }
+            5 => out[at] = b"0123456789{}[]\",:-+.eE\\/ \n"[d.below(26)]
+            _ => out[at] = (d.next() & 0xFF).to_u8()
+        }
+    }
+    out
+}
+
+/// Makes the sums in a PNG fit what it has now, so that a spoiled part is read at all.
+priv fn mend_png(mut data: Vec<u8>) {
+    if data.len() < 8 || data[0] != 0x89 || data[1] != 'P' { return }
+    let at: u64 = 8
+    while data.len() - at >= 12 {
+        let length = (data[at].to_u64() << 24) | (data[at + 1].to_u64() << 16) | (data[at + 2].to_u64() << 8) | data[at + 3].to_u64()
+        if length > data.len() - at - 12 { return }
+        let end = at + 8 + length
+        let sum = std.hash.crc32(data.view_of()[at + 4..end])
+        for i in 0..4u32 { data[end + i.to_u64()] = (sum >> (24 - i * 8) & 0xFF).to_u8() }
+        at = end + 4
+    }
+}
+
+/// One kind of reader: how often it ran, how often it took what it got, and its slowest run.
+priv struct Tally { name: str, runs: u64, taken: u64, slowest: u64 }
+
+priv fn fuzz(seconds: u64, seed: u64, folder: str) -> u8 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let names = [e.name.clone() for e in std.sys.Fs.list(folder) ?? []]
+    names.sort()
+    let seeds: Vec<(str, Vec<u8>)> = []
+    for n in names { seeds.push((n.clone(), std.sys.Fs.read("$folder/$n") ?? continue)) }
+    if seeds.len() == 0 { return 2 }
+    let tallies: Vec<Tally> = []
+    let dice = Dice { state: seed }
+    let end = std.sync.wait_clock_ns() + seconds * 1_000_000_000
+    let turn: u64 = 0
+    while std.sync.wait_clock_ns() < end {
+        let which = turn % seeds.len()
+        turn += 1
+        let data = dice.spoil(seeds[which].1)
+        if dice.below(4) > 0 { mend_png(mut data) }
+        let start = std.sync.wait_clock_ns()
+        let taken = read_as(seeds[which].0, data)
+        let took = std.sync.wait_clock_ns() - start
+        if tallies.len() <= which { tallies.push(Tally { name: seeds[which].0.clone(), runs: 0, taken: 0, slowest: 0 }) }
+        tallies[which].runs += 1
+        if taken { tallies[which].taken += 1 }
+        if took > tallies[which].slowest { tallies[which].slowest = took }
+    }
+    for t in tallies { std.sys.Stdio.eprintln("${t.name}: ${t.runs} runs, ${t.taken} taken, slowest ${t.slowest / 1000} µs") }
+    0
+}
+
+/// The first part of a seed's name says which reader it is for.
+priv fn read_as(name: str, data: [u8]) -> bool needs { std.sys.Random } {
+    match name.split("-")[0] {
+        "index" => (try shares.read_index(data)) is .Ok(_)
+        "line" => takes_line(data)
+        "stat" => shares.read_facts(data) is .Some(_)
+        "flags" => { let words: Vec<std.bytes.Bytes> = []; for part in core.text.owned(data).split("\n") { let b = std.bytes.Bytes.new(); b.push_str(part); words.push(b) }; (try shares.read_flags(words)) is .Ok(_) }
+        "name" => {
+            let safe = shares.safe_name(core.text.owned(data))
+            // What comes out is a name that stays as it is, and leads nowhere else.
+            assert safe == shares.safe_name(safe) && !safe.contains("/") && safe != ".." && safe != "." && safe != "" && safe.len() <= 200
+            true
+        }
+        "picture" => (try shares.small_picture(data)) is .Ok(_)
+        "records" => (try uploads.read_records(data)) is .Ok(_)
+        "marker" => { let m: Option<uploads.Marker> = try core.json.read<uploads.Marker>(data, .Strict); m is .Some(_) }
+        "limit" => (try uploads.Limit.read(core.text.owned(data))) is .Ok(_)
+        "text" => (try uploads.submission([core.text.owned(data)], core.text.owned(data))) is .Ok(_)
+        _ => false
+    }
+}
+
+priv fn takes_line(data: [u8]) -> bool {
+    let a: Option<shares.Opening> = try core.json.read<shares.Opening>(data, .Whole)
+    let b: Option<shares.FileHead> = try core.json.read<shares.FileHead>(data, .Whole)
+    let c: Option<shares.Reply> = try core.json.read<shares.Reply>(data, .Whole)
+    a is .Some(_) || b is .Some(_) || c is .Some(_)
+}

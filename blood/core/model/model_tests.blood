@@ -1,0 +1,324 @@
+namespace core.model
+
+/// The rows of a recorded conversation between a page and Shepherdr.
+priv struct Said { line: u64, connection: u64, from: str, form: str, payload: Vec<u8> }
+
+priv fn conversation(file: str) -> Vec<Said> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let out: Vec<Said> = []
+    let line: u64 = 1
+    for r in core.samples.rows(file) {
+        line += 1
+        if r.len() == 8 && core.text.owned(r[1]) == "page" {
+            out.push(Said { line, connection: core.text.owned(r[2]).parse_u64() ?? 0, from: core.text.owned(r[3]), form: core.text.owned(r[4]), payload: r[7].clone() })
+        }
+    }
+    out
+}
+
+/// The recording hides what is random each time.
+priv fn with_names(message: [u8]) -> Vec<u8> {
+    let text = core.text.owned(message).replace("<epoch>", "0123456789abcdef".repeat(2)).replace("<handle>", "0123456789abcdef".repeat(4))
+    std.bytes.of_str(text)
+}
+
+priv fn line_of<T: core.json.Data>(x: T) -> str { core.text.owned((core.json.write(x, .Line) ?? std.bytes.Bytes.new()).view_of()) }
+
+test "Home's messages are read by the page and written by the server as they were recorded" {
+    provide { std.sys.Host } {
+        for file in ["messages/home.tsv", "messages/home-lost.tsv", "messages/home-app-closed.tsv", "messages/page.tsv", "messages/signed-in.tsv"] {
+            let c = core.samples.Check { file: file.clone() }
+            let states: u64 = 0
+            for s in conversation(file) {
+                let text = core.text.owned(s.payload)
+                if s.form != "message" || s.from != "shepherdr" || !text.contains("\"epoch\"") || !text.starts_with("{\"") { continue }
+                let message = with_names(s.payload)
+                let about = std.bytes.of_str("line ${s.line}")
+                let kind = core.json.read<core.model.terminal.Kind>(message, .Whole)?.kind
+                let got = if core.model.home.read_heartbeat(message) is .Some(epoch) {
+                    line_of(core.model.home.heartbeat(epoch))
+                } else if core.model.home.read_state(message) is .Some(state) {
+                    states += 1
+                    line_of(state)
+                } else {
+                    "refused"
+                }
+                // Tickets and shared files come with a later piece, so Home takes none of them.
+                if kind == "tickets" || kind == "shared" { c.same(about, got, "refused") } else { c.same(about, got, message) }
+            }
+            assert c.done()
+            assert c.rows == 0 || states > 0
+        }
+    }
+}
+
+test "the page takes no Home that isn't exactly one" {
+    let agent = "{\"kind\":\"k\",\"name\":\"n\",\"status\":\"idle\"}"
+    let terminal = "{\"actions\":[\"close_terminal\"],\"agent\":$agent,\"pane_id\":\"p\",\"terminal_id\":\"t\",\"title\":\"T\"}"
+    let inner = "{\"actions\":[],\"id\":\"w\",\"label\":\"W\",\"number\":1,\"tabs\":[{\"current\":true,\"id\":\"b\",\"label\":\"B\",\"number\":1,\"terminals\":[$terminal]}]}"
+    let outer = inner.replace("\"tabs\"", "\"worktrees\":[$inner],\"checkout_path\":\"/c\",\"group_agent_counts\":{\"idle\":0},\"tabs\"")
+    let home = "{\"actions\":[\"create_space\"],\"app_window\":\"closed\",\"blocked_count\":0,\"error_count\":0,\"working_count\":0,\"workspaces\":[$outer]}"
+    let side = "{\"connection\":\"live\",\"gap\":0,\"has_home\":true,\"herdr_version\":\"\",\"home\":$home,\"last_known\":false,\"can_open_terminals\":true}"
+    let wrong: Vec<str> = []
+    let good = "{\"epoch\":\"${"0f".repeat(16)}\",\"tui\":$side,\"core\":$side}"
+    assert core.model.home.read_state(good) is .Some(_)
+    // JavaScript has one kind of number, and the order of names is free.
+    for (from, to) in [("\"gap\":0", "\"gap\":2.0"), ("\"gap\":0", "\"gap\":1e3"), ("\"gap\":0", "\"gap\":-0"), ("\"gap\":0", "\"gap\":9007199254740991"), ("{\"connection\":\"live\",\"gap\":0", "{\"gap\":0,\"connection\":\"live\"")] {
+        assert core.model.home.read_state(good.replace(from, to)) is .Some(_)
+    }
+    let bad = [
+        ("0f0f", "0F0F"), ("0f0f", "0f"), ("\"gap\":0", "\"gap\":0.5"), ("\"gap\":0", "\"gap\":-1"), ("\"gap\":0", "\"gap\":9007199254740992"), ("\"gap\":0", "\"gap\":null")
+        ("\"gap\":0,", ""), ("\"gap\":0", "\"GAP\":0"), ("\"gap\":0", "\"gap\":0,\"more\":1"), ("\"live\"", "\"Live\""), ("\"live\"", "null"), ("\"idle\"}", "\"error \"}")
+        ("[\"create_space\"]", "[]"), ("[\"create_space\"]", "[\"create_space\",\"create_space\"]"), ("[\"create_space\"]", "null"), ("\"closed\"", "\"open\"")
+        ("[\"close_terminal\"]", "[\"close_terminal\",\"close_terminal\"]"), ("[\"close_terminal\"]", "[\"close_group\"]"), ("\"idle\"}", "\"idle\",\"pinned\":false}")
+        ("[$inner]", "[$outer]"), ("[$inner]", "null"), ("\"/c\"", "null"), ("\"title\":\"T\"", "\"title\":\"T\",\"manual_name\":null"), ("\"title\":\"T\"", "\"title\":1")
+    ]
+    for (from, to) in bad {
+        assert good.contains(from)
+        if !(core.model.home.read_state(good.replace(from, to)) is .None) { wrong.push("$from became $to") }
+    }
+    assert core.model.home.read_state(good.replace("\"idle\"}", "\"idle\",\"pinned\":true}")) is .Some(_)
+    assert core.model.home.read_state("$good x") is .None
+    assert core.model.home.read_state("[]") is .None
+    assert wrong == []
+}
+
+test "a terminal's messages are read and written as they were recorded" {
+    provide { std.sys.Host } {
+        for file in ["messages/terminal.tsv", "messages/page.tsv", "messages/signed-in.tsv"] {
+            let c = core.samples.Check { file: file.clone() }
+            let events = [core.model.terminal.Events {} for _ in 0..100]
+            for s in conversation(file) {
+                if s.form != "message" || s.payload.len() == 0 || s.payload[0] != '{' { continue }
+                let message = with_names(s.payload)
+                let text = core.text.owned(message)
+                if !text.contains("\"terminal.") || text.contains("\"epoch\"") { continue }
+                let about = std.bytes.of_str("line ${s.line}")
+                if s.from == "page" {
+                    if core.model.commands.read_view(message) is .Some(visible) {
+                        c.same(about, line_of(core.model.commands.view(visible)), "$text\n")
+                        continue
+                    }
+                    let r = core.model.commands.read(message) catch {
+                        core.model.commands.Refusal { .. } => {
+                            // The recorder also sends what no page does.
+                            continue
+                        }
+                    }
+                    assert core.model.commands.read(r.write())? == r
+                    // The page leaves out the keys that aren't held, and the recorder doesn't.
+                    if !(r.command is .Key { .. }) { c.same(about, settled(r.write())?, settled(text)?) }
+                    continue
+                }
+                let event = events[s.connection].read(message) catch {
+                    core.model.terminal.Refusal { text } => {
+                        c.same(about, "refused: $text", message)
+                        continue
+                    }
+                }
+                c.same(about, event.write(), message)
+            }
+            assert c.done()
+        }
+    }
+}
+
+/// A message with its names in order. The page writes its commands in another order than the
+/// recorder, and Shepherdr doesn't mind.
+priv fn settled(text: str) -> str fails { core.json.Fault, core.json.Unwritable } {
+    let o: core.json.Object<core.json.Raw> = core.json.read(text, .Whole)?
+    core.text.owned(core.json.write(o, .Compact)?.view_of())
+}
+
+priv fn frame(seq: str, full: str) -> str {
+    "{\"bytes\":\"YQ==\",\"encoding\":\"ansi\",\"full\":$full,\"height\":24,\"seq\":$seq,\"type\":\"terminal.frame\",\"width\":80}"
+}
+
+/// Why the page refuses a message, or nothing.
+priv fn read(events: core.model.terminal.Events, message: str) -> str {
+    let e = events.clone()
+    try { e.read(message)?; "" } catch { core.model.terminal.Refusal { text } => text }
+}
+
+test "the page takes no terminal message that isn't exactly one, and no frame out of order" {
+    let start = core.model.terminal.Events {}
+    let wrong: Vec<str> = []
+    assert read(start, frame("1", "true")) == ""
+    assert read(start, frame("7", "true")) == ""
+    assert read(start, frame("1", "false")) == "first terminal frame is not full"
+    let later = core.model.terminal.Events { last: 5 }
+    assert read(later, frame("6", "false")) == ""
+    assert read(later, frame("9", "true")) == ""
+    assert read(later, frame("7", "false")) == "terminal delta frame has a sequence gap"
+    assert read(later, frame("5", "true")) == "terminal frame sequence is not monotonic"
+    for (from, to) in [("80", "0"), ("80", "1001"), ("24", "0"), ("\"ansi\"", "\"utf8\""), ("\"seq\":1", "\"seq\":0"), ("\"width\":80", "\"width\":80,\"x\":1"), ("\"full\":true,", ""), ("\"full\":true", "\"full\":1")] {
+        if !(read(start, frame("1", "true").replace(from, to)) == "terminal frame fields are invalid") { wrong.push("$from became $to") }
+    }
+    for bytes in ["YQ", "Y===", "YQ==\\n", "YQ=\\n=", "_w==", "YQ==YQ=="] {
+        if !(read(start, frame("1", "true").replace("YQ==", bytes)) == "invalid terminal frame bytes") { wrong.push(bytes.clone()) }
+    }
+    let handle = "0a".repeat(32)
+    for good in ["{\"type\":\"terminal.heartbeat\"}", "{\"handle\":\"$handle\",\"type\":\"terminal.controller\"}", "{\"type\":\"terminal.status\",\"message\":\"\"}", "{\"type\":\"terminal.status\",\"message\":\"${"😀".repeat(4096)}\"}", "{\"type\":\"terminal.key-result\",\"request_id\":1,\"result\":\"not_sent\"}"] {
+        if !(read(start, good) == "") { wrong.push(good.clone()) }
+    }
+    for bad in [
+        "null", "[]", "{}", "{\"type\":\"terminal.heartbeat\",\"message\":\"\"}", "{\"type\":\"terminal.other\"}", "{\"handle\":\"${"0A".repeat(32)}\",\"type\":\"terminal.controller\"}"
+        "{\"type\":\"terminal.status\"}", "{\"type\":\"terminal.status\",\"message\":\"${"😀".repeat(4096)}a\"}", "{\"type\":\"terminal.input-forwarded\",\"request_id\":0}"
+        "{\"type\":\"terminal.key-result\",\"request_id\":1,\"result\":\"lost\"}", "{\"type\":\"terminal.key-result\",\"request_id\":1}", "{\"TYPE\":\"terminal.heartbeat\"}"
+    ] { if !(read(start, bad) == "terminal message fields are invalid") { wrong.push(bad.clone()) } }
+    assert wrong == []
+}
+
+test "a page's commands are taken and refused as Go does" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/terminal-commands.tsv" }
+        for r in core.samples.rows(c.file) {
+            let about = std.bytes.of_str(core.text.quote(r[0]))
+            c.same(about, if core.model.commands.read_view(r[0]) is .Some(v) { "$v" } else { "" }, r[1])
+            let got = ""
+            let refusal = ""
+            let request_id: u64 = 0
+            let key = ""
+            try {
+                let q = core.model.commands.read(r[0])?
+                request_id = q.request_id
+                match q.command {
+                    .Key { key: k } => {
+                        key = k.name() ?? "no key"
+                        got = k.core_name() catch { core.model.keys.NoKey { text } => "not on Herdr Core: $text" }
+                    }
+                    .Resize { cols, rows, keep } => got = "$cols by $rows${if keep is .Some(on) { ", hold $on" } else { "" }}"
+                    _ => {
+                        let pieces = q.command.input()
+                        for i in 0..pieces.len() { got.push("${if i > 0 { " " } else { "" }}${i + 1}:${core.text.Base64.write(.Standard, pieces[i])}") }
+                        if pieces.len() > 5 { got = "${pieces.len()} chunks" }
+                    }
+                }
+            } catch {
+                core.model.commands.Refusal { text, request_id: id, key: _ } => {
+                    refusal = text
+                    request_id = id
+                }
+            }
+            c.same(about, got, core.text.trim(r[2]))
+            // What the Herdr TUI is sent comes with its own piece, except for keys.
+            if key != "" { c.same(about, key, r[3]) }
+            c.same(about, "$request_id", r[4])
+            c.same(about, refusal, r[5])
+        }
+        assert c.done()
+    }
+}
+
+test "keys have the names that both Herdrs know" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/terminal-keys.tsv" }
+        for r in core.samples.rows(c.file) {
+            // JSON never gives a text that isn't UTF-8.
+            let base = std.bytes.to_str(r[0]) catch { std.Malformed { .. } => continue }
+            let held = r[1]
+            let k = core.model.keys.Key { base, ctrl: held[0] == '1', alt: held[1] == '1', shift: held[2] == '1', super: held[3] == '1' }
+            c.same(r[0], try { "${k.name()?}|" } catch { core.model.keys.NoKey { text } => "|$text" }, "${core.text.owned(r[2])}|${core.text.owned(r[3])}")
+            c.same(r[0], try { "${k.core_name()?}|" } catch { core.model.keys.NoKey { text } => "|$text" }, "${core.text.owned(r[4])}|${core.text.owned(r[5])}")
+        }
+        assert c.done()
+    }
+}
+
+test "the addresses that open a terminal are taken and refused as Go does" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/terminal-queries.tsv" }
+        for r in core.samples.rows(c.file) {
+            c.same(r[0], try { core.model.terminal.read_opening(r[0])?; "" } catch { core.model.terminal.Refusal { text } => text.clone() }, r[1])
+            c.same(r[0], try { core.model.terminal.read_reading(r[0])?; "" } catch { core.model.terminal.Refusal { text } => text.clone() }, r[2])
+        }
+        assert c.done()
+    }
+}
+
+/// The JSON after the head of a recorded request or reply.
+priv fn body_of(payload: [u8]) -> str {
+    // The recording leaves the picture out.
+    let text = core.text.owned(payload).replace("<picture>", "picture")
+    let at = text.find("\n\n") ?? return ""
+    text[at + 2..text.len()].clone()
+}
+
+priv fn again<T: core.json.Data>(body: str, form: core.json.Form) -> str {
+    let x: T = core.json.read(body, .Exact) catch { f => return "refused: ${f.text(body, .Exact, "")}" }
+    core.text.owned((core.json.write(x, form) ?? std.bytes.Bytes.new()).view_of())
+}
+
+test "signing in uses the recorded messages" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "passkeys/browser.tsv" }
+        for r in core.samples.rows(c.file) {
+            let what = core.text.owned(r[1])
+            let body = body_of(r[2])
+            if (what != "request" && what != "reply") || !body.starts_with("{") { continue }
+            let about = std.bytes.of_str(body)
+            if what == "request" {
+                let line = core.text.owned(r[2])
+                if line.contains("/finish\n") {
+                    if body.contains("\"signature\"") {
+                        let p = core.model.sign_in.read_passkey<core.model.sign_in.Signed>(body)?
+                        assert body.contains("\"id\":\"${p.id}\"")
+                        assert p.response.signature.bytes.len() > 0 && p.kind == "public-key"
+                    } else {
+                        let p = core.model.sign_in.read_passkey<core.model.sign_in.Made>(body)?
+                        assert body.contains("\"id\":\"${p.id}\"")
+                        assert p.response.attestation.bytes.len() > 0 && core.text.Base64.write(.RawUrl, p.raw_id.bytes) == p.id
+                    }
+                } else if body == "{}" {
+                    assert core.model.sign_in.read_body<core.model.sign_in.Nothing>(body) is .Some(_)
+                } else {
+                    let t = core.model.sign_in.read_body<core.model.sign_in.Trust>(body)
+                    assert t is .Some(trust) && trust.token.len() == 43
+                }
+                continue
+            }
+            c.same(about, if body.contains("\"rp\"") {
+                again<core.model.sign_in.Begin<core.model.sign_in.NewPasskey>>(body, .Line)
+            } else if body.contains("\"publicKey\"") {
+                again<core.model.sign_in.Begin<core.model.sign_in.UsePasskey>>(body, .Line)
+            } else if body.contains("\"qr\"") {
+                again<core.model.sign_in.Invitation>(body, .Line)
+            } else if body.contains("\"error\"") {
+                again<core.model.sign_in.Refusal>(body, .Line)
+            } else {
+                again<core.model.sign_in.Done>(body, .Line)
+            }, body)
+        }
+        assert c.done()
+    }
+}
+
+test "what a browser made is refused where Go can't read it" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "passkeys/cases.tsv" }
+        for r in core.samples.rows(c.file) {
+            let trust = core.text.owned(r[1]) == "trust"
+            let got = try {
+                if trust { core.model.sign_in.read_passkey<core.model.sign_in.Made>(r[6])?.id } else { core.model.sign_in.read_passkey<core.model.sign_in.Signed>(r[6])?.id }
+                ""
+            } catch { core.model.sign_in.Unreadable { text } => text }
+            let check = core.text.owned(r[8])
+            // What the checks behind the reading say comes with sign-in itself.
+            let parse = "Parse error for ${if trust { "Registration" } else { "Assertion" }}: "
+            if got != "" { c.same(r[0], got, check.replace(parse, "").replace("CredentialCreationResponse", "CredentialAssertionResponse")) }
+            // These are wrong further in: in what the browser signed.
+            let name = core.text.owned(r[0])
+            if name.starts_with("client") || name.starts_with("response ") { continue }
+            c.same(r[0], "${got != ""}", "${is_unreadable(check, parse)}")
+        }
+        assert c.done()
+    }
+}
+
+/// Whether a check failed because of the body's JSON.
+priv fn is_unreadable(check: str, parse: str) -> bool {
+    if check.starts_with(parse) {
+        for own in ["Missing ID", "Missing type", "Type not", "ID "] { if check[parse.len()..check.len()].starts_with(own) { return false } }
+        return true
+    }
+    (check.starts_with("json: ") && !check.contains("CollectedClientData")) || check.starts_with("invalid character") || check.starts_with("unexpected end")
+}

@@ -1,0 +1,172 @@
+/// What Shepherdr tells the page about both Herdrs: Home.
+namespace core.model.home
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum Connection { Reconnecting, Live, NotRunning, Incompatible }
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum Status { Working, Blocked, Error, Idle, Done, Unknown }
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum HomeAction { CreateSpace }
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum AppWindow { Closed }
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum WorkspaceAction { CreateWorktree, CloseWorkspace, CloseGroup, DeleteCheckout, RenameSpace, RenameTab, NewTab }
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum TerminalAction { SplitTerminal, RenameTerminal, CloseTerminal, PinAgent, UnpinAgent }
+
+@derive(core.json.Data, Eq, Show)
+pub struct Agent {
+    kind: str
+    name: str
+    status: Status
+    /// Only on Herdr Core, and only if it is pinned.
+    @core.json.Data(omit) pinned: Option<bool>
+}
+
+@derive(core.json.Data, Eq, Show)
+pub struct Terminal {
+    actions: Vec<TerminalAction>
+    @core.json.Data(omit) agent: Option<Agent>
+    /// Picks the agent's row of shortcuts and nothing else: a known agent's short key.
+    @core.json.Data(omit) agent_key: str
+    @core.json.Data(omit) manual_name: Option<str>
+    pane_id: str
+    terminal_id: str
+    title: str
+}
+
+@derive(core.json.Data, Eq, Show)
+pub struct Tab {
+    current: bool
+    id: str
+    label: str
+    /// The name a person gave it. Without one the Herdr app names it after its program or agent.
+    @core.json.Data(omit) manual_name: Option<str>
+    number: u64
+    terminals: Vec<Terminal>
+}
+
+@derive(core.json.Data, Copy, Eq, Show)
+pub struct AgentCounts {
+    @core.json.Data(omit) working: u64
+    @core.json.Data(omit) blocked: u64
+    @core.json.Data(omit) error: u64
+    @core.json.Data(omit) idle: u64
+    @core.json.Data(omit) done: u64
+    @core.json.Data(omit) unknown: u64
+}
+
+/// A space. `worktrees`, `checkout_path` and `group_agent_counts` are only on the outer ones,
+/// and `.None` if there is nothing to say.
+@derive(core.json.Data, Eq, Show)
+pub struct Workspace {
+    @core.json.Data(omit) agent_counts: Option<AgentCounts>
+    actions: Vec<WorkspaceAction>
+    @core.json.Data(omit) checkout_path: Option<str>
+    @core.json.Data(omit) group_agent_counts: Option<AgentCounts>
+    id: str
+    label: str
+    @core.json.Data(omit) manual_name: Option<str>
+    number: u64
+    tabs: Vec<Tab>
+    @core.json.Data(omit) worktrees: Option<Vec<Workspace>>
+}
+
+pub const NO_AGENTS: AgentCounts = AgentCounts { working: 0, blocked: 0, error: 0, idle: 0, done: 0, unknown: 0 }
+
+/// Adds the agents of all terminals of `w`.
+pub fn AgentCounts.add(mut c: AgentCounts, w: Workspace) {
+    for tab in w.tabs {
+        for t in tab.terminals {
+            let .Some(a) = t.agent else { continue }
+            match a.status {
+                .Working => c.working += 1
+                .Blocked => c.blocked += 1
+                .Error => c.error += 1
+                .Idle => c.idle += 1
+                .Done => c.done += 1
+                .Unknown => c.unknown += 1
+            }
+        }
+    }
+}
+
+@derive(core.json.Data, Eq, Show)
+pub struct Home {
+    /// Only with Herdr Core and the Herdr app: a new space.
+    @core.json.Data(omit) actions: Option<Vec<HomeAction>>
+    /// Only while the Herdr app's window is closed.
+    @core.json.Data(omit) app_window: Option<AppWindow>
+    blocked_count: u64
+    error_count: u64
+    working_count: u64
+    workspaces: Vec<Workspace>
+}
+
+/// One Herdr's state.
+@derive(core.json.Data, Eq, Show)
+pub struct Side {
+    connection: Connection
+    @core.json.Data(omit) detail: str
+    gap: u64
+    has_home: bool
+    herdr_version: str
+    home: Home
+    last_known: bool
+    /// Whether the Terminal page can open its terminals.
+    can_open_terminals: bool
+}
+
+@derive(core.json.Data, Eq, Show)
+pub struct State { epoch: str, tui: Side, core: Side }
+
+/// Sent while nothing changes, so the page knows it is still current.
+@derive(core.json.Data, Eq, Show)
+pub struct Heartbeat { epoch: str, @core.json.Data(name: "type") kind: str }
+
+pub fn heartbeat(epoch: str) -> Heartbeat { Heartbeat { epoch: epoch.clone(), kind: "home.heartbeat" } }
+
+/// The epoch of a heartbeat, on the page.
+pub fn read_heartbeat(message: [u8]) -> Option<str> {
+    let h: Heartbeat = core.json.read(message, .Whole) ?? return .None
+    if h.kind == "home.heartbeat" && core.model.is_hex(h.epoch, 32) { .Some(h.epoch) } else { .None }
+}
+
+/// Reads a state on the page, which takes nothing that isn't exactly one.
+pub fn read_state(message: [u8]) -> Option<State> {
+    let s: State = core.json.read(message, .Exact) ?? return .None
+    if core.model.is_hex(s.epoch, 32) && is_right(s.tui.home) && is_right(s.core.home) { .Some(s) } else { .None }
+}
+
+priv fn is_right(h: Home) -> bool {
+    if h.actions is .Some(actions) && actions.len() != 1 { return false }
+    for w in h.workspaces {
+        if !is_right_workspace(w) { return false }
+        let .Some(worktrees) = w.worktrees else { continue }
+        for inner in worktrees {
+            if inner.checkout_path is .Some(_) || inner.group_agent_counts is .Some(_) || inner.worktrees is .Some(_) { return false }
+            if !is_right_workspace(inner) { return false }
+        }
+    }
+    true
+}
+
+priv fn is_right_workspace(w: Workspace) -> bool {
+    if repeats(w.actions) { return false }
+    for tab in w.tabs {
+        for t in tab.terminals {
+            if repeats(t.actions) || (t.agent is .Some(a) && a.pinned is .Some(false)) { return false }
+        }
+    }
+    true
+}
+
+priv fn repeats<T: std.Eq>(list: Vec<T>) -> bool {
+    for i in 0..list.len() { for j in 0..i { if list[i] == list[j] { return true } } }
+    false
+}

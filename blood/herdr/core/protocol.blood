@@ -1,0 +1,305 @@
+/// What Herdr Core sends and is asked, as in its generation 1. All of it is checked here, and
+/// nothing it sends is trusted: what can't be used becomes a `Failure`.
+namespace herdr.core
+
+pub const GENERATION: u32 = 1
+pub const OLDEST: str = "0.1.15"
+pub const NEWEST: str = "0.1.23"
+/// The document that the Herdr app keeps its layout in.
+pub const DOCUMENT: str = "herdr-app"
+
+const FEATURES: [str; 3] = ["events", "framed", "attach"]
+const METHODS: [str; 8] = ["hello", "events.subscribe", "terminal.list", "doc.get", "terminal.attach", "terminal.keys", "terminal.kill", "terminal.run"]
+
+/// Why Herdr Core couldn't be used. `text` has the words today's Shepherdr shows or logs.
+@derive(Eq, Show)
+pub enum Failure {
+    /// It isn't running, went away, or didn't answer in time.
+    Away { text: str }
+    /// It runs but can't serve Shepherdr.
+    Unfit { text: str }
+    /// It refused what was asked. `code` is its own word for why.
+    Refused { code: str, text: str }
+    /// It sent something that can't be used.
+    Wrong { text: str }
+    /// Shepherdr is ending, so nobody waits for this any more.
+    Stopped
+    /// Whoever asked for a change may not make it any more, so it didn't go out.
+    Barred
+}
+
+pub fn Failure.text(f: Failure) -> str {
+    match f {
+        .Away { text } | .Unfit { text } | .Wrong { text } => text.clone()
+        .Refused { code, text } => "Herdr API $code: $text"
+        .Stopped => "context canceled"
+        .Barred => "sign in again"
+    }
+}
+
+/// Whether there was no answer in time.
+pub fn Failure.is_late(f: Failure) -> bool { f is .Away { text } && (text.ends_with("i/o timeout") || text.ends_with("deadline exceeded")) }
+
+/// The same failure with what was being done in front.
+pub fn Failure.during(f: Failure, what: str) -> Failure {
+    match f {
+        .Away { text } => .Away { text: "$what: $text" }
+        .Wrong { text } => .Wrong { text: "$what: $text" }
+        _ => f.clone()
+    }
+}
+
+@core.json.Data(go: "herdr.CoreStatus")
+@derive(core.json.Data, Eq, Show)
+pub struct Status { app: str, state: str }
+
+/// The program in front. Its folder is the terminal's current one.
+@core.json.Data(go: "herdr.CoreForeground")
+@derive(core.json.Data, Eq, Show)
+pub struct Foreground { argv: Vec<str>, cwd: str }
+
+@core.json.Data(go: "herdr.CoreTerminal")
+@derive(core.json.Data, Eq, Show)
+pub struct Terminal {
+    address: str
+    argv: Vec<str>
+    created_ms: u64
+    /// The folder it started in.
+    cwd: str
+    die_with_parent: bool
+    foreground: Option<Foreground>
+    labels: core.json.Object<str>
+    name: Option<str>
+    parent: Option<str>
+    /// Its own process, when it runs.
+    pid: Option<u32>
+    status: Option<Status>
+    title: str
+    /// Goes up each time the status leaves `working`.
+    turn: u64
+}
+
+pub fn Terminal.label(t: Terminal, name: str) -> str { t.labels.entries.get_cloned(name) ?? "" }
+
+/// Its current folder, or else the one it started in.
+pub fn Terminal.folder(t: Terminal) -> str {
+    if t.foreground is .Some(f) && f.cwd != "" { f.cwd.clone() } else { t.cwd.clone() }
+}
+
+@core.json.Data(go: "struct { ID string \"json:\\\"id\\\"\" }")
+@derive(core.json.Data)
+pub struct Identity { id: str }
+
+@core.json.Data(go: "herdr.coreHello")
+@derive(core.json.Data)
+pub struct Hello {
+    core: Identity
+    features: Vec<str>
+    generation: u32
+    methods: Vec<str>
+    version: str
+}
+
+@core.json.Data(go: "struct { Kind string \"json:\\\"kind\\\"\" }")
+@derive(core.json.Data)
+pub struct ProblemData { kind: str }
+
+@core.json.Data(go: "struct { Message string \"json:\\\"message\\\"\"; Data struct { Kind string \"json:\\\"kind\\\"\" } \"json:\\\"data\\\"\" }")
+@derive(core.json.Data)
+pub struct Problem { message: str, data: ProblemData }
+
+@core.json.Data(go: "herdr.coreResponse")
+@derive(core.json.Data)
+pub struct Response { id: core.json.Raw, result: core.json.Raw, error: Option<Problem> }
+
+@derive(core.json.Data)
+pub struct Request<P> { id: u64, jsonrpc: str, method: str, params: P }
+
+/// The parameters of calls, in the order of their names, as Go writes them.
+@derive(core.json.Data)
+pub struct Nothing {}
+@derive(core.json.Data)
+pub struct HelloParams { @core.json.Data(omit) framed: bool, generation: u32 }
+@derive(core.json.Data)
+pub struct NameParams { name: str }
+@derive(core.json.Data)
+pub struct TerminalParams { terminal: str }
+@derive(core.json.Data)
+pub struct LabelParams { labels: core.json.Object<str>, terminal: str }
+@derive(core.json.Data)
+pub struct RunParams { cwd: str, keep: bool, labels: core.json.Object<str> }
+@derive(core.json.Data)
+pub struct KeysParams { keys: Vec<str>, terminal: str }
+@derive(core.json.Data)
+pub struct AttachParams {
+    cols: u64
+    @core.json.Data(omit) display: Option<Display>
+    history: u64
+    observe: bool
+    rows: u64
+    terminal: str
+}
+
+/// The colours a program is told about when it asks for them.
+@derive(core.json.Data)
+pub struct Display { bg: str, cursor: str, fg: str }
+
+@core.json.Data(go: "struct { Terminals []herdr.CoreTerminal \"json:\\\"terminals\\\"\" }")
+@derive(core.json.Data)
+pub struct List { terminals: Vec<Terminal> }
+
+@core.json.Data(go: "struct { Value jsontext.Value \"json:\\\"value\\\"\" }")
+@derive(core.json.Data)
+pub struct Document { value: core.json.Raw }
+
+@core.json.Data(go: "struct { Seq *uint64 \"json:\\\"seq\\\"\" }")
+@derive(core.json.Data)
+pub struct Started { seq: Option<u64> }
+
+@core.json.Data(go: "struct { Seq *uint64 \"json:\\\"seq\\\"\"; Terminals []herdr.CoreTerminal \"json:\\\"terminals\\\"\" }")
+@derive(core.json.Data)
+pub struct Followed { seq: Option<u64>, terminals: Vec<Terminal> }
+
+@core.json.Data(go: "struct { Address string \"json:\\\"address\\\"\"; State string \"json:\\\"state\\\"\" }")
+@derive(core.json.Data)
+pub struct Ended { address: str, state: str }
+
+@core.json.Data(go: "struct { Address string \"json:\\\"address\\\"\" }")
+@derive(core.json.Data)
+pub struct Ran { address: str }
+
+@core.json.Data(go: "struct { Terminal string \"json:\\\"terminal\\\"\"; Type string \"json:\\\"type\\\"\"; Data jsontext.Value \"json:\\\"data\\\"\" }")
+@derive(core.json.Data)
+pub struct NoteParams { terminal: str, @core.json.Data(name: "type") kind: str, data: core.json.Raw }
+
+/// Something that happened, on an event connection.
+@core.json.Data(go: "struct { Method string \"json:\\\"method\\\"\"; Params struct { Terminal string \"json:\\\"terminal\\\"\"; Type string \"json:\\\"type\\\"\"; Data jsontext.Value \"json:\\\"data\\\"\" } \"json:\\\"params\\\"\" }")
+@derive(core.json.Data)
+pub struct Note { method: str, params: NoteParams }
+
+@derive(core.json.Data)
+pub struct StatusData { status: Option<Status> }
+@derive(core.json.Data)
+pub struct TurnData { turn: Option<u64> }
+@derive(core.json.Data)
+pub struct LabelsData { labels: Option<core.json.Object<str>> }
+@derive(core.json.Data)
+pub struct SizeData { cols: i64, rows: i64 }
+@derive(core.json.Data)
+pub struct ClosedData { reason: str }
+
+@core.json.Data(go: "struct { Channel *uint32 \"json:\\\"channel\\\"\" }")
+@derive(core.json.Data)
+pub struct Subscribed { channel: Option<u32> }
+
+@core.json.Data(go: "struct { Channel *uint32 \"json:\\\"channel\\\"\"; Terminal struct { Cols int \"json:\\\"cols\\\"\"; Rows int \"json:\\\"rows\\\"\" } \"json:\\\"terminal\\\"\" }")
+@derive(core.json.Data)
+pub struct Attached { channel: Option<u32>, terminal: SizeData }
+
+/// The bytes of a call, with the line break that ends it outside of frames.
+pub fn request<P: core.json.Data>(id: u64, method: str, move params: P) -> std.bytes.Bytes fails { Failure } {
+    core.json.write(Request { id, jsonrpc: "2.0", method: method.clone(), params: move params }, .Line) catch {
+        core.json.Unwritable { text } => fail .Wrong { text }
+    }
+}
+
+/// What a value is, or a failure with Go's words for what is wrong with it.
+pub fn read<T: core.json.Data>(doc: [u8], how: core.json.How) -> T fails { Failure } {
+    core.json.read<T>(doc, how) catch { f => fail unread(f, doc, how, T.go()) }
+}
+
+/// A document that ends too early is one whose sender went away.
+priv fn unread(f: core.json.Fault, doc: [u8], how: core.json.How, go: str) -> Failure {
+    let text = f.text(doc, how, go)
+    if !(how is .Whole) && (f is .Nothing | .Cut) { .Away { text } } else { .Wrong { text } }
+}
+
+/// The result of an answered call.
+pub fn Response.answer<T: core.json.Data>(r: Response, method: str) -> T fails { Failure } {
+    if r.error is .Some(e) { fail .Refused { code: e.data.kind.clone(), text: e.message.clone() } }
+    try { read<T>(r.result.doc, .Whole)? } catch { f => fail f.during("decode Herdr Core $method response") }
+}
+
+/// Checks who answers. Gives a warning for the log if its version isn't one that was tried.
+pub fn Hello.check(h: Hello) -> Option<str> fails { Failure } {
+    if h.generation != GENERATION { fail cannot_serve("protocol generation $GENERATION") }
+    if h.core.id == "" { fail .Wrong { text: "Herdr Core did not report its identity" } }
+    for feature in FEATURES { if !h.features.contains(feature) { fail cannot_serve(feature) } }
+    for method in METHODS { if !h.methods.contains(method) { fail cannot_serve(method) } }
+    check_version(h.version)?
+}
+
+pub fn cannot_serve(missing: str) -> Failure {
+    .Unfit { text: "This Herdr Core can't serve Shepherdr: it doesn't offer $missing." }
+}
+
+pub fn check_version(version: str) -> Option<str> fails { Failure } {
+    let .Some(v) = Version.read(version) else {
+        return .Some("Herdr Core reported version ${core.text.quote(version)}, which Shepherdr could not verify; Shepherdr supports Herdr Core $OLDEST through $NEWEST; continuing best-effort")
+    }
+    if v.is_before(OLDEST) {
+        fail .Unfit { text: "Herdr Core $version is older than the supported range; Shepherdr supports Herdr Core $OLDEST through $NEWEST." }
+    }
+    if v.early != "" || !(v.is_before(NEWEST) || v.is_same(NEWEST)) {
+        return .Some("Herdr Core $version is outside Shepherdr's supported Herdr Core range $OLDEST through $NEWEST; continuing best-effort")
+    }
+    .None
+}
+
+/// The first version that holds a text back while somebody has unsent text in the terminal, and that
+/// can be asked to give up. An older one submits both together, and types a text that it held even
+/// after whoever sent it is gone.
+priv const FIRST_TO_SEND: str = "0.1.20"
+
+/// Whether tickets may be typed through a Herdr Core of this version. Not if it can't be read.
+pub fn can_send(version: str) -> bool { if Version.read(version) is .Some(v) { !v.is_before(FIRST_TO_SEND) } else { false } }
+
+/// A version of three numbers, each as its digits: they can have any length.
+pub struct Version { parts: Vec<str>, early: str }
+
+pub fn Version.read(text: str) -> Option<Version> {
+    let build = text.find("+") ?? text.len()
+    let early = text[0..build].find("-") ?? build
+    let numbers = text[0..early].clone()
+    let parts: Vec<str> = [p.clone() for p in numbers.split(".")]
+    if parts.len() != 3 { return .None }
+    for p in parts { if !is_digits(p) || (p.len() > 1 && p.byte(0) == '0') { return .None } }
+    if early < build && !are_words(text[early + 1..build], true) { return .None }
+    if build < text.len() && !are_words(text[build + 1..text.len()], false) { return .None }
+    .Some(Version { parts, early: if early < build { text[early..build].clone() } else { "" } })
+}
+
+priv fn is_digits(text: str) -> bool { text != "" && text.trim_matches("0123456789") == "" }
+
+/// Words of letters, digits and dashes with points between them. In a prerelease a number has no
+/// zeros in front.
+priv fn are_words(text: str, early: bool) -> bool {
+    for word in text.split(".") {
+        if word == "" { return false }
+        for b in std.bytes.of_str(word) { if !(std.text.is_ascii_alnum(b) || b == '-') { return false } }
+        if early && is_digits(word) && word.len() > 1 && word.byte(0) == '0' { return false }
+    }
+    true
+}
+
+/// Whether it comes before a plain version. One with a prerelease comes just before the same without.
+pub fn Version.is_before(v: Version, other: str) -> bool {
+    let theirs = other.split(".")
+    for i in 0..3 {
+        if v.parts[i].len() != theirs[i].len() { return v.parts[i].len() < theirs[i].len() }
+        if v.parts[i] != theirs[i] { return v.parts[i] < theirs[i] }
+    }
+    v.early != ""
+}
+
+pub fn Version.is_same(v: Version, other: str) -> bool { v.early == "" && std.text.join(v.parts, ".") == other }
+
+/// Whether something that happened can change Home. After anything unknown a complete read is
+/// always safe.
+pub fn Note.changes_home(n: Note) -> bool {
+    match n.method {
+        "heartbeat" => false
+        "event" => n.params.kind != "size" && n.params.kind != "keep"
+        _ => true
+    }
+}

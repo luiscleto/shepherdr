@@ -1,0 +1,258 @@
+namespace push
+
+/// The file with everything in it. If it can't be used, notifications are off until somebody
+/// resets it, and nothing here changes it. `access.lock` keeps a second program away.
+pub struct Store { priv path: str, priv held: std.sync.Mutex<Held> }
+
+priv struct Held { state: Option<State>, problem: Option<str> }
+
+/// The most bytes of the file.
+priv const MOST_BYTES: u64 = 1 << 20
+/// Starts the name of a file that is being written. `reset` knows these names.
+priv const UNFINISHED: str = ".notifications-"
+priv const RULE: str = "notification state must be one owner-only 0600 regular file, owned by the current user, in an owner-only 0700 directory"
+
+/// Where today's Shepherdr keeps it: `shepherdr/notifications.json` in the folder for settings.
+pub fn default_path() -> str needs { std.sys.Env } fails { Broken } {
+    let folder = core.settings_folder(std.os.target() is .MacOs, std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("HOME") ?? "") catch { core.NoFolder { why } => fail broken("find user configuration directory: $why") }
+    "$folder/shepherdr/notifications.json"
+}
+
+// Files
+
+/// Opens the folder, which nobody else may enter. Nothing if there is none.
+priv fn open_folder(path: str) -> Option<core.folder.Folder> needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+    let f = core.folder.Folders.open(path) catch { e => { if e.kind is .NotFound { return .None }; fail broken(RULE) } }
+    if !core.private.is_private(f) {
+        core.folder.Folders.close(move f)
+        fail broken(RULE)
+    }
+    .Some(f)
+}
+
+/// Opens the file. Nothing if there is none.
+priv fn open_file(f: core.folder.Folder, name: str) -> Option<std.os.Fd> needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+    let fd = core.folder.Folders.open_file(f, name) catch { e => { if e.kind is .NotFound { return .None }; fail broken("$RULE: ${core.folder.words(e)}") } }
+    if !core.private.is_ours_alone(fd, .File, 0o600) {
+        std.sys.close_quiet(move fd)
+        fail broken(RULE)
+    }
+    .Some(fd)
+}
+
+/// What the file says, if there is one.
+priv fn read_state(path: str) -> Option<State> needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+    let (folder, name) = (core.folder.folder_of(path), core.folder.name_of(path))
+    let .Some(f) = open_folder(folder)? else { return .None }
+    defer core.folder.Folders.close(move f)
+    let .Some(fd) = open_file(f, name)? else { return .None }
+    defer std.sys.close_quiet(move fd)
+    let data = std.bytes.Bytes.new()
+    loop {
+        if data.len() > MOST_BYTES { fail broken("notification state is too large") }
+        let n = std.sys.Fs.read_some_max(fd, mut data, MOST_BYTES + 1 - data.len()) catch { e => fail broken("read notification state: read $path: ${core.folder.words(e)}") }
+        if n == 0 { break }
+    }
+    .Some(decode(data.view_of())?)
+}
+
+/// Refuses anything that Shepherdr wouldn't write.
+priv fn decode(data: [u8]) -> State fails { Broken } {
+    let state: State = core.json.Data.blank()
+    let end = core.json.fill(mut state, data, .Strict) catch { f => fail broken("decode notification state: ${f.text(data, .Strict, "notifications.persistedState")}") }
+    if !core.json.ends(data, end) { fail broken("notification state contains extra JSON") }
+    check_state(state)?
+    state
+}
+
+/// Replaces the file in one step, so that it is always whole. A failure leaves it as it was.
+priv fn write_state(path: str, state: State) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let data = core.json.write(state, .File) catch { core.json.Unwritable { text } => fail broken("encode notification state: $text") }
+    let (folder, name) = (core.folder.folder_of(path), core.folder.name_of(path))
+    core.folder.make_folders(folder) catch { e => fail broken("create notification state directory: mkdir ${e.path}: ${core.folder.words(e)}") }
+    let .Some(f) = open_folder(folder)? else { fail broken(RULE) }
+    defer core.folder.Folders.close(move f)
+    if open_file(f, name)? is .Some(old) { std.sys.close_quiet(move old) }
+    core.folder.replace(f, name, UNFINISHED, data.view_of()) catch { e => { if !(e.step is .SyncFolder) { fail broken(e.about("notification state", folder)) } } }
+}
+
+/// Removes the file and what a broken write left, and nothing else.
+pub fn reset(path: str) needs { core.folder.Folders } fails { Broken } {
+    let (folder, name) = (core.folder.folder_of(path), core.folder.name_of(path))
+    let f = core.folder.Folders.open_linked(folder) catch {
+        e => {
+            if e.kind is .NotFound { return }
+            fail broken("inspect notification state directory: open $folder: ${core.folder.words(e)}")
+        }
+    }
+    defer core.folder.Folders.close(move f)
+    let problems: Vec<str> = []
+    core.folder.Folders.remove(f, name) catch { e => { if !(e.kind is .NotFound) { problems.push("remove notification state: remove $path: ${core.folder.words(e)}") } } }
+    let all = core.folder.Folders.list(f) catch { e => { problems.push("inspect notification state directory: open $folder: ${core.folder.words(e)}"); [] } }
+    for each in all {
+        if !is_leftover(f, each.name) { continue }
+        core.folder.Folders.remove(f, each.name) catch { e => problems.push("remove notification temporary state: remove $folder/${core.text.owned(each.name)}: ${core.folder.words(e)}") }
+    }
+    if problems.len() > 0 { fail Broken { text: std.text.join(problems, "\n") } }
+}
+
+priv fn is_leftover(f: core.folder.Folder, name: [u8]) -> bool needs { core.folder.Folders } {
+    if !name.starts_with(std.bytes.of_str(UNFINISHED)) { return false }
+    let digits = name[UNFINISHED.len()..name.len()]
+    if digits.len() == 0 || digits.len() > 10 { return false }
+    for b in digits { if !std.text.is_ascii_digit(b) { return false } }
+    let s = core.folder.Folders.stat(f, name) ?? return false
+    s.kind is .File && s.mode.to_u32() & 0o077 == 0
+}
+
+// The store
+
+/// Opens it for a start. Without a file and without a contact nothing is set up. A contact makes the
+/// keys the first time, and replaces the one that is there.
+pub fn Store.open(path: str, contact: Option<Contact>) -> Store needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    match try prepare(path, contact) {
+        .Ok(state) => Store { path: path.clone(), held: std.sync.Mutex.new(Held { state, problem: .None }) }
+        .Err(Broken { text }) => Store.unavailable(text)
+    }
+}
+
+/// For when it can't even be said where it is.
+pub fn Store.unavailable(why: str) -> Store { Store { path: "", held: std.sync.Mutex.new(Held { state: .None, problem: .Some(why.clone()) }) } }
+
+priv fn prepare(path: str, contact: Option<Contact>) -> Option<State> needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let .Some(state) = read_state(path)? else {
+        let .Some(c) = contact else { return .None }
+        let Keys { secret, open } = new_keys()?
+        let new = State { version: VERSION, vapid_contact: c.text.clone(), vapid_private_key: secret, vapid_public_key: open, subscriptions: Browsers { all: [], as_null: false } }
+        write_state(path, new)?
+        return .Some(new)
+    }
+    if state.version != VERSION {
+        let new = with_browsers(state, [each.with_sign_ins() for each in state.subscriptions.all])
+        check_state(new)?
+        write_state(path, new)?
+        state = new
+    }
+    if contact is .Some(c) && c.text != state.vapid_contact {
+        let new = only(state, |_| true)
+        new.vapid_contact = c.text.clone()
+        write_state(path, new)?
+        state = new
+    }
+    .Some(state)
+}
+
+/// Before version 3 nobody could choose about trusted sign-ins.
+priv fn Subscription.with_sign_ins(s: Subscription) -> Subscription {
+    let new = s.clone()
+    new.events.set(.TrustedSignInAdded, true)
+    new.events.set(.TrustedSignInRemoved, true)
+    new
+}
+
+pub fn Store.close(move s: Store) {
+    let Store { path: _, held } = move s
+    let _ = std.sync.Mutex.into_inner(move held)
+}
+
+/// Why notifications are off, if something is wrong.
+pub fn Store.problem(s: Store) -> Option<str> { s.held.with { held => held.problem.clone() } }
+
+/// What a page needs to know to turn them on.
+pub struct Setup { pub contact: str, pub public_key: str }
+
+/// Nothing if they aren't set up.
+pub fn Store.setup(s: Store) -> Option<Setup> fails { Broken } {
+    s.held.with { held =>
+        if held.problem is .Some(text) { fail Broken { text: text.clone() } }
+        if held.state is .Some(state) { .Some(Setup { contact: state.vapid_contact.clone(), public_key: state.vapid_public_key.clone() }) } else { .None }
+    }
+}
+
+/// Whose subscription is meant: without sign-in anybody's, and otherwise only that of one device.
+priv fn Subscription.is_of(s: Subscription, owner: Option<str>) -> bool { if owner is .Some(id) { s.trust_id == id } else { true } }
+
+/// What a browser asked for, if it gets notifications. `owner` is the trusted device that asks, or
+/// nothing without sign-in.
+pub fn Store.look(s: Store, endpoint: str, owner: Option<str>) -> Option<Choices> fails { Broken } {
+    s.held.with { held =>
+        if held.problem is .Some(text) { fail Broken { text: text.clone() } }
+        let .Some(state) = held.state else { return .None }
+        for each in state.subscriptions.all { if each.endpoint == endpoint && each.is_of(owner) { return .Some(each.events) } }
+        .None
+    }
+}
+
+/// Writes what `change` makes of the state, if it makes something.
+priv fn Store.change(s: Store, change: |State| -> Result<Option<State>, Broken>) -> bool needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    s.held.with { mut held =>
+        if held.problem is .Some(text) { fail Broken { text: text.clone() } }
+        let .Some(state) = held.state else { return false }
+        let .Some(new) = change(state)? else { return false }
+        write_state(s.path, new)?
+        held.state = .Some(new)
+        true
+    }
+}
+
+/// Keeps a subscription, or changes it. Its name must have been looked up by now.
+pub fn Store.save(s: Store, new: Subscription, owner: Option<str>) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let mine = new.clone()
+    if owner is .Some(id) { mine.trust_id = id.clone() }
+    if owner == .Some("") { fail broken("notification subscription owner is required") }
+    if s.setup()? is .None { fail broken("notifications are not configured") }
+    let _ = s.change(|state| try { with(state, mine, owner)? })?
+}
+
+priv fn with(state: State, new: Subscription, owner: Option<str>) -> Option<State> fails { Broken } {
+    let all = [each.clone() for each in state.subscriptions.all]
+    let at: u64 = 0
+    while at < all.len() && all[at].endpoint != new.endpoint { at += 1 }
+    if at < all.len() {
+        if !all[at].is_of(owner) { fail broken("notification subscription belongs to another trusted sign-in") }
+        all[at] = new.clone()
+    } else {
+        if all.len() >= MOST_SUBSCRIPTIONS { fail broken("notification subscription limit reached") }
+        all.push(new.clone())
+    }
+    .Some(with_browsers(state, all))
+}
+
+/// Forgets one browser, and says whether it was there.
+pub fn Store.remove(s: Store, endpoint: str, owner: Option<str>) -> bool needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    s.change_if_fewer(|each| each.endpoint != endpoint || !each.is_of(owner))?
+}
+
+/// Forgets all browsers of a device.
+pub fn Store.remove_device(s: Store, trust_id: str) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let _ = s.change_if_fewer(|each| each.trust_id != trust_id)?
+}
+
+/// Forgets all browsers.
+pub fn Store.remove_all(s: Store) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let _ = s.change_if_fewer(|_| false)?
+}
+
+priv fn Store.change_if_fewer(s: Store, stays: |Subscription| -> bool) -> bool needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    s.change(|state| {
+        let next = only(state, stays)
+        .Ok(if next.subscriptions.all.len() == state.subscriptions.all.len() { .None } else { .Some(next) })
+    })?
+}
+
+/// For a start with sign-in: only the browsers of devices that are trusted now stay.
+pub fn Store.keep_devices(s: Store, trusted: [str]) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let _ = s.change(|state| .Ok(.Some(only(state, |each| {
+        for id in trusted { if id != "" && id == each.trust_id { return true } }
+        false
+    }))))?
+}
+
+/// Everything that sending needs. Nothing if notifications aren't set up or can't be used.
+priv fn to_send(s: Store) -> Option<(Sender, Vec<Subscription>)> {
+    s.held.with { held =>
+        if held.problem is .Some(_) { return .None }
+        let .Some(state) = held.state else { return .None }
+        .Some((Sender { contact: state.vapid_contact.clone(), keys: keys_of(state) }, [each.clone() for each in state.subscriptions.all]))
+    }
+}

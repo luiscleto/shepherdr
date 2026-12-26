@@ -1,0 +1,110 @@
+namespace push
+
+priv fn b64(text: str) -> Vec<u8> { core.text.Base64.read(.RawUrl, text) ?? [] }
+
+/// RFC 8291, section 5 and appendix A. Its message has no padding.
+test "the example of the standard" {
+    let to = BrowserKeys { auth: "BTBZMqHH6r4Tts7J_aSIgg", p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4" }
+    let secret = scalar(b64("yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw")).get()?
+    let message = "When I grow up, I want to be a watermelon"
+    let body = seal(message, to, secret, b64("DGv6ra1nlYgDCS1FRnbzlw"), message.len() + 1)?
+    assert core.text.Base64.write(.RawUrl, body) == "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN"
+    // As we send it, every body has the same size.
+    assert seal("", to, secret, b64("DGv6ra1nlYgDCS1FRnbzlw"), PADDED)?.len() == 4096
+    assert (try seal(std.text.repeat("a", PADDED), to, secret, b64("DGv6ra1nlYgDCS1FRnbzlw"), PADDED)) is .Err(_)
+}
+
+test "a signature in both forms" {
+    // Zeros before a number are left out in one form and needed in the other.
+    let der: Vec<u8> = [0x30, 7, 2, 2, 0, 0x80, 2, 1, 5]
+    let raw = raw_signature(der).get()?
+    assert raw[31] == 0x80 && raw[63] == 5 && raw[0] == 0 && raw[32] == 0
+    for size in 0..der.len() { assert raw_signature(der[0..size]) is .None }
+}
+
+test "where a request goes" {
+    for (endpoint, name, port) in [("https://push.example/x", "push.example", 443u16), ("https://push.example:8443", "push.example", 8443), ("https://push.example:", "push.example", 443)
+        ("https://[2606:4700::1]:99/x", "2606:4700::1", 99), ("https://[2606:4700::1]", "2606:4700::1", 443), ("https://push.example:0", "push.example", 0), ("https://push.example:65536", "push.example", 0)] {
+        assert place_of(read_endpoint(endpoint)?)? == (name.clone(), port)
+    }
+    assert (try place_of(read_endpoint("https://ä.example")?)) is .Err(_)
+}
+
+/// The status, or 0 if more must come, or 1 if it isn't an answer.
+priv fn read_status(mut got: std.bytes.Bytes) -> u64 { match try status_of(mut got) { .Ok(s) => s ?? 0, .Err(_) => 1 } }
+
+priv fn all_at_once(text: [u8]) -> u64 {
+    let got = std.bytes.Bytes.new()
+    got.push_bytes(text)
+    read_status(mut got)
+}
+
+test "answers, whole and in pieces" {
+    let answers = ["HTTP/1.1 201 Created\r\nLocation: x\r\n\r\nbody", "HTTP/1.1 103 Early\r\n\r\nHTTP/1.1 100\r\nA: b\r\n\r\nHTTP/1.0 410 Gone\r\n\r\n", "HTTP/1.1 404\r\n\r\n", "HTTP/1.1 2x1 a\r\n\r\n", "HTTP/1.1 2011\r\n\r\n", "SSH\r\n\r\n", "HTTP/1.1 201 Created\r\n", "\r\n\r\n", "HTTP/1.1 099 a\r\n\r\n"]
+    assert [all_at_once(a) for a in answers] == [201, 410, 404, 1, 1, 1, 0, 1, 1]
+    provide { std.sys.Host } {
+        // PUSH_FUZZ says for how many seconds broken ones follow.
+        let until = std.sys.Clock.now() + (std.sys.Env.var("PUSH_FUZZ") ?? "1").parse_u64()? * SECOND
+        let seed = (std.sys.Env.var("PUSH_SEED") ?? "$until").parse_u64()?
+        std.sys.Stdio.eprintln("PUSH_SEED=$seed")
+        let dice = std.rand.seeded(seed)
+        let rounds: u64 = 0
+        while std.sys.Clock.now() < until {
+            rounds += 1
+            let text = std.bytes.of_str(answers[dice.below(answers.len())])
+            for _ in 0..dice.below(5) {
+                let at = dice.below(text.len() + 1)
+                if dice.below(3) == 0 && at < text.len() {
+                    text[at] = (dice.next() & 255).to_u8()
+                    continue
+                }
+                let changed = std.bytes.Bytes.new()
+                changed.push_bytes(text[0..at])
+                match dice.below(3) {
+                    0 => {}
+                    1 => { changed.push_bytes(answers[dice.below(answers.len())]); changed.push_bytes(text[at..text.len()]) }
+                    _ => { changed.push_bytes("\r\n\r\n"); changed.push_bytes(text[at..text.len()]) }
+                }
+                text = changed.into_vec()
+            }
+            let want = all_at_once(text)
+            assert want < 1000
+            let got = std.bytes.Bytes.new()
+            let at: u64 = 0
+            let mine: u64 = 0
+            while mine == 0 && at < text.len() {
+                let next = std.num.min<u64>(text.len(), at + 1 + dice.below(20))
+                got.push_bytes(text[at..next])
+                at = next
+                mine = read_status(mut got)
+            }
+            assert mine == want
+            let _ = raw_signature(text)
+        }
+        std.sys.Stdio.eprintln("$rounds broken answers")
+    }
+}
+
+priv layer Later(by: u64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() + by }
+    ..
+}
+
+priv fn about(number: i64, c: Choice) -> Event { Event { about: [c], destination: "", ticket: number } }
+
+test "one notification a minute for a ticket" {
+    provide { std.sys.Host } {
+        let m = Manager.new(Store.unavailable(""))
+        defer m.close()
+        assert take_turn(m, about(5, .TicketCommented), "a")
+        assert !take_turn(m, about(5, .TicketFinished), "a")
+        assert take_turn(m, about(5, .TicketFinished), "b") && take_turn(m, about(6, .TicketOpen), "a")
+        for c in [Choice.TicketForYou, .TicketAssigned, .TicketCreated, .TicketStopped] { assert take_turn(m, about(5, c), "a") && take_turn(m, about(5, c), "a") }
+        // It wasn't sent.
+        give_back(m, about(5, .TicketCommented), "a")
+        assert take_turn(m, about(5, .TicketDropped), "a") && !take_turn(m, about(5, .TicketDropped), "a")
+        assert !take_turn(m, about(6, .TicketOpen), "a")
+        provide { Later(59 * SECOND) } { assert !take_turn(m, about(5, .TicketOpen), "a") }
+        provide { Later(60 * SECOND) } { assert take_turn(m, about(5, .TicketOpen), "a") }
+    }
+}

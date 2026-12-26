@@ -1,0 +1,204 @@
+namespace page.reader
+
+/// Over the terminal, where an agent runs.
+priv fn over(owner: Owner) -> Seat {
+    let s = seat(owner)
+    s.k.has_agent = true
+    s.press(SWITCH)
+    s.k.show(mut s.d, owner)
+    s
+}
+
+/// Chooses files in the panel, or in the message box.
+priv fn Seat.picks(mut s: Seat, in_panel: bool, id: u32) {
+    let input = if s.k.view is .Some(v) { if in_panel { v.panel.list.others } else { v.list.others } } else { NONE }
+    s.k.picked(mut s.d, input, [file(id, "a.txt")])
+}
+
+priv fn numbers(l: FileList) -> str {
+    let out = ""
+    for f in l.files { out.push(" ${f.id}") }
+    out
+}
+
+/// What is open, then the files of the message and of the panel.
+priv fn Seat.both(s: Seat) -> str {
+    let .Some(v) = s.k.view else { return "" }
+    "${if v.open(s.d) { "message" } else { "" }}${if v.panel.open(s.d) { "panel" } else { "" }}|${numbers(v.list)}|${numbers(v.panel.list)}"
+}
+
+priv fn Seat.off(s: Seat, n: page.dom.Node) -> bool { s.d.has(n, .Disabled) || s.d.has(n, .Hidden) }
+
+test "Attach files stands after Message, only over a terminal with an agent" {
+    let s = seat(.Controlling)
+    let row = s.d.item(s.k.bar).kids.clone()
+    assert row[0] == s.k.message && row[1] == s.k.attach && row[2] == s.k.mouse
+    assert s.d.value_of(s.k.attach, .AriaLabel) == "Attach files" && s.off(s.k.attach)
+    s.k.has_agent = true
+    s.k.show(mut s.d, .Controlling)
+    assert s.off(s.k.attach)
+    s.press(SWITCH)
+    s.k.show(mut s.d, .Controlling)
+    assert !s.off(s.k.attach)
+    s.k.show(mut s.d, .Observing)
+    assert s.off(s.k.attach)
+    s.k.show(mut s.d, .Occupied)
+    assert !s.off(s.k.attach)
+}
+
+test "only one of the panel and the message box is open, and what is in the other one stays" {
+    let s = over(.Controlling)
+    s.writes("hello")
+    s.picks(false, 1)
+    s.press(ATTACH)
+    s.picks(true, 2)
+    s.k.show(mut s.d, .Controlling)
+    assert s.both() == "panel| 1| 2" && s.message() == "hello|closed|free" && s.d.value_of(s.k.attach, .AriaExpanded) == "true"
+    s.press(MESSAGE)
+    s.k.show(mut s.d, .Controlling)
+    assert s.both() == "message| 1| 2" && s.message() == "hello|open|free" && s.d.value_of(s.k.attach, .AriaExpanded) == "false"
+    // The button opens and closes it, and Reader has none.
+    s.press(ATTACH)
+    s.press(ATTACH)
+    assert s.both() == "| 1| 2"
+    s.press(ATTACH)
+    s.press(SWITCH)
+    assert s.k.reads() && s.both() == "| 1| 2"
+}
+
+test "Insert files puts only the panel's files at the cursor, and the message keeps its own" {
+    let s = over(.Controlling)
+    s.writes("hello")
+    s.picks(false, 1)
+    s.press(ATTACH)
+    s.press(INSERT_FILES)
+    assert s.settle(.Controlling, true) == ""
+    s.picks(true, 2)
+    s.picks(true, 3)
+    s.press(INSERT_FILES)
+    assert s.settle(.Controlling, true) == "2 files to the cursor and |" && s.says() == "Sending files…"
+    // While they are on their way nothing opens or closes.
+    for act in [ATTACH, CLOSE_PANEL, MESSAGE, SWITCH] { s.press(act) }
+    assert s.both() == "panel| 1| 2 3" && !s.k.reads()
+    s.k.files_answered(mut s.d, 200, r#"{"message":"ok","result":"forwarded"}"#)
+    s.k.show(mut s.d, .Controlling)
+    assert s.both() == "| 1|" && s.says() == "" && s.message() == "hello|closed|free"
+    // And the message takes none of the panel's.
+    s.press(ATTACH)
+    s.picks(true, 4)
+    s.press(MESSAGE)
+    s.press(SEND)
+    assert s.settle(.Controlling, true) == "1 files and hello|"
+    s.k.files_answered(mut s.d, 200, r#"{"message":"ok","result":"forwarded"}"#)
+    assert s.both() == "|| 4" && s.message().starts_with("|closed")
+}
+
+test "files of the panel that weren't sent can be tried again, or put aside" {
+    let s = over(.Controlling)
+    s.writes("hello")
+    s.press(ATTACH)
+    s.picks(true, 1)
+    s.press(INSERT_FILES)
+    let _ = s.settle(.Controlling, true)
+    s.k.files_answered(mut s.d, 409, r#"{"message":"No.","result":"not_sent"}"#)
+    assert s.says() == "No. [Try again]"
+    s.press(RECOVER)
+    assert s.settle(.Controlling, true) == "1 files to the cursor and |"
+    s.k.files_answered(mut s.d, 409, r#"{"message":"No.","result":"not_sent"}"#)
+    s.k.show(mut s.d, .Controlling)
+    assert s.off(s.k.message)
+    s.press(CLOSE_PANEL)
+    s.k.show(mut s.d, .Controlling)
+    assert s.both() == "|| 1" && s.says() == "" && !s.off(s.k.message)
+    // Those that may have arrived wait for the person, also after the panel closed.
+    s.press(ATTACH)
+    s.press(INSERT_FILES)
+    let _ = s.settle(.Controlling, true)
+    s.k.files_answered(mut s.d, 0, "")
+    s.press(CLOSE_PANEL)
+    s.k.show(mut s.d, .Controlling)
+    assert s.says().ends_with("[Dismiss]") && s.off(s.k.message)
+    s.press(RECOVER)
+    s.k.show(mut s.d, .Controlling)
+    assert !s.off(s.k.message)
+}
+
+test "the panel's files go after letters that are on their way, and stay if those aren't confirmed" {
+    for lost in [false, true] {
+        let s = over(.Controlling)
+        s.writes("hello")
+        s.press(ATTACH)
+        s.picks(true, 1)
+        s.k.typed_text(mut s.d, 101)
+        s.k.show(mut s.d, .Controlling)
+        s.press(INSERT_FILES)
+        assert s.settle(.Controlling, true) == "" && s.both() == "panel|| 1"
+        if lost { s.k.waited(mut s.d, s.saved, WAIT_TYPING) }
+        s.k.arrived(mut s.d, 101)
+        assert s.settle(.Controlling, true) == (if lost { "" } else { "1 files to the cursor and |" }) && s.both() == "panel|| 1"
+        assert !lost || s.says().ends_with("[Dismiss]")
+    }
+}
+
+test "taking over for the panel's files sends only those" {
+    let s = over(.Occupied)
+    s.writes("hello")
+    s.picks(false, 1)
+    s.press(ATTACH)
+    s.picks(true, 2)
+    s.press(INSERT_FILES)
+    assert s.settle(.Occupied, true) == "" && s.says().ends_with("[Take over and insert]")
+    s.press(TAKE_OVER)
+    s.k.answered(mut s.d, ASK_FILES, true)
+    assert s.settle(.Requesting, true) == "take over|"
+    s.k.acquired(mut s.d, .Controlling, true)
+    assert s.settle(.Controlling, true) == "1 files to the cursor and |" && s.both() == "panel| 1| 2"
+}
+
+test "both lists outlast another page, and removing a file takes it from its own" {
+    let s = over(.Controlling)
+    s.picks(false, 1)
+    s.press(ATTACH)
+    s.picks(true, 2)
+    s.picks(true, 3)
+    let .Some(draft) = s.k.take_draft(s.d) else { return assert false }
+    let t = over(.Controlling)
+    t.k.restore(mut t.d, draft)
+    assert t.both() == "panel| 1| 2 3"
+    t.k.remove_file(mut t.d, "2")
+    t.k.remove_file(mut t.d, "1")
+    assert t.both() == "panel|| 3"
+}
+
+test "in no order of steps does a file change its list" (seed: u64, steps: [u8; 200]) {
+    let s = over(.Controlling)
+    let next: u32 = 1 + (seed % 9).to_u32()
+    for x in steps {
+        match x % 13 {
+            0 => s.press(ATTACH)
+            1 => s.press(MESSAGE)
+            2 => s.press(CLOSE_PANEL)
+            3 => s.press(CLOSE_COMPOSER)
+            4 | 5 => {
+                // Odd numbers are the message's.
+                s.picks(x % 13 == 5, next * 2 + (if x % 13 == 4 { 1 } else { 0 }))
+                next += 1
+            }
+            6 => s.press(INSERT_FILES)
+            7 => s.press(SEND)
+            8 => s.press(INSERT)
+            9 => s.press(RECOVER)
+            10 => s.k.files_answered(mut s.d, 200, r#"{"message":"ok","result":"forwarded"}"#)
+            11 => s.k.files_answered(mut s.d, 409, r#"{"message":"No.","result":"not_sent"}"#)
+            _ => s.press(SWITCH)
+        }
+        for want in s.k.wants {
+            if want is .SendFiles { insert: _, text: _, files } { for f in files { assert (f.id % 2 == 0) == s.k.from_panel } }
+        }
+        let _ = s.settle(.Controlling, true)
+        let .Some(v) = s.k.view else { return }
+        assert !(v.open(s.d) && v.panel.open(s.d)) && !(v.visible && v.panel.open(s.d))
+        for f in v.list.files { assert f.id % 2 == 1 }
+        for f in v.panel.list.files { assert f.id % 2 == 0 }
+    }
+}

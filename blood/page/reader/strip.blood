@@ -1,0 +1,44 @@
+/// The buttons of the header. On a narrow screen they are in a strip that More opens; elsewhere
+/// the style shows them in the header.
+namespace page.reader
+
+pub struct Strip { pub more: page.dom.Node, pub node: page.dom.Node, dot: page.dom.Node, open: bool }
+
+pub fn Strip.new(mut d: page.dom.Tree) -> Strip {
+    let node = d.make(.Div, "terminal-header-strip", "")
+    d.attr(node, .Id, "terminal-header-strip")
+    let more = d.button("terminal-more", "⋮", MORE)
+    name(mut d, more, "More")
+    d.attr(more, .AriaExpanded, "false")
+    d.attr(more, .AriaControls, "terminal-header-strip")
+    let dot = d.make(.Span, "terminal-more-dot", "")
+    d.attr(dot, .AriaHidden, "true")
+    d.flag(dot, .Hidden, true)
+    d.put(dot, more, page.dom.NONE)
+    Strip { more, node, dot, open: false }
+}
+
+/// Says on More what the buttons behind it would show.
+pub fn Strip.tell(s: Strip, mut d: page.dom.Tree, new_files: u64) {
+    d.flag(s.dot, .Hidden, new_files == 0)
+    d.attr(s.more, .AriaLabel, if new_files == 0 { "More" } else { "More, $new_files new shared ${if new_files == 1 { "file" } else { "files" }}" })
+}
+
+pub fn Strip.is_open(s: Strip) -> bool { s.open }
+
+/// Closes it and gives whether it was open.
+pub fn Strip.close(mut s: Strip, mut d: page.dom.Tree, focus: bool) -> bool {
+    if !s.open { return false }
+    s.open = false
+    d.attr(s.more, .AriaExpanded, "false")
+    if focus { d.focus(s.more) }
+    true
+}
+
+/// More was pressed. Gives whether that closed the strip.
+pub fn Strip.toggle(mut s: Strip, mut d: page.dom.Tree) -> bool {
+    if s.close(mut d, false) { return true }
+    s.open = true
+    d.attr(s.more, .AriaExpanded, "true")
+    false
+}

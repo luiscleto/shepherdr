@@ -1,0 +1,121 @@
+/// Sign-in in the program: who may ask for something, and what may still go out to a page or into
+/// a terminal. Whatever is sent for somebody goes through `App.guard`.
+namespace app
+
+/// The connection of a page or of an answer, for whatever ends its sign-in.
+linear struct Door { post: serve.Post }
+
+impl access.Page for Door {
+    fn hang_up(p: Door) { p.post.hang_up() }
+    fn release(move p: Door) {
+        let Door { post } = move p
+        post.release()
+    }
+}
+
+layer OpenPages(doors: access.Doors<Door>): access.Pages {
+    fn hang_up(pages: Vec<u64>) -> access.HungUp { doors.hang_up(pages) }
+}
+
+/// Somebody's request, or a page that they have open. A page has a seat as long as sign-in is on, and so
+/// has an answer while it goes out.
+struct Visit { who: access.Caller, seat: Option<access.Seat> }
+
+/// Whether sign-in is on.
+fn App.protects(a: App) -> bool { a.access.len() > 0 }
+
+/// Who asks, or `.None` once this has answered that they have to sign in.
+fn App.sign_in(a: App, mut x: serve.Exchange) -> Option<access.Caller> needs { Handler } {
+    if !a.protects() { return .Some(access.anyone()) }
+    a.access[0].enter(cookies_of(x), { no => send_answer(mut x, no) })
+}
+
+/// Notes an open page, or an answer that is about to go out, so that the end of the sign-in ends it too.
+/// `.None` if that is over already: then the page has to end.
+fn App.sit(a: App, mut x: serve.Exchange, move who: access.Caller) -> Option<Visit> needs { Handler } {
+    if !a.protects() { return .Some(Visit { who, seat: .None }) }
+    let identity = who.identity()?
+    let post = x.post()?
+    let seat = a.doors.enter(a.access[0], identity, Door { post })?
+    .Some(Visit { who, seat: .Some(move seat) })
+}
+
+/// The answer to somebody whose sign-in ended before their request did.
+fn sign_in_again(mut x: serve.Exchange) needs { serve.Wire } { x.refuse(401, "Sign in again.") }
+
+/// Whoever could sit has to do this at the end. A sign-out answers only after that.
+fn App.leave(a: App, move v: Visit) {
+    let Visit { who: _, seat } = move v
+    if move seat is .Some(s) { a.doors.leave(a.access[0], move s) }
+}
+
+/// Runs `step` only while the sign-in counts, and says whether it did.
+fn App.guard(a: App, v: Visit, step: || -> ()) -> bool needs { std.sys.Clock } {
+    if v.seat is .Some(s) { return s.guard(step) }
+    if a.protects() { return if v.who.identity() is .Some(who) { a.access[0].guard(who, step) } else { false } }
+    step()
+    true
+}
+
+/// Sends a page something. On `false` it has to end.
+fn App.send(a: App, v: Visit, mut x: serve.Exchange, text: [u8]) -> bool needs { Handler } {
+    let sent = false
+    a.guard(v, { => sent = serve.socket.send(mut x, text) })
+    sent
+}
+
+/// The same for what goes to Herdr Core.
+layer Session(a: App, v: Visit): access.session.SignIn needs { std.sys.Clock } {
+    fn guard(step: || -> ()) -> bool { a.guard(v, step) }
+    fn join(move signal: std.sync.InboxSignal) -> u64 {
+        if a.protects() && v.who.identity() is .Some(who) { return a.access[0].join(who, move signal) }
+        signal.release()
+        0
+    }
+    fn leave(id: u64) { if a.protects() { a.access[0].leave(id) } }
+}
+
+/// The addresses of sign-in itself. They are registered only when it is on.
+fn App.answer_access(a: App, mut x: serve.Exchange, act: access.Act, who: access.Caller) needs { Handler } {
+    let body = if act == .Devices { Option<Vec<u8>>.None } else { whole_body(mut x, access.MOST_BODY) }
+    let answer = provide { OpenPages(a.doors), Told(a.push) } { a.access[0].answer(act, who, cookies_of(x), body) }
+    send_answer(mut x, answer)
+}
+
+fn App.answer_open_access(a: App, mut x: serve.Exchange, act: access.OpenAct) needs { Handler } {
+    let body = whole_body(mut x, access.MOST_BODY)
+    let answer = provide { OpenPages(a.doors), Told(a.push) } { a.access[0].answer_open(act, cookies_of(x), body) }
+    send_answer(mut x, answer)
+}
+
+/// Ends sign-ins whose time is over, until the program stops.
+fn App.keep_expiring(a: App) needs { Handler } {
+    if a.protects() { provide { OpenPages(a.doors) } { a.access[0].keep_expiring() } }
+}
+
+priv fn cookies_of(x: serve.Exchange) -> Vec<Vec<u8>> {
+    let all: Vec<Vec<u8>> = []
+    for i in 0..x.header_count("Cookie") { all.push((x.header_at("Cookie", i) ?? []).to_vec()) }
+    all
+}
+
+/// The request's body, or `.None` if it is longer than `most` or doesn't come whole.
+fn whole_body(mut x: serve.Exchange, most: u64) -> Option<Vec<u8>> needs { Handler } {
+    let body = std.bytes.Bytes.new()
+    let read: Result<(), serve.BodyFault> = try x.read_all(mut body, most)
+    if read is .Ok(_) { .Some(body.into_vec()) } else { .None }
+}
+
+/// The request's body, if it says that it is JSON, with a charset or without. `json_only` is stricter.
+fn json_of(mut x: serve.Exchange, most: u64) -> Option<Vec<u8>> needs { Handler } {
+    let kind = x.header("Content-Type") ?? []
+    let end = 0
+    while end < kind.len() && kind[end] != 59 { end += 1 }
+    if !core.text.same_fold(core.text.trim(kind[0..end]), serve.JSON) { return .None }
+    whole_body(mut x, most)
+}
+
+priv fn send_answer(mut x: serve.Exchange, answer: access.Answer) needs { serve.Wire } {
+    for (name, value) in answer.headers() { x.add(name, value) }
+    x.reply(answer.status, answer.body)
+}

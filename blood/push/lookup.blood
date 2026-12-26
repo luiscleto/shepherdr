@@ -1,0 +1,121 @@
+/// Which addresses of the network a notification may go to. The names come from browsers, so none may
+/// lead into this machine or a private network.
+namespace push
+
+/// What IANA has set aside, and older kinds of addresses that can carry another one.
+priv const SPECIAL_4: [str; 15] = [
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24"
+    "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"
+]
+priv const SPECIAL_6: [str; 4] = ["2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"]
+
+/// Whether an address belongs to the public internet.
+priv fn is_public(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(v4) => is_public_4(v4)
+        .V6(v6) => {
+            let b = v6.octets()
+            // An IPv4 address in the form of IPv6, and one behind a translator.
+            if is_within(v6, "::ffff:0:0/96") || is_within(v6, "64:ff9b::/96") { return is_public_4(std.sys.Ipv4Addr.from_octets([b[12], b[13], b[14], b[15]])) }
+            // Everything public that was given out begins like this.
+            if !is_within(v6, "2000::/3") { return false }
+            for net in SPECIAL_6 { if is_within(v6, net) { return false } }
+            true
+        }
+    }
+}
+
+priv fn is_public_4(ip: std.sys.Ipv4Addr) -> bool {
+    for net in SPECIAL_4 { if (trie.Ipv4Net.parse(net) ?? return false).contains(ip) { return false } }
+    true
+}
+
+priv fn is_within(ip: std.sys.Ipv6Addr, net: str) -> bool { (trie.Ipv6Net.parse(net) ?? return false).contains(ip) }
+
+/// A question for the system's resolver.
+priv struct Question {
+    host: str
+    answer: std.sync.Mutex<Option<Result<Vec<str>, str>>>
+    done: std.sync.WaitFlag
+}
+
+/// Looks names up on threads of their own, because the system's resolver can't be told to stop: whoever
+/// asks goes on when the time is over.
+priv struct Resolver { questions: std.sync.Channel<std.sync.Shared<Question>> }
+
+/// The most questions that wait. More than this come only if no name server answers.
+priv const MOST_QUESTIONS: u64 = 64
+
+priv fn new_resolver() -> Resolver { Resolver { questions: std.sync.Channel.new<std.sync.Shared<Question>>(MOST_QUESTIONS) } }
+
+priv fn close_question(move q: std.sync.Shared<Question>) {
+    q.release_with(|move q| {
+        let Question { host: _, answer, done } = move q
+        let _ = std.sync.Mutex.into_inner(move answer)
+        done.close()
+    })
+}
+
+priv fn close_resolver(move r: Resolver) {
+    let Resolver { questions } = move r
+    questions.close_drain { move q => close_question(move q) }
+}
+
+/// Answers until `questions` is closed.
+priv fn run_resolver(r: Resolver) needs { std.sys.Dns } {
+    loop {
+        let q = r.questions.recv() catch { _ => return }
+        // Whoever asked may have gone.
+        if q.strong_count() > 1 {
+            q.with { q =>
+                let found: Result<Vec<str>, str> = match try std.sys.Dns.resolve(q.host) {
+                    .Ok(texts) => .Ok(texts)
+                    .Err(e) => .Err(words_of(e))
+                }
+                q.answer.with { mut a => a = .Some(found) }
+                q.done.notify_all()
+            }
+        }
+        close_question(move q)
+    }
+}
+
+priv fn words_of(e: std.sys.DnsError) -> str {
+    match e {
+        .InvalidHost { host } | .NotFound { host } => "lookup $host: no such host"
+        .TemporaryFailure { host } => "lookup $host: Temporary failure in name resolution"
+        .ServerFailure { host } | .OutOfMemory { host } | .Platform { host, code: _ } => "lookup $host: server misbehaving"
+    }
+}
+
+priv fn unresolved(why: str) -> Broken { broken("resolve subscription endpoint: $why") }
+
+priv const NOT_PUBLIC: str = "subscription endpoint does not resolve to a publicly routable address"
+
+/// The addresses of `host`, all of them public. A single other one refuses it.
+priv fn addresses_of(r: Resolver, host: str, until: u64) -> Vec<std.sys.IpAddr> needs { std.sys.Clock } fails { Broken } {
+    if (try std.sys.IpAddr.parse(host)) is .Ok(ip) { return public_only([ip])? }
+    let texts = r.ask(host, until)?
+    if texts.len() == 0 { fail broken("subscription endpoint has no addresses") }
+    public_only([std.sys.IpAddr.parse(each) ?? fail broken(NOT_PUBLIC) for each in texts])?
+}
+
+priv fn public_only(move all: Vec<std.sys.IpAddr>) -> Vec<std.sys.IpAddr> fails { Broken } {
+    for each in all { if !is_public(each) { fail broken(NOT_PUBLIC) } }
+    all
+}
+
+priv fn Resolver.ask(r: Resolver, host: str, until: u64) -> Vec<str> needs { std.sys.Clock } fails { Broken } {
+    let q = std.sync.Shared.new(Question { host: host.clone(), answer: std.sync.Mutex.new(.None), done: std.sync.WaitFlag.new() })
+    defer close_question(move q)
+    match r.questions.try_send(q.share()) {
+        .Ok(_) => {}
+        .Err(.Full { item } | .Closed { item }) => { close_question(move item); fail unresolved("lookup $host: too many at once") }
+    }
+    let _ = q.with { q => q.done.wait_cancel(.Some(until.saturating_sub(std.sys.Clock.now()))) }
+    let answer = q.with { q => q.answer.with { mut a => a.clone() } }
+    match answer ?? .Err("lookup $host: i/o timeout") {
+        .Ok(texts) => texts
+        .Err(why) => fail unresolved(why)
+    }
+}

@@ -1,0 +1,109 @@
+/// Says that a ticket was created, with Open, and then how telling its agent went. It goes by itself
+/// or with Dismiss, and never takes the focus.
+namespace page.sheets
+
+priv const SHOWN_FOR: f64 = 10_000.0
+
+@derive(Copy, Eq)
+priv enum Stage { Gone, Here, Leaving }
+
+pub struct Notice {
+    node: page.dom.Node
+    /// It is there before its text, so that screen readers say the text.
+    text: page.dom.Node
+    open: page.dom.Node
+    stage: Stage, number: u64
+    /// Its agent is being told now. Whether the notice has said how that went.
+    sending: bool, told: bool
+    /// When its text last changed in place.
+    changed: f64
+}
+
+fn Notice.new(mut d: page.dom.Tree) -> Notice {
+    let node = d.make(.Div, "created-notice gone", "")
+    let text = d.make(.Span, "", "")
+    d.attr(text, .Role, "status")
+    let open = d.button("", "Open", NOTICE_OPEN)
+    let dismiss = d.button("dismiss", "", NOTICE_DISMISS)
+    d.attr(dismiss, .Title, "Dismiss")
+    d.attr(dismiss, .AriaLabel, "Dismiss")
+    d.add(dismiss, [d.icon(["M18 6 6 18M6 6l12 12"])])
+    d.add(node, [text, open, dismiss])
+    d.out.hear(node, .MouseDown, true)
+    d.put(node, page.dom.OVER, page.dom.NONE)
+    Notice { node, text, open, stage: .Gone, number: 0, sending: false, told: false, changed: NEVER }
+}
+
+fn Notice.waits(n: Notice) -> bool { n.stage == Stage.Here && !n.told }
+
+/// Puts it last in `host`: a terminal's own notices, or `page.dom.OVER`.
+pub fn Notice.live_in(mut n: Notice, mut d: page.dom.Tree, host: page.dom.Node) {
+    if d.parent(n.node) == host { return }
+    n.hide(mut d)
+    d.put(n.node, host, page.dom.NONE)
+}
+
+pub fn View.created(mut v: View, mut d: page.dom.Tree, number: u64) {
+    v.notice.number = number
+    v.notice.sending = false
+    v.notice.told = false
+    v.notice.say(mut d, page.tickets.created_text(number, .None, []))
+    d.attr(v.notice.open, .AriaLabel, "Open ticket #$number")
+    d.class(v.notice.node, "created-notice")
+    v.notice.stage = .Here
+    v.wants.push(.Changed)
+    d.out.wait(WAIT, SHOWN_FOR)
+}
+
+priv fn Notice.say(n: Notice, mut d: page.dom.Tree, text: Vec<page.tickets.El>) {
+    d.fill(n.text, [])
+    d.text(n.text, "")
+    for e in text {
+        if e.tag is .None {
+            d.words(n.text, e.text)
+        } else {
+            // A terminal's name is the only thing that isn't plain here.
+            let strong = d.make(.Strong, "", "")
+            for k in e.kids { d.put(d.make(.Bdi, "", k.text), strong, page.dom.NONE) }
+            d.put(strong, n.text, page.dom.NONE)
+        }
+    }
+}
+
+/// Says how telling the agent went, once that is known. One that was dismissed doesn't come back for it.
+fn Notice.update(mut n: Notice, mut d: page.dom.Tree, b: page.tickets.Board, clock: f64) {
+    if !n.waits() { return }
+    let .Some(i) = page.tickets.find(b.list.tickets, n.number) else { return }
+    let .Some(x) = b.list.tickets[i].delivery else { return }
+    n.sending = x.result == page.tickets.Sent.Sending
+    if n.sending { return }
+    n.told = true
+    n.changed = clock
+    n.say(mut d, page.tickets.created_text(n.number, .Some(x.clone()), b.terminals))
+    d.out.wait(WAIT, SHOWN_FOR)
+}
+
+fn Notice.hide(mut n: Notice, mut d: page.dom.Tree) {
+    if n.stage == Stage.Gone { return }
+    n.stage = .Gone
+    d.out.stop_wait(WAIT)
+    n.say(mut d, [])
+    d.class(n.node, "created-notice gone")
+}
+
+/// Its place still takes a tap for a while that was meant for it, so that this presses nothing under it.
+fn Notice.leave(mut n: Notice, mut d: page.dom.Tree) {
+    n.stage = .Leaving
+    d.class(n.node, "created-notice leaving")
+    d.out.wait(WAIT, DOUBLE_TAP)
+}
+
+/// Someone who has gone to its buttons with the keyboard keeps it. It also waits to say how telling
+/// the agent went, which can take longer.
+fn Notice.waited(mut n: Notice, mut d: page.dom.Tree) {
+    match n.stage {
+        .Gone => {}
+        .Here => if n.sending || d.active != page.dom.NONE && d.is_in(d.active, n.node) { d.out.wait(WAIT, SHOWN_FOR) } else { n.leave(mut d) }
+        .Leaving => n.hide(mut d)
+    }
+}

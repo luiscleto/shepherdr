@@ -1,0 +1,78 @@
+/// Which tickets a list has.
+namespace tickets
+
+/// How long `list --watching` still has a ticket that is over, so that an agent that isn't woken sees
+/// the answer that finished it
+const WATCHING_OVER: i64 = 24 * 60 * 60 * SECOND
+
+const LISTED_STATES: [str; 6] = ["open", "started", "paused", "for-you", "finished", "dropped"]
+
+/// Which tickets one list is for
+@core.json.Data(go: "tickets.Filter")
+@derive(core.json.Data)
+pub struct Filter {
+    /// As the command has them, such as for-you. Any of them fits.
+    @core.json.Data(omit) states: Vec<str> = []
+    /// me, you, none or a terminal's ID
+    @core.json.Data(omit) assignee: str = ""
+    @core.json.Data(omit) kind: str = ""
+    /// Only Open tickets that wait on nothing unfinished
+    @core.json.Data(omit) ready: bool = false
+    /// Finished and Dropped tickets too
+    @core.json.Data(omit) all: bool = false
+}
+
+fn Filter.is_empty(f: Filter) -> bool { f.states.len() == 0 && f.assignee == "" && f.kind == "" && !f.ready }
+
+/// Whether a text has a space, a tab or a line break
+fn has_space(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b == ' ' || b == '\t' || b == '\r' || b == '\n' { return true } }
+    false
+}
+
+/// Refuses a filter that can't be used.
+fn Filter.check(f: Filter) fails { Refusal } {
+    for state in f.states {
+        let is_listed = false
+        for known in LISTED_STATES { if known == state { is_listed = true } }
+        if !is_listed { fail refused(.Invalid, "${in_quotes(state)} isn't a state; use open, started, paused, for-you, finished, dropped") }
+    }
+    if f.kind != "" && f.kind != TASK && f.kind != DECISION && f.kind != REVIEW {
+        fail refused(.Invalid, "${in_quotes(f.kind)} isn't a kind; use task, decision or review")
+    }
+    if has_space(f.assignee) { fail refused(.Invalid, "--assignee takes me, you, none or a terminal's ID, not a name; shepherdr ticket agents lists the IDs") }
+}
+
+/// Whether the ticket is assigned as `--assignee` says. A terminal's ID is Herdr's own, so an earlier
+/// terminal that had it fits too.
+priv fn Caller.fits(c: Caller, t: Ticket, to: str) -> bool {
+    match to {
+        "" => true
+        "none" => t.assignee is .None
+        "me" => c.has(t)
+        "you" => if t.assignee is .Some(a) { a.who.kind == PERSON } else { false }
+        _ => if t.assignee is .Some(a) && a.who.terminal is .Some(x) { x.pane_id == to } else { false }
+    }
+}
+
+/// The tickets that a request asks for, by number, and how many it leaves out only because they are
+/// over
+fn Store.listed(mut s: Store, c: Caller, r: Request) -> (Vec<i64>, i64) needs { std.sys.Clock, std.sys.Random } fails { Refusal } {
+    let filter = r.filter.clone() ?? Filter {}
+    filter.check()?
+    if filter.assignee == "me" { let _ = c.itself("nothing is assigned to it")? }
+    let watcher: Option<Terminal> = if r.watching { .Some(c.itself("it isn't watching anything; use shepherdr ticket list")?) } else { .None }
+    let within = s.within(c, r.project, r.space)?
+    let g = s.groups()
+    let at = now()
+    let out: Vec<i64> = []
+    let hidden: i64 = 0
+    for t in s.tickets {
+        if watcher is .Some(own) && !t.is_watched_by(own) { continue }
+        if !within.has(t, g) || !c.fits(t, filter.assignee) || (filter.kind != "" && t.kind != filter.kind) || (filter.ready && !s.is_ready(t)) { continue }
+        if filter.states.len() > 0 && !filter.states.contains(std.text.replace(t.state, "_", "-")) { continue }
+        let is_hidden = is_over(t.state) && !filter.all && filter.states.len() == 0 && !(r.watching && since(at, t.over_at()) < WATCHING_OVER)
+        if is_hidden { hidden += 1 } else { out.push(t.number) }
+    }
+    (out, hidden)
+}

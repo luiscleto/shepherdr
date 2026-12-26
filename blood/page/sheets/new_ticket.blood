@@ -1,0 +1,344 @@
+/// New ticket: the form that creates a task.
+namespace page.sheets
+
+/// Where it was opened, which decides its defaults: the agent whose row or page it was, the project
+/// of the filter that is on, and the key of the space whose menu it was or that the agent is in.
+pub struct From { agent: Option<page.tickets.Live>, project: str, space: str }
+
+/// An agent keeps its place here if it closes. Creating then says so.
+priv enum To { Nobody, Person, Agent(page.tickets.Live) }
+
+/// What was sent without an answer.
+struct Unsure { asks: str, key: str, project: str }
+
+/// A button with the current choice, over the list it opens.
+@derive(Copy)
+struct Dropdown { field: page.dom.Node, button: page.dom.Node, list: page.dom.Node }
+
+struct NewTicket {
+    layer: page.dom.Node, panel: page.dom.Node
+    /// What gets the focus when it closes.
+    back: page.dom.Node
+    title: page.dom.Node, details: page.dom.Node, who: Dropdown, where: Dropdown, hint: page.dom.Node, what: page.dom.Node
+    feedback: page.dom.Node, create: page.dom.Node, send: page.dom.Node
+    painter: page.tickets.Painter
+    from_project: str, from_space: str
+    title_text: str, details_text: str, to: To
+    /// The project to put it in, or nothing to follow its space, which it also does once that project
+    /// is deleted. `chosen`: the person chose it, so that no default replaces it.
+    project: str, chosen: bool
+    /// All of it as it was at first.
+    first: str
+    /// The number of the request that is on its way, or 0, and whether that one tells the agent.
+    saving: u32, told: bool, sent: Option<Unsure>, unsure: Option<Unsure>
+    /// When a list last closed on a choice. The rest of a double tap lands on what moved up into its place.
+    picked: f64
+    /// Whether the agent can be told now, and when that last changed by itself.
+    telling: Option<bool>, turned: f64
+}
+
+/// The line about a new ticket, which has no number yet.
+priv const PREVIEW: str = "Shepherdr: ticket N is assigned to you. Read it with: shepherdr ticket show N"
+
+/// Whether that line may be typed to this agent now.
+priv fn can_tell(a: page.tickets.Live, old_core: bool) -> bool {
+    a.herdr == page.tickets.Herdr.Core && !old_core && a.status is .Some(s) && s is .Idle | .Working | .Done
+}
+
+priv fn Dropdown.new(mut d: page.dom.Tree, label: str, id: str, act: u32) -> Dropdown {
+    let field = d.make(.Div, "home-action-field", "")
+    let name = d.make(.Span, "", label)
+    d.attr(name, .Id, id)
+    let button = d.button("t-filter t-choice", "", act)
+    d.attr(button, .Id, "$id-choice")
+    d.attr(button, .AriaLabelledby, "$id $id-choice")
+    d.attr(button, .AriaControls, "$id-list")
+    let list = d.make(.Div, "t-pick", "")
+    d.attr(list, .Id, "$id-list")
+    d.attr(list, .Role, "group")
+    d.attr(list, .AriaLabelledby, id)
+    d.add(field, [name, button, list])
+    let x = Dropdown { field, button, list }
+    x.set(mut d, false)
+    x
+}
+
+priv fn Dropdown.is_open(x: Dropdown, d: page.dom.Tree) -> bool { !d.has(x.list, .Hidden) }
+
+priv fn Dropdown.set(x: Dropdown, mut d: page.dom.Tree, open: bool) {
+    d.flag(x.list, .Hidden, !open)
+    d.attr(x.button, .AriaExpanded, if open { "true" } else { "false" })
+}
+
+priv fn Dropdown.focus(x: Dropdown, mut d: page.dom.Tree) {
+    let to = x.button
+    if x.is_open(d) {
+        let rows = d.item(x.list).kids.clone()
+        to = if rows.len() > 0 { rows[0] } else { page.dom.NONE }
+        for n in rows { if d.has(n, .AriaCurrent) { to = n } }
+    }
+    d.focus(to)
+    if x.is_open(d) { d.out.bring_into_view(x.list) }
+}
+
+fn toggle(mut d: page.dom.Tree, one: Dropdown, other: Dropdown) {
+    other.set(mut d, false)
+    one.set(mut d, !one.is_open(d))
+    one.focus(mut d)
+}
+
+priv fn NewTicket.fill(mut f: NewTicket, mut d: page.dom.Tree, x: Dropdown, move now: Vec<page.tickets.El>, move rows: Vec<page.tickets.El>) {
+    f.painter.paint(mut d, x.button, move now)
+    let had = d.active != page.dom.NONE && d.is_in(d.active, x.list)
+    f.painter.paint(mut d, x.list, move rows)
+    let kids = d.item(x.list).kids.clone()
+    if had && d.active == page.dom.NONE && kids.len() > 0 { d.focus(kids[kids.len() - 1]) }
+}
+
+priv fn labelled(mut d: page.dom.Tree, text: str, control: page.dom.Node) -> page.dom.Node {
+    let label = d.make(.Label, "home-action-field", "")
+    let name = d.make(.Span, "", text)
+    d.add(label, [name, control])
+    label
+}
+
+fn NewTicket.new(mut d: page.dom.Tree, key: std.crypto.SipKey, b: page.tickets.Board, move from: From) -> NewTicket {
+    let title = d.make(.Input, "", "")
+    d.attr(title, .Type, "text")
+    d.attr(title, .Autocomplete, "off")
+    let details = d.make(.Textarea, "t-note", "")
+    let who = Dropdown.new(mut d, "Assign to", "new-ticket-assign-to", TOGGLE_WHO)
+    let hint = d.make(.P, "home-action-help", "")
+    d.put(hint, who.field, page.dom.NONE)
+    let where = Dropdown.new(mut d, "Project", "new-ticket-project", TOGGLE_PROJECT)
+    let feedback = d.make(.P, "home-action-help", "")
+    d.attr(feedback, .Role, "status")
+    d.flag(feedback, .Hidden, true)
+    let create = d.button("home-action-primary", "Create ticket", 0)
+    // Enter in the title only creates it: sending always takes a tap on its button.
+    d.attr(create, .Type, "submit")
+    let send = d.button("home-action-primary", "Create and send", SEND)
+    let line = d.make(.Pre, "", PREVIEW)
+    d.attr(line, .Dir, "ltr")
+    let sending = d.make(.Div, "t-sending", "")
+    d.add(sending, [line])
+    let what = d.make(.Div, "home-action-field", "")
+    let (what_name, what_help) = (d.make(.Span, "", "What will be sent"), d.make(.P, "home-action-help", "N is the number the ticket gets. With Create only, nothing is typed, and this agent sees the ticket when it checks."))
+    d.add(what, [what_name, sending, what_help])
+    let buttons = d.make(.Div, "home-action-buttons", "")
+    let cancel = d.button("", "Cancel", CANCEL)
+    d.add(buttons, [cancel, create, send])
+    let form = d.make(.Form, "home-action-form", "")
+    let (title_field, details_field) = (labelled(mut d, "Title", title), labelled(mut d, "Details (optional)", details))
+    d.add(form, [title_field, details_field, who.field, where.field, what, feedback, buttons])
+    let sheet = page.tickets.Sheet.new(mut d)
+    let (layer, panel) = (sheet.layer, sheet.panel)
+    d.on(layer, LAYER, "", "")
+    let heading = d.make(.H2, "home-action-title", "New ticket")
+    d.attr(heading, .Id, "shared-sheet-title")
+    d.add(panel, [heading, form])
+    let f = NewTicket {
+        layer, panel, back: page.dom.NONE, title, details, who, where, hint, what, feedback, create, send
+        painter: page.tickets.Painter.new(key, 0), from_project: from.project.clone(), from_space: from.space.clone()
+        title_text: "", details_text: "", to: .Nobody, project: "", chosen: false, first: "", saving: 0, told: false, sent: .None, unsure: .None
+        picked: NEVER, telling: .None, turned: NEVER
+    }
+    if from.agent is .Some(a) && a.status.is_some() { f.to = .Agent(a.clone()) }
+    f.set_default(b.list)
+    f.first = f.entered()
+    f
+}
+
+fn NewTicket.show(mut f: NewTicket, mut d: page.dom.Tree, b: page.tickets.Board, clock: f64) {
+    let kids = d.item(page.dom.OVER).kids.clone()
+    d.put(f.layer, page.dom.OVER, if kids.len() > 0 { kids[0] } else { page.dom.NONE })
+    d.flag(page.dom.ROOT, .Inert, true)
+    f.render(mut d, b, clock)
+}
+
+fn NewTicket.just_picked(f: NewTicket, clock: f64) -> bool { clock - f.picked < DOUBLE_TAP }
+
+fn NewTicket.say(f: NewTicket, mut d: page.dom.Tree, text: str) {
+    d.text(f.feedback, text)
+    d.flag(f.feedback, .Hidden, text == "")
+}
+
+priv fn NewTicket.to_key(f: NewTicket) -> str { match f.to { .Nobody => "nobody", .Person => "person", .Agent(a) => page.tickets.live_key(a) } }
+
+/// What the person entered besides the project. A text can't pass for another field: its length is there.
+fn NewTicket.filled(f: NewTicket) -> str { "${f.title_text.len()} ${f.title_text}\n${f.details_text.len()} ${f.details_text}\n${f.to_key()}" }
+
+fn NewTicket.entered(f: NewTicket) -> str { "${f.filled()}\n${f.project}" }
+
+/// An agent brings its own latest project.
+priv fn NewTicket.set_default(mut f: NewTicket, l: page.tickets.List) {
+    if f.chosen { return }
+    f.project = f.from_project.clone()
+    if f.to is .Agent(a) {
+        f.project = ""
+        for x in l.latest { if x.herdr == a.herdr && x.pane_id == a.pane && x.terminal_id == a.id { f.project = x.project.clone() } }
+    }
+}
+
+/// Where the ticket will belong: its agent's space first.
+priv fn NewTicket.space(f: NewTicket, l: page.tickets.List) -> Option<page.tickets.Space> {
+    if f.to is .Agent(a) && open_space(l, a.herdr, a.space) is .Some(s) { return .Some(s.clone()) }
+    for s in l.spaces { if s.key == f.from_space { return .Some(s.clone()) } }
+    .None
+}
+
+priv fn own_el(text: str) -> page.tickets.El { page.tickets.el(.Span, "t-own", text) }
+
+/// The choice to put a ticket in no project of its own, with the projects that gives it.
+priv fn follow_el(l: page.tickets.List, space: Option<page.tickets.Space>, word: str) -> page.tickets.El {
+    let .Some(s) = space else { return page.tickets.el(.Span, "", "").holds([own_el("No project")]) }
+    let projects = [l.projects[i].name.clone() for i in page.tickets.projects_with(l, s)]
+    let small: Vec<page.tickets.El> = [page.tickets.bold(s.name), page.tickets.words(if projects.len() > 0 { " is in " } else { " has no project" })]
+    for i in 0..projects.len() {
+        if i > 0 { small.push(page.tickets.words(", ")) }
+        small.push(page.tickets.bold(projects[i]))
+    }
+    page.tickets.el(.Span, "", "").holds([own_el("Follow its $word"), page.tickets.el(.Small, "", "").holds(move small)])
+}
+
+priv fn row(act: u32, of: str, now: bool, move label: Vec<page.tickets.El>) -> page.tickets.El {
+    let e = page.tickets.press("", "", act, of, "").holds(move label)
+    if now { (move e).with(.AriaCurrent, "true") } else { e }
+}
+
+fn NewTicket.render(mut f: NewTicket, mut d: page.dom.Tree, b: page.tickets.Board, clock: f64) {
+    let old_core = b.list.old_core
+    let there = false
+    let agent: Option<page.tickets.Live> = .None
+    if f.to is .Agent(was) {
+        let now = was.clone()
+        if page.tickets.find_live(b.terminals, was.herdr, was.pane, was.id) is .Some(i) {
+            now = b.terminals[i].clone()
+            there = true
+        }
+        agent = .Some(move now)
+    }
+    if agent is .Some(a) { f.to = .Agent(a.clone()) }
+    let tell = there && agent is .Some(a) && can_tell(a, old_core)
+    if f.telling != .Some(tell) {
+        if f.telling.is_some() { f.turned = clock }
+        f.telling = .Some(tell)
+        d.flag(f.what, .Hidden, !tell)
+        d.flag(f.send, .Hidden, !tell)
+        d.text(f.create, if tell { "Create only" } else { "Create ticket" })
+        d.class(f.create, if tell { "" } else { "home-action-primary" })
+    }
+
+    let (person, nobody, key) = (f.to is .Person, f.to is .Nobody, f.to_key())
+    let rows: Vec<page.tickets.El> = [row(PICK_WHO, "nobody", nobody, [own_el("Nobody yet")]), row(PICK_WHO, "person", person, [own_el("You")])]
+    for a in page.tickets.agents(b.terminals, []) {
+        let its = page.tickets.live_key(a)
+        rows.push(row(PICK_WHO, its, its == key, page.tickets.agent_els(a)))
+    }
+    let now: Vec<page.tickets.El> = if agent is .Some(a) { page.tickets.agent_els(a) } else { [own_el(if person { "You" } else { "Nobody yet" })] }
+    let (who, where) = (f.who, f.where)
+    f.fill(mut d, who, move now, move rows)
+    d.flag(f.hint, .Hidden, tell)
+    d.text(f.hint, if agent is .Some(a) {
+        let blocked = a.status is .Some(s) && s is .Blocked
+        let needs = if old_core && a.herdr == page.tickets.Herdr.Core { ": that needs Herdr Core 0.1.20 or newer" } else { "" }
+        "${if blocked { "This agent is blocked. It" } else { "This agent" }} sees it when it checks its tickets. Nothing is typed into its terminal$needs."
+    } else if person { "It shows under For you." } else { "An agent can take it." })
+
+    let project = known_project(b.list, f.project)
+    let place = f.space(b.list)
+    let choices: Vec<page.tickets.El> = [row(PICK_PROJECT, "", project == "", [follow_el(b.list, place, b.word)])]
+    let shown = follow_el(b.list, place, b.word)
+    for p in b.list.projects {
+        let name = page.tickets.el(.Span, "", "").holds([page.tickets.bold(p.name)])
+        if p.id == project { shown = name.clone() }
+        choices.push(row(PICK_PROJECT, p.id, p.id == project, [move name]))
+    }
+    d.flag(f.where.field, .Hidden, b.list.projects_unreadable)
+    f.fill(mut d, where, [move shown], move choices)
+}
+
+fn NewTicket.pick_who(mut f: NewTicket, mut d: page.dom.Tree, b: page.tickets.Board, key: str, clock: f64) {
+    match key {
+        "nobody" => f.to = .Nobody
+        "person" => f.to = .Person
+        _ => if page.tickets.live_at(b.terminals, key) is .Some(a) { f.to = .Agent(a.clone()) }
+    }
+    f.set_default(b.list)
+    let who = f.who
+    f.picks(mut d, b, who, clock)
+}
+
+fn NewTicket.pick_project(mut f: NewTicket, mut d: page.dom.Tree, b: page.tickets.Board, id: str, clock: f64) {
+    f.project = id.clone()
+    f.chosen = true
+    let where = f.where
+    f.picks(mut d, b, where, clock)
+}
+
+priv fn NewTicket.picks(mut f: NewTicket, mut d: page.dom.Tree, b: page.tickets.Board, list: Dropdown, clock: f64) {
+    list.set(mut d, false)
+    f.picked = clock
+    f.say(mut d, "")
+    f.render(mut d, b, clock)
+    list.focus(mut d)
+}
+
+/// Closes an open list and gives whether there was one.
+fn NewTicket.close_list(f: NewTicket, mut d: page.dom.Tree) -> bool {
+    for x in [f.who, f.where] {
+        if !x.is_open(d) { continue }
+        x.set(mut d, false)
+        x.focus(mut d)
+        return true
+    }
+    false
+}
+
+fn NewTicket.may_send(mut f: NewTicket, mut d: page.dom.Tree, clock: f64) -> bool {
+    if f.saving != 0 || f.just_picked(clock) { return false }
+    // The buttons just changed, so the tap was meant for what was there before.
+    if clock - f.turned < DOUBLE_TAP {
+        f.turned = clock
+        return false
+    }
+    if page.home.trimmed(f.title_text) != "" { return true }
+    f.say(mut d, "Give it a title.")
+    d.focus(f.title)
+    false
+}
+
+@derive(core.json.Data)
+priv struct Body {
+    key: str, project: str
+    @core.json.Data(omit) send: Option<Line>
+    @core.json.Data(omit) space: Option<str>
+    @core.json.Data(omit) terminal: Option<page.tickets.Picked>
+    text: str, title: str, to: str
+}
+
+@derive(core.json.Data)
+priv struct Line { text: str }
+
+fn NewTicket.start(mut f: NewTicket, mut d: page.dom.Tree, b: page.tickets.Board, tell: bool, move sent: Unsure, number: u32) {
+    let body = Body {
+        key: sent.key.clone(), project: known_project(b.list, f.project), send: if tell { .Some(Line { text: PREVIEW }) } else { .None }
+        space: if page.tickets.find_space(b.list, f.from_space) is .Some(s) { .Some(s.key.clone()) } else { .None }
+        terminal: if f.to is .Agent(a) { .Some(page.tickets.picked(a)) } else { .None }
+        text: f.details_text.clone(), title: f.title_text.clone(), to: match f.to { .Nobody => "nobody", .Person => "person", .Agent(_) => "terminal" }
+    }
+    f.saving = number
+    f.told = tell
+    f.sent = .Some(move sent)
+    f.say(mut d, "")
+    for n in [f.create, f.send] { d.flag(n, .Disabled, true) }
+    focus_sheet(mut d, f.panel, page.dom.NONE)
+    d.out.ask_tickets(ASKS + number, "new", page.tickets.written(body))
+}
+
+fn NewTicket.stop(mut f: NewTicket, mut d: page.dom.Tree, got: page.tickets.Outcome) {
+    f.saving = 0
+    for n in [f.create, f.send] { d.flag(n, .Disabled, false) }
+    let sent = std.mem.replace(mut f.sent, .None)
+    f.unsure = if got.unsure { move sent } else { .None }
+}

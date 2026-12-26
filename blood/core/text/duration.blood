@@ -1,0 +1,100 @@
+namespace core.text
+
+priv const UNITS: [(str, u64); 8] = [
+    ("ns", 1), ("us", 1_000), ("µs", 1_000), ("μs", 1_000), ("ms", 1_000_000), ("s", 1_000_000_000),
+    ("m", 60_000_000_000), ("h", 3_600_000_000_000),
+]
+
+/// The most negative duration, without its sign.
+priv const MOST: u64 = 1 << 63
+
+/// Reads a duration such as `1h30m` or `1.5s`, in nanoseconds.
+pub fn parse_duration(text: str) -> i64 fails { BadTime } {
+    let invalid = BadTime { text: "time: invalid duration ${time_quote(text)}" }
+    let t: [u8] = text
+    let at: u64 = 0
+    let negative = false
+    if t.len() > 0 && (t[0] == '-' || t[0] == '+') {
+        negative = t[0] == '-'
+        at = 1
+    }
+    if t.len() - at == 1 && t[at] == '0' { return 0 }
+    if at == t.len() { fail invalid }
+    let total: u64 = 0
+    while at < t.len() {
+        let start = at
+        let whole: u64 = 0
+        while digit(t, at) is .Some(d) {
+            whole = whole.checked_mul(10) ?? fail invalid
+            whole = whole.checked_add(d.to_u64()) ?? fail invalid
+            if whole > MOST { fail invalid }
+            at += 1
+        }
+        let digits = at - start
+        // As many digits after the point as fit; the others don't matter.
+        let part: u64 = 0
+        let scale: f64 = 1.0
+        if at < t.len() && t[at] == '.' {
+            at += 1
+            let full = false
+            while digit(t, at) is .Some(d) {
+                digits += 1
+                at += 1
+                if full { continue }
+                if part > (MOST - 1) / 10 || part * 10 + d.to_u64() > MOST {
+                    full = true
+                    continue
+                }
+                part = part * 10 + d.to_u64()
+                scale = scale * 10.0
+            }
+        }
+        if digits == 0 { fail invalid }
+        let from = at
+        while at < t.len() && t[at] != '.' && !std.text.is_ascii_digit(t[at]) { at += 1 }
+        if at == from { fail BadTime { text: "time: missing unit in duration ${time_quote(text)}" } }
+        let unit: u64 = 0
+        for (name, each) in UNITS { if text[from..at] == name { unit = each } }
+        if unit == 0 {
+            fail BadTime { text: "time: unknown unit ${time_quote(t[from..at])} in duration ${time_quote(text)}" }
+        }
+        let value = whole.checked_mul(unit) ?? fail invalid
+        if value > MOST { fail invalid }
+        if part > 0 { value += (part.to_f64() * (unit.to_f64() / scale)).to_u64() }
+        if value > MOST { fail invalid }
+        // Go lets two halves of the whole range add up to nothing.
+        total = total.wrapping_add(value)
+        if total > MOST { fail invalid }
+    }
+    if negative { return if total == MOST { -9223372036854775808 } else { 0 - total.to_i64() } }
+    if total == MOST { fail invalid }
+    total.to_i64()
+}
+
+/// As Go writes a duration, such as `1h30m0s` or `1.5s`.
+pub fn show_duration(nanos: i64) -> str {
+    if nanos == 0 { return "0s" }
+    let sign = if nanos < 0 { "-" } else { "" }
+    let n = nanos.unsigned_abs()
+    if n < 1_000 { return "$sign${n}ns" }
+    if n < 1_000_000 { return "$sign${pointed(n, 3)}µs" }
+    if n < 1_000_000_000 { return "$sign${pointed(n, 6)}ms" }
+    let seconds = n / 1_000_000_000
+    let rest = "${pointed(n % 60_000_000_000, 9)}s"
+    if seconds < 60 {
+        "$sign$rest"
+    } else if seconds < 3600 {
+        "$sign${seconds / 60}m$rest"
+    } else {
+        "$sign${seconds / 3600}h${seconds / 60 % 60}m$rest"
+    }
+}
+
+/// `n` with its last `places` digits after a point, without zeros at the end.
+priv fn pointed(n: u64, places: u64) -> str {
+    let unit: u64 = 1
+    for _ in 0..places { unit = unit * 10 }
+    let s = "${n / unit}"
+    push_fraction(mut s, n % unit, places)
+    s
+}

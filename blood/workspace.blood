@@ -1,0 +1,57 @@
+/// The program, and the tools that check it. The generator in `tools/` has a workspace of its own:
+/// one unknown name anywhere in a workspace stops every build in it.
+Workspace {
+    toolchain: "0.0.23"
+    members: [
+        // The program
+        "app"
+        "app/gzip"
+        "serve"
+        "access"
+        "access/session"
+        "push"
+        "herdr/core"
+        "herdr/tui"
+        "herdr/actions"
+        "terminal/core"
+        "terminal/tui"
+        "terminal/tui/child"
+        "uploads"
+        "shares"
+        "tickets"
+        "tickets/wake"
+
+        // What the program and its page share
+        "core"
+        "core/dial"
+        "core/folder"
+        "core/mac"
+        "core/open_files"
+        "core/owner"
+        "core/private"
+
+        // The page
+        "page/shell/app"
+        "page/shell"
+        "page/dom"
+        "page/home"
+        "page/reader"
+        "page/markdown"
+        "page/tickets"
+        "page/projects"
+        "page/sheets"
+        "page/shared"
+        "page/settings"
+
+        // Not in the program: comparisons with the released Shepherdr, and what writes `core/text/tables.blood`
+        "access/check"
+        "herdr/actions/check"
+        "push/check"
+        "serve/check"
+        "shares/check"
+        "terminal/core/check"
+        "terminal/tui/check"
+        "tickets/check"
+        "core/tables"
+    ]
+}

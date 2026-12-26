@@ -1,0 +1,81 @@
+program writes	controlling	watching
+\x05		
+\x1b[c	\x1b[?1;2c	
+\x1b[0c	\x1b[?1;2c	
+\x1b[1c		
+\x1b[>c	\x1b[>0;276;0c	
+\x1b[=c		
+\x1bZ		
+\x1b[5n	\x1b[0n	
+\x1b[6n	\x1b[1;1R	
+\x1b[3;7H\x1b[6n	\x1b[3;7R	
+\x1b[?6n	\x1b[?1;1R	
+\x1b[?15n		
+\x1b[?996n		
+\x1b[>q		
+\x1b[?u		
+\x1b[x		
+\x1b[14t		
+\x1b[16t		
+\x1b[18t		
+\x1b[19t		
+\x1b[21t		
+\x1b[11t		
+\x1b]4;1;?\x07	\x1b]4;1;rgb:dfdf/8282/7171\x1b\\	
+\x1b]4;1;?;200;?\x1b\\	\x1b]4;1;rgb:dfdf/8282/7171\x1b\\\x1b]4;200;rgb:ffff/0000/d7d7\x1b\\	
+\x1b]10;?\x07	\x1b]10;rgb:e5e5/e7e7/dfdf\x1b\\	
+\x1b]11;?\x1b\\	\x1b]11;rgb:1010/1717/1515\x1b\\	
+\x1b]12;?\x07	\x1b]12;rgb:e8e8/9b9b/7373\x1b\\	
+\x1b]10;?;?;?\x07	\x1b]10;rgb:e5e5/e7e7/dfdf\x1b\\\x1b]11;rgb:1010/1717/1515\x1b\\\x1b]12;rgb:e8e8/9b9b/7373\x1b\\	
+\x1b]17;?\x07		
+\x1b]52;c;?\x07		
+\x1bP$qm\x1b\\	\x1bP1$r0m\x1b\\	
+\x1b[1;31m\x1bP$qm\x1b\\	\x1bP1$r0m\x1b\\	
+\x1bP$qr\x1b\\	\x1bP1$r1;9r\x1b\\	
+\x1bP$q"p\x1b\\	\x1bP1$r61;1"p\x1b\\	
+\x1bP$q"q\x1b\\	\x1bP1$r0"q\x1b\\	
+\x1bP$q q\x1b\\	\x1bP1$r1 q\x1b\\	
+\x1bP$qx\x1b\\	\x1bP0$r\x1b\\	
+\x1bP+q544e\x1b\\		
+\x1b_Ga=q,i=1;AAAA\x1b\\		
+\x1b[4$p	\x1b[4;2$y	
+\x1b[20$p	\x1b[20;2$y	
+\x1b[2$p	\x1b[2;4$y	
+\x1b[?1$p	\x1b[?1;2$y	
+\x1b[?3$p	\x1b[?3;0$y	
+\x1b[?5$p	\x1b[?5;0$y	
+\x1b[?6$p	\x1b[?6;2$y	
+\x1b[?7$p	\x1b[?7;1$y	
+\x1b[?8$p	\x1b[?8;3$y	
+\x1b[?9$p	\x1b[?9;2$y	
+\x1b[?12$p	\x1b[?12;1$y	
+\x1b[?25$p	\x1b[?25;1$y	
+\x1b[?45$p	\x1b[?45;2$y	
+\x1b[?47$p	\x1b[?47;2$y	
+\x1b[?66$p	\x1b[?66;2$y	
+\x1b[?67$p	\x1b[?67;4$y	
+\x1b[?80$p	\x1b[?80;0$y	
+\x1b[?1000$p	\x1b[?1000;2$y	
+\x1b[?1001$p	\x1b[?1001;0$y	
+\x1b[?1002$p	\x1b[?1002;2$y	
+\x1b[?1003$p	\x1b[?1003;2$y	
+\x1b[?1004$p	\x1b[?1004;2$y	
+\x1b[?1005$p	\x1b[?1005;4$y	
+\x1b[?1006$p	\x1b[?1006;2$y	
+\x1b[?1007$p	\x1b[?1007;0$y	
+\x1b[?1015$p	\x1b[?1015;4$y	
+\x1b[?1016$p	\x1b[?1016;2$y	
+\x1b[?1047$p	\x1b[?1047;2$y	
+\x1b[?1048$p	\x1b[?1048;1$y	
+\x1b[?1049$p	\x1b[?1049;2$y	
+\x1b[?2004$p	\x1b[?2004;2$y	
+\x1b[?2026$p	\x1b[?2026;2$y	
+\x1b[?2027$p	\x1b[?2027;0$y	
+\x1b[?2031$p	\x1b[?2031;0$y	
+\x1b[?2048$p	\x1b[?2048;0$y	
+\x1b[?9001$p	\x1b[?9001;0$y	
+\x1b[?1h\x1b[?1$p	\x1b[?1;1$y	
+\x1b[?2004h\x1b[?2004$p	\x1b[?2004;1$y	
+\x1b[?1049h\x1b[?1049$p	\x1b[?1049;1$y	
+\x1b[?1004h, then the terminal loses the focus	\x1b[I\x1b[O	
+and gets it back	\x1b[I	

@@ -1,0 +1,191 @@
+/// What Shepherdr asks of the Herdr TUI. Each question has a connection of its own, and no change
+/// is ever asked for twice.
+namespace herdr.tui
+
+/// One Herdr TUI, by the path of its socket.
+pub struct Client {
+    path: str
+    limit: u64
+    /// A version that wasn't tried is told once.
+    priv warned: std.sync.Atomic<bool>
+    priv last_id: std.sync.Atomic<u64>
+}
+
+/// `limit` is the most bytes that one answer or event may have.
+pub fn Client.new(path: str, limit: u64) -> Client { Client { path: path.clone(), limit, warned: std.sync.Atomic.new(false), last_id: std.sync.Atomic.new(0) } }
+
+/// The request with a number of its own, and its id.
+pub fn Client.request<P: core.json.Data>(c: Client, prefix: str, method: str, move params: P) -> (str, std.bytes.Bytes) fails { herdr.core.Failure } {
+    let id = "shepherdr:$prefix:${c.last_id.fetch_add(1, .Relaxed) + 1}"
+    let bytes = core.json.write(Request { id: id.clone(), method: method.clone(), params: move params }, .Line) catch {
+        core.json.Unwritable { text } => fail .Wrong { text }
+    }
+    (id, bytes)
+}
+
+/// Connects. What follows has five seconds.
+fn Client.link(c: Client, mut slot: std.sync.IoSlot) -> herdr.core.Link needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.Failure } {
+    let .Some(fd) = herdr.core.dial_to("Herdr", c.path, std.time.seconds(5))? else { fail .Away { text: "connect to Herdr: i/o timeout" } }
+    herdr.core.Link.new(move fd, mut slot, c.limit, std.sync.wait_clock_ns() + herdr.core.PATIENCE_NS)?
+}
+
+/// The result in the answer to `id`. `what` is what the request is called in a failure.
+pub fn result_of(value: [u8], id: str, what: str) -> Vec<u8> fails { herdr.core.Failure } {
+    let r: Response = read(value) catch { f => fail f.during("read Herdr $what response") }
+    if r.id != id { fail .Wrong { text: "Herdr response id ${core.text.quote(r.id)} did not match request ${core.text.quote(id)}" } }
+    if r.error is .Some(p) { fail .Refused { code: p.code.clone(), text: p.message.clone() } }
+    if r.result.doc.len() == 0 { fail .Wrong { text: "Herdr response omitted its result" } }
+    r.result.doc.clone()
+}
+
+/// Sends a request and waits for its result.
+priv fn exchange(mut l: herdr.core.Link, mut slot: std.sync.IoSlot, what: str, id: str, request: std.bytes.Bytes) -> Vec<u8> needs { std.sys.Net, std.sys.Poll } fails { herdr.core.Failure } {
+    l.out.push_bytes(request.view_of())
+    let value = l.value(mut slot) catch { f => fail f.during("read Herdr $what response") }
+    result_of(value, id, what)?
+}
+
+/// Reads everything, and checks it.
+pub fn Client.snapshot(c: Client, mut slot: std.sync.IoSlot) -> Snapshot needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.Failure } {
+    let (id, request) = c.request("snapshot", "session.snapshot", Nothing {})?
+    let l = c.link(mut slot)?
+    let got: Result<Vec<u8>, herdr.core.Failure> = try exchange(mut l, mut slot, "snapshot", id, request)
+    l.close(mut slot)
+    c.read_snapshot(got?)?
+}
+
+/// Reads the result of `session.snapshot`. Only one that makes a Home is one.
+pub fn Client.read_snapshot(c: Client, result: [u8]) -> Snapshot needs { herdr.core.Log } fails { herdr.core.Failure } {
+    let (s, warning) = check_snapshot(result)?
+    if warning is .Some(text) && !c.warned.swap(true, .AcqRel) { herdr.core.Log.write(.Warn, text, []) }
+    project(s)?
+    s
+}
+
+pub fn check_snapshot(result: [u8]) -> (Snapshot, Option<str>) fails { herdr.core.Failure } {
+    let r: SnapshotResult = read(result) catch { f => fail f.during("decode Herdr snapshot") }
+    if r.kind != "session_snapshot" { fail .Wrong { text: "Herdr returned unexpected snapshot response type ${core.text.quote(r.kind)}" } }
+    let warning = check_version(r.snapshot.version, r.snapshot.protocol)?
+    (r.snapshot.clone(), warning)
+}
+
+/// Opens a connection on which the Herdr TUI tells what happens to what is in `s`.
+pub fn Client.subscribe(c: Client, mut slot: std.sync.IoSlot, s: Snapshot) -> herdr.core.Link needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.Failure } {
+    let (id, request) = c.request("subscription", "events.subscribe", SubscribeParams { subscriptions: subscriptions(s) })?
+    let l = c.link(mut slot)?
+    let started: Result<(), herdr.core.Failure> = try {
+        let result = exchange(mut l, mut slot, "subscription", id, request)?
+        let r: Started = read(result) catch { f => fail f.during("decode Herdr subscription response") }
+        if r.kind != "subscription_started" { fail herdr.core.Failure.Wrong { text: "Herdr returned unexpected subscription response type ${core.text.quote(r.kind)}" } }
+    }
+    match started {
+        .Ok(_) => l
+        .Err(f) => {
+            l.close(mut slot)
+            fail f
+        }
+    }
+}
+
+/// A change on a connection of its own. `check` says whether the result is the one that was
+/// expected. From the first byte that goes out on, a change without a good answer may have been
+/// made. `send` is as in `herdr.core.Link.value_by`.
+priv fn Client.change<P: core.json.Data>(c: Client, prefix: str, method: str, move params: P, send: |mut herdr.core.Link| -> Result<(), herdr.core.Failure>, check: |[u8]| -> Result<(), herdr.core.Failure>) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
+    let (id, request) = c.request(prefix, method, move params) catch { why => fail herdr.core.NotDone { why, sent: false } }
+    let slot = std.sync.IoSlot.new()
+    let done: Result<Vec<u8>, herdr.core.NotDone> = try {
+        let l = c.link(mut slot) catch { why => fail herdr.core.NotDone { why, sent: false } }
+        l.out.push_bytes(request.view_of())
+        let got: Result<Vec<u8>, herdr.core.Failure> = try {
+            let value = l.value_by(mut slot, send) catch { f => fail f.during("read Herdr $method response") }
+            result_of(value, id, method)?
+        }
+        l.close(mut slot)
+        let result = match got {
+            .Ok(result) => result
+            .Err(why) => fail herdr.core.NotDone { why: why.clone(), sent: !(why is .Refused { .. }) }
+        }
+        if check(result) is .Err(why) { fail herdr.core.NotDone { why: why.during("validate Herdr $method response"), sent: true } }
+        result
+    }
+    let _ = try std.sync.IoSlot.close(move slot)
+    done?
+}
+
+/// Whether a result has that type and all those names.
+pub fn expect(result: [u8], kind: str, names: [str]) fails { herdr.core.Failure } {
+    let fields: core.json.Object<core.json.Raw> = read(result)?
+    let got = if fields.entries.get_view("type") is .Some(t) { core.json.read<str>(t.doc, .Whole) ?? "" } else { "" }
+    if got != kind { fail .Wrong { text: "Herdr returned unexpected result type ${core.text.quote(got)}" } }
+    for name in names {
+        let has = if fields.entries.get_view(name) is .Some(v) { !v.doc.view_of().eq("null") } else { false }
+        if !has { fail .Wrong { text: "Herdr $kind result omitted $name" } }
+    }
+}
+
+priv fn read_pane(result: [u8]) -> Pane fails { herdr.core.Failure } {
+    let r: PaneResult = read(result)?
+    if r.kind != "pane_info" || r.pane.pane_id == "" || r.pane.terminal_id == "" || r.pane.workspace_id == "" || r.pane.tab_id == "" {
+        fail .Wrong { text: "Herdr returned incomplete pane_info" }
+    }
+    r.pane.clone()
+}
+
+priv fn wrong(text: str) -> herdr.core.NotDone { herdr.core.NotDone { why: .Wrong { text: text.clone() }, sent: false } }
+
+pub fn Client.create_workspace(c: Client, folder: str, label: Option<str>, send: |mut herdr.core.Link| -> Result<(), herdr.core.Failure>) needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
+    let _ = c.change("workspace-create", "workspace.create", WorkspaceParams { cwd: folder.clone(), label: label.clone(), focus: false }, send, { r => try expect(r, "workspace_created", ["workspace", "tab", "root_pane"]) })?
+}
+
+/// Makes a worktree of what `source` names.
+pub fn Client.create_worktree(c: Client, source: Source, branch: Option<str>, send: |mut herdr.core.Link| -> Result<(), herdr.core.Failure>) needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
+    let (workspace_id, cwd) = match source {
+        .Workspace { id } => (id.clone(), "")
+        .Folder { path } => ("", path.clone())
+    }
+    if (workspace_id == "") == (cwd == "") || cwd != "" && !cwd.starts_with("/") { fail wrong("worktree source must contain exactly one confirmed workspace id or absolute cwd") }
+    let _ = c.change("worktree-create", "worktree.create", WorktreeParams { workspace_id, cwd, branch: branch.clone(), focus: false }, send, { r => try expect(r, "worktree_created", ["workspace", "tab", "root_pane", "worktree"]) })?
+}
+
+pub fn Client.close_workspace(c: Client, workspace_id: str, group: bool, send: |mut herdr.core.Link| -> Result<(), herdr.core.Failure>) needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
+    let _ = c.change("workspace-close", "workspace.close", CloseParams { workspace_id: workspace_id.clone(), close_group: group }, send, { r => try expect(r, "ok", []) })?
+}
+
+/// Deletes a linked checkout. The Herdr TUI refuses if that would lose work, and it is never forced.
+pub fn Client.remove_worktree(c: Client, workspace_id: str, send: |mut herdr.core.Link| -> Result<(), herdr.core.Failure>) needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
+    let _ = c.change("worktree-remove", "worktree.remove", RemoveParams { workspace_id: workspace_id.clone(), force: false }, send, { r => try is_removed(r, workspace_id) })?
+}
+
+priv fn is_removed(result: [u8], workspace_id: str) fails { herdr.core.Failure } {
+    expect(result, "worktree_removed", ["workspace_id", "path", "forced"])?
+    let r: Removed = read(result)?
+    if r.workspace_id != workspace_id || r.forced { fail .Wrong { text: "Herdr returned removal for workspace ${core.text.quote(r.workspace_id)} with force ${r.forced}" } }
+}
+
+/// Starts a terminal next to another one and answers its pane.
+pub fn Client.split_terminal(c: Client, pane_id: str, folder: str, direction: Direction, send: |mut herdr.core.Link| -> Result<(), herdr.core.Failure>) -> Pane needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
+    if pane_id == "" { fail wrong("split target or direction is invalid") }
+    let result = c.change("pane-split", "pane.split", SplitParams { target_pane_id: pane_id.clone(), direction, cwd: folder.clone(), focus: false }, send, { r => try { let _ = read_pane(r)? } })?
+    read_pane(result) catch { why => fail herdr.core.NotDone { why, sent: true } }
+}
+
+/// Names a terminal, or takes its name away.
+pub fn Client.rename_terminal(c: Client, pane_id: str, label: Option<str>, send: |mut herdr.core.Link| -> Result<(), herdr.core.Failure>) -> Pane needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
+    if pane_id == "" { fail wrong("rename target is invalid") }
+    let result = c.change("pane-rename", "pane.rename", RenameParams { pane_id: pane_id.clone(), label: label.clone() }, send, { r => try { let _ = read_pane(r)? } })?
+    read_pane(result) catch { why => fail herdr.core.NotDone { why, sent: true } }
+}
+
+pub fn Client.close_terminal(c: Client, pane_id: str, send: |mut herdr.core.Link| -> Result<(), herdr.core.Failure>) needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
+    if pane_id == "" { fail wrong("close target is invalid") }
+    let _ = c.change("pane-close", "pane.close", PaneParams { pane_id: pane_id.clone() }, send, { r => try expect(r, "ok", []) })?
+}
+
+/// The process of a pane's shell. Asking changes nothing.
+pub fn Client.shell_pid(c: Client, pane_id: str) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
+    if pane_id == "" { fail wrong("pane is empty") }
+    let result = c.change("pane-process-info", "pane.process_info", PaneParams { pane_id: pane_id.clone() }, { mut l => try l.push() }, { r => try expect(r, "pane_process_info", ["process_info"]) })?
+    let r: ProcessResult = read(result) catch { why => fail herdr.core.NotDone { why, sent: true } }
+    if r.process_info.pane_id != pane_id { fail wrong("Herdr didn't report the pane's shell") }
+    r.process_info.shell_pid ?? fail wrong("Herdr didn't report the pane's shell")
+}

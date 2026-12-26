@@ -1,0 +1,253 @@
+/// A connection to Herdr Core that has one JSON value after another in each direction.
+namespace herdr.core
+
+/// How long a call may take, with its connection's start.
+pub const PATIENCE_NS: u64 = 5_000_000_000
+/// How long an event connection may be silent. Herdr Core sends a heartbeat well within it.
+pub const SILENCE_NS: u64 = 45_000_000_000
+/// The most bytes that one answer or event may have, unless `-herdr-reply-limit` says otherwise.
+pub const REPLY_LIMIT: u64 = 64 << 20
+
+/// Follows a value's brackets and texts, each byte once, to where it can be whole. Whether it is
+/// right JSON is for `core.json.scan` to say.
+priv struct Outline { at: u64, depth: u64, begun: bool, in_text: bool, escaped: bool }
+
+priv fn Outline.new() -> Outline { Outline { at: 0, depth: 0, begun: false, in_text: false, escaped: false } }
+
+/// Goes on from where it was. Answers whether the value can be whole now.
+priv fn Outline.follow(mut o: Outline, bytes: [u8]) -> bool {
+    while o.at < bytes.len() {
+        let b = bytes[o.at]
+        o.at += 1
+        if o.in_text {
+            if o.escaped {
+                o.escaped = false
+            } else if b == '\\' {
+                o.escaped = true
+            } else if b == '"' {
+                o.in_text = false
+                if o.depth == 0 { return true }
+            }
+            continue
+        }
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            if o.begun && o.depth == 0 { return true }
+            continue
+        }
+        o.begun = true
+        match b {
+            '"' => o.in_text = true
+            '{' | '[' => o.depth += 1
+            '}' | ']' => {
+                if o.depth <= 1 { return true }
+                o.depth -= 1
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Finds the values in the bytes as they arrive. They need nothing between them.
+pub struct Replies {
+    priv got: std.bytes.Bytes
+    priv outline: Outline
+    /// How much was read for faults in the value that isn't whole yet.
+    priv spent: u64
+    priv limit: u64
+}
+
+/// How much of that is always allowed. Beyond it, it may be four times as much as has arrived.
+const CHEAP: u64 = 1 << 20
+
+pub fn Replies.new(limit: u64) -> Replies { Replies { got: std.bytes.Bytes.new(), outline: Outline.new(), spent: 0, limit } }
+
+pub fn Replies.add(mut r: Replies, bytes: [u8]) { r.got.push_bytes(bytes) }
+
+/// How many bytes of a value that isn't whole are here.
+pub fn Replies.waiting(r: Replies) -> u64 { r.got.len() }
+
+/// The next whole value, if it is there. After a failure the connection is of no more use.
+pub fn Replies.next(mut r: Replies) -> Option<Vec<u8>> fails { Failure } {
+    let bytes = r.got.view_of()
+    if r.outline.at == bytes.len() { return .None }
+    let whole = r.outline.follow(bytes)
+    // A fault is told at once, but reading a long value again for each piece of it would cost too
+    // much.
+    if whole || r.spent <= CHEAP + bytes.len() * 4 {
+        r.spent += bytes.len()
+        match try core.json.scan(bytes, 0) {
+            .Ok(end) => if whole {
+                if end > r.limit { fail too_large(r.limit) }
+                let value = bytes[0..end].to_vec()
+                r.got.consume(end)
+                r.outline = Outline.new()
+                r.spent = 0
+                return .Some(value)
+            }
+            // A number or a word may go on.
+            .Err(.Cut | .Nothing) => {}
+            .Err(f) => fail .Wrong { text: f.text(bytes, .First, "") }
+        }
+    }
+    if bytes.len() >= r.limit { fail too_large(r.limit) }
+    .None
+}
+
+priv fn too_large(limit: u64) -> Failure {
+    let size = "$limit bytes"
+    for (unit, name) in [(1u64 << 10, "KiB"), (1u64 << 20, "MiB"), (1u64 << 30, "GiB")] { if limit % unit == 0 { size = "${limit / unit} $name" } }
+    .Wrong { text: "Herdr sent a reply larger than $size" }
+}
+
+/// What it means that the other end closed the connection.
+pub fn Replies.ended(r: Replies) -> Failure {
+    .Away { text: if core.text.trim(r.got.view_of()).len() == 0 { "EOF" } else { "unexpected EOF" } }
+}
+
+/// An open connection. It waits in its owner's slot, so the owner can wait for other things too.
+pub linear struct Link {
+    fd: std.os.Fd
+    /// Ready when there is something to read, or room for what is still in `out`.
+    ready: std.sync.WaitSource
+    priv waits_to_write: bool
+    priv replies: Replies
+    /// To be sent, in order.
+    out: std.bytes.Bytes
+    /// When whatever is being done has to be finished.
+    until: u64
+}
+
+priv fn away(e: std.sys.IoError) -> Failure {
+    if e.kind is .Other { code } && code == std.os.ECANCELED { .Stopped } else { .Away { text: in_words(e.kind) } }
+}
+
+/// What went wrong, as Go says it: like the system, but with a small letter.
+pub fn in_words(kind: std.sys.IoKind) -> str {
+    let text = kind.message()
+    if text == "" { text } else { "${core.text.lower(text[0..1])}${text[1..text.len()]}" }
+}
+
+/// Connects to the socket at `path`, or answers `.None` if Herdr Core takes no connection for
+/// `patience`. Somebody who has other things to do tries again after a while.
+pub fn dial(path: str, patience: std.time.Duration) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Unix, std.tasks.Tasks } fails { Failure } { dial_to("Herdr Core", path, patience)? }
+
+/// The same for whoever is called `name` in a failure.
+pub fn dial_to(name: str, path: str, patience: std.time.Duration) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Unix, std.tasks.Tasks } fails { Failure } {
+    let got = core.dial.connect(path, patience) catch { e => fail away(e).during("connect to $name: dial unix $path: connect") }
+    let fd = match move got { .Some(fd) => move fd, .None => return .None }
+    std.sys.Net.set_nonblocking(fd, true) catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail away(e)
+        }
+    }
+    .Some(fd)
+}
+
+/// What it means that a Herdr Core accepts nobody for five seconds: it counts as one that isn't
+/// running.
+pub fn no_room() -> Failure { .Away { text: "connect to Herdr Core: i/o timeout" } }
+
+/// Waits until one of `sources` is ready and answers which, or `.None` once `until` has passed.
+pub fn wait(mut slot: std.sync.IoSlot, sources: [std.sync.WaitSource], until: Option<u64>) -> Option<u32> needs { std.sys.Poll } fails { Failure } {
+    std.sync.wait_any(mut slot, sources, until) catch {
+        std.tasks.Cancelled => fail .Stopped
+        std.sys.IoError { kind, path: _ } => fail .Wrong { text: kind.message() }
+    }
+}
+
+/// Makes a connection of a socket, whose answers may each have `limit` bytes.
+pub fn Link.new(move fd: std.os.Fd, mut slot: std.sync.IoSlot, limit: u64, until: u64) -> Link needs { std.sys.Net, std.sys.Poll } fails { Failure } {
+    let ready = slot.io(fd.borrow(), std.sys.Interest.of(.Readable)) catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail away(e)
+        }
+    }
+    Link { fd, ready, waits_to_write: false, replies: Replies.new(limit), out: std.bytes.Bytes.new(), until }
+}
+
+pub fn Link.close(move l: Link, mut slot: std.sync.IoSlot) needs { std.sys.Net, std.sys.Poll } {
+    let Link { fd, ready, waits_to_write: _, replies: _, out: _, until: _ } = move l
+    let _ = try slot.remove(ready)
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Sends as much of `out` as there is room for, without waiting. `settle` has to follow.
+pub fn Link.push(mut l: Link) needs { std.sys.Net } fails { Failure } {
+    while l.out.len() > 0 {
+        match try std.sys.Net.send_from(l.fd, l.out, 0) {
+            .Ok(n) => l.out.consume(n)
+            .Err(e) => if e.kind is .WouldBlock { return } else { fail away(e) }
+        }
+    }
+}
+
+/// Has `ready` wait for room too, as long as something is still to be sent.
+pub fn Link.settle(mut l: Link, mut slot: std.sync.IoSlot) needs { std.sys.Poll } fails { Failure } {
+    let waits = l.out.len() > 0
+    if waits == l.waits_to_write { return }
+    let interest = std.sys.Interest.of(.Readable)
+    if waits { interest = interest.with(.Writable) }
+    l.ready = try {
+        let _ = slot.remove(l.ready)?
+        slot.io(l.fd.borrow(), interest)?
+    } catch { e => fail away(e) }
+    l.waits_to_write = waits
+}
+
+/// Takes what has arrived, without waiting for more.
+pub fn Link.receive(mut l: Link) needs { std.sys.Net } fails { Failure } {
+    match try std.sys.Net.recv_upto(l.fd, mut l.replies.got, 64 << 10) {
+        .Ok(0) => fail l.replies.ended()
+        .Ok(_) => {}
+        .Err(e) => if !(e.kind is .WouldBlock) { fail away(e) }
+    }
+}
+
+/// The same for bytes that aren't values: those of a framed connection.
+pub fn Link.receive_into(mut l: Link, mut into: std.bytes.Bytes) needs { std.sys.Net } fails { Failure } {
+    match try std.sys.Net.recv_upto(l.fd, mut into, 64 << 10) {
+        .Ok(0) => fail .Away { text: "EOF" }
+        .Ok(_) => {}
+        .Err(e) => if !(e.kind is .WouldBlock) { fail away(e) }
+    }
+}
+
+/// The next value that has arrived.
+pub fn Link.next(mut l: Link) -> Option<Vec<u8>> fails { Failure } { l.replies.next()? }
+
+/// Sends what is in `out` and waits for the next value.
+pub fn Link.value(mut l: Link, mut slot: std.sync.IoSlot) -> Vec<u8> needs { std.sys.Net, std.sys.Poll } fails { Failure } { l.value_by(mut slot, { mut l => try l.push() })? }
+
+/// The same, but `send` calls `push`. It can look right before that whether anything may go out,
+/// and answers `.Barred` if not.
+pub fn Link.value_by(mut l: Link, mut slot: std.sync.IoSlot, send: |mut Link| -> Result<(), Failure>) -> Vec<u8> needs { std.sys.Net, std.sys.Poll } fails { Failure } {
+    loop {
+        if l.out.len() > 0 { send(mut l)? }
+        l.settle(mut slot)?
+        if l.next()? is .Some(value) { return value }
+        if wait(mut slot, [l.ready], .Some(l.until))? is .None { fail .Away { text: "i/o timeout" } }
+        l.receive()?
+    }
+}
+
+/// The answer to call `id`, whichever way it went.
+fn answer_to(value: [u8], id: u64, method: str) -> Response fails { Failure } {
+    let r: Response = try { read<Response>(value, .Whole)? } catch { f => fail f.during("read Herdr Core $method response") }
+    if core.text.owned(r.id.doc) != "$id" { fail .Wrong { text: "Herdr Core response id ${core.text.owned(r.id.doc)} did not match request $id" } }
+    if r.error is .None && r.result.doc.len() == 0 { fail .Wrong { text: "Herdr Core $method response omitted its result" } }
+    r
+}
+
+/// Calls a method and waits for its answer.
+pub fn Client.call<P: core.json.Data, T: core.json.Data>(c: Client, mut l: Link, mut slot: std.sync.IoSlot, method: str, move params: P) -> T needs { std.sys.Net, std.sys.Poll } fails { Failure } { c.call_by(mut l, mut slot, method, move params, { mut l => try l.push() })? }
+
+/// The same with `Link.value_by`.
+fn Client.call_by<P: core.json.Data, T: core.json.Data>(c: Client, mut l: Link, mut slot: std.sync.IoSlot, method: str, move params: P, send: |mut Link| -> Result<(), Failure>) -> T needs { std.sys.Net, std.sys.Poll } fails { Failure } {
+    let id = c.next_id()
+    l.out.push_bytes(request(id, method, move params)?.view_of())
+    let value = l.value_by(mut slot, send) catch { f => fail f.during("read Herdr Core $method response") }
+    answer_to(value, id, method)?.answer<T>(method)?
+}

@@ -1,0 +1,6 @@
+/// `page.settings`: Settings, the dialog over the page.
+Package {
+    name: "page.settings"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "page.dom" }, Dep { name: "page.home" }]
+}

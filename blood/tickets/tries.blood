@@ -1,0 +1,378 @@
+/// What is typed into terminals: the texts that a tap sends, and the lines that wake watchers. The
+/// store decides what is typed and to whom, and keeps how it went; another part types.
+///
+/// A try has a number from `start_send` or `start_wake` until `end_send` or `end_wake`. Its text
+/// must not be typed any more once `Listener.stopped` told its number, or `is_stopped` says so.
+namespace tickets
+
+/// One text of a ticket on its way to a terminal
+priv struct Sending {
+    id: u64
+    number: i64
+    of: u64
+    is_stopped: bool = false
+    /// Why the text must not be typed any more, if the trail can say so
+    ended: str = ""
+}
+
+/// One try to wake a terminal, for every ticket that changed
+priv struct Waker {
+    id: u64
+    to: Terminal
+    numbers: Vec<i64>
+    is_stopped: bool = false
+    /// Why the line must not be typed any more, by ticket
+    ended: Vec<(i64, str)> = []
+    /// The line was stopped because one of the tickets isn't Started any more, so that they all wait
+    /// again.
+    is_later: bool = false
+}
+
+/// A line that wakes a terminal
+pub struct WakeTry { id: u64, line: str }
+
+priv fn Store.next_try(mut s: Store) -> u64 {
+    s.last_try += 1
+    s.last_try
+}
+
+pub fn Store.is_stopped(s: Store, id: u64) -> bool {
+    for x in s.sends { if x.id == id { return x.is_stopped } }
+    for w in s.wakers { if w.id == id { return w.is_stopped } }
+    true
+}
+
+priv fn Store.stop_send(mut s: Store, at: u64) needs { Listener } {
+    if s.sends[at].is_stopped { return }
+    s.sends[at].is_stopped = true
+    Listener.stopped(s.sends[at].id)
+}
+
+priv fn Store.stop_waker(mut s: Store, at: u64) needs { Listener } {
+    if s.wakers[at].is_stopped { return }
+    s.wakers[at].is_stopped = true
+    Listener.stopped(s.wakers[at].id)
+}
+
+/// Stops a line for one of its tickets. The first reason stands.
+priv fn Store.end_waker(mut s: Store, at: u64, number: i64, why: str) needs { Listener } {
+    let has = false
+    for e in s.wakers[at].ended { if e.0 == number { has = true } }
+    if !has { s.wakers[at].ended.push((number, why.clone())) }
+    s.stop_waker(at)
+}
+
+/// Call this right before the text of the line at `of` is typed, once for each place that `answer` or
+/// `new_task_by_person` gave. Nothing when it must not be typed any more: the ticket is deleted, or
+/// the trail now says why. End it with `end_send`.
+pub fn Store.start_send(mut s: Store, number: i64, of: u64) -> Option<u64> needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let .Some(t) = s.lookup(number) else { return .None }
+    let why = t.ends_send(of, of + 1)
+    if why != "" {
+        s.send_result(number, of, NOT_SENT, why)
+        return .None
+    }
+    let id = s.next_try()
+    s.sends.push(Sending { id, number, of })
+    .Some(id)
+}
+
+/// Adds how typing the text went to the trail: `SENT`, `NOT_SENT` or `UNCONFIRMED`, with one of the
+/// `UNSENT_` reasons.
+pub fn Store.end_send(mut s: Store, id: u64, what: str, why: str) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let at = s.sends.find_index({ x => x.id == id })
+    let .Some(i) = at else { return }
+    let send = s.sends[i].clone()
+    let _ = try s.sends.remove(i)
+    if what == NOT_SENT && send.ended != "" {
+        s.send_result(send.number, send.of, what, send.ended)
+    } else if why == UNSENT_STOPPED {
+        // Somebody was typing there for too long, or the sign-in ended.
+        s.send_result(send.number, send.of, UNCONFIRMED, "")
+    } else {
+        s.send_result(send.number, send.of, what, why)
+    }
+}
+
+/// Adds how sending the line at `of` went, once. A ticket deleted meanwhile needs none.
+pub fn Store.send_result(mut s: Store, number: i64, of: u64, what: str, why: str) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let .Some(t) = s.lookup(number) else { return }
+    let next = t.to_owned()
+    next.send_result(of, what, why)
+    s.save_quietly(next)
+}
+
+/// Stops the texts that the new lines of a ticket end.
+fn Store.stop_sends(mut s: Store, t: Ticket, from: u64) needs { Listener } {
+    for i in 0..s.sends.len() {
+        if s.sends[i].number != t.number || s.sends[i].ended != "" { continue }
+        let why = t.ends_send(s.sends[i].of, from)
+        if why == "" { continue }
+        s.sends[i].ended = why
+        s.stop_send(i)
+    }
+}
+
+/// Stops everything on its way for a ticket that was deleted.
+fn Store.stop_tries(mut s: Store, number: i64) needs { Listener } {
+    // No trail is left to say why.
+    for i in 0..s.wakers.len() { if s.wakers[i].numbers.contains(number) { s.end_waker(i, number, "") } }
+    for i in 0..s.sends.len() { if s.sends[i].number == number { s.stop_send(i) } }
+}
+
+/// Closes the sends that a Shepherdr that stopped left without a result. They may have been typed, so
+/// they are never tried again.
+fn Store.end_sends(mut s: Store) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    for n in s.numbers() {
+        let .Some(t) = s.lookup(n) else { continue }
+        let has = false
+        for e in t.trail { if e.send { has = true } }
+        if !has { continue }
+        let next = t.to_owned()
+        for of in 0..t.trail.len() { next.send_result(of, UNCONFIRMED, "") }
+        s.save_quietly(next)
+    }
+}
+
+/// Closes the wakes that a Shepherdr that stopped was typing: they are never typed again. Those that
+/// waited go on waiting.
+fn Store.end_wakes(mut s: Store) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    for n in s.waking_numbers() {
+        let .Some(t) = s.lookup(n) else { continue }
+        let next = t.to_owned()
+        for w in t.wakes { if w.tried { next.wake_result(w.terminal, true, WAKE_UNCONFIRMED, "") } }
+        s.save_quietly(next)
+    }
+}
+
+/// The tickets with a wake, lowest number first
+priv fn Store.waking_numbers(s: Store) -> Vec<i64> { [t.number for t in s.tickets if t.wakes.len() > 0] }
+
+/// Ends every wake that waits, or only those for an agent assigning a ticket.
+fn Store.end_waiting(mut s: Store, why: str, only_assigning: bool) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    for n in s.waking_numbers() {
+        let .Some(t) = s.lookup(n) else { continue }
+        let next = t.to_owned()
+        for w in t.wakes { if !w.tried && (w.by_assigning || !only_assigning) { next.wake_result(w.terminal, false, NOT_WOKEN, why) } }
+        s.save_quietly(next)
+    }
+}
+
+fn Store.stop_all_wakes(mut s: Store) needs { Listener } {
+    for i in 0..s.wakers.len() { for n in s.wakers[i].numbers.clone() { s.end_waker(i, n, UNSENT_OFF) } }
+}
+
+/// Stops the lines that are only for an agent assigning a ticket.
+fn Store.stop_assigning_wakes(mut s: Store) needs { Listener } {
+    for i in 0..s.wakers.len() {
+        for n in s.wakers[i].numbers.clone() {
+            let is_only = false
+            if s.lookup(n) is .Some(t) { for w in t.wakes { if w.tried && w.by_assigning && same_agent(w.terminal, s.wakers[i].to) { is_only = true } } }
+            if is_only { s.end_waker(i, n, UNSENT_ASSIGNING_OFF) }
+        }
+    }
+}
+
+/// The terminals whose changes were gathered long enough and that weren't woken in the last minute,
+/// one for each kind of agent that waits there. Ask every second. It ends the wakes of tickets that
+/// had too many.
+pub fn Store.due_wakes(mut s: Store) -> Vec<Terminal> needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    if !s.is_waking { return [] }
+    for n in s.waking_numbers() {
+        let .Some(t) = s.lookup(n) else { continue }
+        let next = t.to_owned()
+        for w in t.wakes {
+            if !w.tried && !next.is_watched_by(w.terminal) {
+                // Kept by an earlier Shepherdr after its terminal stopped watching.
+                next.wake_result(w.terminal, false, NOT_WOKEN, UNSENT_UNWATCHED)
+            } else if next.has_too_many() && w.is_gathered(now()) && !w.by_person {
+                next.wake_result(w.terminal, false, NOT_WOKEN, UNSENT_TOO_MANY)
+            }
+        }
+        s.save_quietly(next)
+    }
+    let at = now()
+    s.woken.retain({ w => since(at, w.1) < WAKE_EVERY })
+    let due: Vec<Terminal> = []
+    for t in s.tickets {
+        for w in t.wakes {
+            if !w.is_gathered(at) || s.last_woken(w.terminal) is .Some(_) { continue }
+            let has = false
+            for d in due { if w.waits_for(d) { has = true } }
+            if !has { due.push(w.terminal.clone()) }
+        }
+    }
+    due
+}
+
+priv fn Store.last_woken(s: Store, t: Terminal) -> Option<core.text.Time> {
+    let spot = t.spot()
+    for w in s.woken { if w.0 == spot { return .Some(w.1) } }
+    .None
+}
+
+/// Whether a terminal that `due_wakes` named may be woken while its agent works.
+pub fn Store.may_wake_working(s: Store, to: Terminal) -> bool needs { std.sys.Clock } {
+    let at = now()
+    for t in s.tickets { for w in t.wakes { if w.waits_for(to) && w.is_gathered(at) && t.is_even_working(w) { return true } } }
+    false
+}
+
+/// Whether a wake of this ticket is typed as soon as its changes are gathered, or is being typed, if
+/// the agent works. One that comes less than a minute after the last one isn't.
+fn Store.wakes_soon(s: Store, t: Ticket, to: Terminal) -> bool {
+    let last = s.last_woken(to)
+    for w in t.wakes {
+        if !same_agent(w.terminal, to) || !t.is_even_working(w) { continue }
+        let is_free = if last is .Some(at) { since(w.since, at) >= WAKE_EVERY - GATHER } else { true }
+        if is_free { return true }
+    }
+    false
+}
+
+/// Call this right before the line is typed into a terminal that `due_wakes` named. Nothing when
+/// nothing waits for it any more, or another line is on its way there or was in the last minute.
+/// While its agent is working, only the tickets that may interrupt it are in the line, and the others
+/// go on waiting. End it with `end_wake`.
+pub fn Store.start_wake(mut s: Store, to: Terminal, working: bool) -> Option<WakeTry> needs { Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    if !s.is_waking || s.waker_at(to) is .Some(_) { return .None }
+    if s.last_woken(to) is .Some(at) && since(now(), at) < WAKE_EVERY { return .None }
+    let numbers: Vec<i64> = []
+    for n in s.waking_numbers() {
+        // More than one show can print wait for the next wake.
+        if numbers.len() == MOST_SHOWN { break }
+        let .Some(t) = s.lookup(n) else { continue }
+        let .Some(i) = t.waiting_wake(to) else { continue }
+        if !t.is_watched_by(t.wakes[i].terminal) || (working && !t.is_even_working(t.wakes[i])) || (t.has_too_many() && !t.wakes[i].by_person) { continue }
+        let next = t.to_owned()
+        next.wakes[i].tried = true
+        // Unless it is on disk, a Shepherdr that stops now would say that it wasn't typed.
+        if s.replace_quietly(next) { numbers.push(n) }
+    }
+    if numbers.len() == 0 { return .None }
+    let id = s.next_try()
+    let line = wake_line(numbers)
+    s.wakers.push(Waker { id, to: to.clone(), numbers })
+    .Some(WakeTry { id, line })
+}
+
+/// Writes a ticket of which only a wake changed, which nobody is told.
+priv fn Store.replace_quietly(mut s: Store, move next: Ticket) -> bool needs { Log, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    s.write_json(file_name(next.number), next) catch {
+        Broken { text, .. } => {
+            let _ = cannot_save(next.number, text)
+            return false
+        }
+    }
+    s.put(next)
+    true
+}
+
+/// Where the line is that is on its way into this terminal, whatever runs in it
+priv fn Store.waker_at(s: Store, t: Terminal) -> Option<u64> {
+    let spot = t.spot()
+    for i in 0..s.wakers.len() { if s.wakers[i].to.spot() == spot { return .Some(i) } }
+    .None
+}
+
+/// Stops the lines to the terminals that stopped watching this ticket, and to the one that was its
+/// assignee, as the lines from `from` on say. One whose agent just paused it or asked for its review
+/// isn't woken while it works any more, so that line waits again. `had` is who had the ticket before.
+fn Store.stop_wakes(mut s: Store, had: Option<Who>, t: Ticket, from: u64) needs { Listener } {
+    for i in from..t.trail.len() {
+        let e: view Entry = t.trail[i]
+        let is_watch = e.what == UNWATCHED || e.what == WATCHER_REMOVED || e.what == WATCHER_CLOSED
+        let who: Option<Who> = if is_watch {
+            e.whom.clone()
+        } else if e.what == ASSIGNED {
+            // To the same terminal again adds no line.
+            had.clone()
+        } else if e.what == PAUSED_IT || e.what == REVIEW_ASKED {
+            .Some(e.who.clone())
+        } else {
+            .None
+        }
+        let .Some(w) = who else { continue }
+        let .Some(terminal) = w.terminal else { continue }
+        let .Some(at) = s.waker_at(terminal) else { continue }
+        if !s.wakers[at].numbers.contains(t.number) { continue }
+        // A watch ends for every agent of that terminal.
+        let is_its = if is_watch { same_terminal(s.wakers[at].to, terminal) } else { same_agent(s.wakers[at].to, terminal) }
+        if !is_its { continue }
+        if e.what == PAUSED_IT || e.what == REVIEW_ASKED {
+            s.wakers[at].is_later = true
+            s.stop_waker(at)
+        } else {
+            s.end_waker(at, t.number, if e.what == WATCHER_CLOSED { UNSENT_CLOSED } else if e.what == ASSIGNED { UNSENT_REASSIGNED } else { UNSENT_UNWATCHED })
+        }
+    }
+}
+
+/// Adds how typing the line went to the trail of each of its tickets: `SENT`, `NOT_SENT` or
+/// `UNCONFIRMED`, with one of the `UNSENT_` reasons.
+pub fn Store.end_wake(mut s: Store, id: u64, what: str, why: str) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let at = s.wakers.find_index({ x => x.id == id })
+    let .Some(i) = at else { return }
+    let waker = s.wakers[i].clone()
+    let _ = try s.wakers.remove(i)
+    // Nothing was typed, because the line was stopped. Its other tickets wait again.
+    let is_stopped = what == NOT_SENT && (waker.ended.len() > 0 || waker.is_later)
+    // Somebody was typing there for too long.
+    let is_unsure = why == UNSENT_STOPPED && !is_stopped
+    if what != NOT_SENT || is_unsure {
+        let spot = waker.to.spot()
+        s.woken.retain({ w => w.0 != spot })
+        s.woken.push((spot, now()))
+    }
+    let result = if is_unsure || what == UNCONFIRMED { WAKE_UNCONFIRMED } else if what == SENT { WOKE } else { NOT_WOKEN }
+    for n in waker.numbers {
+        let reason = if is_unsure { "" } else { why.clone() }
+        if is_stopped {
+            let ended: Option<str> = .None
+            for e in waker.ended { if e.0 == n { ended = .Some(e.1.clone()) } }
+            let .Some(x) = ended else {
+                s.wait_again(n, waker.to)
+                continue
+            }
+            reason = x.clone()
+        }
+        let .Some(t) = s.lookup(n) else { continue }
+        let next = t.to_owned()
+        next.wake_result(waker.to, true, result, reason)
+        s.save_quietly(next)
+    }
+}
+
+/// Undoes `start_wake` for one ticket, as nothing was typed.
+priv fn Store.wait_again(mut s: Store, number: i64, to: Terminal) needs { Log, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let .Some(t) = s.lookup(number) else { return }
+    let next = t.to_owned()
+    // A change meanwhile may wait already.
+    let by_person = false
+    let was_started = false
+    let by_assigning = true
+    if next.waiting_wake(to) is .Some(i) {
+        by_person = next.wakes[i].by_person
+        was_started = next.wakes[i].was_started
+        by_assigning = next.wakes[i].by_assigning
+    }
+    next.wakes.retain({ w => !w.waits_for(to) })
+    for w in mut next.wakes {
+        if !same_agent(w.terminal, to) { continue }
+        w.tried = false
+        w.by_person = w.by_person || by_person
+        w.was_started = w.was_started || was_started
+        w.by_assigning = w.by_assigning && by_assigning
+    }
+    let _ = s.replace_quietly(next)
+}
+
+/// Ends what waits for a terminal that can't be woken any more.
+pub fn Store.drop_wake(mut s: Store, to: Terminal, why: str) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    for n in s.waking_numbers() {
+        let .Some(t) = s.lookup(n) else { continue }
+        let next = t.to_owned()
+        next.wake_result(to, false, NOT_WOKEN, why)
+        s.save_quietly(next)
+    }
+}

@@ -1,0 +1,101 @@
+/// The commands where notifications fail or the lock is held.
+namespace access
+
+/// Notifications that can't be cleaned up.
+priv layer Stuck(): Notices {
+    fn trusted(label: str) {}
+    fn revoked(trust_id: str, label: str) -> Option<str> { .Some("disk full") }
+    fn reset() -> Option<str> { .Some("disk full") }
+}
+
+/// What a command says with the recorded state of two devices, and how many devices are left.
+priv fn said_when_stuck(word: str) -> (str, u64) needs { core.owner.Owner, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let folder = new_folder([])?
+    defer drop_folder(folder)
+    let path = "$folder/access.json"
+    let id = two_devices(path)?
+    provide { Stuck() } {
+        let words: Vec<str> = [word.clone()]
+        if word == "revoke" { words.push(id) }
+        let text = run_at(words, path) catch { e => e.text.clone() }
+        let store = open_stopped(path)?
+        let left = trusted_count(store.state)
+        close_store(move store)
+        (text, left)
+    }
+}
+
+/// Makes a state with two devices, and answers the ID of one.
+priv fn two_devices(path: str) -> str needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let Opened { store, origin: _, token: _ } = open_store(Settings { path: path.clone(), public_origin: "https://shepherdr.example", lifetime: .None })?
+    defer close_store(move store)
+    let state = store.state.clone()
+    let now = now()
+    let ids = [new_token(16)?, new_token(16)?]
+    for id in ids {
+        let passkey: access.passkey.Passkey = core.json.Data.blank()
+        passkey.id.push_str(id)
+        passkey.key.push_str("key")
+        state.credentials.push(Trusted {
+            trust_id: id.clone(), label: "Sample", created_at: now, last_used_at: now, backup_observed_at: now, revoked_at: .None, credential: Kept { passkey }
+        })
+    }
+    write_state(path, state)?
+    ids[0].clone()
+}
+
+test "a command says when notifications have to be cleaned up again" {
+    provide { std.sys.Host, Owners(true) } {
+        assert said_when_stuck("revoke")? == ("access was revoked, but notification cleanup must be retried: disk full", 1)
+        assert said_when_stuck("reset")? == ("access was reset, but notification cleanup must be retried: disk full", 0)
+    }
+}
+
+/// What a command and a start say while a start without sign-in holds the lock, and afterwards.
+priv fn while_held() -> Vec<str> needs { core.owner.Owner, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let folder = new_folder([])?
+    defer drop_folder(folder)
+    let path = "$folder/access.json"
+    let _ = two_devices(path)?
+    let out: Vec<str> = []
+    provide { NoNotices() } {
+        let lock = hold_lock(path)?
+        out.push(run_at(["reset"], path) catch { e => e.text.clone() })
+        let second: Result<std.os.Fd, Broken> = try hold_lock(path)
+        match move second {
+            .Ok(fd) => {
+                std.sys.close_quiet(move fd)
+                out.push("held twice")
+            }
+            .Err(e) => out.push(e.text.clone())
+        }
+        std.sys.close_quiet(move lock)
+        out.push(if (run_at(["devices"], path) catch { e => e.text.clone() }).contains("Sample") { "ran" } else { "didn't run" })
+    }
+    out
+}
+
+test "without sign-in the lock keeps the commands and a second start away" {
+    provide { std.sys.Host, Owners(true) } {
+        let said = while_held()?
+        assert said[0] == "Stop Shepherdr first"
+        assert said[1].contains("resource temporarily unavailable")
+        assert said[2] == "ran"
+    }
+}
+
+test "a folder of somebody else is refused" {
+    provide { std.sys.Host, Owners(false) } {
+        let folder = new_folder([])?
+        defer drop_folder(folder)
+        let told = try { std.sys.close_quiet(hold_lock("$folder/access.json")?); "" } catch { Broken { text } => text }
+        assert told.contains(NOT_PRIVATE_FOLDER)
+    }
+}
+
+priv fn run_at(words: Vec<str>, path: str) -> str needs { core.owner.Owner, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let m = open_commands(words, path)?
+    let text: Result<str, Broken> = try run_command(m, words)
+    end_commands(move m)
+    text?
+}

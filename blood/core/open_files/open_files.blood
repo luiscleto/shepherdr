@@ -1,0 +1,42 @@
+/// Go raises a program's limit on open files when it starts, and a server needs that. In Blood
+/// 0.0.23 `std.os.nofile_soft_limit()` reads the limit, but nothing public raises it.
+///
+/// `main` provides `System`, and its package has `allow_ffi: true` for this one.
+namespace core.open_files
+
+@derive(Copy)
+@repr(C)
+priv struct Limit { now: u64, most: u64 }
+
+pub shareable extern service System {
+    @target(os: "linux", os: "macos") priv fn set(resource: i32, limit: Limit) -> i32 fails { std.os.Errno } = "setrlimit";
+}
+
+/// Raises the limit as far as it goes without more rights. `limits` is the text of
+/// `/proc/self/limits`, which only Linux has. If it can't be raised, it stays as it is.
+pub fn raise(limits: str) needs { System } {
+    if std.os.linux() {
+        if hard_limit(limits) is .Some(most) { let _ = try System.set(7, Limit { now: most, most }) }
+    } else if std.os.target() is .MacOs {
+        // Usually nothing but the system's own limits stands above these, and it takes 10240 from
+        // everyone. If less is allowed it refuses, and changes nothing.
+        let _ = try System.set(8, Limit { now: 10_240, most: 0x7fff_ffff_ffff_ffff })
+    }
+}
+
+/// The second number in the line, or nothing if it is `unlimited`.
+priv fn hard_limit(limits: str) -> Option<u64> {
+    for line in limits.split("\n") {
+        if !line.starts_with("Max open files") { continue }
+        let numbers: Vec<u64> = []
+        for word in line.split(" ") { let n: Option<u64> = try std.num.parse_u64(word); if n is .Some(n) { numbers.push(n) } }
+        if numbers.len() == 2 { return .Some(numbers[1]) }
+    }
+    .None
+}
+
+test "it finds the higher of the two limits" {
+    assert hard_limit("Limit   Soft Limit  Hard Limit  Units\nMax open files            1024                 524288               files     \n") == .Some(524_288)
+    assert hard_limit("Max open files            1024                 unlimited            files\n") is .None
+    assert hard_limit("") is .None
+}

@@ -1,0 +1,5 @@
+/// `page.dom`: what the page's JavaScript can be told to do, and what it reports, as bytes.
+Package {
+    name: "page.dom"
+    caps: []
+}

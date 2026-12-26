@@ -1,0 +1,93 @@
+/// Base64 as Go reads and writes it: line breaks inside are skipped, and bits that are left
+/// over don't matter.
+namespace core.text
+
+/// Which characters stand for 62 and 63, and whether `=` fills up the end.
+@derive(Copy, Eq, Show)
+pub enum Base64 { Standard, Url, RawUrl }
+
+/// Where a text stopped being base64.
+@derive(Copy, Eq, Show)
+pub struct BadBase64 { at: u64 }
+
+pub fn BadBase64.text(e: BadBase64) -> str { "illegal base64 data at input byte ${e.at}" }
+
+priv const DIGITS: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+pub fn Base64.write(how: Base64, data: [u8]) -> str {
+    let out = std.text.Builder.with_capacity((data.len() + 2) / 3 * 4)
+    let at: u64 = 0
+    while at < data.len() {
+        let have = std.num.min(data.len() - at, 3)
+        let bits: u32 = 0
+        for i in 0..3 { bits = bits << 8 | (if i < have { data[at + i].to_u32() } else { 0 }) }
+        for i: u32 in 0..4 {
+            if i.to_u64() > have {
+                if !(how is .RawUrl) { out.push_byte('=') }
+                continue
+            }
+            let digit = DIGITS[(bits >> (18 - i * 6) & 63).to_u64()]
+            out.push_byte(if how is .Standard || digit > '/' { digit & 127 } else if digit == '+' { '-' } else { '_' })
+        }
+        at += have
+    }
+    out.finish()
+}
+
+priv fn Base64.value(how: Base64, b: u8) -> Option<u32> {
+    if b >= 'A' && b <= 'Z' { return .Some((b - 'A').to_u32()) }
+    if b >= 'a' && b <= 'z' { return .Some((b - 'a').to_u32() + 26) }
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32() + 52) }
+    let standard = how is .Standard
+    if b == (if standard { '+' } else { '-' }) { return .Some(62) }
+    if b == (if standard { '/' } else { '_' }) { return .Some(63) }
+    .None
+}
+
+pub fn Base64.read(how: Base64, text: [u8]) -> Vec<u8> fails { BadBase64 } {
+    let out: Vec<u8> = Vec.with_capacity(text.len() / 4 * 3 + 3)
+    let bits: u32 = 0
+    let have: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text[at]
+        at += 1
+        if b == '\n' || b == '\r' { continue }
+        if how.value(b) is .Some(v) {
+            bits = bits << 6 | v
+            have += 1
+            if have == 4 {
+                for i: u32 in 0..3 { out.push((bits >> (16 - i * 8) & 255).to_u8()) }
+                bits = 0
+                have = 0
+            }
+            continue
+        }
+        // Only the end may follow, filled up to four.
+        if b != '=' || how is .RawUrl || have < 2 { fail BadBase64 { at: at - 1 } }
+        skip_breaks(text, mut at)
+        if have == 2 {
+            if at == text.len() { fail BadBase64 { at } }
+            if text[at] != '=' { fail BadBase64 { at: at - 1 } }
+            at += 1
+            skip_breaks(text, mut at)
+        }
+        if at < text.len() { fail BadBase64 { at } }
+        push_rest(mut out, bits, have)
+        return out
+    }
+    if have == 1 || (have > 1 && !(how is .RawUrl)) { fail BadBase64 { at: text.len() - have } }
+    push_rest(mut out, bits, have)
+    out
+}
+
+priv fn skip_breaks(text: [u8], mut at: u64) { while at < text.len() && (text[at] == '\n' || text[at] == '\r') { at += 1 } }
+
+/// The one or two bytes that two or three digits at the end stand for.
+priv fn push_rest(mut out: Vec<u8>, bits: u32, have: u64) {
+    if have == 2 { out.push((bits >> 4).to_u8()) }
+    if have == 3 {
+        out.push((bits >> 10).to_u8())
+        out.push((bits >> 2 & 255).to_u8())
+    }
+}

@@ -1,0 +1,7 @@
+/// `page.tickets`: the Tickets page, with the list and one open ticket.
+Package {
+    name: "page.tickets"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [Dep { name: "core" }, Dep { name: "page.dom" }, Dep { name: "page.home" }, Dep { name: "page.markdown" }]
+}

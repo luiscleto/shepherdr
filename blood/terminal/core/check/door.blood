@@ -1,0 +1,71 @@
+/// A stand-in for the sign-in: one session, which can end at any moment. Every thread has it as
+/// `Shared<Mutex<Door>>`, like Home's `Board`.
+namespace terminal.core.check
+
+priv linear struct Stream { id: u64, signal: std.sync.InboxSignal }
+
+pub linear struct Door { valid: bool, over: bool, last_id: u64, streams: Vec<Stream> }
+
+pub fn Door.new() -> std.sync.Shared<std.sync.Mutex<Door>> { std.sync.Shared.new_mutex(Door { valid: true, over: false, last_id: 0, streams: Vec.new_linear<Stream>() }) }
+
+pub fn Door.release(move d: std.sync.Shared<std.sync.Mutex<Door>>) {
+    d.release_mutex_with { move gone =>
+        let Door { valid: _, over: _, last_id: _, streams } = move gone
+        streams.drain_with { move s => let_go(move s) }
+    }
+}
+
+priv fn let_go(move s: Stream) {
+    let Stream { id: _, signal } = move s
+    signal.release()
+}
+
+pub fn Door.guard(d: std.sync.Shared<std.sync.Mutex<Door>>, step: || -> ()) -> bool {
+    d.with_mutex { mut i =>
+        if i.valid { step() }
+        i.valid
+    }
+}
+
+/// The session has run out. Nobody is told.
+pub fn Door.expire(d: std.sync.Shared<std.sync.Mutex<Door>>) { d.with_mutex { mut i => i.valid = false } }
+
+/// Signs out, and answers how long that took after `between`, which runs once nothing more may go
+/// out. It waits for every stream.
+pub fn Door.sign_out(d: std.sync.Shared<std.sync.Mutex<Door>>, between: || -> ()) -> u64 needs { std.tasks.Tasks } {
+    d.with_mutex { mut i =>
+        i.valid = false
+        i.over = true
+        between()
+        for n in 0..i.streams.len() { let _ = i.streams[n].signal.signal() }
+    }
+    let start = std.sync.wait_clock_ns()
+    while d.with_mutex({ mut i => i.streams.len() }) > 0 { std.tasks.sleep(std.time.nanos(200_000)) ?? break }
+    std.sync.wait_clock_ns() - start
+}
+
+pub layer SignedIn(door: std.sync.Shared<std.sync.Mutex<Door>>): access.session.SignIn {
+    fn guard(step: || -> ()) -> bool { Door.guard(door, step) }
+    fn join(move signal: std.sync.InboxSignal) -> u64 {
+        door.with_mutex { mut i =>
+            if i.over { let _ = signal.signal() }
+            i.last_id += 1
+            i.streams.push_linear(Stream { id: i.last_id, signal })
+            i.last_id
+        }
+    }
+    fn leave(id: u64) {
+        let gone: Option<Stream> = door.with_mutex { mut i =>
+            let at: Option<u64> = .None
+            for n in 0..i.streams.len() { if i.streams[n].id == id { at = .Some(n) } }
+            match at {
+                .Some(n) => i.streams.try_remove(n)
+                .None => .None
+            }
+        }
+        match move gone {
+            .Some(s) => let_go(move s)
+            .None => {}
+        }
+    }
+}

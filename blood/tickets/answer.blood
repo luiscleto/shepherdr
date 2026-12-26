@@ -1,0 +1,272 @@
+/// The ticket half of the share socket: one request of `shepherdr ticket`, answered as the agent it
+/// came from. Nothing here can answer a question or act for another terminal.
+namespace tickets
+
+/// One command
+@core.json.Data(go: "tickets.Request")
+@derive(core.json.Data)
+pub struct Request {
+    op: str = ""
+    @core.json.Data(omit) number: i64 = 0
+    @core.json.Data(omit) numbers: Vec<i64> = []
+    @core.json.Data(omit) question: Option<Question> = .None
+    @core.json.Data(omit) text: str = ""
+    @core.json.Data(omit) to: str = ""
+    /// The name of a project to list, or of a new one
+    @core.json.Data(omit) project: str = ""
+    @core.json.Data(omit) watching: bool = false
+    /// Only the tickets or the agents of the caller's own space
+    @core.json.Data(omit) space: bool = false
+    @core.json.Data(omit) change: bool = false
+    @core.json.Data(omit) filter: Option<Filter> = .None
+    /// Take away links to `numbers`, the tickets that a task waits on
+    @core.json.Data(omit) remove: bool = false
+    /// IDs or addresses of shared files to link
+    @core.json.Data(omit) files: Vec<str> = []
+}
+
+/// The answer. `ticket`, `list` or `error` is also what `--json` prints.
+@core.json.Data(go: "tickets.Response")
+@derive(core.json.Data)
+pub struct Response {
+    /// Marks an answer from a Shepherdr that has tickets.
+    @core.json.Data(name: "tickets") is_here: bool = false
+    /// The caller is Outside Herdr.
+    @core.json.Data(omit) outside: bool = false
+    @core.json.Data(omit) error: str = ""
+    /// The terminal that `error` names, so that the text can have its short name
+    @core.json.Data(omit) names: Option<WhoView> = .None
+    @core.json.Data(omit) ticket: Option<TicketView> = .None
+    @core.json.Data(omit) list: Vec<TicketView> = []
+    @core.json.Data(omit) changes: Vec<EntryView> = []
+    /// The notice may be typed into the caller's terminal.
+    @core.json.Data(omit) waking: bool = false
+    /// All of them, or the one that was just made
+    @core.json.Data(omit) projects: Vec<ProjectView> = []
+    /// How many tickets `list` leaves out because they are over
+    @core.json.Data(omit) hidden: i64 = 0
+    @core.json.Data(omit) agents: Vec<AgentView> = []
+}
+
+/// The response as the one line that goes to the command, with its line break
+pub fn Response.line(r: Response) -> std.bytes.Bytes {
+    core.json.write(r, .Line) catch {
+        // Only a time after the year 9999, from an edited file, can't be written.
+        core.json.Unwritable { .. } => std.bytes.Bytes.new()
+    }
+}
+
+/// An answer, or a wait for one
+pub enum Answered { Now(Response), Later(Waiting) }
+
+/// A `wait` that goes on. Ask `look` again after each change until it answers.
+pub struct Waiting {
+    number: i64
+    /// The next change of any kind ends it, not only the person's answer.
+    change: bool
+    caller: Caller
+    /// How long the trail was when the wait began
+    seen: u64
+}
+
+priv fn no_answer(c: Caller) -> Response { Response { is_here: true, outside: c.who.terminal is .None } }
+
+priv fn Refusal.told(r: Refusal, c: Caller) -> Response {
+    Response { error: r.text.clone(), names: if r.names is .Some(w) { .Some(w.view(c.who)) } else { .None }, ..no_answer(c) }
+}
+
+/// Answers one request. `raw` is one JSON value from an agent. `caller` was checked just now.
+pub fn answer(store: std.sync.Shared<std.sync.Mutex<Store>>, caller: Caller, raw: [u8]) -> Answered
+    needs { Files, Herdrs, Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    let request: Request = core.json.read<Request>(raw, .Whole) catch { _ => return .Now(Response { error: "Shepherdr couldn't read the request", ..no_answer(caller) }) }
+    if request.op == "wait" { return wait(store, caller, request) }
+    let response = respond(store, caller, request) catch { r => r.told(caller) }
+    response.dress(caller.who)
+    .Now(response)
+}
+
+priv fn Response.dress(mut r: Response, caller: Who) needs { Files } {
+    if r.ticket is .Some(t) {
+        let whole = t.clone()
+        whole.dress(caller)
+        r.ticket = .Some(whole)
+    }
+    for t in mut r.list { t.dress(caller) }
+}
+
+priv fn respond(store: std.sync.Shared<std.sync.Mutex<Store>>, c: Caller, r: Request) -> Response
+    needs { Files, Herdrs, Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    // What takes longer comes before the store is locked.
+    let to = For.Nobody
+    let files: Vec<Shared> = []
+    match r.op {
+        "new" => to = if r.to == "" { .Nobody } else { chosen(store, c, r.to)? }
+        "assign" => if r.to != "none" { to = chosen(store, c, r.to)? }
+        "link" => {
+            for typed in r.files {
+                // A wrong ID, a deleted one and no ID at all get the same answer.
+                let .Some(file) = Files.shared(file_id(typed)) else { fail refused(.NotFound, "there's no shared file with that ID") }
+                files.push(file)
+            }
+        }
+        "agents" => return list_agents(c, r.space)?
+        _ => {}
+    }
+    store.with_mutex { mut s => s.run(c, r, to, files)? }
+}
+
+/// Who a request names: me, you, or a terminal by its ID, read fresh with an agent in it
+priv fn chosen(store: std.sync.Shared<std.sync.Mutex<Store>>, c: Caller, id: str) -> For needs { Herdrs } fails { Refusal } {
+    if id == "me" { return .Itself }
+    if id == "you" { return .ThePerson }
+    store.with_mutex { mut s => s.check_may_assign_others(c)? }
+    let live = Herdrs.find(id) catch {
+        NoAgent.NoTerminal => fail refused(.NotFound, "${in_quotes(id)} isn't the ID of a terminal that is there now. A name isn't accepted; shepherdr ticket agents lists the IDs")
+        NoAgent.Empty => fail refused(.NotFound, "the terminal ${in_quotes(id)} has no agent now; shepherdr ticket agents lists those that have")
+        NoAgent.Unread => fail refused(.NotFound, "Shepherdr couldn't read that terminal from Herdr, so nothing changed; try again")
+    }
+    .Other(live.terminal)
+}
+
+priv fn Store.run(mut s: Store, c: Caller, r: Request, to: For, files: Vec<Shared>) -> Response
+    needs { Herdrs, Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let n = r.number
+    let question = r.question.clone() ?? Question {}
+    let out = no_answer(c)
+    match r.op {
+        "ask" => if n == 0 { n = s.ask(c, question)? } else { s.ask_again(c, n, question)? }
+        "new" => {
+            // The caller's own ID is another word for me.
+            let itself = if to is .Other(t) { c.who.is_terminal(t) } else { false }
+            n = s.new_task(c, question, if itself { .Itself } else { to.clone() }, r.numbers)?
+        }
+        "drop" => s.drop_own(c, n)?
+        "comment" => s.comment(c, n, r.text)?
+        "watch" => s.watch(c, n)?
+        "unwatch" => s.unwatch(c, n)?
+        "assign" => match to {
+            .Nobody => s.give_up(c, n)?
+            .Itself => s.take(c, n)?
+            .ThePerson => s.give_to_person(c, n)?
+            .Other(t) => s.hand_on(c, n, t)?
+        }
+        "waits-on" => s.change_waits(c, n, r.numbers, r.remove)?
+        "link" => s.link_shared(c, n, files)?
+        "start" => s.start(c, n)?
+        "finish" => s.finish(c, n)?
+        "pause" => s.pause(c, n)?
+        "edit" => s.edit(c, n, question)?
+        "show" => {
+            let numbers = distinct(r.numbers)?
+            for number in numbers { let _ = s.get(number)? }
+            let g = s.groups()
+            for number in numbers { out.list.push(s.view(s.get(number)?, c.who, g, true)) }
+            return out
+        }
+        "list" => {
+            let (numbers, hidden) = s.listed(c, r)?
+            let g = s.groups()
+            for number in numbers { out.list.push(s.view(s.get(number)?, c.who, g, false)) }
+            out.hidden = hidden
+            return out
+        }
+        "projects" => {
+            let (projects, here) = s.projects_for(c)?
+            out.projects = [p.view(c.who, here.contains(p.id)) for p in projects]
+            return out
+        }
+        "new-project" => {
+            out.projects = [s.new_project(c, r.project)?.view(c.who, true)]
+            return out
+        }
+        _ => {
+            out.error = "this Shepherdr doesn't have that ticket command"
+            return out
+        }
+    }
+    out.ticket = .Some(s.view(s.get(n)?, c.who, s.groups(), true))
+    if r.op == "watch" && c.who.terminal is .Some(own) { out.waking = own.herdr == "core" && own.agent != "" && s.is_waking }
+    out
+}
+
+/// Each number once, in the order given
+fn distinct(numbers: Vec<i64>) -> Vec<i64> fails { Refusal } {
+    let out: Vec<i64> = []
+    for n in numbers {
+        if out.contains(n) { continue }
+        if out.len() == MOST_SHOWN { fail refused(.Invalid, "show takes at most $MOST_SHOWN tickets at once") }
+        out.push(n)
+    }
+    out
+}
+
+/// The ID in what an agent typed for a shared file: the ID itself, or the address that
+/// `shepherdr share` prints
+fn file_id(typed: str) -> str {
+    let mark = "/#shared="
+    let at = std.text.find(typed, mark) ?? return typed.clone()
+    typed[at + mark.len()..typed.len()].clone()
+}
+
+/// The terminals with an agent, or only those in the caller's space
+priv fn list_agents(c: Caller, own_space: bool) -> Response needs { Herdrs } fails { Refusal } {
+    let own: Option<Place> = .None
+    if own_space {
+        let _ = c.itself("it isn't in a space; use shepherdr ticket agents")?
+        let .Some(seen) = c.space else { fail refused(.NotAllowed, "this terminal isn't in a space; use shepherdr ticket agents") }
+        own = .Some(seen.place.clone())
+    }
+    let .Some(live) = Herdrs.agents() else { fail refused(.NotFound, "Shepherdr can't reach Herdr now, so it can't list its terminals") }
+    let out = no_answer(c)
+    for l in live {
+        if own is .Some(place) {
+            let is_in = if l.space is .Some(seen) { seen.place.herdr == place.herdr && seen.place.id == place.id } else { false }
+            if !is_in { continue }
+        }
+        out.agents.push(l.view(c.who))
+    }
+    out
+}
+
+priv fn wait(store: std.sync.Shared<std.sync.Mutex<Store>>, c: Caller, r: Request) -> Answered needs { Files } {
+    let n = r.number
+    let seen: u64 = try { store.with_mutex { mut s => s.start_waiting(r)? } } catch { why => return .Now(why.told(c)) }
+    let waiting = Waiting { number: n, change: r.change, caller: c.clone(), seen }
+    if waiting.look(store) is .Some(response) { .Now(response) } else { .Later(waiting) }
+}
+
+priv fn Store.start_waiting(s: Store, r: Request) -> u64 fails { Refusal } {
+    let n = r.number
+    let t = s.get(n)?
+    if t.kind == TASK && t.review is .None && !r.change {
+        fail refused(.WrongState, "#$n is a task and nobody waits for a review of it, so it has no answer to wait for; use shepherdr ticket wait $n --change")
+    }
+    t.trail.len()
+}
+
+/// The answer, once the wait is over: the question no longer waits for the person or, for any change,
+/// something happened that isn't the waking of a watcher.
+pub fn Waiting.look(w: Waiting, store: std.sync.Shared<std.sync.Mutex<Store>>) -> Option<Response> needs { Files } {
+    let found: Option<Response> = store.with_mutex { mut s =>
+        if s.lookup(w.number) is .Some(t) {
+            let is_done = t.state != FOR_YOU
+            if w.change {
+                is_done = false
+                for i in w.seen..t.trail.len() { if !t.trail[i].is_about_waking() { is_done = true } }
+            }
+            if is_done {
+                let whole = s.view(t, w.caller.who, s.groups(), true)
+                let changes: Vec<EntryView> = if w.change { [whole.trail[i].clone() for i in w.seen..whole.trail.len()] } else { [] }
+                .Some(Response { ticket: .Some(whole), changes, ..no_answer(w.caller) })
+            } else {
+                .None
+            }
+        } else {
+            .Some(refused(.NotFound, "#${w.number} was deleted").told(w.caller))
+        }
+    }
+    let .Some(response) = found else { return .None }
+    let out = response.clone()
+    out.dress(w.caller.who)
+    .Some(out)
+}

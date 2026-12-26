@@ -1,0 +1,128 @@
+/// The list of tickets, as elements.
+namespace page.tickets
+
+/// All that Tickets shows comes from this.
+pub struct Board {
+    list: List
+    /// The first list has come, and how many there were.
+    loaded: bool, version: u64
+    files: Vec<File>, files_known: bool
+    terminals: Vec<Live>
+    /// The Herdrs whose terminals are in `terminals`.
+    herdrs: Vec<Herdr>
+    /// What a space is called: space, or workspace while the Herdr TUI is the only Herdr.
+    word: str
+}
+
+pub fn Board.new() -> Board { Board { list: no_list(), loaded: false, version: 0, files: [], files_known: false, terminals: [], herdrs: [], word: "space" } }
+
+/// Takes a new list of tickets.
+pub fn Board.take(mut b: Board, move l: List) {
+    b.list = move l
+    b.loaded = true
+    b.version += 1
+}
+
+/// Takes the shared files. Tickets shows their names on one line.
+pub fn Board.take_files(mut b: Board, move files: Vec<File>) {
+    for f in mut files { f.name = or(plain_line(f.name), "File") }
+    b.files = move files
+    b.files_known = true
+}
+
+fn state_tag(s: State) -> El {
+    el(.Span, match s { .ForYou => "tag you", .Finished | .Dropped => "tag fin", _ => "tag" }, state_label(s))
+}
+
+fn elsewhere_text(n: u64) -> str { if n == 1 { "1 other ticket is for you." } else { "$n other tickets are for you." } }
+
+/// Over All tickets: the filter leaves out every ticket for the person.
+fn elsewhere(n: u64) -> Vec<El> {
+    if n == 0 { return [] }
+    [el(.Div, "t-saved", "").holds([el(.P, "", elsewhere_text(n)), press("", "Show all", NO_FILTER, "", "")])]
+}
+
+/// `counted` is how many tickets are for the person when the filter shows none of them.
+fn list_els(b: Board, at: At, z: Zones, now: i64, open: Vec<State>, counted: u64) -> Vec<El> {
+    if !b.loaded { return [] }
+    let visible = filtered(b.list, at.route.filter)
+    let all = at.which == Which.All
+    if !all {
+        let yours = for_you(b.list.tickets, visible)
+        return if yours.len() == 0 { [empty(at, counted)] } else { [rows(b, at, z, now, yours, false)] }
+    }
+    let list: Vec<El> = []
+    for g in by_state(b.list.tickets, visible) {
+        let label = state_label(g.state)
+        if g.state != State.Finished && g.state != State.Dropped {
+            list.push(el(.H2, "t-group", "").keyed("head $label").holds([words("$label "), el(.Span, "", "${g.tickets.len()}")]))
+            list.push(rows(b, at, z, now, g.tickets, true).keyed(label))
+            continue
+        }
+        // What is over starts closed, under how many there are.
+        let word = if g.state == State.Finished { "finished" } else { "dropped" }
+        let shows = open.contains(g.state)
+        let toggle = press("settings-section-toggle", "$label (${g.tickets.len()})", FOLD_GROUP, word, word)
+            .with(.AriaExpanded, if shows { "true" } else { "false" }).with(.AriaControls, "tickets-$word")
+        list.push(el(.H2, "t-group t-group-fold", "").keyed("head $label").holds([move toggle]))
+        let items = if shows { rows(b, at, z, now, g.tickets, true) } else { el(.Ul, "t-list", "").with(.Hidden, "") }
+        list.push((move items).with(.Id, "tickets-$word").keyed(label))
+    }
+    if list.len() == 0 { [empty(at, counted)] } else { list }
+}
+
+priv fn empty(at: At, counted: u64) -> El {
+    let all = at.which == Which.All
+    if at.route.filter.is_some() {
+        let kids: Vec<El> = [el(.H2, "", if all { "No tickets here" } else { "Nothing for you here" })]
+        if !all && counted > 0 { kids.push(el(.P, "", elsewhere_text(counted))) }
+        // Over All tickets, that is said above.
+        if !all || counted == 0 { kids.push(press("", "Show all", NO_FILTER, "", "")) }
+        return el(.Section, "shared-empty", "").holds(kids)
+    }
+    let more = if all { "So do tasks, from you or from agents." } else { "So do tasks assigned to you." }
+    el(.Section, "shared-empty", "").holds([
+        el(.H2, "", if all { "No tickets yet" } else { "Nothing for you right now" })
+        el(.P, "", "When an agent needs you to decide something or review its work, its ticket appears here. $more")
+    ])
+}
+
+priv fn rows(b: Board, at: At, z: Zones, now: i64, list: Vec<u64>, grouped: bool) -> El {
+    el(.Ul, "t-list", "").holds([row(b, at, z, now, b.list.tickets[i], grouped) for i in list])
+}
+
+priv fn row(b: Board, at: At, z: Zones, now: i64, t: Ticket, grouped: bool) -> El {
+    let here = at.route.number == .Some(t.number)
+    let kids: Vec<El> = []
+    if t.files.len() > 0 {
+        // The ticket opens on the same picture.
+        kids.push(el(.Span, "shared-thumb", "").holds([if opening_picture(t.files, b.files) is .Some(i) {
+            picture("", "", b.files[i].id, has_small(b.files[i])).with(.Loading, "lazy")
+        } else {
+            el(.Span, "file-kind", newest_first(t.files)[0].tag)
+        }]))
+    }
+    kids.push(el(.Span, "t-name", t.title).auto())
+    kids.push(el(.Bdi, "t-sub", "#${t.number} · ${about_text(b.list, t)}"))
+    // Tickets in the person's own hands need no answer, so they always carry their state.
+    let mine = is_yours(t) && t.state != State.ForYou && !is_over(t)
+    let line: Vec<El> = []
+    if grouped || mine { line.push(state_tag(t.state)) }
+    if mine {
+        line.push(el(.Span, "", "Assigned to you"))
+    } else {
+        let (from, when) = if t.review is .Some(r) && t.kind == Kind.Task && t.state == State.ForYou {
+            (who_after(r.written_by, b.terminals), r.at)
+        } else {
+            (who_after(t.written_by, b.terminals), t.asked_at)
+        }
+        line.push(el(.Span, "", "").holds([words("From "), name_el(from), words(" · ${uncapital(z.ago(when, now))}")]))
+    }
+    let links = links_text(b.list.tickets, t)
+    if links != "" { line.push(el(.Span, "t-held", links)) }
+    kids.push(el(.Span, "t-line", "").holds(line))
+    let class = "${if t.files.len() > 0 { "t-row" } else { "t-row plain" }}${if here { " here" } else { "" }}"
+    let open = press(class, "", OPEN_TICKET, "${t.number}", "${t.number}").holds(kids)
+    if here { open.attrs.push((.AriaCurrent, "true")) }
+    el(.Li, "", "").keyed("${t.number}").holds([move open])
+}

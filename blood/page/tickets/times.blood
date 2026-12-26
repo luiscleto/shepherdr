@@ -1,0 +1,74 @@
+/// When things happened, in the browser's own time zone. Only the browser knows that zone, so it is
+/// asked how far ahead of UTC it is at each time that shows.
+namespace page.tickets
+
+pub struct Zones {
+    /// Minutes ahead of UTC, by quarter of an hour: zones only change at one.
+    known: std.SecureMap<i64, i64>
+    wanted: Vec<i64>
+}
+
+priv const QUARTER: i64 = 900_000
+
+pub fn Zones.new(key: std.crypto.SipKey) -> Zones { Zones { known: std.SecureMap.with_key(key), wanted: [] } }
+
+pub fn Zones.want(mut z: Zones, at: i64) {
+    let quarter = std.i64.div_floor(at, QUARTER)
+    if !z.known.contains(quarter) && !z.wanted.contains(quarter) { z.wanted.push(quarter) }
+}
+
+/// The times to ask about, in milliseconds.
+pub fn Zones.asked(z: Zones) -> Vec<f64> { [(q * QUARTER).to_f64() for q in z.wanted] }
+
+pub fn Zones.learn(mut z: Zones, answers: Vec<f64>) {
+    let asked = std.mem.take(mut z.wanted)
+    if asked.len() != answers.len() { return }
+    for i in 0..asked.len() { z.known.insert(asked[i], std.num.clamp(answers[i], -1440.0, 1440.0).to_i64()) }
+}
+
+/// A day and time as a calendar and a clock show it. `days` counts days.
+@derive(Copy)
+priv struct Moment { days: i64, year: i64, month: u64, day: u64, minute: i64 }
+
+priv fn Zones.moment(z: Zones, at: i64) -> Moment {
+    let minutes = std.i64.div_floor(at, 60_000) + (z.known.get(std.i64.div_floor(at, QUARTER)) ?? 0)
+    let days = std.i64.div_floor(minutes, 1440)
+    // Counts years from March, so that a leap day is a year's last, in cycles of 400 years.
+    let z0 = days + 719_468
+    let era = std.i64.div_floor(z0, 146_097)
+    let of_era = z0 - era * 146_097
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+    let m = (5 * of_year + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    Moment {
+        days, year: year_of_era + era * 400 + (if month <= 2 { 1 } else { 0 }), month: month.to_u64()
+        day: (of_year - (153 * m + 2) / 5 + 1).to_u64(), minute: minutes - days * 1440
+    }
+}
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn Moment.clock(m: Moment) -> str { "${two(m.minute / 60)}:${two(m.minute % 60)}" }
+
+priv fn Moment.date(m: Moment) -> str { "${MONTHS[m.month - 1]} ${m.day}" }
+
+/// The time today, else with the date.
+pub fn Zones.clock_time(z: Zones, at: i64, now: i64) -> str {
+    let (then, today) = (z.moment(at), z.moment(now))
+    if then.days == today.days { return then.clock() }
+    "${then.date()}${if then.year == today.year { "" } else { " ${then.year}" }}, ${then.clock()}"
+}
+
+/// How long ago today, then yesterday and a date.
+pub fn Zones.ago(z: Zones, at: i64, now: i64) -> str {
+    let minutes = if now > at { (now - at) / 60_000 } else { 0 }
+    if minutes < 1 { return "Just now" }
+    if minutes < 60 { return "$minutes min ago" }
+    let (then, today) = (z.moment(at), z.moment(now))
+    if then.days == today.days { return "${minutes / 60} h ago" }
+    if then.days == today.days - 1 { return "Yesterday ${then.clock()}" }
+    if then.year == today.year { "${then.date()} ${then.clock()}" } else { "${then.date()}, ${then.year}" }
+}

@@ -1,0 +1,252 @@
+/// The address in a request line, taken apart as Go's `net/url` does it.
+namespace serve
+
+/// The address could not be read.
+@derive(Copy, Eq, Show)
+pub struct BadTarget {}
+
+pub struct Target {
+    /// Host of a full address (`GET http://host/path`), else empty.
+    host: std.bytes.Bytes,
+    /// Decoded path. Not always UTF-8.
+    path: std.bytes.Bytes,
+    /// The path as Go writes it back.
+    escaped: std.bytes.Bytes,
+    query: std.bytes.Bytes,
+}
+
+priv fn no_target() -> Target {
+    Target { host: std.bytes.Bytes.new(), path: std.bytes.Bytes.new(), escaped: std.bytes.Bytes.new(), query: std.bytes.Bytes.new() }
+}
+
+priv fn read_target(text: [u8], connect: bool) -> Target fails { BadTarget } {
+    if connect && !starts(text, b"/") {
+        for i in 0..text.len() { if text[i] < 32 || text[i] == 127 { fail BadTarget {} } }
+        return after_scheme(b"http", text, true)?
+    }
+    for i in 0..text.len() { if text[i] < 32 || text[i] == 127 { fail BadTarget {} } }
+    if text.len() == 0 { fail BadTarget {} }
+    if equal(text, b"*") {
+        let t = no_target()
+        t.path.push_str("*")
+        t.escaped.push_str("*")
+        return t
+    }
+    let colon = scheme_end(text)?
+    match colon {
+        .Some(at) => after_scheme(text[0..at], text[at + 1..text.len()], false)?
+        .None => after_scheme(b"", text, false)?
+    }
+}
+
+/// Where the colon after a scheme is.
+priv fn scheme_end(text: [u8]) -> Option<u64> fails { BadTarget } {
+    for i in 0..text.len() {
+        let c = text[i]
+        if is_letter(c) { continue }
+        if is_digit(c) || c == 43 || c == 45 || c == 46 {
+            if i == 0 { return .None }
+            continue
+        }
+        if c != 58 { return .None }
+        if i == 0 { fail BadTarget {} }
+        return .Some(i)
+    }
+    .None
+}
+
+/// `rest` is what follows the scheme's colon, or, with `authority`, the host and all after it.
+priv fn after_scheme(scheme: [u8], rest: [u8], authority: bool) -> Target fails { BadTarget } {
+    let t = no_target()
+    let end = find(rest, 0, 63) ?? rest.len()
+    if end < rest.len() { t.query.push_bytes(rest[end + 1..rest.len()]) }
+    let front = rest[0..end]
+    let from: u64 = 0
+    if authority || (scheme.len() > 0 && starts(front, b"//")) {
+        let host = if authority { 0u64 } else { 2u64 }
+        from = find(front, host, 47) ?? front.len()
+        t.host = read_authority(scheme, front[host..from])?
+    } else if !starts(front, b"/") {
+        // `scheme:something` has no path at all.
+        if scheme.len() > 0 { return t }
+        fail BadTarget {}
+    }
+    let path = front[from..front.len()]
+    t.path = unescape(path)?
+    t.escaped = if path_is_plain(path) { copy(path) } else { escape_path(t.path) }
+    t
+}
+
+/// Decodes `%XX`.
+priv fn unescape(text: [u8]) -> std.bytes.Bytes fails { BadTarget } {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        if text[i] != 37 { out.push_byte(text[i]); i += 1; continue }
+        if i + 2 >= text.len() { fail BadTarget {} }
+        let .Some(high) = hex_value(text[i + 1]) else { fail BadTarget {} }
+        let .Some(low) = hex_value(text[i + 2]) else { fail BadTarget {} }
+        out.push_byte(high * 16 + low)
+        i += 3
+    }
+    out
+}
+
+priv fn stays_in_path(c: u8) -> bool {
+    is_letter(c) || is_digit(c) || match c {
+        // - _ . ~ $ & + , / : ; = @
+        45 | 95 | 46 | 126 | 36 | 38 | 43 | 44 | 47 | 58 | 59 | 61 | 64 => true
+        _ => false
+    }
+}
+
+/// Whether Go keeps the path as it was sent. Beside the usual characters: ! ' ( ) * [ ] %
+priv fn path_is_plain(path: [u8]) -> bool {
+    for i in 0..path.len() {
+        let ok = stays_in_path(path[i]) || match path[i] {
+            33 | 39 | 40 | 41 | 42 | 91 | 93 | 37 => true
+            _ => false
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+priv const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+priv fn escape_path(path: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(path.len())
+    for i in 0..path.len() {
+        let c = path[i]
+        if stays_in_path(c) { out.push_byte(c); continue }
+        out.push_byte(37)
+        out.push_byte(HEX[(c / 16).to_u64()])
+        out.push_byte(HEX[(c % 16).to_u64()])
+    }
+    out
+}
+
+priv fn last(text: [u8], want: u8) -> Option<u64> {
+    let i = text.len()
+    while i > 0 { i -= 1; if text[i] == want { return .Some(i) } }
+    .None
+}
+
+priv fn read_authority(scheme: [u8], text: [u8]) -> std.bytes.Bytes fails { BadTarget } {
+    let .Some(at) = last(text, 64) else { return read_host(scheme, text)? }
+    let host = read_host(scheme, text[at + 1..text.len()])?
+    for i in 0..at {
+        let c = text[i]
+        // - . _ : ~ ! $ & ' ( ) * + , ; = % @
+        let ok = is_letter(c) || is_digit(c) || match c {
+            45 | 46 | 95 | 58 | 126 | 33 | 36 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 59 | 61 | 37 | 64 => true
+            _ => false
+        }
+        if !ok { fail BadTarget {} }
+    }
+    let _ = unescape(text[0..at])?
+    host
+}
+
+priv fn check_port(text: [u8]) fails { BadTarget } {
+    if text.len() == 0 { return }
+    if text[0] != 58 { fail BadTarget {} }
+    for i in 1..text.len() { if !is_digit(text[i]) { fail BadTarget {} } }
+}
+
+/// Decodes a host. Only bytes over 127 may be written as `%XX`; `%25` starts an address's zone.
+priv fn unescape_host(text: [u8], zone: bool) -> std.bytes.Bytes fails { BadTarget } {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        if c == 37 {
+            if i + 2 >= text.len() { fail BadTarget {} }
+            let .Some(high) = hex_value(text[i + 1]) else { fail BadTarget {} }
+            let .Some(low) = hex_value(text[i + 2]) else { fail BadTarget {} }
+            let value = high * 16 + low
+            if value != 37 {
+                if !zone && high < 8 { fail BadTarget {} }
+                if zone && value != 32 && !stays_in_host(value) { fail BadTarget {} }
+            }
+            i += 3
+            continue
+        }
+        if c < 128 && !stays_in_host(c) { fail BadTarget {} }
+        i += 1
+    }
+    unescape(text)?
+}
+
+priv fn stays_in_host(c: u8) -> bool {
+    is_letter(c) || is_digit(c) || match c {
+        // - _ . ~ ! $ & ' ( ) * + , ; = : [ ] < > "
+        45 | 95 | 46 | 126 | 33 | 36 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 59 | 61 | 58 | 91 | 93 | 60 | 62 | 34 => true
+        _ => false
+    }
+}
+
+priv fn read_host(scheme: [u8], text: [u8]) -> std.bytes.Bytes fails { BadTarget } {
+    match last(text, 91) {
+        .Some(0) => {}
+        .Some(_) => fail BadTarget {}
+        .None => {
+            if find(text, 0, 58) is .Some(first) {
+                let web = same(scheme, b"http") || same(scheme, b"https")
+                let from = if web { first } else { last(text, 58) ?? first }
+                check_port(text[from..text.len()])?
+            }
+            return unescape_host(text, false)?
+        }
+    }
+    let .Some(close) = last(text, 93) else { fail BadTarget {} }
+    check_port(text[close + 1..text.len()])?
+    let inside = text[1..close]
+    let zone = inside.len()
+    for i in 0..inside.len() {
+        if zone == inside.len() && starts(inside[i..inside.len()], b"%25") { zone = i }
+    }
+    let address = unescape_host(inside[0..zone], false)?
+    let tail = unescape_host(inside[zone..inside.len()], true)?
+    // Go reads the zone from the first percent sign, and it may not be empty.
+    let written = address.clone()
+    written.push_bytes(tail)
+    let percent = find(written, 0, 37) ?? written.len()
+    if percent + 1 == written.len() { fail BadTarget {} }
+    let _ = std.sys.Ipv6Addr.parse_bytes(written.view_range(0, percent)) catch { _ => fail BadTarget {} }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    out.push_bytes(written)
+    out.push_str("]")
+    out.push_bytes(text[close + 1..text.len()])
+    out
+}
+
+/// Go's `path.Clean`: no empty, `.` or `..` parts.
+pub fn clean(path: [u8]) -> std.bytes.Bytes {
+    let rooted = starts(path, b"/")
+    let out = std.bytes.Bytes.with_capacity(path.len() + 1)
+    if rooted { out.push_str("/") }
+    // `..` at the front of a path without a leading slash stays.
+    let keep = out.len()
+    let from: u64 = 0
+    while from <= path.len() {
+        let to = find(path, from, 47) ?? path.len()
+        let part = path[from..to]
+        if equal(part, b"..") {
+            if out.len() > keep {
+                let cut = last(out, 47) ?? 0
+                out.truncate(std.num.max(cut, keep))
+            } else if !rooted {
+                if out.len() > 0 { out.push_str("/") }
+                out.push_str("..")
+                keep = out.len()
+            }
+        } else if part.len() > 0 && !equal(part, b".") {
+            if out.len() > 0 && out.byte(out.len() - 1) != 47 { out.push_str("/") }
+            out.push_bytes(part)
+        }
+        from = to + 1
+    }
+    if out.len() == 0 { out.push_str(".") }
+    out
+}

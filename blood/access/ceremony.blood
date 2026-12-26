@@ -1,0 +1,457 @@
+namespace access
+
+/// What a passkey is used for, each in a pool of its own.
+@derive(Copy, Eq, Show)
+priv enum Kind { SignIn, Trust, Again }
+
+/// Anyone who can reach Shepherdr can begin a sign-in, so a full pool of these drops its oldest
+/// that isn't being checked. To confirm a sign-in one has to be signed in, and to be trusted one
+/// needs a valid invitation, so outsiders can't fill those pools, and full ones refuse.
+priv fn Kind.most(k: Kind) -> u64 { match k { .SignIn => 128, .Trust => MOST_INVITATIONS, .Again => MOST_SESSIONS } }
+
+/// How often a passkey may be tried.
+priv const MOST_TRIES: u64 = 5
+
+/// A passkey that a browser was asked for.
+priv struct Ceremony {
+    id: u64
+    kind: Kind
+    /// For whom it is: the browser's cookie, the sign-in to confirm, or the invitation.
+    subject: str
+    browser: str
+    ends: core.text.Time
+    challenge: Vec<u8>
+    label: str
+    /// It is being checked.
+    is_busy: bool
+}
+
+/// How often one tried. It outlives a ceremony, so that beginning again wins nothing.
+priv struct Count { kind: Kind, subject: str, count: u64, ends: core.text.Time }
+
+priv struct Tries { priv ceremonies: Vec<Ceremony>, priv counts: Vec<Count>, priv last_id: u64 }
+
+priv fn new_tries() -> Tries { Tries { ceremonies: [], counts: [], last_id: 0 } }
+
+/// What a browser gets to begin with.
+priv struct Begun<T> {
+    /// For its cookie, which the finish has to bring back.
+    browser: str
+    ends: core.text.Time
+    /// Seconds until then
+    lasts: i64
+    options: core.model.sign_in.Begin<T>
+}
+
+/// A new sign-in.
+priv struct SignedIn { token: str, created_at: core.text.Time, expires_at: Option<core.text.Time>, trust_id: str }
+
+/// The passkey wasn't taken. With `retry` the same cookie may begin again. With `unsaved` the passkey
+/// was right, but what came of it couldn't be saved, so everything is as before.
+@derive(Copy, Eq, Show)
+priv struct NotTaken { retry: bool, unsaved: bool = false }
+
+priv fn Tries.find(t: Tries, kind: Kind, subject: str) -> Option<u64> {
+    for i in 0..t.ceremonies.len() { if t.ceremonies[i].kind == kind && same(t.ceremonies[i].subject, subject) { return .Some(i) } }
+    .None
+}
+
+priv fn Tries.count(t: Tries, kind: Kind, subject: str) -> Option<u64> {
+    for i in 0..t.counts.len() { if t.counts[i].kind == kind && same(t.counts[i].subject, subject) { return .Some(i) } }
+    .None
+}
+
+priv fn Tries.is_busy(t: Tries, kind: Kind, subject: str) -> bool { if t.find(kind, subject) is .Some(i) { t.ceremonies[i].is_busy } else { false } }
+
+/// Whether all tries are used up, for as long as they count.
+priv fn Tries.is_spent(t: Tries, kind: Kind, subject: str, now: core.text.Time) -> bool {
+    if t.count(kind, subject) is .Some(i) { t.counts[i].count >= MOST_TRIES && is_before(now, t.counts[i].ends) } else { false }
+}
+
+priv fn Tries.drop(mut t: Tries, kind: Kind, subject: str) { t.ceremonies = [c.clone() for c in t.ceremonies if c.kind != kind || !same(c.subject, subject)] }
+
+priv fn Tries.forget(mut t: Tries, kind: Kind, subject: str) { t.counts = [c.clone() for c in t.counts if c.kind != kind || !same(c.subject, subject)] }
+
+priv fn Tries.prune(mut t: Tries, now: core.text.Time) {
+    t.ceremonies = [c.clone() for c in t.ceremonies if c.is_busy || is_before(now, c.ends)]
+    t.counts = [c.clone() for c in t.counts if is_before(now, c.ends) || t.is_busy(c.kind, c.subject)]
+}
+
+/// Whether there is room for one more. What `subject` has already keeps its place.
+priv fn Tries.make_room(mut t: Tries, kind: Kind, subject: str) -> bool {
+    loop {
+        let ceremonies: u64 = 0
+        let counts: u64 = 0
+        for c in t.ceremonies { if c.kind == kind { ceremonies += 1 } }
+        for c in t.counts { if c.kind == kind { counts += 1 } }
+        let fits = (t.find(kind, subject) is .Some(_) || ceremonies < kind.most()) && (t.count(kind, subject) is .Some(_) || counts < kind.most())
+        if fits { return true }
+        if kind != .SignIn || !t.drop_oldest() { return false }
+    }
+}
+
+/// Drops the sign-in that ends first and isn't being checked.
+priv fn Tries.drop_oldest(mut t: Tries) -> bool {
+    let oldest: Option<(str, core.text.Time)> = .None
+    for c in t.counts {
+        if c.kind != .SignIn || t.is_busy(c.kind, c.subject) { continue }
+        if (if oldest is .Some((_, at)) { is_before(c.ends, at) } else { true }) { oldest = .Some((c.subject.clone(), c.ends)) }
+    }
+    for c in t.ceremonies {
+        if c.kind != .SignIn || c.is_busy { continue }
+        if (if oldest is .Some((_, at)) { is_before(c.ends, at) } else { true }) { oldest = .Some((c.subject.clone(), c.ends)) }
+    }
+    let .Some((subject, _)) = oldest else { return false }
+    t.drop(.SignIn, subject)
+    t.forget(.SignIn, subject)
+    true
+}
+
+/// Notes a ceremony, in place of one that `subject` had. Its tries go on counting.
+priv fn Tries.put(mut t: Tries, c: Ceremony, now: core.text.Time) {
+    t.drop(c.kind, c.subject)
+    let counts = if t.count(c.kind, c.subject) is .Some(i) { is_before(now, t.counts[i].ends) } else { false }
+    if !counts {
+        t.forget(c.kind, c.subject)
+        t.counts.push(Count { kind: c.kind, subject: c.subject.clone(), count: 0, ends: c.ends })
+    }
+    t.ceremonies.push(c.clone())
+}
+
+priv fn Tries.number(mut t: Tries) -> u64 {
+    t.last_id += 1
+    t.last_id
+}
+
+/// The browser's own secret from its cookie, or a new one if it has none that we could have made.
+priv fn browser_secret(cookie: str) -> str needs { std.sys.Random } fails { No } {
+    if (core.text.Base64.read(.RawUrl, cookie) ?? []).len() == 32 { return cookie.clone() }
+    new_token(32) catch { Broken { text } => fail .Broken { text } }
+}
+
+priv const TIMEOUT_MS: u64 = 300_000
+
+/// Begins a sign-in, or with `again` the confirmation of one.
+priv fn begin_use(m: Manager, cookie: str, again: Option<Identity>) -> Begun<core.model.sign_in.UsePasskey>
+    needs { std.sys.Clock, std.sys.Random } fails { No } {
+    let now = now()
+    let browser = browser_secret(cookie)?
+    let own = digest(browser)
+    let (kind, subject): (Kind, str) = match again {
+        .Some(who) => {
+            if !is_valid(m, who) { fail .SignIn }
+            (.Again, who.digest.clone())
+        }
+        .None => (.SignIn, own.clone())
+    }
+    m.tries.with { mut t =>
+        t.prune(now)
+        if t.is_busy(kind, subject) || t.is_spent(kind, subject, now) { fail .SignIn }
+        if !t.make_room(kind, subject) { fail .Full }
+        let challenge = random(32) catch { Broken { text } => fail .Broken { text } }
+        let ends = later(now, RESERVATION_LASTS)
+        if t.count(kind, subject) is .Some(i) && is_before(now, t.counts[i].ends) { ends = t.counts[i].ends }
+        let id = t.number()
+        t.put(Ceremony { id, kind, subject, browser: own, ends, challenge: challenge.clone(), label: "", is_busy: false }, now)
+        let options = core.model.sign_in.Begin {
+            options: core.model.sign_in.UsePasskey { challenge: core.json.UrlBytes { bytes: challenge }, timeout: TIMEOUT_MS, site: m.origin.name(), user_verification: "required" }
+        }
+        Begun { browser, ends, lasts: whole_seconds(now, ends), options }
+    }
+}
+
+priv fn whole_seconds(from: core.text.Time, to: core.text.Time) -> i64 {
+    let n = to.seconds.saturating_sub(from.seconds)
+    if to.nanos < from.nanos { n - 1 } else { n }
+}
+
+/// Begins to trust a device with an invitation's token. From here on the invitation is this
+/// browser's for five minutes.
+priv fn begin_trust(m: Manager, cookie: str, token: str, label: str) -> Begun<core.model.sign_in.NewPasskey>
+    needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { No } {
+    let name = core.text.owned(core.text.trim(label))
+    if name.is_empty() || name.len() > 160 { fail .Invitation }
+    let now = now()
+    let browser = browser_secret(cookie) ?? fail .Invitation
+    if token.len() < 40 || token.len() > 128 { fail .Invitation }
+    let own = digest(browser)
+    let subject = digest(token)
+    // Anyone can send a token, and one that was never made costs no more than this look.
+    if !(m.live.with { mut l => l.store.state.has_invitation(subject, now) }) { fail .Invitation }
+    m.tries.with { mut t =>
+        t.prune(now)
+        // One cookie has one of these at most, so that its finish can find it.
+        for c in t.ceremonies { if c.kind == .Trust && same(c.browser, own) && c.is_busy { fail .Invitation } }
+        if t.is_busy(.Trust, subject) { fail .Invitation }
+        let (state, ends): (State, core.text.Time) = m.change.with { mut _ =>
+            let state = state_of(m)
+            let i = state.usable(subject, own, now) ?? fail .Invitation
+            if t.is_spent(.Trust, subject, now) || !t.make_room(.Trust, subject) { fail .Invitation }
+            let ends = match state.invitations[i].reserved_until {
+                .Some(until) => until
+                .None => {
+                    let most = state.invitations[i].expires_at
+                    let until = later(now, RESERVATION_LASTS)
+                    let end = if is_before(most, until) { most } else { until }
+                    state.invitations[i].reserved_client_digest = own.clone()
+                    state.invitations[i].reserved_until = .Some(end)
+                    end
+                }
+            }
+            let e = new_ending()
+            defer drop_ending(move e)
+            commit(m, state, mut e, nobody) ?? fail .Invitation
+            (state, ends)
+        }
+        let challenge = random(32) ?? fail .Invitation
+        t.ceremonies = [c.clone() for c in t.ceremonies if c.kind != .Trust || !same(c.browser, own) || same(c.subject, subject)]
+        let id = t.number()
+        t.put(Ceremony { id, kind: .Trust, subject, browser: own, ends, challenge: challenge.clone(), label: name, is_busy: false }, now)
+        let options = core.model.sign_in.Begin { options: new_passkey(m.origin, state, challenge) }
+        Begun { browser, ends, lasts: whole_seconds(now, ends), options }
+    }
+}
+
+priv fn new_passkey(o: core.Origin, state: State, challenge: Vec<u8>) -> core.model.sign_in.NewPasskey {
+    core.model.sign_in.NewPasskey {
+        rp: core.model.sign_in.Site { name: "Shepherdr", id: o.name() }
+        user: core.model.sign_in.Person {
+            name: "Shepherdr operator", display_name: "Shepherdr operator"
+            id: core.json.UrlBytes { bytes: core.text.Base64.read(.RawUrl, state.user_handle) ?? [] }
+        }
+        challenge: core.json.UrlBytes { bytes: challenge.clone() }
+        algorithms: [core.model.sign_in.Algorithm { kind: "public-key", alg: a } for a in access.key.OFFERED]
+        timeout: TIMEOUT_MS
+        known: [
+            core.model.sign_in.Known { kind: "public-key", id: core.json.UrlBytes { bytes: c.credential.passkey.id.view_of().to_vec() }, transports: [t.name.clone() for t in c.credential.passkey.transports] }
+            for c in state.credentials if c.revoked_at is .None
+        ]
+        authenticator: core.model.sign_in.Authenticator { require_resident_key: true, resident_key: "required", user_verification: "required" }
+        attestation: "none"
+    }
+}
+
+/// Whether there is an invitation that somebody could use now.
+priv fn State.has_invitation(s: State, invitation: str, now: core.text.Time) -> bool {
+    for x in s.invitations { if same(x.digest, invitation) && x.consumed_at is .None && is_before(now, x.expires_at) { return true } }
+    false
+}
+
+/// The place of an invitation that this browser can use now. A reservation that is over is
+/// dropped.
+priv fn State.usable(mut s: State, invitation: str, browser: str, now: core.text.Time) -> Option<u64> {
+    for i in 0..s.invitations.len() {
+        let x: view Invitation = s.invitations[i]
+        if !same(x.digest, invitation) || x.consumed_at is .Some(_) || !is_before(now, x.expires_at) { continue }
+        if x.issuer_trust_id != "" && !is_trusted(s, x.issuer_trust_id) { return .None }
+        if x.reserved_until is .Some(until) {
+            if is_before(now, until) { return if same(x.reserved_client_digest, browser) { .Some(i) } else { .None } }
+            s.invitations[i].reserved_until = .None
+            s.invitations[i].reserved_client_digest = ""
+        }
+        return .Some(i)
+    }
+    .None
+}
+
+// Finishing
+
+/// Finds the ceremony of a browser's cookie, takes one try for it, and marks it as being checked.
+priv fn Manager.start(m: Manager, kind: Kind, cookie: str, session: str) -> Ceremony needs { std.sys.Clock } fails { NotTaken } {
+    if cookie.len() < 40 || cookie.len() > 128 { fail NotTaken { retry: false } }
+    let own = digest(cookie)
+    m.tries.with { mut t =>
+        let now = now()
+        t.prune(now)
+        let found: Option<u64> = .None
+        for i in 0..t.ceremonies.len() {
+            let c: view Ceremony = t.ceremonies[i]
+            if c.kind != kind || !same(c.browser, own) { continue }
+            if kind == .Again && !same(c.subject, session) { continue }
+            if found is .None { found = .Some(i) }
+        }
+        let i = found ?? fail NotTaken { retry: false }
+        if !is_before(now, t.ceremonies[i].ends) { fail NotTaken { retry: false } }
+        if t.ceremonies[i].is_busy { fail NotTaken { retry: true } }
+        let c = t.ceremonies[i].clone()
+        if t.is_spent(kind, c.subject, now) { fail NotTaken { retry: false } }
+        match t.count(kind, c.subject) {
+            .Some(j) => t.counts[j].count += 1
+            .None => t.counts.push(Count { kind, subject: c.subject.clone(), count: 1, ends: c.ends })
+        }
+        t.ceremonies[i].is_busy = true
+        c
+    }
+}
+
+priv enum How { Failed, Over }
+
+/// Ends a ceremony that was being checked. Answers whether the browser may begin again.
+priv fn Manager.settle(m: Manager, c: Ceremony, how: How) -> bool needs { std.sys.Clock } {
+    m.tries.with { mut t =>
+        let i = t.find(c.kind, c.subject) ?? return false
+        if t.ceremonies[i].id != c.id || !t.ceremonies[i].is_busy { return false }
+        t.drop(c.kind, c.subject)
+        if how is .Failed && t.count(c.kind, c.subject) is .Some(j) && is_before(now(), t.counts[j].ends) { return t.counts[j].count < MOST_TRIES }
+        t.forget(c.kind, c.subject)
+        false
+    }
+}
+
+/// Whether what was checked may still count.
+priv fn Manager.can_commit(m: Manager, c: Ceremony) -> bool needs { std.sys.Clock } {
+    m.tries.with { mut t =>
+        let i = t.find(c.kind, c.subject) ?? return false
+        let j = t.count(c.kind, c.subject) ?? return false
+        t.ceremonies[i].id == c.id && t.ceremonies[i].is_busy && t.counts[j].count > 0 && t.counts[j].count <= MOST_TRIES && is_before(now(), c.ends)
+    }
+}
+
+/// Finishes a sign-in with what the browser signed. `old` is the sign-in that its cookie had,
+/// which ends. With `again` the sign-in `old` is confirmed, and gets a new token.
+priv fn finish_use(m: Manager, cookie: str, body: [u8], old: Option<Identity>, again: bool) -> SignedIn
+    needs { core.owner.Owner, Pages, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { NotTaken } {
+    let before = if old is .Some(o) { o.digest.clone() } else { "" }
+    let c = m.start(if again { .Again } else { .SignIn }, cookie, before)?
+    let checked: Result<(str, access.passkey.Passkey), access.passkey.Refusal> = try {
+        let own = m.live.with { mut l => l.store.state.user_handle.clone() }
+        let handle = core.text.Base64.read(.RawUrl, own) ?? []
+        access.passkey.use(passkey_site(m.origin), c.challenge, body, handle) { id => m.trusted_passkey(id) }?
+    }
+    let (trust_id, passkey) = match move checked {
+        .Ok(x) => x
+        .Err(_) => fail NotTaken { retry: m.settle(c, .Failed) }
+    }
+    if !m.can_commit(c) {
+        m.settle(c, .Over)
+        fail NotTaken { retry: false }
+    }
+    let e = new_ending()
+    let made: Result<SignedIn, No> = try m.keep_use(c, passkey, trust_id, before, again, mut e)
+    // It is over before the streams of the old sign-in have left, which can take a while.
+    m.settle(c, .Over)
+    finish_ending(move e)
+    match move made { .Ok(s) => s, .Err(e) => fail NotTaken { retry: false, unsaved: !(e is .SignIn) } }
+}
+
+/// The trusted passkey with this ID, and its device.
+priv fn Manager.trusted_passkey(m: Manager, id: [u8]) -> Option<(str, access.passkey.Passkey)> {
+    m.live.with { mut l =>
+        for t in l.store.state.credentials {
+            if t.revoked_at is .None && t.credential.passkey.id.view_of() == id { return .Some((t.trust_id.clone(), t.credential.passkey.clone())) }
+        }
+        .None
+    }
+}
+
+priv fn Manager.keep_use(m: Manager, c: Ceremony, passkey: access.passkey.Passkey, trust_id: str, before: str, again: bool, mut e: Ending) -> SignedIn
+    needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { No } {
+    m.change.with { mut _ =>
+        let now = now()
+        if !is_before(now, c.ends) { fail .SignIn }
+        let state = state_of(m)
+        if again && session_of(state, before, now) is .None { fail .SignIn }
+        let found = false
+        for i in 0..state.credentials.len() {
+            let is_it = state.credentials[i].trust_id == trust_id && state.credentials[i].revoked_at is .None
+                && state.credentials[i].credential.passkey.id.view_of() == passkey.id.view_of()
+            if is_it && !found {
+                state.credentials[i].credential = Kept { passkey: passkey.clone() }
+                state.credentials[i].last_used_at = now
+                state.credentials[i].backup_observed_at = now
+                found = true
+            }
+        }
+        if !found { fail .SignIn }
+        let (made, over) = add_sign_in(mut state, trust_id, now, before)?
+        commit(m, state, mut e) { w => is_one_of(w, over) }?
+        made
+    }
+}
+
+/// Finishes trusting a device with the passkey that its browser made, and signs it in.
+priv fn finish_trust(m: Manager, cookie: str, body: [u8], old: Option<Identity>) -> SignedIn
+    needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { NotTaken } {
+    let c = m.start(.Trust, cookie, "")?
+    let checked: Result<access.passkey.Passkey, access.passkey.Refusal> = try access.passkey.trust(passkey_site(m.origin), c.challenge, body)
+    let passkey = match move checked {
+        .Ok(p) => p
+        .Err(_) => fail NotTaken { retry: m.settle(c, .Failed) }
+    }
+    if !m.can_commit(c) {
+        m.settle(c, .Over)
+        fail NotTaken { retry: false }
+    }
+    let e = new_ending()
+    let made: Result<SignedIn, No> = try m.keep_trust(c, passkey, if old is .Some(o) { o.digest.clone() } else { "" }, mut e)
+    m.settle(c, .Over)
+    if made is .Ok(_) {
+        // Whoever tells of it may take a while: a page of the old sign-in ends before that.
+        hang_up(mut e)
+        Notices.trusted(c.label)
+    }
+    finish_ending(move e)
+    match move made { .Ok(s) => s, .Err(_) => fail NotTaken { retry: false } }
+}
+
+priv fn Manager.keep_trust(m: Manager, c: Ceremony, passkey: access.passkey.Passkey, before: str, mut e: Ending) -> SignedIn
+    needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { No } {
+    m.change.with { mut _ =>
+        let now = now()
+        let state = state_of(m)
+        let i = state.usable(c.subject, c.browser, now) ?? fail .Invitation
+        // Without a reservation it is over, and has to be begun again.
+        if state.invitations[i].reserved_until is .None { fail .Invitation }
+        state.credentials = [t.clone() for t in state.credentials if t.revoked_at is .None]
+        if state.credentials.len() >= MOST_DEVICES { fail .Full }
+        for t in state.credentials { if t.credential.passkey.id.view_of() == passkey.id.view_of() { fail .Invitation } }
+        let trust_id = new_token(16) catch { Broken { text } => fail .Broken { text } }
+        state.invitations[i].consumed_at = .Some(now)
+        state.invitations[i].reserved_client_digest = ""
+        state.invitations[i].reserved_until = .None
+        state.credentials.push(Trusted {
+            trust_id: trust_id.clone(), label: c.label.clone(), created_at: now, last_used_at: now, backup_observed_at: now, revoked_at: .None
+            credential: Kept { passkey: passkey.clone() }
+        })
+        let (made, over) = add_sign_in(mut state, trust_id, now, before)?
+        commit(m, state, mut e) { w => is_one_of(w, over) }?
+        made
+    }
+}
+
+/// Adds a sign-in for a device and ends `before`. If there are too many, the oldest end: first
+/// of that device, then of all. Gives those that ended.
+priv fn add_sign_in(mut s: State, trust_id: str, now: core.text.Time, before: str) -> (SignedIn, Vec<str>) needs { std.sys.Random } fails { No } {
+    let token = new_token(32) catch { Broken { text } => fail .Broken { text } }
+    let lifetime = Lifetime.read(s.session_lifetime) ?? fail .Broken { text: LIFETIME_WORDS }
+    let over: Vec<str> = []
+    if before != "" {
+        // Also if it was over already: something of it may still go on.
+        over.push(before.clone())
+        s.sessions = [x.clone() for x in s.sessions if !same(x.digest, before)]
+    }
+    s.end_oldest(trust_id, MOST_OWN_SESSIONS, mut over)
+    s.end_oldest("", MOST_SESSIONS, mut over)
+    let expires_at = end_of(lifetime, now)
+    s.sessions.push(Session {
+        digest: digest(token), trust_id: trust_id.clone(), created_at: now, lifetime: lifetime_text(lifetime), expires_at, fresh_trust_id: trust_id.clone(), fresh_at: now
+    })
+    (SignedIn { token, created_at: now, expires_at, trust_id: trust_id.clone() }, over)
+}
+
+/// Ends the oldest sign-ins, of one device or of all, until there are fewer than `most`.
+priv fn State.end_oldest(mut s: State, trust_id: str, most: u64, mut over: Vec<str>) {
+    loop {
+        let n: u64 = 0
+        let oldest: u64 = 0
+        for i in 0..s.sessions.len() {
+            if trust_id != "" && s.sessions[i].trust_id != trust_id { continue }
+            if n == 0 || is_before(s.sessions[i].created_at, s.sessions[oldest].created_at) { oldest = i }
+            n += 1
+        }
+        if n < most { return }
+        let gone = s.sessions[oldest].digest.clone()
+        s.sessions = [x.clone() for x in s.sessions if !same(x.digest, gone)]
+        over.push(gone)
+    }
+}

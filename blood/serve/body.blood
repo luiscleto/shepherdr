@@ -1,0 +1,262 @@
+/// Reads a request's body as it comes, as Go's server does. Nothing is kept in memory.
+namespace serve
+
+@derive(Copy, Eq, Show)
+pub enum BodyFault {
+    /// The time for the body is over.
+    TooLate,
+    /// The other side stopped in the middle.
+    CutShort,
+    /// The chunks are wrong.
+    Malformed,
+    /// Over the handler's limit.
+    TooLarge,
+}
+
+/// How much of a body that no handler read is read and dropped, so the connection can stay.
+priv const MOST_DROPPED: u64 = 262_144
+priv const LINE: u64 = 4096
+/// The slowest average, in bytes a second, at which a body may come when there is hardly any room
+/// left. That counts after `STILL`: a phone on a bad line has sent its few lines of JSON by then.
+priv const SLOWEST_BODY: u64 = 1024
+
+@derive(Copy)
+struct Body {
+    chunked: bool,
+    /// Bytes to come in the body, or in the current chunk.
+    rest: u64,
+    /// A chunk's data has ended, but not its line.
+    priv line_open: bool,
+    priv excess: u64,
+    /// The end was seen, so the next request can follow.
+    ended: bool,
+    failed: Option<BodyFault>,
+    /// When the whole body must be here. There is always such a time.
+    until: u64,
+    /// When the request was here, and how much of the body has come since, with what came with it.
+    priv began: u64,
+    priv came: u64,
+    /// The handler has a rule of its own for how fast it must come.
+    priv own_pace: bool,
+    /// The request is answered without it.
+    priv unwanted: bool,
+    /// `100 Continue` was asked for, and has not been sent or ruled out.
+    asked: bool,
+    may_continue: bool,
+    /// The connection can't be used again: the body was too long to drop, or its limit was passed.
+    left_behind: bool,
+    over_limit: bool,
+}
+
+/// A body for this request, which was here at `began` with `came` bytes after it.
+fn Body.new(h: Head, began: u64, came: u64) -> Body {
+    let (chunked, rest) = match h.framing {
+        .NoBody => (false, 0u64)
+        .Length { bytes } => (false, bytes)
+        .Chunked => (true, 0u64)
+    }
+    let asked = h.at_least(1, 1) && !(h.framing is .NoBody) && has_word(h.get(b"expect") ?? b"", b"100-continue")
+    Body {
+        chunked, rest, line_open: false, excess: 0, ended: h.framing is .NoBody, failed: .None, until: began + BODY_TIME,
+        began, came, own_pace: false, unwanted: false, asked, may_continue: asked, left_behind: false, over_limit: false,
+    }
+}
+
+/// Gives the rest of the body this long from now. Without a body it does nothing.
+pub fn Exchange.body_within(mut x: Exchange, ns: u64) needs { std.sys.Clock } {
+    x.body.until = std.sys.Clock.now() + ns
+}
+
+/// The same with a moment of `std.sys.Clock.now`, for a handler that moves it on by a rule of its own
+/// for how fast the body must come.
+pub fn Exchange.body_until(mut x: Exchange, at: u64) { x.body.until = at; x.body.own_pace = true }
+
+/// Waits this long at most until `read` has something to say, so that whoever reads can look at
+/// something else meanwhile. `read` still knows when the time for the body is over.
+pub fn Exchange.body_waits(mut x: Exchange, ns: u64) -> bool needs { Wire } {
+    let now = std.sys.Clock.now()
+    if x.body.ended || x.body.failed is .Some(_) || x.body.may_continue || x.link.rx.len() > 0 || now >= x.body.until || x.room.with({ r => is_tight(r) }) { return true }
+    if !(x.link.take(16_384) is .Nothing) { return true }
+    x.link.wait(.Some(std.num.min(x.body.until, now + ns)))
+    x.link.stopped || !(x.link.take(16_384) is .Nothing)
+}
+
+/// Whether the client has closed the connection, or its own side of it. For somebody who keeps it
+/// waiting after its whole request is here.
+pub fn Exchange.has_left(mut x: Exchange) -> bool needs { Wire } {
+    // What it sends meanwhile is kept for later, up to a limit.
+    while x.link.rx.len() < 65_536 {
+        match x.link.take(16_384) {
+            .Bytes { .. } => {}
+            .Closed | .Lost => return true
+            .Nothing => return false
+        }
+    }
+    false
+}
+
+/// Appends the next part of the body, at most `most` bytes, and answers its size: 0 at the end.
+pub fn Exchange.read(mut x: Exchange, mut into: std.bytes.Bytes, most: u64) -> u64 needs { Wire } fails { BodyFault } {
+    if x.body.failed is .Some(f) { fail f }
+    if x.body.ended || most == 0 { return 0 }
+    if x.body.may_continue {
+        x.body.may_continue = false
+        x.link.tx.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+        // If the client is gone, the reading below finds that.
+        let _ = drain_out(mut x)
+    }
+    match try x.read_part(mut into, most) {
+        .Ok(n) => n
+        .Err(f) => {
+            x.body.failed = .Some(f)
+            // For Go a body of a known length that stops early has ended all the same.
+            if f == .CutShort && !x.body.chunked { x.body.ended = true }
+            fail f
+        }
+    }
+}
+
+/// The whole body, or `.TooLarge` when it has more than `limit` bytes. After that the connection
+/// ends with the answer.
+pub fn Exchange.read_all(mut x: Exchange, mut into: std.bytes.Bytes, limit: u64) needs { Wire } fails { BodyFault } {
+    let left = limit
+    loop {
+        let n = x.read(mut into, std.num.min(left, 65_536) + 1)?
+        if n == 0 { return }
+        if n > left {
+            x.body.over_limit = true
+            fail .TooLarge
+        }
+        left -= n
+    }
+}
+
+/// Whether a body isn't worth its place any more when there is hardly any room left. `still` is when
+/// one of which nothing comes has had its time.
+fn Body.holds_up(b: Body, now: u64, still: u64) -> bool {
+    b.unwanted || (if b.own_pace { now >= still } else { is_too_slow(b.came, now - b.began, STILL, SLOWEST_BODY) })
+}
+
+/// Waits until at least `want` unused bytes are here.
+priv fn Exchange.need(mut x: Exchange, want: u64) needs { Wire } fails { BodyFault } {
+    let still = std.sys.Clock.now() + STILL
+    while x.link.rx.len() < want {
+        match x.link.take(16_384) {
+            .Bytes { count } => { x.body.came += count; still = std.sys.Clock.now() + STILL }
+            .Closed | .Lost => fail .CutShort
+            .Nothing => {
+                x.hear()
+                if x.link.broken { fail .CutShort }
+                let now = std.sys.Clock.now()
+                if now >= x.body.until || (x.body.holds_up(now, still) && x.room.with({ r => is_tight(r) })) { fail .TooLate }
+                x.link.wait(.Some(std.num.min(x.body.until, now + SECOND)))
+                if x.link.stopped { fail .CutShort }
+            }
+        }
+    }
+}
+
+priv fn Exchange.read_part(mut x: Exchange, mut into: std.bytes.Bytes, most: u64) -> u64 needs { Wire } fails { BodyFault } {
+    if x.body.chunked {
+        while x.body.rest == 0 {
+            if x.body.line_open {
+                x.need(2)?
+                if x.link.rx.byte(0) != 13 || x.link.rx.byte(1) != 10 { fail .Malformed }
+                x.link.rx.consume(2)
+                x.body.line_open = false
+            }
+            x.body.rest = x.chunk_size()?
+            if x.body.rest == 0 {
+                x.trailers()?
+                x.body.ended = true
+                return 0
+            }
+        }
+    }
+    x.need(1)?
+    let n = std.num.min(std.num.min(most, x.body.rest), x.link.rx.len())
+    into.push_bytes(x.link.rx.view_range(0, n))
+    x.link.rx.consume(n)
+    x.body.rest -= n
+    if x.body.rest == 0 { if x.body.chunked { x.body.line_open = true } else { x.body.ended = true } }
+    n
+}
+
+/// Reads the line before a chunk.
+priv fn Exchange.chunk_size(mut x: Exchange) -> u64 needs { Wire } fails { BodyFault } {
+    let seen: u64 = 0
+    let end: u64 = loop {
+        if find(x.link.rx, seen, 10) is .Some(at) { break at }
+        seen = x.link.rx.len()
+        if seen >= LINE { fail .Malformed }
+        x.need(seen + 1)?
+    }
+    if end >= LINE { fail .Malformed }
+    let line = copy(x.link.rx.view_range(0, end))
+    x.link.rx.consume(end + 1)
+    // Exactly one carriage return, at the end.
+    if find(line, 0, 13) != .Some(line.len() - std.num.min(line.len(), 1)) || line.len() == 0 { fail .Malformed }
+    line.truncate(line.len() - 1)
+    let waste = x.body.excess + line.len() + 2
+    let stop = line.len()
+    while stop > 0 && is_space(line.byte(stop - 1)) { stop -= 1 }
+    stop = std.num.min(stop, find(line, 0, 59) ?? stop)
+    if stop == 0 || stop > 16 { fail .Malformed }
+    let size: u64 = 0
+    for i in 0..stop {
+        let .Some(digit) = hex_value(line.byte(i)) else { fail .Malformed }
+        size = (size << 4) | digit.to_u64()
+    }
+    // Go lets a sender waste 16 bytes for each chunk and twice what the chunk carries. Its count
+    // wraps around, so an absurd size is refused.
+    let left = waste.wrapping_sub(16).wrapping_sub(size.wrapping_mul(2))
+    x.body.excess = if left >= 1 << 63 { 0 } else { left }
+    if x.body.excess > 16_384 { fail .Malformed }
+    size
+}
+
+/// Reads and drops what may follow the last chunk.
+priv fn Exchange.trailers(mut x: Exchange) needs { Wire } fails { BodyFault } {
+    // Go says the same of an end that comes too late as of one that is wrong.
+    x.need(2) catch { _ => fail .Malformed }
+    if x.link.rx.byte(0) == 13 && x.link.rx.byte(1) == 10 { x.link.rx.consume(2); return }
+    let seen: u64 = 0
+    loop {
+        let rx = x.link.rx.view_of()
+        let found = false
+        while seen + 4 <= rx.len() && seen + 4 <= LINE {
+            if starts(rx[seen..seen + 4], b"\r\n\r\n") { found = true; break }
+            seen += 1
+        }
+        if found { break }
+        if x.link.rx.len() >= LINE { fail .Malformed }
+        let have = x.link.rx.len()
+        x.need(have + 1) catch { _ => fail .Malformed }
+    }
+    let h = Head.new()
+    if !h.read_trailers(x.link.rx) { fail .Malformed }
+    x.link.rx.consume(h.size())
+}
+
+/// Before the answer's headers go out, Go reads what is left of the body, so that a client that
+/// sends everything first gets its answer. When there is hardly any room left, only what is here
+/// already counts. `false` when the connection can't be kept.
+priv fn drop_body(mut x: Exchange) -> bool needs { Wire } {
+    if x.body.ended { return true }
+    if x.body.failed is .Some(_) { return false }
+    if !x.body.chunked && x.body.rest > MOST_DROPPED { x.body.left_behind = true; return false }
+    x.body.unwanted = true
+    let left = MOST_DROPPED
+    let scrap = std.bytes.Bytes.new()
+    loop {
+        scrap.clear()
+        match try x.read(mut scrap, 16_384) {
+            .Ok(0) => { return true }
+            .Ok(n) => {
+                if n > left { x.body.left_behind = true; return false }
+                left -= n
+            }
+            .Err(_) => { x.body.left_behind = true; return false }
+        }
+    }
+}

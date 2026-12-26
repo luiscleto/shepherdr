@@ -1,0 +1,1491 @@
+keyboard	key	held	sends
+plain	a		a
+plain	a	Alt	\x1ba
+plain	a	Ctrl	\x01
+plain	a	Alt+Ctrl	\x1b\x01
+plain	a	Meta	
+plain	a	Alt+Meta	
+plain	a	Ctrl+Meta	
+plain	a	Alt+Ctrl+Meta	
+plain	a	Shift	A
+plain	a	Shift+Alt	\x1bA
+plain	a	Shift+Ctrl	
+plain	a	Shift+Alt+Ctrl	\x1b\x01
+plain	a	Shift+Meta	
+plain	a	Shift+Alt+Meta	
+plain	a	Shift+Ctrl+Meta	
+plain	a	Shift+Alt+Ctrl+Meta	
+plain	b		b
+plain	b	Alt	\x1bb
+plain	b	Ctrl	\x02
+plain	b	Alt+Ctrl	\x1b\x02
+plain	b	Shift	B
+plain	b	Shift+Alt	\x1bB
+plain	b	Shift+Ctrl	
+plain	b	Shift+Alt+Ctrl	\x1b\x02
+plain	c		c
+plain	c	Alt	\x1bc
+plain	c	Ctrl	\x03
+plain	c	Alt+Ctrl	\x1b\x03
+plain	c	Shift	C
+plain	c	Shift+Alt	\x1bC
+plain	c	Shift+Ctrl	
+plain	c	Shift+Alt+Ctrl	\x1b\x03
+plain	d		d
+plain	d	Alt	\x1bd
+plain	d	Ctrl	\x04
+plain	d	Alt+Ctrl	\x1b\x04
+plain	d	Shift	D
+plain	d	Shift+Alt	\x1bD
+plain	d	Shift+Ctrl	
+plain	d	Shift+Alt+Ctrl	\x1b\x04
+plain	e		e
+plain	e	Alt	\x1be
+plain	e	Ctrl	\x05
+plain	e	Alt+Ctrl	\x1b\x05
+plain	e	Shift	E
+plain	e	Shift+Alt	\x1bE
+plain	e	Shift+Ctrl	
+plain	e	Shift+Alt+Ctrl	\x1b\x05
+plain	f		f
+plain	f	Alt	\x1bf
+plain	f	Ctrl	\x06
+plain	f	Alt+Ctrl	\x1b\x06
+plain	f	Shift	F
+plain	f	Shift+Alt	\x1bF
+plain	f	Shift+Ctrl	
+plain	f	Shift+Alt+Ctrl	\x1b\x06
+plain	g		g
+plain	g	Alt	\x1bg
+plain	g	Ctrl	\x07
+plain	g	Alt+Ctrl	\x1b\x07
+plain	g	Shift	G
+plain	g	Shift+Alt	\x1bG
+plain	g	Shift+Ctrl	
+plain	g	Shift+Alt+Ctrl	\x1b\x07
+plain	h		h
+plain	h	Alt	\x1bh
+plain	h	Ctrl	\x08
+plain	h	Alt+Ctrl	\x1b\x08
+plain	h	Shift	H
+plain	h	Shift+Alt	\x1bH
+plain	h	Shift+Ctrl	
+plain	h	Shift+Alt+Ctrl	\x1b\x08
+plain	i		i
+plain	i	Alt	\x1bi
+plain	i	Ctrl	\x09
+plain	i	Alt+Ctrl	\x1b\x09
+plain	i	Shift	I
+plain	i	Shift+Alt	\x1bI
+plain	i	Shift+Ctrl	
+plain	i	Shift+Alt+Ctrl	\x1b\x09
+plain	j		j
+plain	j	Alt	\x1bj
+plain	j	Ctrl	\x0a
+plain	j	Alt+Ctrl	\x1b\x0a
+plain	j	Shift	J
+plain	j	Shift+Alt	\x1bJ
+plain	j	Shift+Ctrl	
+plain	j	Shift+Alt+Ctrl	\x1b\x0a
+plain	k		k
+plain	k	Alt	\x1bk
+plain	k	Ctrl	\x0b
+plain	k	Alt+Ctrl	\x1b\x0b
+plain	k	Shift	K
+plain	k	Shift+Alt	\x1bK
+plain	k	Shift+Ctrl	
+plain	k	Shift+Alt+Ctrl	\x1b\x0b
+plain	l		l
+plain	l	Alt	\x1bl
+plain	l	Ctrl	\x0c
+plain	l	Alt+Ctrl	\x1b\x0c
+plain	l	Shift	L
+plain	l	Shift+Alt	\x1bL
+plain	l	Shift+Ctrl	
+plain	l	Shift+Alt+Ctrl	\x1b\x0c
+plain	m		m
+plain	m	Alt	\x1bm
+plain	m	Ctrl	\x0d
+plain	m	Alt+Ctrl	\x1b\x0d
+plain	m	Shift	M
+plain	m	Shift+Alt	\x1bM
+plain	m	Shift+Ctrl	
+plain	m	Shift+Alt+Ctrl	\x1b\x0d
+plain	n		n
+plain	n	Alt	\x1bn
+plain	n	Ctrl	\x0e
+plain	n	Alt+Ctrl	\x1b\x0e
+plain	n	Shift	N
+plain	n	Shift+Alt	\x1bN
+plain	n	Shift+Ctrl	
+plain	n	Shift+Alt+Ctrl	\x1b\x0e
+plain	o		o
+plain	o	Alt	\x1bo
+plain	o	Ctrl	\x0f
+plain	o	Alt+Ctrl	\x1b\x0f
+plain	o	Shift	O
+plain	o	Shift+Alt	\x1bO
+plain	o	Shift+Ctrl	
+plain	o	Shift+Alt+Ctrl	\x1b\x0f
+plain	p		p
+plain	p	Alt	\x1bp
+plain	p	Ctrl	\x10
+plain	p	Alt+Ctrl	\x1b\x10
+plain	p	Shift	P
+plain	p	Shift+Alt	\x1bP
+plain	p	Shift+Ctrl	
+plain	p	Shift+Alt+Ctrl	\x1b\x10
+plain	q		q
+plain	q	Alt	\x1bq
+plain	q	Ctrl	\x11
+plain	q	Alt+Ctrl	\x1b\x11
+plain	q	Shift	Q
+plain	q	Shift+Alt	\x1bQ
+plain	q	Shift+Ctrl	
+plain	q	Shift+Alt+Ctrl	\x1b\x11
+plain	r		r
+plain	r	Alt	\x1br
+plain	r	Ctrl	\x12
+plain	r	Alt+Ctrl	\x1b\x12
+plain	r	Shift	R
+plain	r	Shift+Alt	\x1bR
+plain	r	Shift+Ctrl	
+plain	r	Shift+Alt+Ctrl	\x1b\x12
+plain	s		s
+plain	s	Alt	\x1bs
+plain	s	Ctrl	\x13
+plain	s	Alt+Ctrl	\x1b\x13
+plain	s	Shift	S
+plain	s	Shift+Alt	\x1bS
+plain	s	Shift+Ctrl	
+plain	s	Shift+Alt+Ctrl	\x1b\x13
+plain	t		t
+plain	t	Alt	\x1bt
+plain	t	Ctrl	\x14
+plain	t	Alt+Ctrl	\x1b\x14
+plain	t	Shift	T
+plain	t	Shift+Alt	\x1bT
+plain	t	Shift+Ctrl	
+plain	t	Shift+Alt+Ctrl	\x1b\x14
+plain	u		u
+plain	u	Alt	\x1bu
+plain	u	Ctrl	\x15
+plain	u	Alt+Ctrl	\x1b\x15
+plain	u	Shift	U
+plain	u	Shift+Alt	\x1bU
+plain	u	Shift+Ctrl	
+plain	u	Shift+Alt+Ctrl	\x1b\x15
+plain	v		v
+plain	v	Alt	\x1bv
+plain	v	Ctrl	\x16
+plain	v	Alt+Ctrl	\x1b\x16
+plain	v	Shift	V
+plain	v	Shift+Alt	\x1bV
+plain	v	Shift+Ctrl	<pastes: see selection.tsv>
+plain	v	Shift+Alt+Ctrl	\x1b\x16
+plain	w		w
+plain	w	Alt	\x1bw
+plain	w	Ctrl	\x17
+plain	w	Alt+Ctrl	\x1b\x17
+plain	w	Shift	W
+plain	w	Shift+Alt	\x1bW
+plain	w	Shift+Ctrl	
+plain	w	Shift+Alt+Ctrl	\x1b\x17
+plain	x		x
+plain	x	Alt	\x1bx
+plain	x	Ctrl	\x18
+plain	x	Alt+Ctrl	\x1b\x18
+plain	x	Shift	X
+plain	x	Shift+Alt	\x1bX
+plain	x	Shift+Ctrl	
+plain	x	Shift+Alt+Ctrl	\x1b\x18
+plain	y		y
+plain	y	Alt	\x1by
+plain	y	Ctrl	\x19
+plain	y	Alt+Ctrl	\x1b\x19
+plain	y	Shift	Y
+plain	y	Shift+Alt	\x1bY
+plain	y	Shift+Ctrl	
+plain	y	Shift+Alt+Ctrl	\x1b\x19
+plain	z		z
+plain	z	Alt	\x1bz
+plain	z	Ctrl	\x1a
+plain	z	Alt+Ctrl	\x1b\x1a
+plain	z	Shift	Z
+plain	z	Shift+Alt	\x1bZ
+plain	z	Shift+Ctrl	
+plain	z	Shift+Alt+Ctrl	\x1b\x1a
+plain	0		0
+plain	0	Alt	\x1b0
+plain	0	Ctrl	
+plain	0	Alt+Ctrl	\x1b0
+plain	0	Meta	
+plain	0	Alt+Meta	
+plain	0	Ctrl+Meta	
+plain	0	Alt+Ctrl+Meta	
+plain	0	Shift	)
+plain	0	Shift+Alt	\x1b)
+plain	0	Shift+Ctrl	
+plain	0	Shift+Alt+Ctrl	\x1b)
+plain	0	Shift+Meta	
+plain	0	Shift+Alt+Meta	
+plain	0	Shift+Ctrl+Meta	
+plain	0	Shift+Alt+Ctrl+Meta	
+plain	1		1
+plain	1	Alt	\x1b1
+plain	1	Ctrl	
+plain	1	Alt+Ctrl	\x1b1
+plain	1	Meta	
+plain	1	Alt+Meta	
+plain	1	Ctrl+Meta	
+plain	1	Alt+Ctrl+Meta	
+plain	1	Shift	!
+plain	1	Shift+Alt	\x1b!
+plain	1	Shift+Ctrl	
+plain	1	Shift+Alt+Ctrl	\x1b!
+plain	1	Shift+Meta	
+plain	1	Shift+Alt+Meta	
+plain	1	Shift+Ctrl+Meta	
+plain	1	Shift+Alt+Ctrl+Meta	
+plain	2		2
+plain	2	Alt	\x1b2
+plain	2	Ctrl	
+plain	2	Alt+Ctrl	\x1b2
+plain	2	Meta	
+plain	2	Alt+Meta	
+plain	2	Ctrl+Meta	
+plain	2	Alt+Ctrl+Meta	
+plain	2	Shift	@
+plain	2	Shift+Alt	\x1b@
+plain	2	Shift+Ctrl	\x00
+plain	2	Shift+Alt+Ctrl	\x1b@
+plain	2	Shift+Meta	
+plain	2	Shift+Alt+Meta	
+plain	2	Shift+Ctrl+Meta	\x00
+plain	2	Shift+Alt+Ctrl+Meta	\x00
+plain	3		3
+plain	3	Alt	\x1b3
+plain	3	Ctrl	\x1b
+plain	3	Alt+Ctrl	\x1b3
+plain	3	Meta	
+plain	3	Alt+Meta	
+plain	3	Ctrl+Meta	
+plain	3	Alt+Ctrl+Meta	
+plain	3	Shift	#
+plain	3	Shift+Alt	\x1b#
+plain	3	Shift+Ctrl	
+plain	3	Shift+Alt+Ctrl	\x1b#
+plain	3	Shift+Meta	
+plain	3	Shift+Alt+Meta	
+plain	3	Shift+Ctrl+Meta	
+plain	3	Shift+Alt+Ctrl+Meta	
+plain	4		4
+plain	4	Alt	\x1b4
+plain	4	Ctrl	\x1c
+plain	4	Alt+Ctrl	\x1b4
+plain	4	Meta	
+plain	4	Alt+Meta	
+plain	4	Ctrl+Meta	
+plain	4	Alt+Ctrl+Meta	
+plain	4	Shift	$
+plain	4	Shift+Alt	\x1b$
+plain	4	Shift+Ctrl	
+plain	4	Shift+Alt+Ctrl	\x1b$
+plain	4	Shift+Meta	
+plain	4	Shift+Alt+Meta	
+plain	4	Shift+Ctrl+Meta	
+plain	4	Shift+Alt+Ctrl+Meta	
+plain	5		5
+plain	5	Alt	\x1b5
+plain	5	Ctrl	\x1d
+plain	5	Alt+Ctrl	\x1b5
+plain	5	Meta	
+plain	5	Alt+Meta	
+plain	5	Ctrl+Meta	
+plain	5	Alt+Ctrl+Meta	
+plain	5	Shift	%
+plain	5	Shift+Alt	\x1b%
+plain	5	Shift+Ctrl	
+plain	5	Shift+Alt+Ctrl	\x1b%
+plain	5	Shift+Meta	
+plain	5	Shift+Alt+Meta	
+plain	5	Shift+Ctrl+Meta	
+plain	5	Shift+Alt+Ctrl+Meta	
+plain	6		6
+plain	6	Alt	\x1b6
+plain	6	Ctrl	\x1e
+plain	6	Alt+Ctrl	\x1b6
+plain	6	Meta	
+plain	6	Alt+Meta	
+plain	6	Ctrl+Meta	
+plain	6	Alt+Ctrl+Meta	
+plain	6	Shift	^
+plain	6	Shift+Alt	\x1b^
+plain	6	Shift+Ctrl	
+plain	6	Shift+Alt+Ctrl	\x1b^
+plain	6	Shift+Meta	
+plain	6	Shift+Alt+Meta	
+plain	6	Shift+Ctrl+Meta	
+plain	6	Shift+Alt+Ctrl+Meta	
+plain	7		7
+plain	7	Alt	\x1b7
+plain	7	Ctrl	\x1f
+plain	7	Alt+Ctrl	\x1b7
+plain	7	Meta	
+plain	7	Alt+Meta	
+plain	7	Ctrl+Meta	
+plain	7	Alt+Ctrl+Meta	
+plain	7	Shift	&
+plain	7	Shift+Alt	\x1b&
+plain	7	Shift+Ctrl	
+plain	7	Shift+Alt+Ctrl	\x1b&
+plain	7	Shift+Meta	
+plain	7	Shift+Alt+Meta	
+plain	7	Shift+Ctrl+Meta	
+plain	7	Shift+Alt+Ctrl+Meta	
+plain	8		8
+plain	8	Alt	\x1b8
+plain	8	Ctrl	\x7f
+plain	8	Alt+Ctrl	\x1b8
+plain	8	Meta	
+plain	8	Alt+Meta	
+plain	8	Ctrl+Meta	
+plain	8	Alt+Ctrl+Meta	
+plain	8	Shift	*
+plain	8	Shift+Alt	\x1b*
+plain	8	Shift+Ctrl	
+plain	8	Shift+Alt+Ctrl	\x1b*
+plain	8	Shift+Meta	
+plain	8	Shift+Alt+Meta	
+plain	8	Shift+Ctrl+Meta	
+plain	8	Shift+Alt+Ctrl+Meta	
+plain	9		9
+plain	9	Alt	\x1b9
+plain	9	Ctrl	
+plain	9	Alt+Ctrl	\x1b9
+plain	9	Meta	
+plain	9	Alt+Meta	
+plain	9	Ctrl+Meta	
+plain	9	Alt+Ctrl+Meta	
+plain	9	Shift	(
+plain	9	Shift+Alt	\x1b(
+plain	9	Shift+Ctrl	
+plain	9	Shift+Alt+Ctrl	\x1b(
+plain	9	Shift+Meta	
+plain	9	Shift+Alt+Meta	
+plain	9	Shift+Ctrl+Meta	
+plain	9	Shift+Alt+Ctrl+Meta	
+plain	`		`
+plain	`	Alt	\x1b`
+plain	`	Ctrl	
+plain	`	Alt+Ctrl	\x1b`
+plain	`	Meta	
+plain	`	Alt+Meta	
+plain	`	Ctrl+Meta	
+plain	`	Alt+Ctrl+Meta	
+plain	`	Shift	~
+plain	`	Shift+Alt	\x1b~
+plain	`	Shift+Ctrl	
+plain	`	Shift+Alt+Ctrl	\x1b~
+plain	`	Shift+Meta	
+plain	`	Shift+Alt+Meta	
+plain	`	Shift+Ctrl+Meta	
+plain	`	Shift+Alt+Ctrl+Meta	
+plain	-		-
+plain	-	Alt	\x1b-
+plain	-	Ctrl	
+plain	-	Alt+Ctrl	\x1b-
+plain	-	Meta	
+plain	-	Alt+Meta	
+plain	-	Ctrl+Meta	
+plain	-	Alt+Ctrl+Meta	
+plain	-	Shift	_
+plain	-	Shift+Alt	\x1b_
+plain	-	Shift+Ctrl	\x1f
+plain	-	Shift+Alt+Ctrl	\x1b_
+plain	-	Shift+Meta	
+plain	-	Shift+Alt+Meta	
+plain	-	Shift+Ctrl+Meta	\x1f
+plain	-	Shift+Alt+Ctrl+Meta	\x1f
+plain	=		=
+plain	=	Alt	\x1b=
+plain	=	Ctrl	
+plain	=	Alt+Ctrl	\x1b=
+plain	=	Meta	
+plain	=	Alt+Meta	
+plain	=	Ctrl+Meta	
+plain	=	Alt+Ctrl+Meta	
+plain	=	Shift	+
+plain	=	Shift+Alt	\x1b+
+plain	=	Shift+Ctrl	
+plain	=	Shift+Alt+Ctrl	\x1b+
+plain	=	Shift+Meta	
+plain	=	Shift+Alt+Meta	
+plain	=	Shift+Ctrl+Meta	
+plain	=	Shift+Alt+Ctrl+Meta	
+plain	[		[
+plain	[	Alt	\x1b[
+plain	[	Ctrl	\x1b
+plain	[	Alt+Ctrl	\x1b[
+plain	[	Meta	
+plain	[	Alt+Meta	
+plain	[	Ctrl+Meta	
+plain	[	Alt+Ctrl+Meta	
+plain	[	Shift	{
+plain	[	Shift+Alt	\x1b{
+plain	[	Shift+Ctrl	
+plain	[	Shift+Alt+Ctrl	\x1b{
+plain	[	Shift+Meta	
+plain	[	Shift+Alt+Meta	
+plain	[	Shift+Ctrl+Meta	
+plain	[	Shift+Alt+Ctrl+Meta	
+plain	]		]
+plain	]	Alt	\x1b]
+plain	]	Ctrl	\x1d
+plain	]	Alt+Ctrl	\x1b]
+plain	]	Meta	
+plain	]	Alt+Meta	
+plain	]	Ctrl+Meta	
+plain	]	Alt+Ctrl+Meta	
+plain	]	Shift	}
+plain	]	Shift+Alt	\x1b}
+plain	]	Shift+Ctrl	
+plain	]	Shift+Alt+Ctrl	\x1b}
+plain	]	Shift+Meta	
+plain	]	Shift+Alt+Meta	
+plain	]	Shift+Ctrl+Meta	
+plain	]	Shift+Alt+Ctrl+Meta	
+plain	\\		\\
+plain	\\	Alt	\x1b\\
+plain	\\	Ctrl	\x1c
+plain	\\	Alt+Ctrl	\x1b\\
+plain	\\	Meta	
+plain	\\	Alt+Meta	
+plain	\\	Ctrl+Meta	
+plain	\\	Alt+Ctrl+Meta	
+plain	\\	Shift	|
+plain	\\	Shift+Alt	\x1b|
+plain	\\	Shift+Ctrl	
+plain	\\	Shift+Alt+Ctrl	\x1b|
+plain	\\	Shift+Meta	
+plain	\\	Shift+Alt+Meta	
+plain	\\	Shift+Ctrl+Meta	
+plain	\\	Shift+Alt+Ctrl+Meta	
+plain	;		;
+plain	;	Alt	\x1b;
+plain	;	Ctrl	
+plain	;	Alt+Ctrl	\x1b;
+plain	;	Meta	
+plain	;	Alt+Meta	
+plain	;	Ctrl+Meta	
+plain	;	Alt+Ctrl+Meta	
+plain	;	Shift	:
+plain	;	Shift+Alt	\x1b:
+plain	;	Shift+Ctrl	
+plain	;	Shift+Alt+Ctrl	\x1b:
+plain	;	Shift+Meta	
+plain	;	Shift+Alt+Meta	
+plain	;	Shift+Ctrl+Meta	
+plain	;	Shift+Alt+Ctrl+Meta	
+plain	'		'
+plain	'	Alt	\x1b'
+plain	'	Ctrl	
+plain	'	Alt+Ctrl	\x1b'
+plain	'	Meta	
+plain	'	Alt+Meta	
+plain	'	Ctrl+Meta	
+plain	'	Alt+Ctrl+Meta	
+plain	'	Shift	"
+plain	'	Shift+Alt	\x1b"
+plain	'	Shift+Ctrl	
+plain	'	Shift+Alt+Ctrl	\x1b"
+plain	'	Shift+Meta	
+plain	'	Shift+Alt+Meta	
+plain	'	Shift+Ctrl+Meta	
+plain	'	Shift+Alt+Ctrl+Meta	
+plain	,		,
+plain	,	Alt	\x1b,
+plain	,	Ctrl	
+plain	,	Alt+Ctrl	\x1b,
+plain	,	Meta	
+plain	,	Alt+Meta	
+plain	,	Ctrl+Meta	
+plain	,	Alt+Ctrl+Meta	
+plain	,	Shift	<
+plain	,	Shift+Alt	\x1b<
+plain	,	Shift+Ctrl	
+plain	,	Shift+Alt+Ctrl	\x1b<
+plain	,	Shift+Meta	
+plain	,	Shift+Alt+Meta	
+plain	,	Shift+Ctrl+Meta	
+plain	,	Shift+Alt+Ctrl+Meta	
+plain	.		.
+plain	.	Alt	\x1b.
+plain	.	Ctrl	
+plain	.	Alt+Ctrl	\x1b.
+plain	.	Meta	
+plain	.	Alt+Meta	
+plain	.	Ctrl+Meta	
+plain	.	Alt+Ctrl+Meta	
+plain	.	Shift	>
+plain	.	Shift+Alt	\x1b>
+plain	.	Shift+Ctrl	
+plain	.	Shift+Alt+Ctrl	\x1b>
+plain	.	Shift+Meta	
+plain	.	Shift+Alt+Meta	
+plain	.	Shift+Ctrl+Meta	
+plain	.	Shift+Alt+Ctrl+Meta	
+plain	/		/
+plain	/	Alt	\x1b/
+plain	/	Ctrl	
+plain	/	Alt+Ctrl	\x1b/
+plain	/	Meta	
+plain	/	Alt+Meta	
+plain	/	Ctrl+Meta	
+plain	/	Alt+Ctrl+Meta	
+plain	/	Shift	?
+plain	/	Shift+Alt	\x1b?
+plain	/	Shift+Ctrl	
+plain	/	Shift+Alt+Ctrl	\x1b?
+plain	/	Shift+Meta	
+plain	/	Shift+Alt+Meta	
+plain	/	Shift+Ctrl+Meta	
+plain	/	Shift+Alt+Ctrl+Meta	
+plain	 		 
+plain	 	Alt	\x1b 
+plain	 	Ctrl	\x00
+plain	 	Alt+Ctrl	\x1b\x00
+plain	 	Meta	
+plain	 	Alt+Meta	
+plain	 	Ctrl+Meta	
+plain	 	Alt+Ctrl+Meta	
+plain	 	Shift	 
+plain	 	Shift+Alt	\x1b 
+plain	 	Shift+Ctrl	
+plain	 	Shift+Alt+Ctrl	\x1b\x00
+plain	 	Shift+Meta	
+plain	 	Shift+Alt+Meta	
+plain	 	Shift+Ctrl+Meta	
+plain	 	Shift+Alt+Ctrl+Meta	
+plain	Enter		\x0d
+plain	Enter	Alt	\x1b\x0d
+plain	Enter	Ctrl	\x0d
+plain	Enter	Alt+Ctrl	\x1b\x0d
+plain	Enter	Meta	\x0d
+plain	Enter	Alt+Meta	\x1b\x0d
+plain	Enter	Ctrl+Meta	\x0d
+plain	Enter	Alt+Ctrl+Meta	\x1b\x0d
+plain	Enter	Shift	\x0d
+plain	Enter	Shift+Alt	\x1b\x0d
+plain	Enter	Shift+Ctrl	\x0d
+plain	Enter	Shift+Alt+Ctrl	\x1b\x0d
+plain	Enter	Shift+Meta	\x0d
+plain	Enter	Shift+Alt+Meta	\x1b\x0d
+plain	Enter	Shift+Ctrl+Meta	\x0d
+plain	Enter	Shift+Alt+Ctrl+Meta	\x1b\x0d
+plain	Tab		\x09
+plain	Tab	Alt	\x09
+plain	Tab	Ctrl	\x09
+plain	Tab	Alt+Ctrl	\x09
+plain	Tab	Meta	\x09
+plain	Tab	Alt+Meta	\x09
+plain	Tab	Ctrl+Meta	\x09
+plain	Tab	Alt+Ctrl+Meta	\x09
+plain	Tab	Shift	\x1b[Z<the focus leaves the terminal>
+plain	Tab	Shift+Alt	\x1b[Z
+plain	Tab	Shift+Ctrl	\x1b[Z
+plain	Tab	Shift+Alt+Ctrl	\x1b[Z
+plain	Tab	Shift+Meta	\x1b[Z
+plain	Tab	Shift+Alt+Meta	\x1b[Z
+plain	Tab	Shift+Ctrl+Meta	\x1b[Z
+plain	Tab	Shift+Alt+Ctrl+Meta	\x1b[Z
+plain	Backspace		\x7f
+plain	Backspace	Alt	\x1b\x7f
+plain	Backspace	Ctrl	\x08
+plain	Backspace	Alt+Ctrl	\x1b\x08
+plain	Backspace	Meta	\x7f
+plain	Backspace	Alt+Meta	\x1b\x7f
+plain	Backspace	Ctrl+Meta	\x08
+plain	Backspace	Alt+Ctrl+Meta	\x1b\x08
+plain	Backspace	Shift	\x7f
+plain	Backspace	Shift+Alt	\x1b\x7f
+plain	Backspace	Shift+Ctrl	\x08
+plain	Backspace	Shift+Alt+Ctrl	\x1b\x08
+plain	Backspace	Shift+Meta	\x7f
+plain	Backspace	Shift+Alt+Meta	\x1b\x7f
+plain	Backspace	Shift+Ctrl+Meta	\x08
+plain	Backspace	Shift+Alt+Ctrl+Meta	\x1b\x08
+plain	Escape		\x1b
+plain	Escape	Alt	\x1b\x1b
+plain	Escape	Ctrl	\x1b
+plain	Escape	Alt+Ctrl	\x1b\x1b
+plain	Escape	Meta	\x1b
+plain	Escape	Alt+Meta	\x1b\x1b
+plain	Escape	Ctrl+Meta	\x1b
+plain	Escape	Alt+Ctrl+Meta	\x1b\x1b
+plain	Escape	Shift	\x1b
+plain	Escape	Shift+Alt	\x1b\x1b
+plain	Escape	Shift+Ctrl	\x1b
+plain	Escape	Shift+Alt+Ctrl	\x1b\x1b
+plain	Escape	Shift+Meta	\x1b
+plain	Escape	Shift+Alt+Meta	\x1b\x1b
+plain	Escape	Shift+Ctrl+Meta	\x1b
+plain	Escape	Shift+Alt+Ctrl+Meta	\x1b\x1b
+plain	Insert		\x1b[2~
+plain	Insert	Alt	\x1b[2~
+plain	Insert	Ctrl	
+plain	Insert	Alt+Ctrl	
+plain	Insert	Meta	\x1b[2~
+plain	Insert	Alt+Meta	\x1b[2~
+plain	Insert	Ctrl+Meta	
+plain	Insert	Alt+Ctrl+Meta	
+plain	Insert	Shift	<pastes: see selection.tsv>
+plain	Insert	Shift+Alt	
+plain	Insert	Shift+Ctrl	
+plain	Insert	Shift+Alt+Ctrl	
+plain	Insert	Shift+Meta	
+plain	Insert	Shift+Alt+Meta	
+plain	Insert	Shift+Ctrl+Meta	
+plain	Insert	Shift+Alt+Ctrl+Meta	
+plain	Delete		\x1b[3~
+plain	Delete	Alt	\x1b[3;3~
+plain	Delete	Ctrl	\x1b[3;5~
+plain	Delete	Alt+Ctrl	\x1b[3;7~
+plain	Delete	Meta	\x1b[3;9~
+plain	Delete	Alt+Meta	\x1b[3;11~
+plain	Delete	Ctrl+Meta	\x1b[3;13~
+plain	Delete	Alt+Ctrl+Meta	\x1b[3;15~
+plain	Delete	Shift	\x1b[3;2~
+plain	Delete	Shift+Alt	\x1b[3;4~
+plain	Delete	Shift+Ctrl	\x1b[3;6~
+plain	Delete	Shift+Alt+Ctrl	\x1b[3;8~
+plain	Delete	Shift+Meta	\x1b[3;10~
+plain	Delete	Shift+Alt+Meta	\x1b[3;12~
+plain	Delete	Shift+Ctrl+Meta	\x1b[3;14~
+plain	Delete	Shift+Alt+Ctrl+Meta	\x1b[3;16~
+plain	Home		\x1b[H
+plain	Home	Alt	\x1b[1;3H
+plain	Home	Ctrl	\x1b[1;5H
+plain	Home	Alt+Ctrl	\x1b[1;7H
+plain	Home	Meta	\x1b[1;9H
+plain	Home	Alt+Meta	\x1b[1;11H
+plain	Home	Ctrl+Meta	\x1b[1;13H
+plain	Home	Alt+Ctrl+Meta	\x1b[1;15H
+plain	Home	Shift	\x1b[1;2H
+plain	Home	Shift+Alt	\x1b[1;4H
+plain	Home	Shift+Ctrl	\x1b[1;6H
+plain	Home	Shift+Alt+Ctrl	\x1b[1;8H
+plain	Home	Shift+Meta	\x1b[1;10H
+plain	Home	Shift+Alt+Meta	\x1b[1;12H
+plain	Home	Shift+Ctrl+Meta	\x1b[1;14H
+plain	Home	Shift+Alt+Ctrl+Meta	\x1b[1;16H
+plain	End		\x1b[F
+plain	End	Alt	\x1b[1;3F
+plain	End	Ctrl	\x1b[1;5F
+plain	End	Alt+Ctrl	\x1b[1;7F
+plain	End	Meta	\x1b[1;9F
+plain	End	Alt+Meta	\x1b[1;11F
+plain	End	Ctrl+Meta	\x1b[1;13F
+plain	End	Alt+Ctrl+Meta	\x1b[1;15F
+plain	End	Shift	\x1b[1;2F
+plain	End	Shift+Alt	\x1b[1;4F
+plain	End	Shift+Ctrl	\x1b[1;6F
+plain	End	Shift+Alt+Ctrl	\x1b[1;8F
+plain	End	Shift+Meta	\x1b[1;10F
+plain	End	Shift+Alt+Meta	\x1b[1;12F
+plain	End	Shift+Ctrl+Meta	\x1b[1;14F
+plain	End	Shift+Alt+Ctrl+Meta	\x1b[1;16F
+plain	PageUp		\x1b[5~
+plain	PageUp	Alt	\x1b[5~
+plain	PageUp	Ctrl	\x1b[5;5~
+plain	PageUp	Alt+Ctrl	\x1b[5;7~
+plain	PageUp	Meta	\x1b[5~
+plain	PageUp	Alt+Meta	\x1b[5~
+plain	PageUp	Ctrl+Meta	\x1b[5;13~
+plain	PageUp	Alt+Ctrl+Meta	\x1b[5;15~
+plain	PageUp	Shift	
+plain	PageUp	Shift+Alt	
+plain	PageUp	Shift+Ctrl	
+plain	PageUp	Shift+Alt+Ctrl	
+plain	PageUp	Shift+Meta	
+plain	PageUp	Shift+Alt+Meta	
+plain	PageUp	Shift+Ctrl+Meta	
+plain	PageUp	Shift+Alt+Ctrl+Meta	
+plain	PageDown		\x1b[6~
+plain	PageDown	Alt	\x1b[6~
+plain	PageDown	Ctrl	\x1b[6;5~
+plain	PageDown	Alt+Ctrl	\x1b[6;7~
+plain	PageDown	Meta	\x1b[6~
+plain	PageDown	Alt+Meta	\x1b[6~
+plain	PageDown	Ctrl+Meta	\x1b[6;13~
+plain	PageDown	Alt+Ctrl+Meta	\x1b[6;15~
+plain	PageDown	Shift	
+plain	PageDown	Shift+Alt	
+plain	PageDown	Shift+Ctrl	
+plain	PageDown	Shift+Alt+Ctrl	
+plain	PageDown	Shift+Meta	
+plain	PageDown	Shift+Alt+Meta	
+plain	PageDown	Shift+Ctrl+Meta	
+plain	PageDown	Shift+Alt+Ctrl+Meta	
+plain	ArrowUp		\x1b[A
+plain	ArrowUp	Alt	\x1b[1;3A
+plain	ArrowUp	Ctrl	\x1b[1;5A
+plain	ArrowUp	Alt+Ctrl	\x1b[1;7A
+plain	ArrowUp	Meta	
+plain	ArrowUp	Alt+Meta	
+plain	ArrowUp	Ctrl+Meta	
+plain	ArrowUp	Alt+Ctrl+Meta	
+plain	ArrowUp	Shift	\x1b[1;2A
+plain	ArrowUp	Shift+Alt	\x1b[1;4A
+plain	ArrowUp	Shift+Ctrl	\x1b[1;6A
+plain	ArrowUp	Shift+Alt+Ctrl	\x1b[1;8A
+plain	ArrowUp	Shift+Meta	
+plain	ArrowUp	Shift+Alt+Meta	
+plain	ArrowUp	Shift+Ctrl+Meta	
+plain	ArrowUp	Shift+Alt+Ctrl+Meta	
+plain	ArrowDown		\x1b[B
+plain	ArrowDown	Alt	\x1b[1;3B
+plain	ArrowDown	Ctrl	\x1b[1;5B
+plain	ArrowDown	Alt+Ctrl	\x1b[1;7B
+plain	ArrowDown	Meta	
+plain	ArrowDown	Alt+Meta	
+plain	ArrowDown	Ctrl+Meta	
+plain	ArrowDown	Alt+Ctrl+Meta	
+plain	ArrowDown	Shift	\x1b[1;2B
+plain	ArrowDown	Shift+Alt	\x1b[1;4B
+plain	ArrowDown	Shift+Ctrl	\x1b[1;6B
+plain	ArrowDown	Shift+Alt+Ctrl	\x1b[1;8B
+plain	ArrowDown	Shift+Meta	
+plain	ArrowDown	Shift+Alt+Meta	
+plain	ArrowDown	Shift+Ctrl+Meta	
+plain	ArrowDown	Shift+Alt+Ctrl+Meta	
+plain	ArrowLeft		\x1b[D
+plain	ArrowLeft	Alt	\x1b[1;3D
+plain	ArrowLeft	Ctrl	\x1b[1;5D
+plain	ArrowLeft	Alt+Ctrl	\x1b[1;7D
+plain	ArrowLeft	Meta	
+plain	ArrowLeft	Alt+Meta	
+plain	ArrowLeft	Ctrl+Meta	
+plain	ArrowLeft	Alt+Ctrl+Meta	
+plain	ArrowLeft	Shift	\x1b[1;2D
+plain	ArrowLeft	Shift+Alt	\x1b[1;4D
+plain	ArrowLeft	Shift+Ctrl	\x1b[1;6D
+plain	ArrowLeft	Shift+Alt+Ctrl	\x1b[1;8D
+plain	ArrowLeft	Shift+Meta	
+plain	ArrowLeft	Shift+Alt+Meta	
+plain	ArrowLeft	Shift+Ctrl+Meta	
+plain	ArrowLeft	Shift+Alt+Ctrl+Meta	
+plain	ArrowRight		\x1b[C
+plain	ArrowRight	Alt	\x1b[1;3C
+plain	ArrowRight	Ctrl	\x1b[1;5C
+plain	ArrowRight	Alt+Ctrl	\x1b[1;7C
+plain	ArrowRight	Meta	
+plain	ArrowRight	Alt+Meta	
+plain	ArrowRight	Ctrl+Meta	
+plain	ArrowRight	Alt+Ctrl+Meta	
+plain	ArrowRight	Shift	\x1b[1;2C
+plain	ArrowRight	Shift+Alt	\x1b[1;4C
+plain	ArrowRight	Shift+Ctrl	\x1b[1;6C
+plain	ArrowRight	Shift+Alt+Ctrl	\x1b[1;8C
+plain	ArrowRight	Shift+Meta	
+plain	ArrowRight	Shift+Alt+Meta	
+plain	ArrowRight	Shift+Ctrl+Meta	
+plain	ArrowRight	Shift+Alt+Ctrl+Meta	
+plain	F1		\x1bOP
+plain	F1	Alt	\x1b[1;3P
+plain	F1	Ctrl	\x1b[1;5P
+plain	F1	Alt+Ctrl	\x1b[1;7P
+plain	F1	Meta	\x1b[1;9P
+plain	F1	Alt+Meta	\x1b[1;11P
+plain	F1	Ctrl+Meta	\x1b[1;13P
+plain	F1	Alt+Ctrl+Meta	\x1b[1;15P
+plain	F1	Shift	\x1b[1;2P
+plain	F1	Shift+Alt	\x1b[1;4P
+plain	F1	Shift+Ctrl	\x1b[1;6P
+plain	F1	Shift+Alt+Ctrl	\x1b[1;8P
+plain	F1	Shift+Meta	\x1b[1;10P
+plain	F1	Shift+Alt+Meta	\x1b[1;12P
+plain	F1	Shift+Ctrl+Meta	\x1b[1;14P
+plain	F1	Shift+Alt+Ctrl+Meta	\x1b[1;16P
+plain	F2		\x1bOQ
+plain	F2	Alt	\x1b[1;3Q
+plain	F2	Ctrl	\x1b[1;5Q
+plain	F2	Alt+Ctrl	\x1b[1;7Q
+plain	F2	Meta	\x1b[1;9Q
+plain	F2	Alt+Meta	\x1b[1;11Q
+plain	F2	Ctrl+Meta	\x1b[1;13Q
+plain	F2	Alt+Ctrl+Meta	\x1b[1;15Q
+plain	F2	Shift	\x1b[1;2Q
+plain	F2	Shift+Alt	\x1b[1;4Q
+plain	F2	Shift+Ctrl	\x1b[1;6Q
+plain	F2	Shift+Alt+Ctrl	\x1b[1;8Q
+plain	F2	Shift+Meta	\x1b[1;10Q
+plain	F2	Shift+Alt+Meta	\x1b[1;12Q
+plain	F2	Shift+Ctrl+Meta	\x1b[1;14Q
+plain	F2	Shift+Alt+Ctrl+Meta	\x1b[1;16Q
+plain	F3		\x1bOR
+plain	F3	Alt	\x1b[1;3R
+plain	F3	Ctrl	\x1b[1;5R
+plain	F3	Alt+Ctrl	\x1b[1;7R
+plain	F3	Meta	\x1b[1;9R
+plain	F3	Alt+Meta	\x1b[1;11R
+plain	F3	Ctrl+Meta	\x1b[1;13R
+plain	F3	Alt+Ctrl+Meta	\x1b[1;15R
+plain	F3	Shift	\x1b[1;2R
+plain	F3	Shift+Alt	\x1b[1;4R
+plain	F3	Shift+Ctrl	\x1b[1;6R
+plain	F3	Shift+Alt+Ctrl	\x1b[1;8R
+plain	F3	Shift+Meta	\x1b[1;10R
+plain	F3	Shift+Alt+Meta	\x1b[1;12R
+plain	F3	Shift+Ctrl+Meta	\x1b[1;14R
+plain	F3	Shift+Alt+Ctrl+Meta	\x1b[1;16R
+plain	F4		\x1bOS
+plain	F4	Alt	\x1b[1;3S
+plain	F4	Ctrl	\x1b[1;5S
+plain	F4	Alt+Ctrl	\x1b[1;7S
+plain	F4	Meta	\x1b[1;9S
+plain	F4	Alt+Meta	\x1b[1;11S
+plain	F4	Ctrl+Meta	\x1b[1;13S
+plain	F4	Alt+Ctrl+Meta	\x1b[1;15S
+plain	F4	Shift	\x1b[1;2S
+plain	F4	Shift+Alt	\x1b[1;4S
+plain	F4	Shift+Ctrl	\x1b[1;6S
+plain	F4	Shift+Alt+Ctrl	\x1b[1;8S
+plain	F4	Shift+Meta	\x1b[1;10S
+plain	F4	Shift+Alt+Meta	\x1b[1;12S
+plain	F4	Shift+Ctrl+Meta	\x1b[1;14S
+plain	F4	Shift+Alt+Ctrl+Meta	\x1b[1;16S
+plain	F5		\x1b[15~
+plain	F5	Alt	\x1b[15;3~
+plain	F5	Ctrl	\x1b[15;5~
+plain	F5	Alt+Ctrl	\x1b[15;7~
+plain	F5	Meta	\x1b[15;9~
+plain	F5	Alt+Meta	\x1b[15;11~
+plain	F5	Ctrl+Meta	\x1b[15;13~
+plain	F5	Alt+Ctrl+Meta	\x1b[15;15~
+plain	F5	Shift	\x1b[15;2~
+plain	F5	Shift+Alt	\x1b[15;4~
+plain	F5	Shift+Ctrl	\x1b[15;6~
+plain	F5	Shift+Alt+Ctrl	\x1b[15;8~
+plain	F5	Shift+Meta	\x1b[15;10~
+plain	F5	Shift+Alt+Meta	\x1b[15;12~
+plain	F5	Shift+Ctrl+Meta	\x1b[15;14~
+plain	F5	Shift+Alt+Ctrl+Meta	\x1b[15;16~
+plain	F6		\x1b[17~
+plain	F6	Alt	\x1b[17;3~
+plain	F6	Ctrl	\x1b[17;5~
+plain	F6	Alt+Ctrl	\x1b[17;7~
+plain	F6	Meta	\x1b[17;9~
+plain	F6	Alt+Meta	\x1b[17;11~
+plain	F6	Ctrl+Meta	\x1b[17;13~
+plain	F6	Alt+Ctrl+Meta	\x1b[17;15~
+plain	F6	Shift	\x1b[17;2~
+plain	F6	Shift+Alt	\x1b[17;4~
+plain	F6	Shift+Ctrl	\x1b[17;6~
+plain	F6	Shift+Alt+Ctrl	\x1b[17;8~
+plain	F6	Shift+Meta	\x1b[17;10~
+plain	F6	Shift+Alt+Meta	\x1b[17;12~
+plain	F6	Shift+Ctrl+Meta	\x1b[17;14~
+plain	F6	Shift+Alt+Ctrl+Meta	\x1b[17;16~
+plain	F7		\x1b[18~
+plain	F7	Alt	\x1b[18;3~
+plain	F7	Ctrl	\x1b[18;5~
+plain	F7	Alt+Ctrl	\x1b[18;7~
+plain	F7	Meta	\x1b[18;9~
+plain	F7	Alt+Meta	\x1b[18;11~
+plain	F7	Ctrl+Meta	\x1b[18;13~
+plain	F7	Alt+Ctrl+Meta	\x1b[18;15~
+plain	F7	Shift	\x1b[18;2~
+plain	F7	Shift+Alt	\x1b[18;4~
+plain	F7	Shift+Ctrl	\x1b[18;6~
+plain	F7	Shift+Alt+Ctrl	\x1b[18;8~
+plain	F7	Shift+Meta	\x1b[18;10~
+plain	F7	Shift+Alt+Meta	\x1b[18;12~
+plain	F7	Shift+Ctrl+Meta	\x1b[18;14~
+plain	F7	Shift+Alt+Ctrl+Meta	\x1b[18;16~
+plain	F8		\x1b[19~
+plain	F8	Alt	\x1b[19;3~
+plain	F8	Ctrl	\x1b[19;5~
+plain	F8	Alt+Ctrl	\x1b[19;7~
+plain	F8	Meta	\x1b[19;9~
+plain	F8	Alt+Meta	\x1b[19;11~
+plain	F8	Ctrl+Meta	\x1b[19;13~
+plain	F8	Alt+Ctrl+Meta	\x1b[19;15~
+plain	F8	Shift	\x1b[19;2~
+plain	F8	Shift+Alt	\x1b[19;4~
+plain	F8	Shift+Ctrl	\x1b[19;6~
+plain	F8	Shift+Alt+Ctrl	\x1b[19;8~
+plain	F8	Shift+Meta	\x1b[19;10~
+plain	F8	Shift+Alt+Meta	\x1b[19;12~
+plain	F8	Shift+Ctrl+Meta	\x1b[19;14~
+plain	F8	Shift+Alt+Ctrl+Meta	\x1b[19;16~
+plain	F9		\x1b[20~
+plain	F9	Alt	\x1b[20;3~
+plain	F9	Ctrl	\x1b[20;5~
+plain	F9	Alt+Ctrl	\x1b[20;7~
+plain	F9	Meta	\x1b[20;9~
+plain	F9	Alt+Meta	\x1b[20;11~
+plain	F9	Ctrl+Meta	\x1b[20;13~
+plain	F9	Alt+Ctrl+Meta	\x1b[20;15~
+plain	F9	Shift	\x1b[20;2~
+plain	F9	Shift+Alt	\x1b[20;4~
+plain	F9	Shift+Ctrl	\x1b[20;6~
+plain	F9	Shift+Alt+Ctrl	\x1b[20;8~
+plain	F9	Shift+Meta	\x1b[20;10~
+plain	F9	Shift+Alt+Meta	\x1b[20;12~
+plain	F9	Shift+Ctrl+Meta	\x1b[20;14~
+plain	F9	Shift+Alt+Ctrl+Meta	\x1b[20;16~
+plain	F10		\x1b[21~
+plain	F10	Alt	\x1b[21;3~
+plain	F10	Ctrl	\x1b[21;5~
+plain	F10	Alt+Ctrl	\x1b[21;7~
+plain	F10	Meta	\x1b[21;9~
+plain	F10	Alt+Meta	\x1b[21;11~
+plain	F10	Ctrl+Meta	\x1b[21;13~
+plain	F10	Alt+Ctrl+Meta	\x1b[21;15~
+plain	F10	Shift	\x1b[21;2~
+plain	F10	Shift+Alt	\x1b[21;4~
+plain	F10	Shift+Ctrl	\x1b[21;6~
+plain	F10	Shift+Alt+Ctrl	\x1b[21;8~
+plain	F10	Shift+Meta	\x1b[21;10~
+plain	F10	Shift+Alt+Meta	\x1b[21;12~
+plain	F10	Shift+Ctrl+Meta	\x1b[21;14~
+plain	F10	Shift+Alt+Ctrl+Meta	\x1b[21;16~
+plain	F11		\x1b[23~
+plain	F11	Alt	\x1b[23;3~
+plain	F11	Ctrl	\x1b[23;5~
+plain	F11	Alt+Ctrl	\x1b[23;7~
+plain	F11	Meta	\x1b[23;9~
+plain	F11	Alt+Meta	\x1b[23;11~
+plain	F11	Ctrl+Meta	\x1b[23;13~
+plain	F11	Alt+Ctrl+Meta	\x1b[23;15~
+plain	F11	Shift	\x1b[23;2~
+plain	F11	Shift+Alt	\x1b[23;4~
+plain	F11	Shift+Ctrl	\x1b[23;6~
+plain	F11	Shift+Alt+Ctrl	\x1b[23;8~
+plain	F11	Shift+Meta	\x1b[23;10~
+plain	F11	Shift+Alt+Meta	\x1b[23;12~
+plain	F11	Shift+Ctrl+Meta	\x1b[23;14~
+plain	F11	Shift+Alt+Ctrl+Meta	\x1b[23;16~
+plain	F12		\x1b[24~
+plain	F12	Alt	\x1b[24;3~
+plain	F12	Ctrl	\x1b[24;5~
+plain	F12	Alt+Ctrl	\x1b[24;7~
+plain	F12	Meta	\x1b[24;9~
+plain	F12	Alt+Meta	\x1b[24;11~
+plain	F12	Ctrl+Meta	\x1b[24;13~
+plain	F12	Alt+Ctrl+Meta	\x1b[24;15~
+plain	F12	Shift	\x1b[24;2~
+plain	F12	Shift+Alt	\x1b[24;4~
+plain	F12	Shift+Ctrl	\x1b[24;6~
+plain	F12	Shift+Alt+Ctrl	\x1b[24;8~
+plain	F12	Shift+Meta	\x1b[24;10~
+plain	F12	Shift+Alt+Meta	\x1b[24;12~
+plain	F12	Shift+Ctrl+Meta	\x1b[24;14~
+plain	F12	Shift+Alt+Ctrl+Meta	\x1b[24;16~
+plain	ContextMenu		
+plain	ContextMenu	Alt	
+plain	ContextMenu	Ctrl	
+plain	ContextMenu	Alt+Ctrl	
+plain	ContextMenu	Meta	
+plain	ContextMenu	Alt+Meta	
+plain	ContextMenu	Ctrl+Meta	
+plain	ContextMenu	Alt+Ctrl+Meta	
+plain	ContextMenu	Shift	
+plain	ContextMenu	Shift+Alt	
+plain	ContextMenu	Shift+Ctrl	
+plain	ContextMenu	Shift+Alt+Ctrl	
+plain	ContextMenu	Shift+Meta	
+plain	ContextMenu	Shift+Alt+Meta	
+plain	ContextMenu	Shift+Ctrl+Meta	
+plain	ContextMenu	Shift+Alt+Ctrl+Meta	
+plain	CapsLock		
+plain	CapsLock	Alt	
+plain	CapsLock	Ctrl	
+plain	CapsLock	Alt+Ctrl	
+plain	CapsLock	Meta	
+plain	CapsLock	Alt+Meta	
+plain	CapsLock	Ctrl+Meta	
+plain	CapsLock	Alt+Ctrl+Meta	
+plain	CapsLock	Shift	
+plain	CapsLock	Shift+Alt	
+plain	CapsLock	Shift+Ctrl	
+plain	CapsLock	Shift+Alt+Ctrl	
+plain	CapsLock	Shift+Meta	
+plain	CapsLock	Shift+Alt+Meta	
+plain	CapsLock	Shift+Ctrl+Meta	
+plain	CapsLock	Shift+Alt+Ctrl+Meta	
+plain	F13		
+plain	F13	Alt	
+plain	F13	Ctrl	
+plain	F13	Alt+Ctrl	
+plain	F13	Meta	
+plain	F13	Alt+Meta	
+plain	F13	Ctrl+Meta	
+plain	F13	Alt+Ctrl+Meta	
+plain	F13	Shift	
+plain	F13	Shift+Alt	
+plain	F13	Shift+Ctrl	
+plain	F13	Shift+Alt+Ctrl	
+plain	F13	Shift+Meta	
+plain	F13	Shift+Alt+Meta	
+plain	F13	Shift+Ctrl+Meta	
+plain	F13	Shift+Alt+Ctrl+Meta	
+application cursor keys (?1h)	Enter		\x0d
+application cursor keys (?1h)	Enter	Shift	\x0d
+application cursor keys (?1h)	Enter	Alt	\x1b\x0d
+application cursor keys (?1h)	Enter	Ctrl	\x0d
+application cursor keys (?1h)	Enter	Shift+Ctrl	\x0d
+application cursor keys (?1h)	Tab		\x09
+application cursor keys (?1h)	Tab	Shift	\x1b[Z<the focus leaves the terminal>
+application cursor keys (?1h)	Tab	Alt	\x09
+application cursor keys (?1h)	Tab	Ctrl	\x09
+application cursor keys (?1h)	Tab	Shift+Ctrl	\x1b[Z
+application cursor keys (?1h)	Backspace		\x7f
+application cursor keys (?1h)	Backspace	Shift	\x7f
+application cursor keys (?1h)	Backspace	Alt	\x1b\x7f
+application cursor keys (?1h)	Backspace	Ctrl	\x08
+application cursor keys (?1h)	Backspace	Shift+Ctrl	\x08
+application cursor keys (?1h)	Escape		\x1b
+application cursor keys (?1h)	Escape	Shift	\x1b
+application cursor keys (?1h)	Escape	Alt	\x1b\x1b
+application cursor keys (?1h)	Escape	Ctrl	\x1b
+application cursor keys (?1h)	Escape	Shift+Ctrl	\x1b
+application cursor keys (?1h)	Insert		\x1b[2~
+application cursor keys (?1h)	Insert	Shift	<pastes: see selection.tsv>
+application cursor keys (?1h)	Insert	Alt	\x1b[2~
+application cursor keys (?1h)	Delete		\x1b[3~
+application cursor keys (?1h)	Delete	Shift	\x1b[3;2~
+application cursor keys (?1h)	Delete	Alt	\x1b[3;3~
+application cursor keys (?1h)	Delete	Ctrl	\x1b[3;5~
+application cursor keys (?1h)	Delete	Shift+Ctrl	\x1b[3;6~
+application cursor keys (?1h)	Home		\x1bOH
+application cursor keys (?1h)	Home	Shift	\x1b[1;2H
+application cursor keys (?1h)	Home	Alt	\x1b[1;3H
+application cursor keys (?1h)	Home	Ctrl	\x1b[1;5H
+application cursor keys (?1h)	Home	Shift+Ctrl	\x1b[1;6H
+application cursor keys (?1h)	End		\x1bOF
+application cursor keys (?1h)	End	Shift	\x1b[1;2F
+application cursor keys (?1h)	End	Alt	\x1b[1;3F
+application cursor keys (?1h)	End	Ctrl	\x1b[1;5F
+application cursor keys (?1h)	End	Shift+Ctrl	\x1b[1;6F
+application cursor keys (?1h)	PageUp		\x1b[5~
+application cursor keys (?1h)	PageUp	Alt	\x1b[5~
+application cursor keys (?1h)	PageUp	Ctrl	\x1b[5;5~
+application cursor keys (?1h)	PageDown		\x1b[6~
+application cursor keys (?1h)	PageDown	Alt	\x1b[6~
+application cursor keys (?1h)	PageDown	Ctrl	\x1b[6;5~
+application cursor keys (?1h)	ArrowUp		\x1bOA
+application cursor keys (?1h)	ArrowUp	Shift	\x1b[1;2A
+application cursor keys (?1h)	ArrowUp	Alt	\x1b[1;3A
+application cursor keys (?1h)	ArrowUp	Ctrl	\x1b[1;5A
+application cursor keys (?1h)	ArrowUp	Shift+Ctrl	\x1b[1;6A
+application cursor keys (?1h)	ArrowDown		\x1bOB
+application cursor keys (?1h)	ArrowDown	Shift	\x1b[1;2B
+application cursor keys (?1h)	ArrowDown	Alt	\x1b[1;3B
+application cursor keys (?1h)	ArrowDown	Ctrl	\x1b[1;5B
+application cursor keys (?1h)	ArrowDown	Shift+Ctrl	\x1b[1;6B
+application cursor keys (?1h)	ArrowLeft		\x1bOD
+application cursor keys (?1h)	ArrowLeft	Shift	\x1b[1;2D
+application cursor keys (?1h)	ArrowLeft	Alt	\x1b[1;3D
+application cursor keys (?1h)	ArrowLeft	Ctrl	\x1b[1;5D
+application cursor keys (?1h)	ArrowLeft	Shift+Ctrl	\x1b[1;6D
+application cursor keys (?1h)	ArrowRight		\x1bOC
+application cursor keys (?1h)	ArrowRight	Shift	\x1b[1;2C
+application cursor keys (?1h)	ArrowRight	Alt	\x1b[1;3C
+application cursor keys (?1h)	ArrowRight	Ctrl	\x1b[1;5C
+application cursor keys (?1h)	ArrowRight	Shift+Ctrl	\x1b[1;6C
+application cursor keys (?1h)	F1		\x1bOP
+application cursor keys (?1h)	F1	Shift	\x1b[1;2P
+application cursor keys (?1h)	F1	Alt	\x1b[1;3P
+application cursor keys (?1h)	F1	Ctrl	\x1b[1;5P
+application cursor keys (?1h)	F1	Shift+Ctrl	\x1b[1;6P
+application cursor keys (?1h)	F2		\x1bOQ
+application cursor keys (?1h)	F2	Shift	\x1b[1;2Q
+application cursor keys (?1h)	F2	Alt	\x1b[1;3Q
+application cursor keys (?1h)	F2	Ctrl	\x1b[1;5Q
+application cursor keys (?1h)	F2	Shift+Ctrl	\x1b[1;6Q
+application cursor keys (?1h)	F3		\x1bOR
+application cursor keys (?1h)	F3	Shift	\x1b[1;2R
+application cursor keys (?1h)	F3	Alt	\x1b[1;3R
+application cursor keys (?1h)	F3	Ctrl	\x1b[1;5R
+application cursor keys (?1h)	F3	Shift+Ctrl	\x1b[1;6R
+application cursor keys (?1h)	F4		\x1bOS
+application cursor keys (?1h)	F4	Shift	\x1b[1;2S
+application cursor keys (?1h)	F4	Alt	\x1b[1;3S
+application cursor keys (?1h)	F4	Ctrl	\x1b[1;5S
+application cursor keys (?1h)	F4	Shift+Ctrl	\x1b[1;6S
+application cursor keys (?1h)	F5		\x1b[15~
+application cursor keys (?1h)	F5	Shift	\x1b[15;2~
+application cursor keys (?1h)	F5	Alt	\x1b[15;3~
+application cursor keys (?1h)	F5	Ctrl	\x1b[15;5~
+application cursor keys (?1h)	F5	Shift+Ctrl	\x1b[15;6~
+application cursor keys (?1h)	F6		\x1b[17~
+application cursor keys (?1h)	F6	Shift	\x1b[17;2~
+application cursor keys (?1h)	F6	Alt	\x1b[17;3~
+application cursor keys (?1h)	F6	Ctrl	\x1b[17;5~
+application cursor keys (?1h)	F6	Shift+Ctrl	\x1b[17;6~
+application cursor keys (?1h)	F7		\x1b[18~
+application cursor keys (?1h)	F7	Shift	\x1b[18;2~
+application cursor keys (?1h)	F7	Alt	\x1b[18;3~
+application cursor keys (?1h)	F7	Ctrl	\x1b[18;5~
+application cursor keys (?1h)	F7	Shift+Ctrl	\x1b[18;6~
+application cursor keys (?1h)	F8		\x1b[19~
+application cursor keys (?1h)	F8	Shift	\x1b[19;2~
+application cursor keys (?1h)	F8	Alt	\x1b[19;3~
+application cursor keys (?1h)	F8	Ctrl	\x1b[19;5~
+application cursor keys (?1h)	F8	Shift+Ctrl	\x1b[19;6~
+application cursor keys (?1h)	F9		\x1b[20~
+application cursor keys (?1h)	F9	Shift	\x1b[20;2~
+application cursor keys (?1h)	F9	Alt	\x1b[20;3~
+application cursor keys (?1h)	F9	Ctrl	\x1b[20;5~
+application cursor keys (?1h)	F9	Shift+Ctrl	\x1b[20;6~
+application cursor keys (?1h)	F10		\x1b[21~
+application cursor keys (?1h)	F10	Shift	\x1b[21;2~
+application cursor keys (?1h)	F10	Alt	\x1b[21;3~
+application cursor keys (?1h)	F10	Ctrl	\x1b[21;5~
+application cursor keys (?1h)	F10	Shift+Ctrl	\x1b[21;6~
+application cursor keys (?1h)	F11		\x1b[23~
+application cursor keys (?1h)	F11	Shift	\x1b[23;2~
+application cursor keys (?1h)	F11	Alt	\x1b[23;3~
+application cursor keys (?1h)	F11	Ctrl	\x1b[23;5~
+application cursor keys (?1h)	F11	Shift+Ctrl	\x1b[23;6~
+application cursor keys (?1h)	F12		\x1b[24~
+application cursor keys (?1h)	F12	Shift	\x1b[24;2~
+application cursor keys (?1h)	F12	Alt	\x1b[24;3~
+application cursor keys (?1h)	F12	Ctrl	\x1b[24;5~
+application cursor keys (?1h)	F12	Shift+Ctrl	\x1b[24;6~
+application keypad (ESC =)	Enter		\x0d
+application keypad (ESC =)	Tab		\x09
+application keypad (ESC =)	Backspace		\x7f
+application keypad (ESC =)	Escape		\x1b
+application keypad (ESC =)	Insert		\x1b[2~
+application keypad (ESC =)	Delete		\x1b[3~
+application keypad (ESC =)	Home		\x1b[H
+application keypad (ESC =)	End		\x1b[F
+application keypad (ESC =)	PageUp		\x1b[5~
+application keypad (ESC =)	PageDown		\x1b[6~
+application keypad (ESC =)	ArrowUp		\x1b[A
+application keypad (ESC =)	ArrowDown		\x1b[B
+application keypad (ESC =)	ArrowLeft		\x1b[D
+application keypad (ESC =)	ArrowRight		\x1b[C
+application keypad (ESC =)	F1		\x1bOP
+application keypad (ESC =)	F2		\x1bOQ
+application keypad (ESC =)	F3		\x1bOR
+application keypad (ESC =)	F4		\x1bOS
+application keypad (ESC =)	F5		\x1b[15~
+application keypad (ESC =)	F6		\x1b[17~
+application keypad (ESC =)	F7		\x1b[18~
+application keypad (ESC =)	F8		\x1b[19~
+application keypad (ESC =)	F9		\x1b[20~
+application keypad (ESC =)	F10		\x1b[21~
+application keypad (ESC =)	F11		\x1b[23~
+application keypad (ESC =)	F12		\x1b[24~
+Kitty keyboard asked for (CSI > 1 u)	Enter		\x0d
+Kitty keyboard asked for (CSI > 1 u)	Enter	Shift	\x0d
+Kitty keyboard asked for (CSI > 1 u)	Enter	Alt	\x1b\x0d
+Kitty keyboard asked for (CSI > 1 u)	Enter	Ctrl	\x0d
+Kitty keyboard asked for (CSI > 1 u)	Enter	Shift+Ctrl	\x0d
+Kitty keyboard asked for (CSI > 1 u)	Tab		\x09
+Kitty keyboard asked for (CSI > 1 u)	Tab	Shift	\x1b[Z<the focus leaves the terminal>
+Kitty keyboard asked for (CSI > 1 u)	Tab	Alt	\x09
+Kitty keyboard asked for (CSI > 1 u)	Tab	Ctrl	\x09
+Kitty keyboard asked for (CSI > 1 u)	Tab	Shift+Ctrl	\x1b[Z
+Kitty keyboard asked for (CSI > 1 u)	Backspace		\x7f
+Kitty keyboard asked for (CSI > 1 u)	Backspace	Shift	\x7f
+Kitty keyboard asked for (CSI > 1 u)	Backspace	Alt	\x1b\x7f
+Kitty keyboard asked for (CSI > 1 u)	Backspace	Ctrl	\x08
+Kitty keyboard asked for (CSI > 1 u)	Backspace	Shift+Ctrl	\x08
+Kitty keyboard asked for (CSI > 1 u)	Escape		\x1b
+Kitty keyboard asked for (CSI > 1 u)	Escape	Shift	\x1b
+Kitty keyboard asked for (CSI > 1 u)	Escape	Alt	\x1b\x1b
+Kitty keyboard asked for (CSI > 1 u)	Escape	Ctrl	\x1b
+Kitty keyboard asked for (CSI > 1 u)	Escape	Shift+Ctrl	\x1b
+Kitty keyboard asked for (CSI > 1 u)	Insert		\x1b[2~
+Kitty keyboard asked for (CSI > 1 u)	Insert	Shift	<pastes: see selection.tsv>
+Kitty keyboard asked for (CSI > 1 u)	Insert	Alt	\x1b[2~
+Kitty keyboard asked for (CSI > 1 u)	Delete		\x1b[3~
+Kitty keyboard asked for (CSI > 1 u)	Delete	Shift	\x1b[3;2~
+Kitty keyboard asked for (CSI > 1 u)	Delete	Alt	\x1b[3;3~
+Kitty keyboard asked for (CSI > 1 u)	Delete	Ctrl	\x1b[3;5~
+Kitty keyboard asked for (CSI > 1 u)	Delete	Shift+Ctrl	\x1b[3;6~
+Kitty keyboard asked for (CSI > 1 u)	Home		\x1b[H
+Kitty keyboard asked for (CSI > 1 u)	Home	Shift	\x1b[1;2H
+Kitty keyboard asked for (CSI > 1 u)	Home	Alt	\x1b[1;3H
+Kitty keyboard asked for (CSI > 1 u)	Home	Ctrl	\x1b[1;5H
+Kitty keyboard asked for (CSI > 1 u)	Home	Shift+Ctrl	\x1b[1;6H
+Kitty keyboard asked for (CSI > 1 u)	End		\x1b[F
+Kitty keyboard asked for (CSI > 1 u)	End	Shift	\x1b[1;2F
+Kitty keyboard asked for (CSI > 1 u)	End	Alt	\x1b[1;3F
+Kitty keyboard asked for (CSI > 1 u)	End	Ctrl	\x1b[1;5F
+Kitty keyboard asked for (CSI > 1 u)	End	Shift+Ctrl	\x1b[1;6F
+Kitty keyboard asked for (CSI > 1 u)	PageUp		\x1b[5~
+Kitty keyboard asked for (CSI > 1 u)	PageUp	Alt	\x1b[5~
+Kitty keyboard asked for (CSI > 1 u)	PageUp	Ctrl	\x1b[5;5~
+Kitty keyboard asked for (CSI > 1 u)	PageDown		\x1b[6~
+Kitty keyboard asked for (CSI > 1 u)	PageDown	Alt	\x1b[6~
+Kitty keyboard asked for (CSI > 1 u)	PageDown	Ctrl	\x1b[6;5~
+Kitty keyboard asked for (CSI > 1 u)	ArrowUp		\x1b[A
+Kitty keyboard asked for (CSI > 1 u)	ArrowUp	Shift	\x1b[1;2A
+Kitty keyboard asked for (CSI > 1 u)	ArrowUp	Alt	\x1b[1;3A
+Kitty keyboard asked for (CSI > 1 u)	ArrowUp	Ctrl	\x1b[1;5A
+Kitty keyboard asked for (CSI > 1 u)	ArrowUp	Shift+Ctrl	\x1b[1;6A
+Kitty keyboard asked for (CSI > 1 u)	ArrowDown		\x1b[B
+Kitty keyboard asked for (CSI > 1 u)	ArrowDown	Shift	\x1b[1;2B
+Kitty keyboard asked for (CSI > 1 u)	ArrowDown	Alt	\x1b[1;3B
+Kitty keyboard asked for (CSI > 1 u)	ArrowDown	Ctrl	\x1b[1;5B
+Kitty keyboard asked for (CSI > 1 u)	ArrowDown	Shift+Ctrl	\x1b[1;6B
+Kitty keyboard asked for (CSI > 1 u)	ArrowLeft		\x1b[D
+Kitty keyboard asked for (CSI > 1 u)	ArrowLeft	Shift	\x1b[1;2D
+Kitty keyboard asked for (CSI > 1 u)	ArrowLeft	Alt	\x1b[1;3D
+Kitty keyboard asked for (CSI > 1 u)	ArrowLeft	Ctrl	\x1b[1;5D
+Kitty keyboard asked for (CSI > 1 u)	ArrowLeft	Shift+Ctrl	\x1b[1;6D
+Kitty keyboard asked for (CSI > 1 u)	ArrowRight		\x1b[C
+Kitty keyboard asked for (CSI > 1 u)	ArrowRight	Shift	\x1b[1;2C
+Kitty keyboard asked for (CSI > 1 u)	ArrowRight	Alt	\x1b[1;3C
+Kitty keyboard asked for (CSI > 1 u)	ArrowRight	Ctrl	\x1b[1;5C
+Kitty keyboard asked for (CSI > 1 u)	ArrowRight	Shift+Ctrl	\x1b[1;6C
+Kitty keyboard asked for (CSI > 1 u)	F1		\x1bOP
+Kitty keyboard asked for (CSI > 1 u)	F1	Shift	\x1b[1;2P
+Kitty keyboard asked for (CSI > 1 u)	F1	Alt	\x1b[1;3P
+Kitty keyboard asked for (CSI > 1 u)	F1	Ctrl	\x1b[1;5P
+Kitty keyboard asked for (CSI > 1 u)	F1	Shift+Ctrl	\x1b[1;6P
+Kitty keyboard asked for (CSI > 1 u)	F2		\x1bOQ
+Kitty keyboard asked for (CSI > 1 u)	F2	Shift	\x1b[1;2Q
+Kitty keyboard asked for (CSI > 1 u)	F2	Alt	\x1b[1;3Q
+Kitty keyboard asked for (CSI > 1 u)	F2	Ctrl	\x1b[1;5Q
+Kitty keyboard asked for (CSI > 1 u)	F2	Shift+Ctrl	\x1b[1;6Q
+Kitty keyboard asked for (CSI > 1 u)	F3		\x1bOR
+Kitty keyboard asked for (CSI > 1 u)	F3	Shift	\x1b[1;2R
+Kitty keyboard asked for (CSI > 1 u)	F3	Alt	\x1b[1;3R
+Kitty keyboard asked for (CSI > 1 u)	F3	Ctrl	\x1b[1;5R
+Kitty keyboard asked for (CSI > 1 u)	F3	Shift+Ctrl	\x1b[1;6R
+Kitty keyboard asked for (CSI > 1 u)	F4		\x1bOS
+Kitty keyboard asked for (CSI > 1 u)	F4	Shift	\x1b[1;2S
+Kitty keyboard asked for (CSI > 1 u)	F4	Alt	\x1b[1;3S
+Kitty keyboard asked for (CSI > 1 u)	F4	Ctrl	\x1b[1;5S
+Kitty keyboard asked for (CSI > 1 u)	F4	Shift+Ctrl	\x1b[1;6S
+Kitty keyboard asked for (CSI > 1 u)	F5		\x1b[15~
+Kitty keyboard asked for (CSI > 1 u)	F5	Shift	\x1b[15;2~
+Kitty keyboard asked for (CSI > 1 u)	F5	Alt	\x1b[15;3~
+Kitty keyboard asked for (CSI > 1 u)	F5	Ctrl	\x1b[15;5~
+Kitty keyboard asked for (CSI > 1 u)	F5	Shift+Ctrl	\x1b[15;6~
+Kitty keyboard asked for (CSI > 1 u)	F6		\x1b[17~
+Kitty keyboard asked for (CSI > 1 u)	F6	Shift	\x1b[17;2~
+Kitty keyboard asked for (CSI > 1 u)	F6	Alt	\x1b[17;3~
+Kitty keyboard asked for (CSI > 1 u)	F6	Ctrl	\x1b[17;5~
+Kitty keyboard asked for (CSI > 1 u)	F6	Shift+Ctrl	\x1b[17;6~
+Kitty keyboard asked for (CSI > 1 u)	F7		\x1b[18~
+Kitty keyboard asked for (CSI > 1 u)	F7	Shift	\x1b[18;2~
+Kitty keyboard asked for (CSI > 1 u)	F7	Alt	\x1b[18;3~
+Kitty keyboard asked for (CSI > 1 u)	F7	Ctrl	\x1b[18;5~
+Kitty keyboard asked for (CSI > 1 u)	F7	Shift+Ctrl	\x1b[18;6~
+Kitty keyboard asked for (CSI > 1 u)	F8		\x1b[19~
+Kitty keyboard asked for (CSI > 1 u)	F8	Shift	\x1b[19;2~
+Kitty keyboard asked for (CSI > 1 u)	F8	Alt	\x1b[19;3~
+Kitty keyboard asked for (CSI > 1 u)	F8	Ctrl	\x1b[19;5~
+Kitty keyboard asked for (CSI > 1 u)	F8	Shift+Ctrl	\x1b[19;6~
+Kitty keyboard asked for (CSI > 1 u)	F9		\x1b[20~
+Kitty keyboard asked for (CSI > 1 u)	F9	Shift	\x1b[20;2~
+Kitty keyboard asked for (CSI > 1 u)	F9	Alt	\x1b[20;3~
+Kitty keyboard asked for (CSI > 1 u)	F9	Ctrl	\x1b[20;5~
+Kitty keyboard asked for (CSI > 1 u)	F9	Shift+Ctrl	\x1b[20;6~
+Kitty keyboard asked for (CSI > 1 u)	F10		\x1b[21~
+Kitty keyboard asked for (CSI > 1 u)	F10	Shift	\x1b[21;2~
+Kitty keyboard asked for (CSI > 1 u)	F10	Alt	\x1b[21;3~
+Kitty keyboard asked for (CSI > 1 u)	F10	Ctrl	\x1b[21;5~
+Kitty keyboard asked for (CSI > 1 u)	F10	Shift+Ctrl	\x1b[21;6~
+Kitty keyboard asked for (CSI > 1 u)	F11		\x1b[23~
+Kitty keyboard asked for (CSI > 1 u)	F11	Shift	\x1b[23;2~
+Kitty keyboard asked for (CSI > 1 u)	F11	Alt	\x1b[23;3~
+Kitty keyboard asked for (CSI > 1 u)	F11	Ctrl	\x1b[23;5~
+Kitty keyboard asked for (CSI > 1 u)	F11	Shift+Ctrl	\x1b[23;6~
+Kitty keyboard asked for (CSI > 1 u)	F12		\x1b[24~
+Kitty keyboard asked for (CSI > 1 u)	F12	Shift	\x1b[24;2~
+Kitty keyboard asked for (CSI > 1 u)	F12	Alt	\x1b[24;3~
+Kitty keyboard asked for (CSI > 1 u)	F12	Ctrl	\x1b[24;5~
+Kitty keyboard asked for (CSI > 1 u)	F12	Shift+Ctrl	\x1b[24;6~
+modifyOtherKeys asked for (CSI > 4;2 m)	a		a
+modifyOtherKeys asked for (CSI > 4;2 m)	a	Shift	A
+modifyOtherKeys asked for (CSI > 4;2 m)	a	Alt	\x1ba
+modifyOtherKeys asked for (CSI > 4;2 m)	a	Ctrl	\x01
+modifyOtherKeys asked for (CSI > 4;2 m)	b		b
+modifyOtherKeys asked for (CSI > 4;2 m)	b	Shift	B
+modifyOtherKeys asked for (CSI > 4;2 m)	b	Alt	\x1bb
+modifyOtherKeys asked for (CSI > 4;2 m)	b	Ctrl	\x02
+modifyOtherKeys asked for (CSI > 4;2 m)	c		c
+modifyOtherKeys asked for (CSI > 4;2 m)	c	Shift	C
+modifyOtherKeys asked for (CSI > 4;2 m)	c	Alt	\x1bc
+modifyOtherKeys asked for (CSI > 4;2 m)	c	Ctrl	\x03
+modifyOtherKeys asked for (CSI > 4;2 m)	Enter		\x0d
+modifyOtherKeys asked for (CSI > 4;2 m)	Enter	Shift	\x0d
+modifyOtherKeys asked for (CSI > 4;2 m)	Enter	Alt	\x1b\x0d
+modifyOtherKeys asked for (CSI > 4;2 m)	Enter	Ctrl	\x0d
+modifyOtherKeys asked for (CSI > 4;2 m)	Enter	Shift+Ctrl	\x0d
+modifyOtherKeys asked for (CSI > 4;2 m)	Tab		\x09
+modifyOtherKeys asked for (CSI > 4;2 m)	Tab	Shift	\x1b[Z<the focus leaves the terminal>
+modifyOtherKeys asked for (CSI > 4;2 m)	Tab	Alt	\x09
+modifyOtherKeys asked for (CSI > 4;2 m)	Tab	Ctrl	\x09
+modifyOtherKeys asked for (CSI > 4;2 m)	Tab	Shift+Ctrl	\x1b[Z
+modifyOtherKeys asked for (CSI > 4;2 m)	Backspace		\x7f
+modifyOtherKeys asked for (CSI > 4;2 m)	Backspace	Shift	\x7f
+modifyOtherKeys asked for (CSI > 4;2 m)	Backspace	Alt	\x1b\x7f
+modifyOtherKeys asked for (CSI > 4;2 m)	Backspace	Ctrl	\x08
+modifyOtherKeys asked for (CSI > 4;2 m)	Backspace	Shift+Ctrl	\x08
+modifyOtherKeys asked for (CSI > 4;2 m)	Escape		\x1b
+modifyOtherKeys asked for (CSI > 4;2 m)	Escape	Shift	\x1b
+modifyOtherKeys asked for (CSI > 4;2 m)	Escape	Alt	\x1b\x1b
+modifyOtherKeys asked for (CSI > 4;2 m)	Escape	Ctrl	\x1b
+modifyOtherKeys asked for (CSI > 4;2 m)	Escape	Shift+Ctrl	\x1b
+modifyOtherKeys asked for (CSI > 4;2 m)	Insert		\x1b[2~
+modifyOtherKeys asked for (CSI > 4;2 m)	Insert	Shift	<pastes: see selection.tsv>
+modifyOtherKeys asked for (CSI > 4;2 m)	Insert	Alt	\x1b[2~
+modifyOtherKeys asked for (CSI > 4;2 m)	Delete		\x1b[3~
+modifyOtherKeys asked for (CSI > 4;2 m)	Delete	Shift	\x1b[3;2~
+modifyOtherKeys asked for (CSI > 4;2 m)	Delete	Alt	\x1b[3;3~
+modifyOtherKeys asked for (CSI > 4;2 m)	Delete	Ctrl	\x1b[3;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	Delete	Shift+Ctrl	\x1b[3;6~
+modifyOtherKeys asked for (CSI > 4;2 m)	Home		\x1b[H
+modifyOtherKeys asked for (CSI > 4;2 m)	Home	Shift	\x1b[1;2H
+modifyOtherKeys asked for (CSI > 4;2 m)	Home	Alt	\x1b[1;3H
+modifyOtherKeys asked for (CSI > 4;2 m)	Home	Ctrl	\x1b[1;5H
+modifyOtherKeys asked for (CSI > 4;2 m)	Home	Shift+Ctrl	\x1b[1;6H
+modifyOtherKeys asked for (CSI > 4;2 m)	End		\x1b[F
+modifyOtherKeys asked for (CSI > 4;2 m)	End	Shift	\x1b[1;2F
+modifyOtherKeys asked for (CSI > 4;2 m)	End	Alt	\x1b[1;3F
+modifyOtherKeys asked for (CSI > 4;2 m)	End	Ctrl	\x1b[1;5F
+modifyOtherKeys asked for (CSI > 4;2 m)	End	Shift+Ctrl	\x1b[1;6F
+modifyOtherKeys asked for (CSI > 4;2 m)	PageUp		\x1b[5~
+modifyOtherKeys asked for (CSI > 4;2 m)	PageUp	Alt	\x1b[5~
+modifyOtherKeys asked for (CSI > 4;2 m)	PageUp	Ctrl	\x1b[5;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	PageDown		\x1b[6~
+modifyOtherKeys asked for (CSI > 4;2 m)	PageDown	Alt	\x1b[6~
+modifyOtherKeys asked for (CSI > 4;2 m)	PageDown	Ctrl	\x1b[6;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowUp		\x1b[A
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowUp	Shift	\x1b[1;2A
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowUp	Alt	\x1b[1;3A
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowUp	Ctrl	\x1b[1;5A
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowUp	Shift+Ctrl	\x1b[1;6A
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowDown		\x1b[B
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowDown	Shift	\x1b[1;2B
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowDown	Alt	\x1b[1;3B
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowDown	Ctrl	\x1b[1;5B
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowDown	Shift+Ctrl	\x1b[1;6B
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowLeft		\x1b[D
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowLeft	Shift	\x1b[1;2D
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowLeft	Alt	\x1b[1;3D
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowLeft	Ctrl	\x1b[1;5D
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowLeft	Shift+Ctrl	\x1b[1;6D
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowRight		\x1b[C
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowRight	Shift	\x1b[1;2C
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowRight	Alt	\x1b[1;3C
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowRight	Ctrl	\x1b[1;5C
+modifyOtherKeys asked for (CSI > 4;2 m)	ArrowRight	Shift+Ctrl	\x1b[1;6C
+modifyOtherKeys asked for (CSI > 4;2 m)	F1		\x1bOP
+modifyOtherKeys asked for (CSI > 4;2 m)	F1	Shift	\x1b[1;2P
+modifyOtherKeys asked for (CSI > 4;2 m)	F1	Alt	\x1b[1;3P
+modifyOtherKeys asked for (CSI > 4;2 m)	F1	Ctrl	\x1b[1;5P
+modifyOtherKeys asked for (CSI > 4;2 m)	F1	Shift+Ctrl	\x1b[1;6P
+modifyOtherKeys asked for (CSI > 4;2 m)	F2		\x1bOQ
+modifyOtherKeys asked for (CSI > 4;2 m)	F2	Shift	\x1b[1;2Q
+modifyOtherKeys asked for (CSI > 4;2 m)	F2	Alt	\x1b[1;3Q
+modifyOtherKeys asked for (CSI > 4;2 m)	F2	Ctrl	\x1b[1;5Q
+modifyOtherKeys asked for (CSI > 4;2 m)	F2	Shift+Ctrl	\x1b[1;6Q
+modifyOtherKeys asked for (CSI > 4;2 m)	F3		\x1bOR
+modifyOtherKeys asked for (CSI > 4;2 m)	F3	Shift	\x1b[1;2R
+modifyOtherKeys asked for (CSI > 4;2 m)	F3	Alt	\x1b[1;3R
+modifyOtherKeys asked for (CSI > 4;2 m)	F3	Ctrl	\x1b[1;5R
+modifyOtherKeys asked for (CSI > 4;2 m)	F3	Shift+Ctrl	\x1b[1;6R
+modifyOtherKeys asked for (CSI > 4;2 m)	F4		\x1bOS
+modifyOtherKeys asked for (CSI > 4;2 m)	F4	Shift	\x1b[1;2S
+modifyOtherKeys asked for (CSI > 4;2 m)	F4	Alt	\x1b[1;3S
+modifyOtherKeys asked for (CSI > 4;2 m)	F4	Ctrl	\x1b[1;5S
+modifyOtherKeys asked for (CSI > 4;2 m)	F4	Shift+Ctrl	\x1b[1;6S
+modifyOtherKeys asked for (CSI > 4;2 m)	F5		\x1b[15~
+modifyOtherKeys asked for (CSI > 4;2 m)	F5	Shift	\x1b[15;2~
+modifyOtherKeys asked for (CSI > 4;2 m)	F5	Alt	\x1b[15;3~
+modifyOtherKeys asked for (CSI > 4;2 m)	F5	Ctrl	\x1b[15;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	F5	Shift+Ctrl	\x1b[15;6~
+modifyOtherKeys asked for (CSI > 4;2 m)	F6		\x1b[17~
+modifyOtherKeys asked for (CSI > 4;2 m)	F6	Shift	\x1b[17;2~
+modifyOtherKeys asked for (CSI > 4;2 m)	F6	Alt	\x1b[17;3~
+modifyOtherKeys asked for (CSI > 4;2 m)	F6	Ctrl	\x1b[17;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	F6	Shift+Ctrl	\x1b[17;6~
+modifyOtherKeys asked for (CSI > 4;2 m)	F7		\x1b[18~
+modifyOtherKeys asked for (CSI > 4;2 m)	F7	Shift	\x1b[18;2~
+modifyOtherKeys asked for (CSI > 4;2 m)	F7	Alt	\x1b[18;3~
+modifyOtherKeys asked for (CSI > 4;2 m)	F7	Ctrl	\x1b[18;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	F7	Shift+Ctrl	\x1b[18;6~
+modifyOtherKeys asked for (CSI > 4;2 m)	F8		\x1b[19~
+modifyOtherKeys asked for (CSI > 4;2 m)	F8	Shift	\x1b[19;2~
+modifyOtherKeys asked for (CSI > 4;2 m)	F8	Alt	\x1b[19;3~
+modifyOtherKeys asked for (CSI > 4;2 m)	F8	Ctrl	\x1b[19;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	F8	Shift+Ctrl	\x1b[19;6~
+modifyOtherKeys asked for (CSI > 4;2 m)	F9		\x1b[20~
+modifyOtherKeys asked for (CSI > 4;2 m)	F9	Shift	\x1b[20;2~
+modifyOtherKeys asked for (CSI > 4;2 m)	F9	Alt	\x1b[20;3~
+modifyOtherKeys asked for (CSI > 4;2 m)	F9	Ctrl	\x1b[20;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	F9	Shift+Ctrl	\x1b[20;6~
+modifyOtherKeys asked for (CSI > 4;2 m)	F10		\x1b[21~
+modifyOtherKeys asked for (CSI > 4;2 m)	F10	Shift	\x1b[21;2~
+modifyOtherKeys asked for (CSI > 4;2 m)	F10	Alt	\x1b[21;3~
+modifyOtherKeys asked for (CSI > 4;2 m)	F10	Ctrl	\x1b[21;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	F10	Shift+Ctrl	\x1b[21;6~
+modifyOtherKeys asked for (CSI > 4;2 m)	F11		\x1b[23~
+modifyOtherKeys asked for (CSI > 4;2 m)	F11	Shift	\x1b[23;2~
+modifyOtherKeys asked for (CSI > 4;2 m)	F11	Alt	\x1b[23;3~
+modifyOtherKeys asked for (CSI > 4;2 m)	F11	Ctrl	\x1b[23;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	F11	Shift+Ctrl	\x1b[23;6~
+modifyOtherKeys asked for (CSI > 4;2 m)	F12		\x1b[24~
+modifyOtherKeys asked for (CSI > 4;2 m)	F12	Shift	\x1b[24;2~
+modifyOtherKeys asked for (CSI > 4;2 m)	F12	Alt	\x1b[24;3~
+modifyOtherKeys asked for (CSI > 4;2 m)	F12	Ctrl	\x1b[24;5~
+modifyOtherKeys asked for (CSI > 4;2 m)	F12	Shift+Ctrl	\x1b[24;6~
+number pad	0		0
+number pad	1		1
+number pad	2		2
+number pad	3		3
+number pad	4		4
+number pad	5		5
+number pad	6		6
+number pad	7		7
+number pad	8		8
+number pad	9		9
+number pad	*		*
+number pad	+		+
+number pad	-		-
+number pad	.		.
+number pad	/		/
+number pad	Enter		\x0d
+number pad	Enter	Alt	\x1b\x0d
+number pad	Enter	Ctrl	\x0d
+number pad, application keypad	0		0
+number pad, application keypad	1		1
+number pad, application keypad	2		2
+number pad, application keypad	3		3
+number pad, application keypad	4		4
+number pad, application keypad	5		5
+number pad, application keypad	6		6
+number pad, application keypad	7		7
+number pad, application keypad	8		8
+number pad, application keypad	9		9
+number pad, application keypad	*		*
+number pad, application keypad	+		+
+number pad, application keypad	-		-
+number pad, application keypad	.		.
+number pad, application keypad	/		/
+number pad, application keypad	Enter		\x0d
+other layouts	AltGr+q gives @, German		@
+other layouts	Ctrl+Alt+q types @, which is how Windows gives AltGr		\x1b\x11
+other layouts	AltGr+e gives \xe2\x82\xac		\xe2\x82\xac
+other layouts	\xc3\xb6, German		\xc3\xb6
+other layouts	a dead key alone		
+other layouts	Cyrillic \xd1\x84		\xd1\x84
+other layouts	Ctrl and Cyrillic \xd1\x81, which is on C		\x03
+other layouts	Alt and Cyrillic \xd1\x81		\x1bc
+held key	a, repeating since before the terminal had the focus		
+held key	a, pressed again		a
+60 lines of output	PageUp	Shift	<nothing; shown from row 44 of 52, 9 rows>
+60 lines of output	PageUp	Shift	<nothing; shown from row 36 of 52, 9 rows>
+60 lines of output	PageDown	Shift	<nothing; shown from row 44 of 52, 9 rows>
+60 lines of output	a		a<shown from row 52>

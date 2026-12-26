@@ -1,0 +1,10 @@
+/// HTTP and WebSockets on the loopback address, with the rules of today's server.
+/// It knows nothing about Herdr, tickets or sign-in.
+Package {
+    name: "serve"
+    caps: [.Clock, .Net, .Scheduler]
+    test_caps: [.Clock, .Net, .Scheduler]
+    deps: [
+        Dep { name: "core", caps: [] }
+    ]
+}

@@ -1,0 +1,182 @@
+/// What the person does on the page, and what the browser says about the page itself.
+namespace page.shell
+
+fn Page.heard(mut p: Page, e: page.dom.Heard) {
+    match e.sound {
+        .Click => {
+            if p.settings_drops(e) || p.sheets_drop(e) { return }
+            let drop = p.a.taps.drops_tap(p.a.clock) || p.term is .Some(t) && t.drops_tap(p.d, p.a, e)
+                || p.on_tickets() && p.tickets.drops(p.d, e.target, p.a.clock) || p.shared_drops(e)
+            if drop {
+                p.d.out.ignore()
+                return
+            }
+            p.press(e.target)
+        }
+        .Keydown => {
+            if p.a.taps.drops_key(e.again) {
+                p.d.out.ignore()
+            } else if p.settings.key(mut p.d, e) || p.sheets_key(e) {
+                return
+            } else if p.term.is_some() {
+                p.with_term { t, d, a =>
+                    if e.key == "Escape" && (t.strip.is_open() || t.tickets.is_open(d)) {
+                        d.out.prevent()
+                        if t.tickets.close(mut d, true, t.strip.more) { a.taps.changed = a.clock }
+                        t.close_strip(mut d, mut a, true)
+                    } else if e.key == "Escape" && d.is_in(e.target, t.header) && t.close_search(mut d) {
+                        d.out.prevent()
+                        return
+                    }
+                    if d.is_in(e.target, t.mount) { t.heard(mut d, a, e) } else { t.desk.heard(mut d, mut a.saved, e) }
+                }
+            } else if p.on_home() {
+                p.home.key(mut p.d, side_of(p.sides, p.side, p.blank), e)
+            } else if p.on_tickets() && e.key == "Escape" && !e.again && p.links.href == "" && p.tickets.escape(mut p.d, p.a.clock) {
+                return
+            } else if p.on_file() {
+                p.shared_key(e)
+            } else if p.on_tickets() && e.key == "Enter" && !e.again && p.d.value_of(e.target, .Role) == "link" {
+                p.d.out.prevent()
+                p.press(e.target)
+            }
+        }
+        .MouseDown => {
+            if p.settings_drops(e) || p.sheets_drop(e) { return }
+            if p.on_tickets() && p.tickets.drops(p.d, e.target, p.a.clock) || p.shared_drops(e) {
+                p.d.out.ignore()
+            }
+            p.with_term { t, d, a => t.heard(mut d, a, e) }
+        }
+        .FocusOut => p.with_term { t, d, a => if e.node == t.mount { t.heard(mut d, a, e) } else { t.desk.heard(mut d, mut a.saved, e) } }
+        .Keyup | .MouseMove | .BeforeInput | .Paste => p.with_term { t, d, a => t.heard(mut d, a, e) }
+        .FocusIn => if p.on_home() { p.home.focused(p.d, e.target) } else { p.with_term { t, d, _ => t.desk.left_menu(mut d, e.target, false) } }
+        .Input => {
+            if p.on_home() {
+                if e.target == p.home.input { p.home.typed(mut p.d, side_of(p.sides, p.side, p.blank), e.value) } else { p.home.filled(mut p.d, e.target, e.value) }
+            }
+            p.typed_name(e.target, e.value)
+            p.sheets.filled(e.target, e.value)
+            p.projects.filled(mut p.d, p.board, e.target, e.value)
+            p.hear_desk(e)
+            p.settings.ticked(mut p.d, e.target, e.value)
+            if p.on_tickets() { p.tickets.typed_in(mut p.d, p.board, e.target, e.value, p.a.clock) }
+        }
+        .Submit => {
+            p.home.submit(mut p.d, side_of(p.sides, p.side, p.blank), e.target)
+            if p.on_tickets() { p.tickets.submit(mut p.d, p.board, e.target, p.a.clock) }
+            let at = p.moment()
+            p.sheets.submit(mut p.d, p.board, e.target, at)
+            p.projects.submit(mut p.d, p.board, e.target)
+            p.hear_desk(e)
+        }
+        .CompositionStart | .CompositionEnd | .Broken => p.hear_desk(e)
+        .Close => {
+            if e.node == p.links.dialog {
+                p.a.taps.sheet_closed(p.a.clock)
+                p.links.closed(mut p.d)
+                return
+            }
+            if e.node == p.shared.links.dialog {
+                p.a.taps.sheet_closed(p.a.clock)
+                p.shared.links.closed(mut p.d)
+                return
+            }
+            p.with_term { t, d, a =>
+                a.taps.sheet_closed(a.clock)
+                if e.target == t.links.dialog { t.links.closed(mut d) } else { t.desk.sheet_closed() }
+            }
+        }
+        .PointerDown => p.with_term { t, d, a =>
+            if !d.is_in(e.target, t.tickets.root) && t.tickets.close(mut d, false, t.strip.more) { a.taps.changed = a.clock }
+            if !d.is_in(e.target, t.strip.node) && !d.is_in(e.target, t.strip.more) { t.close_strip(mut d, mut a, false) }
+            t.desk.left_menu(mut d, e.target, true)
+        }
+        .HashChange => {
+            p.hash = e.hash.clone()
+            if p.enter_invitation() { return }
+            p.since = p.a.clock
+            p.projects.leave_page(mut p.d)
+            p.sheets.leave_page(mut p.d)
+            // Another tab may have changed it.
+            page.reader.Saved.load(mut p.d)
+            p.ask(.Moved { old: e.old_hash.clone() }, page.dom.NONE)
+        }
+        .PopState => p.going_back = false
+        .Offline => p.live.away = true
+        .Online => p.resume()
+        .PageHide => {
+            p.live.away = true
+            // A page that the browser keeps for Back must not hold its terminal open.
+            if e.cached { p.close_terminal() }
+        }
+        .PageShow => {
+            p.resume()
+            if e.cached && read_route(p.hash).is_some() { p.draw() }
+        }
+        .Visibility => {
+            if p.a.visible { p.resume() } else { p.live.away = true }
+            p.with_term { t, d, a => t.seen(mut d, a) }
+        }
+    }
+}
+
+/// Something was typed in one of the page's own boxes.
+priv fn Page.hear_desk(mut p: Page, e: page.dom.Heard) {
+    p.with_term { t, d, a =>
+        t.desk.heard(mut d, mut a.saved, e)
+        t.settle(mut d, mut a)
+    }
+}
+
+fn Page.press(mut p: Page, target: page.dom.Node) {
+    if p.d.is_in(target, page.dom.SHEETS) {
+        p.press_settings(target)
+        return
+    }
+    let at = p.moment()
+    if p.sheets.press(mut p.d, p.board, target, at) || p.projects.press(mut p.d, p.board, target) { return }
+    let n = p.d.actor(target)
+    if p.on_file() && p.d.is_in(n, p.shared.links.dialog) {
+        // The sheet below answers it.
+    } else if p.shared.over && p.d.is_in(target, p.shared.view.layer) || p.on_shared() {
+        p.shared.view.press(mut p.d, p.board.list.tickets, target, p.a.clock, p.a.taps.after_sheet(p.a.clock))
+        return
+    } else if p.on_tickets() && !p.d.is_in(n, p.links.dialog) {
+        p.tickets.press(mut p.d, p.board, target, p.a.clock, p.a.taps.after_sheet(p.a.clock))
+        return
+    }
+    match if n == page.dom.NONE { 0 } else { p.d.item(n).act } {
+        page.home.SETTINGS => {
+            p.with_term { t, d, a => t.close_after(mut d, mut a, n) }
+            p.show_settings()
+        }
+        LEAVE => p.leave_terminal()
+        SIGN_IN => p.press_sign_in()
+        TRUST => p.press_trust()
+        SHOW_HERE => {
+            p.with_term { t, d, a => let _ = t.press(mut d, mut a, target, n, SHOW_HERE) }
+            p.show_shared_here()
+        }
+        CONTROL => p.with_term { t, d, a => t.press_control(mut d, mut a) }
+        LINK_OPEN | LINK_CANCEL | LINK_LAYER => {
+            let (sheet, href) = if p.term is .Some(t) { (t.links.dialog, t.links.href.clone()) } else if p.on_file() {
+                (p.shared.links.dialog, p.shared.links.href.clone())
+            } else {
+                (p.links.dialog, p.links.href.clone())
+            }
+            // The rest of a double tap on a link must not open it before its address was seen.
+            if (p.on_tickets() || p.on_shared()) && p.a.clock - p.link_asked < DOUBLE_TAP { return }
+            // Around the sheet is still the sheet, for the browser.
+            if n == sheet && target != n { return }
+            if p.d.item(n).act == LINK_OPEN && href != "" { p.d.out.open_tab(href) }
+            p.a.taps.sheet_closed(p.a.clock)
+            p.d.out.close_dialog(sheet)
+        }
+        act => {
+            p.with_term { t, d, a => let _ = t.press(mut d, mut a, target, n, act) }
+            p.leave_by_menu()
+            if p.on_home() { p.home.press(mut p.d, side_of(p.sides, p.side, p.blank), target) }
+        }
+    }
+}

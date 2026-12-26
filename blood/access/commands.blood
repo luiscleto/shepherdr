@@ -1,0 +1,65 @@
+/// `shepherdr access …`, for the person at the machine while Shepherdr is stopped.
+namespace access
+
+/// Opens the state at `path` for a command, which no other Shepherdr may hold then. Close it with
+/// `end_commands`.
+pub fn open_commands(arguments: Vec<str>, path: str) -> Manager needs { core.owner.Owner, std.sys.Clock, std.sys.Fs } fails { Broken } {
+    if arguments.len() == 0 { fail broken("usage: shepherdr access invite|devices|revoke <trust-id>|reset") }
+    let store = open_stopped(path)?
+    manager_of(move store)?
+}
+
+pub fn end_commands(move m: Manager) needs { std.sys.Fs } { provide { NoPages() } { end_manager(move m) } }
+
+/// Runs a command, and gives what it prints. With an error, nothing is printed but that.
+pub fn run_command(m: Manager, arguments: Vec<str>) -> str
+    needs { core.owner.Owner, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Broken } {
+    provide { NoPages() } { command(m, arguments)? }
+}
+
+priv fn command(m: Manager, arguments: Vec<str>) -> str
+    needs { core.owner.Owner, Notices, Pages, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Broken } {
+    match arguments[0] {
+        "invite" => {
+            if arguments.len() != 1 { fail broken("usage: shepherdr access invite") }
+            let (link, ends) = invite(m, .None) catch { n => fail broken(text_of(n)) }
+            "${invitation_text(link)}Expires: ${ends.rfc3339()}\n"
+        }
+        "devices" => {
+            if arguments.len() != 1 { fail broken("usage: shepherdr access devices") }
+            let devices = devices(m)
+            if devices.len() == 0 { return "No trusted sign-ins.\n" }
+            let out = ""
+            for d in devices {
+                out.push("${shown_label(d.label)}\n  trust ID ${d.trust_id}\n")
+                out.push("  created ${d.created_at.rfc3339()}; last used ${d.last_used_at.rfc3339()}\n")
+                out.push("  backup eligible: ${d.backup_eligible}; backup state last reported by this passkey at ${d.backup_observed_at.rfc3339()}: ${d.backup_state}\n")
+            }
+            out
+        }
+        "revoke" => {
+            if arguments.len() != 2 { fail broken("usage: shepherdr access revoke <trust-id>") }
+            let r = revoke(m, .None, arguments[1]) catch { n => fail broken(text_of(n)) }
+            if r.unfinished is .Some(why) { fail broken("access was revoked, but notification cleanup must be retried: $why") }
+            "Trusted sign-in removed: ${shown_label(r.label)}\n"
+        }
+        "reset" => {
+            if arguments.len() != 1 { fail broken("usage: shepherdr access reset") }
+            reset(m) catch { n => fail broken(text_of(n)) }
+            if Notices.reset() is .Some(why) { fail broken("access was reset, but notification cleanup must be retried: $why") }
+            "Protected access reset. All trusted sign-ins were removed. The next protected start will print a new invitation.\n"
+        }
+        _ => fail broken("unknown access command ${core.text.quote(arguments[0])}")
+    }
+}
+
+priv fn shown_label(label: str) -> str {
+    let plain = core.text.trim(label)
+    if plain.len == 0 { core.text.quote("Trusted sign-in") } else { core.text.quote(plain) }
+}
+
+/// What the terminal shows to trust a device, also at the first start.
+pub fn invitation_text(link: str) -> str {
+    let code = if access.qr.Code.of(link) is .Some(c) { c.lines() } else { "" }
+    "Trust this device\nOpen this link on that computer, or scan the QR code on a phone.\n$link\n$code"
+}

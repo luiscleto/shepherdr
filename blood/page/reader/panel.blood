@@ -1,0 +1,57 @@
+/// The panel for files alone, which Attach files opens over the terminal. Its files go to the
+/// cursor by themselves. They are not the message's, and the message's are not here. Only one of
+/// the panel and the message box is open, and what is in the other one stays.
+namespace page.reader
+
+struct Panel { node: page.dom.Node, list: FileList, pickers: [page.dom.Node; 2], insert: page.dom.Node, close: page.dom.Node }
+
+fn Panel.new(mut d: page.dom.Tree) -> Panel {
+    let node = d.make(.Div, "files-panel", "")
+    d.attr(node, .Role, "group")
+    d.attr(node, .AriaLabel, "Attach files")
+    d.flag(node, .Hidden, true)
+    let list = FileList.new(mut d, "Files to insert")
+    let row = d.make(.Div, "files-panel-row", "")
+    let pickers = [d.button("", "Photos", PHOTOS), d.button("", "Files", FILES)]
+    name(mut d, pickers[0], "Choose photos")
+    name(mut d, pickers[1], "Choose files")
+    let insert = d.button("files-panel-insert", "Insert files", INSERT_FILES)
+    let close = icon_button(mut d, "reader-icon-button", "Close files", CLOSE_ICON, CLOSE_PANEL)
+    d.add(row, [pickers[0], pickers[1], insert, close])
+    d.add(node, [list.node, list.photos, list.others, row])
+    Panel { node, list: move list, pickers, insert, close }
+}
+
+fn Panel.open(p: Panel, d: page.dom.Tree) -> bool { !d.has(p.node, .Hidden) }
+
+/// `may` says that files could go to the terminal now.
+fn Panel.sync(p: Panel, mut d: page.dom.Tree, may: bool) {
+    let on = may && !p.list.sending
+    for n in p.pickers { d.flag(n, .Disabled, !on) }
+    d.flag(p.insert, .Disabled, !on || !p.list.has())
+    d.flag(p.close, .Disabled, p.list.sending)
+}
+
+fn View.show_panel(mut v: View, mut d: page.dom.Tree) {
+    if v.visible || v.list.sending { return }
+    v.hide_composer(mut d)
+    d.flag(v.panel.node, .Hidden, false)
+}
+
+fn View.hide_panel(v: View, mut d: page.dom.Tree) { if !v.panel.list.sending { d.flag(v.panel.node, .Hidden, true) } }
+
+/// Attach files opens the panel and closes it.
+fn Desk.toggle_panel(mut k: Desk, mut d: page.dom.Tree) {
+    if k.view is .Some(v) && v.panel.open(d) { return k.close_panel(mut d) }
+    k.with_view { v => v.show_panel(mut d) }
+}
+
+/// Its files stay. Those that weren't sent are no longer in the way of anything else.
+fn Desk.close_panel(mut k: Desk, mut d: page.dom.Tree) {
+    let waits = k.from_panel && (k.files == State.Failed || k.files == State.Occupied)
+    if waits { k.files = .Ready }
+    k.with_view { v =>
+        v.hide_panel(mut d)
+        if waits { v.say_nothing(mut d) }
+    }
+}

@@ -1,0 +1,57 @@
+/// Tests of the ways from Home to tickets and shared files.
+namespace page.home
+
+priv fn pages(move projects: Option<Vec<ProjectName>>) -> Pages {
+    Pages { tickets: .Some(3), shared: .Some(120), makes_projects: true, spaces: [TicketSpace { herdr: .Tui, id: "w", key: "00000000000000aa", projects }] }
+}
+
+/// What the open menu offers.
+priv fn Try.offered(mut t: Try, key: str) -> str {
+    let m = t.v.menus.get_cloned_str(key).map({ move m => (m.trigger, m.menu) }) ?? (NONE, NONE)
+    t.press(m.0)
+    let all = ""
+    for n in t.d.item(m.1).kids { all.push(if all == "" { read(t.d, n) } else { "\n${read(t.d, n)}" }) }
+    all
+}
+
+priv fn Try.went(mut t: Try) -> Vec<Door> { [d.clone() for w in std.mem.take(mut t.v.wants) if w is .Go(d)] }
+
+test "the buttons show only what is there, with their numbers" {
+    let t = opened(.Tui, false)
+    assert t.d.item(t.v.doors.row).kids == [t.v.doors.settings]
+    t.v.pages = pages(.None)
+    t.v.draw(mut t.d, t.s.tui, how(.Tui, .All, true))
+    assert read(t.d, t.v.doors.row) == "3|99+"
+    assert t.d.value_of(t.v.doors.tickets.button, .AriaLabel) == "Tickets, 3 for you"
+    assert t.d.value_of(t.v.doors.shared.button, .AriaLabel) == "Shared files, 120 new"
+    t.press(t.v.doors.tickets.button)
+    t.press(t.v.doors.shared.button)
+    assert t.went() == [Door.Tickets, .Shared]
+    t.v.pages.tickets = .Some(0)
+    t.v.pages.shared = .None
+    t.v.draw(mut t.d, t.s.tui, how(.Tui, .All, true))
+    assert read(t.d, t.v.doors.row) == "" && t.d.value_of(t.v.doors.tickets.button, .AriaLabel) == "Tickets"
+    assert t.d.item(t.v.doors.row).kids == [t.v.doors.tickets.button, t.v.doors.settings]
+}
+
+test "a menu's ticket items come before what closes the space, and say what they are for" {
+    let t = opened(.Tui, false)
+    let without = t.offered("terminal:p")
+    assert !without.contains("icket")
+    let dots = t.v.menus.get_cloned_str("terminal:p").map({ move m => m.trigger }) ?? NONE
+    t.press(dots)
+    t.v.pages = pages(.Some([ProjectName { id: "00000000000000b1", name: "Close workspace" }]))
+    t.v.draw(mut t.d, t.s.tui, how(.Tui, .All, true))
+    let all = t.offered("terminal:p")
+    assert all.contains("New ticket\nNew project\nAssigned to this ")
+    assert all.contains("\nTickets for this workspace\nTickets in |Close workspace\nClose workspace")
+    t.say("Tickets in ")
+    assert t.went() == [Door.TicketsIn { project: "00000000000000b1" }]
+    t.menu("New project")
+    assert t.went() == [Door.NewProject { space: "00000000000000aa" }]
+    // Projects that can't be read take only their own items away.
+    t.v.pages = pages(.None)
+    t.v.draw(mut t.d, t.s.tui, how(.Tui, .All, true))
+    let fewer = t.offered("terminal:p")
+    assert fewer.contains("New ticket\nAssigned to this ") && !fewer.contains("project") && !fewer.contains("Tickets")
+}

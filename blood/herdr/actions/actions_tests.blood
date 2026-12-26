@@ -1,0 +1,47 @@
+namespace herdr.actions
+
+priv fn terminal(address: str, parent: Option<str>) -> herdr.core.Terminal {
+    let labels: std.BTreeMap<str, str> = std.BTreeMap.new()
+    labels.insert("herdr.space", "sp1")
+    labels.insert("herdr.tab", "tb1")
+    herdr.core.Terminal {
+        address: address.clone(), argv: ["sh"], created_ms: 1, cwd: "/x", die_with_parent: false, foreground: .None, labels: core.json.Object { entries: move labels }
+        name: .None, parent: parent.clone(), pid: .None, status: .None, title: "", turn: 0
+    }
+}
+
+test "closes those that were started last first, even if they claim each other" {
+    let read = herdr.core.Read {
+        id: "c", version: "0.1.23", document: core.json.Raw { doc: std.bytes.of_str("{\"spaces\":[]}") }
+        terminals: [terminal("t1", .None), terminal("t2", .Some("t1")), terminal("t3", .Some("t2")), terminal("t4", .None), terminal("t5", .Some("gone"))]
+    }
+    let home = herdr.core.project(read, "", |_| "")?.home
+    let v = View { read, home }
+    assert closing_order(v, "sp1") == ["t3", "t2", "t1", "t4", "t5"]
+    assert closing_order(v, "sp2") == []
+    v.read.terminals[0].parent = .Some("t3")
+    assert closing_order(v, "sp1").len() == 5
+}
+
+test "one change at a time, and the next one afterwards" {
+    let turn = Turn { taken: std.sync.Atomic.new(false) }
+    let inner: Option<Stop> = .None
+    let outer: Result<core.model.actions.Answer, Stop> = try turn.with({ || try {
+        let second: Result<core.model.actions.Answer, Stop> = try turn.with({ || .Ok(DONE) })
+        if second is .Err(s) { inner = .Some(s.clone()) }
+        fail refuse(.Stale)
+    } })
+    assert outer is .Err(.Say { answer: .Refused { reason: .Stale, .. } })
+    assert inner is .Some(.Say { answer: .Refused { reason: .Busy, .. } })
+    let third: Result<core.model.actions.Answer, Stop> = try turn.with({ || .Ok(DONE) })
+    assert third is .Ok(_)
+}
+
+test "only a tilde of one's own is a folder" {
+    let same: Result<str, Stop> = try expand("~x/y", "/home/me")
+    let own: Result<str, Stop> = try expand("~/y", "/home/me")
+    let nobody: Result<str, Stop> = try expand("~", "")
+    assert same is .Ok(a) && a == "~x/y"
+    assert own is .Ok(b) && b == "/home/me/y"
+    assert nobody is .Err(.Say { answer: .Refused { reason: .InvalidRequest, .. } })
+}

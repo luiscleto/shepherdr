@@ -1,0 +1,238 @@
+/// The texts that a person's tap types into a terminal: an answer, or the line about a new task.
+/// Each is typed once, and only as the page showed it. Typing itself is not done here.
+namespace tickets
+
+// Why nothing is typed into a terminal, or why a text that was typed may not have reached its agent.
+/// The asker is outside Herdr, or in the Herdr TUI. Neither is ever typed to.
+pub const UNSENT_OUTSIDE: str = "outside"
+pub const UNSENT_TUI: str = "tui"
+/// The terminal closed, also when another one has its place.
+pub const UNSENT_CLOSED: str = "closed"
+pub const UNSENT_NO_AGENT: str = "no_agent"
+pub const UNSENT_OTHER_AGENT: str = "other_agent"
+pub const UNSENT_BLOCKED: str = "blocked"
+pub const UNSENT_ERROR: str = "error"
+pub const UNSENT_UNKNOWN: str = "unknown"
+/// The status changed just before the text was typed.
+pub const UNSENT_CHANGED: str = "changed"
+/// Herdr couldn't be read, or can't type.
+pub const UNSENT_UNREACHABLE: str = "unreachable"
+pub const UNSENT_UNSUPPORTED: str = "unsupported"
+pub const UNSENT_OLD_CORE: str = "old_core"
+/// The device was signed out or removed right after.
+pub const UNSENT_SIGNED_OUT: str = "signed_out"
+/// Herdr was still holding the text back when Shepherdr stopped waiting. It is never kept: what is
+/// kept says why Shepherdr stopped.
+pub const UNSENT_STOPPED: str = "stopped"
+// Only for the line about a new task: while Herdr held it back, the ticket was dropped, or assigned
+// to somebody else or nobody.
+pub const UNSENT_DROPPED: str = "dropped"
+pub const UNSENT_REASSIGNED: str = "reassigned"
+// Only for wakes: the terminal stopped watching or was removed, the person turned waking or
+// assigning off, or the ticket had too many.
+pub const UNSENT_UNWATCHED: str = "unwatched"
+pub const UNSENT_OFF: str = "off"
+pub const UNSENT_ASSIGNING_OFF: str = "assigning_off"
+pub const UNSENT_TOO_MANY: str = "too_many"
+
+/// The reason, after "because".
+fn unsent_words(why: str) -> str {
+    match why {
+        "outside" => "it was asked from outside Herdr"
+        "tui" => "Shepherdr doesn't type into Herdr TUI terminals"
+        "closed" => "its terminal had closed"
+        "no_agent" => "its agent had ended"
+        "other_agent" => "a different agent was there"
+        "blocked" => "its agent was blocked"
+        "error" => "its agent was in error"
+        "unknown" => "its agent's status was unknown"
+        "changed" => "its agent's status changed just before"
+        "unsupported" => "this Herdr can't do that"
+        "old_core" => "its Herdr Core was older than 0.1.20"
+        "signed_out" => "the person's device was signed out just then"
+        "dropped" => "the ticket was dropped"
+        "reassigned" => "the ticket was no longer assigned to it"
+        "unwatched" => "it no longer watches this ticket"
+        "off" => "waking was turned off"
+        "too_many" => "waking stopped after too many wakes"
+        // Only in trails from before a wake waited through a restart.
+        "restarted" => "Shepherdr restarted"
+        "assigning_off" => "assigning tickets to other agents was turned off"
+        _ => "Shepherdr couldn't reach its Herdr"
+    }
+}
+
+/// What may be typed into a terminal with an answer.
+@derive(Copy, Eq, Show)
+pub enum Form {
+    /// The whole answer. Herdr Core types it only while the agent's status stays idle or working.
+    Whole
+    /// The fixed line. Core has no such condition for an agent that is done, so that one could end
+    /// first and leave the text to its shell.
+    Notice
+    /// The answer is only saved.
+    Nothing
+}
+
+pub fn Form.word(f: Form) -> str {
+    match f {
+        .Whole => "whole"
+        .Notice => "notice"
+        .Nothing => "nothing"
+    }
+}
+
+/// What may be typed now, and why not if that is nothing.
+pub struct Reply { form: Form, why: str = "" }
+
+fn no_reply(why: str) -> Reply { Reply { form: .Nothing, why: why.clone() } }
+
+/// What may be typed for an agent with this status, in Herdr Core's own word.
+pub fn form_for(status: str) -> Reply {
+    match status {
+        "idle" | "working" => Reply { form: .Whole }
+        "done" => Reply { form: .Notice }
+        "blocked" => no_reply(UNSENT_BLOCKED)
+        "error" => no_reply(UNSENT_ERROR)
+        _ => no_reply(UNSENT_UNKNOWN)
+    }
+}
+
+/// Text that somebody wrote, with a mark before every line, so that none of it can pass for what
+/// Shepherdr says.
+fn quote(mut out: str, indent: str, text: str) {
+    let one_kind = core.text.map(text.replace("\r\n", "\n"), |c| .Some(if c == 13 || c == 0x2028 || c == 0x2029 { 10 } else { c }))
+    for line in one_kind.split("\n") { out.push("$indent| $line\n") }
+}
+
+/// An answer as `shepherdr ticket show` prints it
+fn print_answer(mut out: str, a: Answer, indent: str) {
+    match a.kind {
+        "choice" => {
+            // Exactly as it was offered: two options may differ only in their quotation marks, which
+            // quotes would hide.
+            out.push("${indent}Choice:\n")
+            quote(mut out, "$indent  ", a.option)
+        }
+        "approved" => out.push("${indent}Approved\n")
+        "changes" => out.push("${indent}Asked for changes\n")
+        _ => {}
+    }
+    if a.note != "" {
+        out.push("${indent}Note from the person:\n")
+        quote(mut out, "$indent  ", a.note)
+    }
+}
+
+/// An answer as it is typed into the terminal that asked. The page builds the same text.
+pub fn answer_text(number: i64, a: Answer) -> str {
+    let out = "[Shepherdr] Ticket #$number was answered.\n"
+    if a.kind == CHANGES {
+        out.push("Changes asked\n")
+        print_answer(mut out, Answer { kind: "", ..a.clone() }, "")
+    } else {
+        print_answer(mut out, a, "")
+    }
+    out.push("Details: shepherdr ticket show $number")
+    out
+}
+
+/// The fixed line for an agent that is done. If it ends first, its shell only says that it doesn't
+/// know the command.
+pub fn answered_line(number: i64) -> str { "Shepherdr: ticket $number was answered. Read it with: shepherdr ticket show $number" }
+
+fn assigned_line_of(number: str) -> str { "Shepherdr: ticket $number is assigned to you. Read it with: shepherdr ticket show $number" }
+
+/// The fixed line about a new task, as safe in a shell
+pub fn assigned_line(number: i64) -> str { assigned_line_of("$number") }
+
+/// That line as the page shows it before the task has its number
+pub fn assigned_preview() -> str { assigned_line_of("N") }
+
+/// Which text the page showed, if it is one that would be typed.
+fn form_of(number: i64, a: Answer, text: str) -> Option<Form> {
+    if text == answer_text(number, a) { .Some(.Whole) } else if text == answered_line(number) { .Some(.Notice) } else { .None }
+}
+
+/// Why the text of the line at `of` must not be typed any more after the lines from `from` on, or
+/// nothing. An answer stays true whatever happens to the ticket; the line about a new task says
+/// whose it is.
+fn Ticket.ends_send(t: Ticket, of: u64, from: u64) -> str {
+    if of >= t.trail.len() || t.trail[of].what != ASSIGNED { return "" }
+    for i in from..t.trail.len() {
+        if t.trail[i].what == DROPPED_IT { return UNSENT_DROPPED }
+        // To the same terminal again adds no line.
+        if t.trail[i].what == ASSIGNED { return UNSENT_REASSIGNED }
+    }
+    ""
+}
+
+fn Ticket.result_of(t: Ticket, of: u64) -> Option<u64> {
+    for i in 0..t.trail.len() { if t.trail[i].of == of.to_i64() { return .Some(i) } }
+    .None
+}
+
+/// Who the line at `of` is sent to. The trail says who asked for the review that an answer is to,
+/// also after somebody else asked for another one.
+fn Ticket.sent_to(t: Ticket, of: u64) -> Who {
+    if t.trail[of].whom is .Some(whom) { return whom.clone() }
+    if t.kind != TASK { return t.asked_by.clone() }
+    let i = of
+    while i > 0 {
+        i -= 1
+        if t.trail[i].what == REVIEW_ASKED { return t.trail[i].who.clone() }
+    }
+    Who { kind: OUTSIDE }
+}
+
+/// Adds how sending the line at `of` went, once.
+fn Ticket.send_result(mut t: Ticket, of: u64, what: str, why: str) needs { std.sys.Clock } {
+    if of < 1 || of >= t.trail.len() || !t.trail[of].send || t.result_of(of) is .Some(_) { return }
+    t.add(Entry { who: shepherdr(), what: what.clone(), whom: .Some(t.sent_to(of)), text: why.clone(), of: of.to_i64() })
+}
+
+/// How sending the current answer, or a new task, is going.
+pub struct Delivery {
+    /// `SENT`, `NOT_SENT` or `UNCONFIRMED`, or empty while it is on its way
+    result: str = ""
+    /// Missing when the terminal that the person picked was gone already
+    to: Option<Terminal> = .None
+    /// Empty for `UNCONFIRMED` when Herdr didn't say how it went
+    why: str = ""
+}
+
+/// Nothing when there was nothing to send, or the ticket has moved on since: it was asked again, or
+/// somebody else has the task.
+pub fn Ticket.delivery(t: Ticket) -> Option<Delivery> {
+    if t.answer is .None && (t.kind != TASK || t.state != OPEN) { return .None }
+    let i = t.trail.len()
+    while i > 0 {
+        i -= 1
+        let e: view Entry = t.trail[i]
+        if e.what == NOT_SENT && e.of == 0 {
+            if t.assignee is .Some(_) { return .None }
+            return .Some(Delivery { result: NOT_SENT, why: e.text.clone() })
+        }
+        if e.what == ANSWERED && (t.answer is .None || !e.send) { return .None }
+        if e.send {
+            let to = t.sent_to(i).terminal
+            if e.what == ASSIGNED {
+                let still = if to is .Some(x) { t.is_assigned_to(x) } else { false }
+                if !still { return .None }
+            }
+            let out = Delivery { to }
+            if t.result_of(i) is .Some(at) {
+                out.result = t.trail[at].what.clone()
+                out.why = t.trail[at].text.clone()
+            }
+            return .Some(out)
+        }
+    }
+    .None
+}
+
+/// Whether the person made it with a tap that also sent it.
+fn Ticket.is_told_to_send(t: Ticket) -> bool {
+    for e in t.trail { if (e.what == ASSIGNED && e.send) || (e.what == NOT_SENT && e.of == 0) { return true } }
+    false
+}

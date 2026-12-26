@@ -1,0 +1,105 @@
+/// What the action sheet says.
+namespace page.home
+
+const APP_CLOSED: str = "The Herdr app window is closed. Open it on the computer, then try again."
+/// The window closed after the person confirmed. The sheet opened again starts it in Herdr Core.
+const APP_CLOSED_CREATE: str = "The Herdr app window is closed. Open the action again to start it in Herdr Core."
+
+/// The heading while Herdr works.
+fn doing(a: core.model.actions.Action, h: Herdr) -> str {
+    match a {
+        .CreateSpace { .. } => "Creating space"
+        .CreateWorktree { .. } => "Creating worktree"
+        .RenameSpace { .. } => "Renaming space"
+        .RenameTab { .. } => "Renaming tab"
+        .NewTab { .. } => "Creating tab"
+        .CloseSpace { how, .. } => match how { .CloseWorkspace => "Closing ${space_word(h)}", .CloseGroup => "Closing workspace", .DeleteCheckout => "Deleting checkout" }
+        .Split { direction, .. } => if direction.is_some() { "Splitting terminal" } else { "New terminal" }
+        .RenameTerminal { .. } => "Renaming terminal"
+        .CloseTerminal { expected } => if expected.workspace_expected.is_some() { "Closing ${space_word(h)}" } else { "Closing terminal" }
+        .Pin { .. } => ""
+    }
+}
+
+/// The heading and the text once it is done.
+fn done(a: core.model.actions.Action, h: Herdr) -> (str, str) {
+    let core = h == Herdr.Core
+    match a {
+        .CreateSpace { in_core, .. } => ("Space created", if in_core { "It's on Home now. The Herdr app will add it when it next opens." } else { "Home will update when the new space is ready." })
+        .CreateWorktree { .. } => ("Worktree created", "Home will update when the new worktree is ready.")
+        .RenameSpace { .. } => ("Space renamed", "The new name is ready on Home.")
+        .RenameTab { .. } => ("Tab renamed", "The new name is ready on Home.")
+        .RenameTerminal { .. } => ("Terminal renamed", "The new name is ready on Home.")
+        .CloseSpace { how, .. } => match how {
+            .CloseWorkspace => (if core { "Space closed" } else { "Workspace closed" }, "Its folder and branch remain. Home will update when it is ready.")
+            .CloseGroup => ("Workspace closed", "Linked checkout folders and branches remain. Home will update when it is ready.")
+            .DeleteCheckout => ("Checkout deleted", "The Git branch remains. Home will update when it is ready.")
+        }
+        .CloseTerminal { expected } => if expected.workspace_expected.is_none() {
+            ("Terminal closed", "The terminal is no longer open.")
+        } else if core {
+            ("Space closed", "Its folder and branch remain. Home will update when it is ready.")
+        } else {
+            ("Workspace closed", "Its terminals are closed. The folder and branch remain.")
+        }
+        // A new terminal opens instead, and a pin shows on Home.
+        .NewTab { .. } | .Split { .. } | .Pin { .. } => ("", "")
+    }
+}
+
+/// For when Herdr may have done it.
+fn unsure(a: core.model.actions.Action) -> str {
+    match a {
+        .CreateWorktree { .. } => "Result unknown. Check Home before starting another worktree."
+        .CreateSpace { .. } => "Result unknown. Check Home before starting another space."
+        .RenameSpace { .. } => "Result unknown. Check Home before renaming this space again."
+        .RenameTab { .. } => "Result unknown. Check Home before renaming this tab again."
+        .CloseSpace { .. } => "Result unknown. Check Home before trying this action again."
+        .NewTab { .. } => "Check Home before starting another tab."
+        .Split { direction, .. } => if direction.is_none() { "Check Home before starting another terminal." } else { "Check Home before splitting this terminal again." }
+        .RenameTerminal { .. } => "Check Home before renaming this terminal again."
+        .CloseTerminal { .. } => "Check Home before trying to close this terminal again."
+        .Pin { .. } => ""
+    }
+}
+
+/// For when what the action was for isn't there. The Herdr TUI's terminals go with their workspace.
+fn gone(a: core.model.actions.Action, h: Herdr) -> str {
+    let terminal = a is .Split { .. } || (a is .CloseTerminal { expected } && expected.workspace_expected.is_none())
+    "This ${if a is .RenameTab { .. } { "tab" } else if terminal && h == Herdr.Core { "terminal" } else { space_word(h) }} is no longer here."
+}
+
+fn agents_of(n: u64) -> str { "$n ${if n == 1 { "agent" } else { "agents" }}" }
+
+fn closing_space(f: core.model.actions.SpaceFacts, h: Herdr) -> str {
+    // What is read has at least the space itself.
+    let more = if f.scope_workspace_ids.len() > 1 { f.scope_workspace_ids.len() - 1 } else { 0 }
+    let s = "This closes this ${space_word(h)}."
+    if more > 0 { s.push(" $more additional linked ${if more == 1 { "workspace" } else { "workspaces" }} will also close.") }
+    if f.agent_total > 0 { s.push(" ${agents_of(f.agent_total)} will be affected.") }
+    s.push(if more > 0 {
+        " Their terminals will end, and unsaved work can be lost. Linked checkout folders and branches remain."
+    } else {
+        " Its terminals will end, and unsaved work can be lost. The folder and branch remain."
+    })
+    s
+}
+
+fn closing_terminal(f: core.model.actions.TerminalFacts) -> str {
+    let s = "Closing this terminal stops what is running there."
+    if f.agent is .Some(a) { s.push(" ${a.name} is ${word(a.status)}.") }
+    if f.closes_tab { s.push(" The ${f.tab_label} tab will also close.") }
+    if f.closes_workers is .Some(n) { s.push(" $n ${if n == 1 { "terminal" } else { "terminals" }} it started will also close.") }
+    s
+}
+
+fn interrupts(f: core.model.actions.SpaceFacts) -> Option<str> {
+    let c = f.interruption_counts
+    let list = ""
+    for one in [("working", c.working), ("blocked", c.blocked), ("error", c.error), ("unknown", c.unknown)] {
+        if one.1 == 0 { continue }
+        if list != "" { list.push(", ") }
+        list.push("${one.1} ${one.0}")
+    }
+    if list == "" { .None } else { .Some("Agents may be interrupted: $list.") }
+}

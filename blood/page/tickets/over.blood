@@ -1,0 +1,482 @@
+/// What opens over the page: the ticket's menu, and the sheets that filter the list or change the
+/// ticket. Each is made when it opens and stays as it was then.
+namespace page.tickets
+
+@derive(Copy, Eq)
+pub enum Over { Nothing, Filter, Drop, Delete, WaitOn, Assign, AddWatcher, Project, Edit, Move }
+
+/// The sheet that is open, if it is for something.
+pub struct Opened {
+    what: Over, title: str
+    /// What it holds. The last one is its buttons, and what went wrong is said above them.
+    content: Vec<El>
+    said: str
+    /// Its change that is on its way.
+    ask: Option<u32>
+    at: f64
+    rows: Vec<FilterRow>
+    editing: Edited, was: Edited
+}
+
+fn opened(what: Over, title: str, move content: Vec<El>, at: f64) -> Opened {
+    Opened { what, title: title.clone(), content: move content, said: "", ask: .None, at, rows: [], editing: nothing_edited(), was: nothing_edited() }
+}
+
+/// The title and details of a task, as the person has them.
+@derive(Eq)
+pub struct Edited { number: u64, title: str, details: str }
+
+priv fn nothing_edited() -> Edited { Edited { number: 0, title: "", details: "" } }
+
+pub struct Menu { element: page.dom.Node, trigger: page.dom.Node, popover: page.dom.Node, filters: Vec<Option<Filter>> }
+
+fn Menu.new(mut d: page.dom.Tree) -> Menu {
+    let element = d.make(.Div, "workspace-menu shared-page-menu", "")
+    let trigger = d.button("workspace-menu-trigger", "⋮", OPEN_MENU)
+    d.attr(trigger, .AriaHaspopup, "menu")
+    d.attr(trigger, .AriaExpanded, "false")
+    d.attr(trigger, .AriaLabel, "More for this ticket")
+    let popover = d.make(.Div, "workspace-menu-popover", "")
+    d.attr(popover, .Role, "menu")
+    d.flag(popover, .Hidden, true)
+    d.add(element, [trigger, popover])
+    Menu { element, trigger, popover, filters: [] }
+}
+
+fn Menu.is_open(m: Menu, d: page.dom.Tree) -> bool { !d.has(m.popover, .Hidden) }
+
+fn Menu.close(m: Menu, mut d: page.dom.Tree, focus: bool) {
+    d.flag(m.popover, .Hidden, true)
+    d.attr(m.trigger, .AriaExpanded, "false")
+    if focus { d.focus(m.trigger) }
+}
+
+fn wakes(b: Board) -> bool { b.list.waking && !b.list.old_core }
+
+/// The open ticket as the live list has it.
+fn View.current(v: View, b: Board) -> Option<Ticket> {
+    let .Some(o) = v.open else { return .None }
+    if find(b.list.tickets, o.number) is .Some(i) { return .Some(b.list.tickets[i].clone()) }
+    o.detail.clone()
+}
+
+priv fn item(text: str, act: u32, of: str) -> El { press("", text, act, of, "").with(.Role, "menuitem") }
+
+fn View.open_menu(mut v: View, mut d: page.dom.Tree, b: Board) {
+    let .Some(l) = v.current(b) else { return }
+    let .Some(o) = v.open else { return }
+    let .Some(t) = o.detail else { return }
+    let items: Vec<El> = []
+    let filters: Vec<Option<Filter>> = []
+    if !b.list.projects_unreadable && find_space(b.list, space_key(l)) is .Some(s) {
+        items.push(item("Tickets for this ${b.word}", MENU_FILTER, "0"))
+        filters.push(.Some(.Space(s.key.clone())))
+        for i in projects_with(b.list, s) {
+            // A project's name comes after Shepherdr's words, so it can't pass for another item.
+            items.push(item("", MENU_FILTER, "${filters.len()}").holds([words("Tickets in "), el(.Bdi, "menu-project", b.list.projects[i].name)]))
+            filters.push(.Some(.Project(b.list.projects[i].id.clone())))
+        }
+    }
+    // An agent's task is in that agent's words.
+    if t.kind == Kind.Task && t.asked_by.kind == Being.Person && !is_over(t) { items.push(item("Edit", OPEN_EDIT, "")) }
+    if !is_over(t) { items.push(item("Drop", OPEN_DROP, "")) }
+    items.push(item("Delete", OPEN_DELETE, ""))
+    v.menu.filters = move filters
+    v.painter.paint(mut d, v.menu.popover, move items)
+    d.flag(v.menu.popover, .Hidden, false)
+    d.attr(v.menu.trigger, .AriaExpanded, "true")
+    for n in d.find(v.menu.popover, [.Button]) {
+        d.focus(n)
+        break
+    }
+}
+
+priv fn cancel() -> El { press("", "Cancel", CANCEL, "", "") }
+
+priv fn edit_projects() -> El { press("", "Edit projects", EDIT_PROJECTS, "", "") }
+
+priv fn buttons(move list: Vec<El>) -> El { el(.Div, "home-action-buttons", "").holds(move list) }
+
+/// Rows to pick from, or why there are none.
+priv fn choices(class: str, move rows: Vec<El>, none: str) -> Vec<El> {
+    [if rows.len() > 0 { el(.Div, class, "").holds(move rows) } else { el(.P, "home-action-help", none) }, buttons([cancel()])]
+}
+
+/// Opens a sheet, unless it would change a ticket that something is being saved on. The focus goes
+/// to Cancel.
+fn View.open_over(mut v: View, mut d: page.dom.Tree, what: Over, title: str, copy: str, move content: Vec<El>, now: f64) -> bool {
+    if what != Over.Filter {
+        let .Some(o) = v.open else { return false }
+        if v.saves(o.number).is_some() { return false }
+    }
+    v.close_over(mut d, now)
+    let all: Vec<El> = if copy == "" { [] } else { [el(.P, "home-action-copy", copy)] }
+    all.append_move(move content)
+    v.over = opened(what, title, move all, now)
+    v.sheet.open(mut d, v.layer)
+    v.draw_over(mut d)
+    d.focus(v.button_in_sheet(d, CANCEL))
+    true
+}
+
+priv fn View.button_in_sheet(v: View, d: page.dom.Tree, act: u32) -> page.dom.Node {
+    for n in d.find(v.sheet.panel, [.Button]) { if d.item(n).act == act { return n } }
+    page.dom.NONE
+}
+
+priv fn help(text: str) -> El {
+    let e = el(.P, "home-action-help", text).with(.Role, "status")
+    if text == "" { e.attrs.push((.Hidden, "")) }
+    e
+}
+
+/// The same, with every button in it off.
+priv fn off(e: El) -> El {
+    let x = e.clone()
+    x.kids = [off(k) for k in e.kids]
+    if x.tag == .Some(.Button) { x.attrs.push((.Disabled, "")) }
+    x
+}
+
+priv fn View.draw_over(mut v: View, mut d: page.dom.Tree) {
+    let o = v.over.clone()
+    let list: Vec<El> = []
+    let busy = o.ask.is_some()
+    if o.what == Over.Edit {
+        list.push(edit_form(o))
+    } else {
+        for i in 0..o.content.len() {
+            if i + 1 == o.content.len() && o.what != Over.Filter { list.push(help(o.said)) }
+            list.push(if busy { off(o.content[i]) } else { o.content[i].clone() })
+        }
+    }
+    v.sheet.paint(mut d, mut v.painter, o.title, move list)
+}
+
+fn View.close_over(mut v: View, mut d: page.dom.Tree, now: f64) {
+    if v.over.what == Over.Nothing { return }
+    v.over = opened(.Nothing, "", [], NEVER)
+    v.close_moving()
+    v.sheet.close(mut d, mut v.painter)
+    v.sheet_closed = now
+    v.wants.push(.Closed { rest: false })
+}
+
+/// A tap beside the sheet doesn't throw away what the person wrote.
+fn View.dismiss(mut v: View, mut d: page.dom.Tree, now: f64) {
+    if v.over.what == Over.Edit && (v.over.ask.is_some() || v.over.editing != v.over.was) { return }
+    v.close_over(mut d, now)
+}
+
+/// Escape closes the sheet or else the menu. Gives whether one was open.
+pub fn View.escape(mut v: View, mut d: page.dom.Tree, now: f64) -> bool {
+    if v.over.what != Over.Nothing {
+        v.close_over(mut d, now)
+        return true
+    }
+    let open = v.menu.is_open(d)
+    if open { v.menu.close(mut d, true) }
+    open
+}
+
+// The sheets
+
+fn View.open_filter(mut v: View, mut d: page.dom.Tree, b: Board, now: f64) {
+    let rows = filter_rows(b)
+    if !v.open_over(mut d, .Filter, "Show tickets", "", [filter_els(b, rows, v.at.route.filter), buttons([edit_projects(), cancel()])], now) { return }
+    v.over.rows = move rows
+    v.sheet.back = v.filter_button
+    for n in d.find(v.sheet.panel, [.Button]) { if d.has(n, .AriaCurrent) { d.focus(n) } }
+}
+
+/// What to do, and Cancel.
+priv fn sure(label: str) -> Vec<El> { [buttons([press("home-action-primary", label, RUN, "", ""), cancel()])] }
+
+priv fn View.open_ask(mut v: View, mut d: page.dom.Tree, b: Board, what: Over, now: f64) {
+    let .Some(o) = v.open else { return }
+    let .Some(t) = o.detail.clone() else { return }
+    if what == Over.Drop {
+        let why = if t.state == State.ForYou && t.kind != Kind.Task { "Use this when you won't answer." } else { "Use this when it won't be done." }
+        let sees = if wakes(b) { "Agents that watch it are woken to see that it's dropped." } else { "Agents see that it's dropped when they check." }
+        let _ = v.open_over(mut d, what, "Drop #${t.number}?", "$why $sees It can't be opened again.", sure("Drop ticket"), now)
+        return
+    }
+    let held = [b.list.tickets[i].number for i in unblocks(b.list.tickets, t.number) if !is_over(b.list.tickets[i])]
+    let frees = if held.len() == 0 { "" } else {
+        " ${number_list(held)} ${if held.len() == 1 { "waits" } else { "wait" }} on this. Deleting it takes that wait away and wakes nobody."
+    }
+    let copy = "This removes the ticket with its answer, comments and trail, for you and for agents, on every device. Its files stay in Shared files.$frees"
+    let _ = v.open_over(mut d, what, "Delete #${t.number}?", copy, sure("Delete ticket"), now)
+}
+
+priv fn View.open_wait_on(mut v: View, mut d: page.dom.Tree, b: Board, now: f64) {
+    let .Some(t) = v.current(b) else { return }
+    let (free, circles) = can_wait_on(b.list.tickets, t)
+    let copy = "The task can still be started while it waits."
+    if wakes(b) && t.assignee is .Some(a) && a.who.kind == Being.Terminal {
+        copy.push(" Once everything it waits on is finished or dropped, Shepherdr wakes the agent it is assigned to, unless that is in the Herdr TUI.")
+    }
+    if circles { copy.push(" Tickets that already wait on this one aren't listed.") }
+    let rows: Vec<El> = []
+    for i in free {
+        let o = b.list.tickets[i].clone()
+        rows.push(press("t-link", "", RUN, "${o.number}", "").holds([state_tag(o.state), el(.Span, "t-number", "#${o.number}"), el(.Span, "t-title", o.title).auto()]))
+    }
+    let _ = v.open_over(mut d, .WaitOn, "Wait on a ticket", copy, choices("t-pick t-links", rows, "There are no other unfinished tickets it can wait on."), now)
+}
+
+priv fn View.open_agents(mut v: View, mut d: page.dom.Tree, b: Board, what: Over, now: f64) {
+    let .Some(t) = v.current(b) else { return }
+    let rows: Vec<El> = []
+    let taken: Vec<From> = [w.from.clone() for w in t.watchers]
+    let title = "Add a watcher"
+    let copy = "This agent finds the ticket on its list of watched tickets, and ${if wakes(b) { "Shepherdr wakes it when the ticket changes, unless it is in the Herdr TUI." } else { "sees changes when it checks." }}"
+    if what == Over.Assign {
+        title = "Assign to"
+        let task = t.kind == Kind.Task
+        copy = "Whoever ${if task { "does this task" } else { "acts on the answer" }}. An agent you pick also watches the ticket${if wakes(b) { ", and Shepherdr wakes it to say so, unless it is in the Herdr TUI" } else { "" }}."
+        if task && t.state == State.ForYou { copy.push(" Assigning it to someone else ends the request for your review.") }
+        taken = if t.assignee is .Some(a) && a.who.from is .Some(f) { [f.clone()] } else { [] }
+        if !is_yours(t) { rows.push(press("", "", RUN, "person", "").holds([name_el(own("You"))])) }
+        if t.assignee.is_some() { rows.push(press("", "", RUN, "nobody", "").holds([name_el(own("Nobody"))])) }
+    }
+    for l in agents(b.terminals, taken) { rows.push(press("", "", RUN, live_key(l), "").holds(agent_els(l))) }
+    let _ = v.open_over(mut d, what, title, copy, choices("t-pick", rows, "No other agents are running now."), now)
+}
+
+/// Moves the ticket to one project, or lets it follow its space again.
+priv fn View.open_project(mut v: View, mut d: page.dom.Tree, b: Board, now: f64) {
+    let .Some(t) = v.current(b) else { return }
+    let rows: Vec<El> = []
+    if t.put_by.is_some() { rows.push(press("", "", RUN, "", "").holds([follow_label(b, t)])) }
+    for p in b.list.projects {
+        if t.put_by.is_some() && t.projects.contains(p.id) { continue }
+        rows.push(press("", "", RUN, p.id, "").holds([el(.Span, "", "").holds([bold(p.name)])]))
+    }
+    let copy = "A ticket follows its ${b.word} into every project with that ${b.word}, unless you put it in one."
+    let list = if rows.len() > 0 { el(.Div, "t-pick", "").holds(rows) } else { el(.P, "home-action-help", "There are no projects yet.") }
+    let _ = v.open_over(mut d, .Project, "Project", copy, [move list, buttons([edit_projects(), cancel()])], now)
+}
+
+/// The choice to put a ticket in no project of its own, with the projects that gives it.
+fn follow_label(b: Board, t: Ticket) -> El {
+    let .Some(s) = find_space(b.list, space_key(t)) else { return el(.Span, "", "").holds([name_el(own("No project"))]) }
+    let projects = projects_with(b.list, s)
+    let small: Vec<El> = [bold(s.name), words(if projects.len() > 0 { " is in " } else { " has no project" })]
+    for i in 0..projects.len() {
+        if i > 0 { small.push(words(", ")) }
+        small.push(bold(b.list.projects[projects[i]].name))
+    }
+    el(.Span, "", "").holds([name_el(own("Follow its ${b.word}")), el(.Small, "", "").holds(small)])
+}
+
+/// Changes the title and details of a task the person created. What they wrote is there again on the
+/// next Edit if it couldn't be saved.
+priv fn View.open_edit(mut v: View, mut d: page.dom.Tree, b: Board, now: f64) {
+    let .Some(o) = v.open else { return }
+    let .Some(t) = o.detail.clone() else { return }
+    let help = if wakes(b) { "Agents that watch this are woken to see that it changed." } else { "Agents that watch this see that it changed when they check." }
+    if t.state == State.ForYou { help.push(" You'll be asked to look at it again before you answer.") }
+    if !v.open_over(mut d, .Edit, "Edit task", help, [], now) { return }
+    let was = Edited { number: t.number, title: t.title.clone(), details: body_text(t) }
+    let editing = was.clone()
+    for e in v.edits { if e.number == t.number { editing = e.clone() } }
+    let fields = d.find(v.sheet.panel, [.Input, .Textarea])
+    if fields.len() == 2 {
+        d.out.value(fields[0], editing.title)
+        d.out.value(fields[1], editing.details)
+        d.focus(fields[0])
+    }
+    v.over.was = move was
+    v.over.editing = move editing
+    v.sheet.back = v.menu.trigger
+}
+
+priv fn field(text: str, act: u32, move e: El, busy: bool) -> El {
+    e.act = act
+    if busy { e.attrs.push((.Readonly, "")) }
+    el(.Label, "home-action-field", "").holds([el(.Span, "", text), move e])
+}
+
+priv fn edit_form(o: Opened) -> El {
+    let busy = o.ask.is_some()
+    let save = el(.Button, "home-action-primary", "Save").with(.Type, "submit").waits(busy)
+    el(.Form, "home-action-form", "").holds([
+        field("Title", EDIT_TITLE, el(.Input, "", "").with(.Type, "text").with(.Autocomplete, "off"), busy)
+        field("Details (optional)", EDIT_DETAILS, el(.Textarea, "t-note", ""), busy)
+        el(.P, "home-action-help", if o.content.len() > 0 { o.content[0].text } else { "" }), help(o.said), buttons([cancel().waits(busy), move save])
+    ])
+}
+
+/// The person typed in the sheet, if that is where `n` is.
+fn View.typed_over(mut v: View, mut d: page.dom.Tree, n: page.dom.Node, text: str, now: f64) -> bool {
+    if !d.is_in(n, v.sheet.panel) { return false }
+    let act = d.item(n).act
+    if act == EDIT_TITLE { v.over.editing.title = text.clone() } else if act == EDIT_DETAILS { v.over.editing.details = text.clone() } else if act == TICK_ROW { v.tick(mut d, d.item(n).of.clone(), text == "on", now) }
+    true
+}
+
+/// Saves the edited task.
+pub fn View.submit(mut v: View, mut d: page.dom.Tree, b: Board, form: page.dom.Node, now: f64) {
+    if v.over.what != Over.Edit || !d.is_in(form, v.sheet.panel) { return }
+    d.out.prevent()
+    if v.over.ask.is_some() { return }
+    let edited = v.over.editing.clone()
+    let number = edited.number
+    if page.home.trimmed(edited.title) == "" {
+        v.say_over(mut d, "Give it a title.")
+        for n in d.find(v.sheet.panel, [.Input]) { d.focus(n) }
+        return
+    }
+    v.edits.retain { e => e.number != number }
+    if edited == v.over.was {
+        v.close_over(mut d, now)
+        v.wants.push(.Closed { rest: true })
+        return
+    }
+    v.edits.push(edited.clone())
+    let body = body_for(number)
+    body.title = .Some(edited.title.clone())
+    body.text = .Some(edited.details.clone())
+    v.say_over(mut d, "")
+    v.run(mut d, b, .Edit, body, now)
+}
+
+priv fn View.say_over(mut v: View, mut d: page.dom.Tree, text: str) {
+    v.over.said = text.clone()
+    v.draw_over(mut d)
+}
+
+/// Makes a sheet's change. The sheet waits for the reply.
+priv fn View.run(mut v: View, mut d: page.dom.Tree, b: Board, change: Change, body: Body, now: f64) {
+    let .Some(one) = std.mem.replace(mut v.open, .None) else { return }
+    // Unlike a tap on the page, one here isn't the rest of one that closed a sheet.
+    v.closed = false
+    let sent = v.change(mut d, mut one, change, body.clone(), .None, now)
+    v.open = .Some(move one)
+    if !sent {
+        if change == Change.Edit {
+            v.say_over(mut d, "That didn't work. Try again.")
+            v.sheet.keep_focus(mut d, page.dom.NONE)
+        }
+        return
+    }
+    v.over.ask = .Some(v.asks)
+    v.draw_over(mut d)
+    if change == Change.Edit { v.sheet.keep_focus(mut d, page.dom.NONE) }
+    v.draw(mut d, b, now)
+}
+
+/// The reply to a change came. The sheet that made it closes, or says why nothing changed. Gives
+/// whether it was still open.
+fn View.settle_over(mut v: View, mut d: page.dom.Tree, ask: u32, change: Change, answer: Outcome, now: f64) -> bool {
+    if v.over.ask != .Some(ask) { return false }
+    if answer.ok {
+        v.close_over(mut d, now)
+        if change == Change.Edit { v.wants.push(.Closed { rest: true }) }
+        if change == Change.Delete { v.wants.push(.Instead(Route { file: "", filter: v.at.route.filter.clone(), list: .None, number: .None })) }
+        return true
+    }
+    v.over.ask = .None
+    v.say_over(mut d, answer.text)
+    if change == Change.Edit {
+        let save = page.dom.NONE
+        for n in d.find(v.sheet.panel, [.Button]) { if d.value_of(n, .Type) == "submit" { save = n } }
+        v.sheet.keep_focus(mut d, save)
+    }
+    true
+}
+
+/// A press in the menu or a sheet, or on what opens one. Gives whether it was one.
+fn View.press_over(mut v: View, mut d: page.dom.Tree, b: Board, target: page.dom.Node, act: u32, of: str, now: f64) -> bool {
+    if d.is_in(target, v.sheet.layer) {
+        if act == CANCEL {
+            if v.over.what == Over.Edit {
+                let number = v.over.was.number
+                v.edits.retain { e => e.number != number }
+            }
+            v.close_over(mut d, now)
+        } else if act == EDIT_PROJECTS {
+            v.close_over(mut d, now)
+            v.wants.push(.EditProjects)
+        } else if act == CHOOSE_FILTER {
+            v.choose_filter(mut d, b, of, now)
+        } else if act == RUN {
+            v.press_run(mut d, b, of, now)
+        } else {
+            v.press_moving(mut d, act, of, now)
+        }
+        return true
+    }
+    match act {
+        OPEN_MENU => if v.menu.is_open(d) { v.menu.close(mut d, false) } else { v.open_menu(mut d, b) }
+        MENU_FILTER => {
+            v.menu.close(mut d, false)
+            let i = std.num.parse_u64(of) ?? return true
+            if i < v.menu.filters.len() { v.wants.push(.Go(Route { file: "", filter: v.menu.filters[i].clone(), list: .None, number: .None })) }
+        }
+        OPEN_EDIT | OPEN_DROP | OPEN_DELETE => {
+            v.menu.close(mut d, false)
+            match act { OPEN_EDIT => v.open_edit(mut d, b, now), OPEN_DROP => v.open_ask(mut d, b, .Drop, now), _ => v.open_ask(mut d, b, .Delete, now) }
+        }
+        OPEN_FILTER => v.open_filter(mut d, b, now)
+        OPEN_WAIT_ON => v.open_wait_on(mut d, b, now)
+        OPEN_ASSIGN => v.open_agents(mut d, b, .Assign, now)
+        OPEN_WATCH => v.open_agents(mut d, b, .AddWatcher, now)
+        OPEN_PROJECT => v.open_project(mut d, b, now)
+        OPEN_MOVE => v.open_moving(mut d, b, of, now)
+        _ => return false
+    }
+    true
+}
+
+priv fn View.choose_filter(mut v: View, mut d: page.dom.Tree, b: Board, of: str, now: f64) {
+    let i = std.num.parse_u64(of) ?? return
+    if i >= v.over.rows.len() { return }
+    let filter = v.over.rows[i].filter.clone()
+    v.close_over(mut d, now)
+    // A ticket the filter leaves out closes, so the list shows.
+    let number = v.at.route.number
+    if number is .Some(n) && !filtered(b.list, filter).any(|i| b.list.tickets[i].number == n) { number = .None }
+    v.wants.push(.Go(Route { file: "", filter: move filter, list: .None, number }))
+}
+
+priv fn View.press_run(mut v: View, mut d: page.dom.Tree, b: Board, of: str, now: f64) {
+    let .Some(one) = v.open else { return }
+    if v.over.ask.is_some() { return }
+    let body = body_for(one.number)
+    let change: Change = match v.over.what {
+        .Drop => .Drop
+        .Delete => .Delete
+        .WaitOn => {
+            // The rest of a double tap on Add lands here.
+            if now - v.over.at < DOUBLE_TAP { return }
+            body.ticket = read_number(of)
+            .WaitOn
+        }
+        .Project => {
+            body.project = .Some(of.clone())
+            .Move
+        }
+        .Assign => {
+            if of == "person" || of == "nobody" { body.to = .Some(of.clone()) } else {
+                body.to = .Some("terminal")
+                body.terminal = .Some(read_key(of) ?? return)
+            }
+            .Assign
+        }
+        .AddWatcher => {
+            body.terminal = .Some(read_key(of) ?? return)
+            .AddWatcher
+        }
+        .Nothing | .Filter | .Edit | .Move => return
+    }
+    v.run(mut d, b, change, body, now)
+}
+
+/// The terminal that `live_key` names. The server refuses one that is gone by now.
+priv fn read_key(key: str) -> Option<Picked> {
+    let parts = key.split("\n")
+    if parts.len() != 3 { return .None }
+    .Some(Picked { herdr: if parts[0] == "core" { .Core } else { .Tui }, pane_id: parts[1].clone(), terminal_id: parts[2].clone() })
+}

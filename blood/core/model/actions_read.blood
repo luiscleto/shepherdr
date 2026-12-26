@@ -1,0 +1,217 @@
+/// Reads on the server what the page asks to have done. The page can send anything, so whatever
+/// isn't exactly one of today's requests, for that Herdr and that address, is none.
+namespace core.model.actions
+
+/// The most bytes that a request may have.
+pub const MOST_REQUEST: u64 = 16 << 10
+
+/// The names in an object, spelled exactly. The last of a repeated name counts.
+priv struct Fields { all: core.json.Object<core.json.Raw> }
+
+priv fn fields(doc: [u8]) -> Option<Fields> {
+    let f = Fields { all: core.json.read(doc, .Whole) ?? return .None }
+    // `null` reads as an object without names.
+    if core.text.trim(doc)[0] == '{' { .Some(f) } else { .None }
+}
+
+/// Whether all of `needed` are there, and nothing else but `more`.
+priv fn Fields.are(f: Fields, needed: [str], more: [str]) -> bool {
+    for name in needed { if !f.has(name) { return false } }
+    let known = needed.len()
+    for name in more { if f.has(name) { known += 1 } }
+    known == f.all.entries.len()
+}
+
+priv fn Fields.has(f: Fields, name: str) -> bool { f.all.entries.contains(name) }
+
+/// A value, unless it is `null` or something else than a `T`.
+priv fn Fields.get<T: core.json.Data>(f: Fields, name: str) -> Option<T> {
+    let value = f.all.entries.get_view(name)?
+    if value.doc.view_of().eq("null") { return .None }
+    .Some(core.json.read<T>(value.doc, .Whole) ?? return .None)
+}
+
+priv fn Fields.id(f: Fields, name: str) -> Option<str> {
+    let id = f.get<str>(name)?
+    if id == "" { .None } else { .Some(id) }
+}
+
+priv fn Fields.object(f: Fields, name: str) -> Option<Fields> { fields(f.all.entries.get_view(name)?.doc) }
+
+priv fn Fields.number(f: Fields, name: str) -> Option<u64> {
+    let n = f.get<i64>(name)?
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+/// A name that may be left out. The outer `.None` is for a value that is no text.
+priv fn Fields.text_if_there(f: Fields, name: str) -> Option<Option<str>> {
+    if !f.has(name) { return .Some(.None) }
+    .Some(.Some(f.get<str>(name)?))
+}
+
+priv fn Fields.target(f: Fields) -> Option<Target> {
+    .Some(Target { workspace_id: f.id("workspace_id")?, tab_id: f.id("tab_id")?, pane_id: f.id("pane_id")?, terminal_id: f.id("terminal_id")? })
+}
+
+const TARGET: [str; 4] = ["workspace_id", "tab_id", "pane_id", "terminal_id"]
+
+/// Whether a request has these names besides `herdr` and `action`.
+priv fn Fields.ask(f: Fields, needed: [str], more: [str]) -> bool {
+    let all: Vec<str> = ["herdr", "action"]
+    for name in needed { all.push(name.clone()) }
+    f.are(all, more)
+}
+
+/// The same for one that is about a terminal.
+priv fn Fields.ask_about_terminal(f: Fields, needed: [str]) -> bool {
+    let all: Vec<str> = [name.clone() for name in TARGET]
+    for name in needed { all.push(name.clone()) }
+    f.ask(all, [])
+}
+
+priv fn Fields.herdr(f: Fields) -> Option<Herdr> {
+    match f.get<str>("herdr")? {
+        "tui" => .Some(.Tui)
+        "core" => .Some(.Core)
+        _ => .None
+    }
+}
+
+/// How something is closed that the Herdr can close. Only the TUI knows groups and checkouts.
+priv fn closing(h: Herdr, action: str) -> Option<Closing> {
+    match action {
+        "close_workspace" => .Some(.CloseWorkspace)
+        "close_group" => if h == Herdr.Tui { .Some(.CloseGroup) } else { .None }
+        "delete_checkout" => if h == Herdr.Tui { .Some(.DeleteCheckout) } else { .None }
+        _ => .None
+    }
+}
+
+/// Reads a request to one of the two `prepare` addresses.
+pub fn read_question(body: [u8], for_terminal: bool) -> Option<(Herdr, Question)> {
+    let f = fields(body)?
+    let h = f.herdr()?
+    let action = f.get<str>("action")?
+    if for_terminal {
+        if action != "close_terminal" || !f.ask_about_terminal([]) { return .None }
+        return .Some((h, .CloseTerminal { target: f.target()? }))
+    }
+    if !f.ask(["workspace_id"], []) { return .None }
+    .Some((h, .CloseSpace { how: closing(h, action)?, space: f.id("workspace_id")? }))
+}
+
+/// Reads a request to one of the two other addresses.
+pub fn read_action(body: [u8], for_terminal: bool) -> Option<(Herdr, Action)> {
+    let f = fields(body)?
+    let h = f.herdr()?
+    let action = f.get<str>("action")?
+    .Some((h, if for_terminal { f.terminal_action(h, action)? } else { f.space_action(h, action)? }))
+}
+
+priv fn Fields.space_action(f: Fields, h: Herdr, action: str) -> Option<Action> {
+    let in_core = h == Herdr.Core && f.has("best_effort")
+    if in_core && f.get<bool>("best_effort") != .Some(true) { return .None }
+    match action {
+        "create_space" => {
+            if !f.ask(["working_directory"], [if in_core { "best_effort" } else { "label" }]) { return .None }
+            .Some(.CreateSpace { folder: f.id("working_directory")?, label: f.text_if_there("label")?, in_core })
+        }
+        "create_worktree" => {
+            if h != Herdr.Tui || !f.ask(["workspace_id"], ["branch"]) { return .None }
+            .Some(.CreateWorktree { space: f.id("workspace_id")?, branch: f.text_if_there("branch")? })
+        }
+        "rename_space" => {
+            if h != Herdr.Core || !f.ask(["workspace_id", "name"], []) { return .None }
+            .Some(.RenameSpace { space: f.id("workspace_id")?, name: f.get<str>("name")? })
+        }
+        "rename_tab" => {
+            if h != Herdr.Core || !f.ask(["workspace_id", "tab_id", "name"], []) { return .None }
+            .Some(.RenameTab { space: f.id("workspace_id")?, tab: f.id("tab_id")?, name: f.get<str>("name")? })
+        }
+        "new_tab" => {
+            // `best_effort` was looked at above.
+            if h != Herdr.Core || !f.ask(["workspace_id"], ["best_effort"]) { return .None }
+            .Some(.NewTab { space: f.id("workspace_id")?, in_core })
+        }
+        _ => {
+            let how = closing(h, action)?
+            if !f.ask(["workspace_id", "expected"], []) { return .None }
+            .Some(.CloseSpace { how, space: f.id("workspace_id")?, expected: f.object("expected")?.space_facts(how == Closing.DeleteCheckout)? })
+        }
+    }
+}
+
+priv fn Fields.terminal_action(f: Fields, h: Herdr, action: str) -> Option<Action> {
+    match action {
+        "split_terminal" => {
+            if h == Herdr.Core && f.has("best_effort") {
+                if !f.ask_about_terminal(["best_effort"]) || f.get<bool>("best_effort") != .Some(true) { return .None }
+                return .Some(.Split { target: f.target()?, direction: .None })
+            }
+            if !f.ask_about_terminal(["direction"]) { return .None }
+            .Some(.Split { target: f.target()?, direction: .Some(f.get<Direction>("direction")?) })
+        }
+        "rename_terminal" => {
+            if h != Herdr.Tui || !f.ask_about_terminal(["name"]) { return .None }
+            .Some(.RenameTerminal { target: f.target()?, name: f.get<str>("name")? })
+        }
+        "pin_agent" | "unpin_agent" => {
+            if h != Herdr.Core || !f.ask_about_terminal([]) { return .None }
+            .Some(.Pin { target: f.target()?, pinned: action == "pin_agent" })
+        }
+        "close_terminal" => {
+            if !f.ask(["expected"], []) { return .None }
+            .Some(.CloseTerminal { expected: f.object("expected")?.terminal_facts()? })
+        }
+        _ => .None
+    }
+}
+
+priv fn Fields.space_facts(f: Fields, checkout: bool) -> Option<SpaceFacts> {
+    let more: Vec<str> = if checkout { ["checkout_path"] } else { [] }
+    if !f.are(["workspace_label", "scope_workspace_ids", "agent_total", "interruption_counts"], more) { return .None }
+    let scope = f.get<Vec<str>>("scope_workspace_ids")?
+    if scope.contains("") { return .None }
+    let c = f.object("interruption_counts")?
+    if !c.are(["working", "blocked", "error", "unknown"], []) { return .None }
+    .Some(SpaceFacts {
+        workspace_label: f.get<str>("workspace_label")?, scope_workspace_ids: scope, agent_total: f.number("agent_total")?
+        interruption_counts: Interrupted { working: c.number("working")?, blocked: c.number("blocked")?, error: c.number("error")?, unknown: c.number("unknown")? }
+        checkout_path: if checkout { .Some(f.get<str>("checkout_path")?) } else { .None }
+    })
+}
+
+@derive(core.json.Data)
+priv struct AgentWords { kind: str, name: str, status: str }
+
+priv fn Fields.agent(f: Fields) -> Option<core.model.home.Agent> {
+    if !f.object("agent")?.are(["kind", "name", "status"], []) { return .None }
+    let a = f.get<AgentWords>("agent")?
+    // A status that is `null` or unknown is none.
+    let status: core.model.home.Status = core.json.read("\"${a.status}\"", .Whole) ?? return .None
+    .Some(core.model.home.Agent { kind: a.kind.clone(), name: a.name.clone(), status, pinned: .None })
+}
+
+priv fn Fields.terminal_facts(f: Fields) -> Option<TerminalFacts> {
+    if !f.are(["target", "workspace_label", "tab_label", "terminal_title", "closes_tab"], ["agent", "closes_workers", "workspace_action", "workspace_expected"]) { return .None }
+    let to = f.object("target")?
+    if !to.are(TARGET, []) { return .None }
+    let out = TerminalFacts {
+        target: to.target()?, workspace_label: f.get<str>("workspace_label")?, tab_label: f.get<str>("tab_label")?, terminal_title: f.get<str>("terminal_title")?
+        closes_tab: f.get<bool>("closes_tab")?
+    }
+    if f.has("agent") { out.agent = .Some(f.agent()?) }
+    if f.has("closes_workers") {
+        let n = f.number("closes_workers")?
+        if n == 0 { return .None }
+        out.closes_workers = .Some(n)
+    }
+    if f.has("workspace_action") != f.has("workspace_expected") || (out.closes_tab && f.has("workspace_action")) { return .None }
+    if f.has("workspace_action") {
+        let how = closing(.Tui, f.get<str>("workspace_action")?)?
+        if how == Closing.DeleteCheckout { return .None }
+        out.workspace_action = .Some(how)
+        out.workspace_expected = .Some(f.object("workspace_expected")?.space_facts(false)?)
+    }
+    .Some(out)
+}

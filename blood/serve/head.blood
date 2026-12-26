@@ -1,0 +1,333 @@
+/// Reads a request's first line and headers with the rules of Go's server, which differ from those
+/// of Blood's own parser: any method, a bare line feed, folded lines, up to 1 MiB. It takes the
+/// bytes as they arrive, so a bad line is refused before the rest has come.
+namespace serve
+
+/// How many bytes of headers one request may have, and how many headers.
+priv const MOST_HEAD: u64 = 1_052_672
+priv const MOST_FIELDS: u64 = 500
+
+/// Whether more bytes can come.
+@derive(Copy, Eq, Show)
+pub enum Ended {
+    Not,
+    /// The other side finished sending.
+    Closed,
+    /// Too late, or the connection broke.
+    Lost,
+    /// `MOST_HEAD` bytes have come.
+    Full,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Framing {
+    NoBody,
+    Length { bytes: u64 },
+    Chunked,
+}
+
+pub enum HeadStep {
+    More,
+    Done,
+    /// Nobody is there to answer.
+    Gone,
+    Refused { status: u16, detail: str },
+}
+
+@derive(Copy)
+priv struct Field { name: std.bytes.Span, value: std.bytes.Span }
+
+@derive(Copy, Eq)
+priv enum Stage { First, Fields, Folded }
+
+pub struct Head {
+    method: std.bytes.Bytes,
+    target: Target,
+    /// The address was `*`.
+    star: bool,
+    major: u8,
+    minor: u8,
+    framing: Framing,
+    /// The connection ends after this answer, and what is left of the body isn't read. So it is
+    /// whenever a Connection header says `close`, whatever else it says.
+    close: bool,
+
+    /// Names and values, one after the other.
+    priv store: std.bytes.Bytes,
+    priv fields: Vec<Field>,
+    /// Where the next line starts, and how far the search for its end has come.
+    priv at: u64,
+    priv seen: u64,
+    priv stage: Stage,
+    priv trailing: bool,
+}
+
+pub fn Head.new() -> Head {
+    Head {
+        method: std.bytes.Bytes.new(), target: no_target(), star: false, major: 1, minor: 1,
+        framing: .NoBody, close: false,
+        store: std.bytes.Bytes.new(), fields: [], at: 0, seen: 0, stage: .First, trailing: false,
+    }
+}
+
+/// How many bytes the head took, once it is done.
+pub fn Head.size(h: Head) -> u64 { h.at }
+
+pub fn Head.at_least(h: Head, major: u8, minor: u8) -> bool { h.major > major || (h.major == major && h.minor >= minor) }
+
+/// The first header called `name`, which is in lower case.
+pub fn Head.get(h: Head, name: [u8]) -> Option<[u8]> from { h } { h.nth(name, 0) }
+
+/// Header number `n` of those called `name`.
+pub fn Head.nth(h: Head, name: [u8], n: u64) -> Option<[u8]> from { h } {
+    let left = n
+    for i in 0..h.fields.len() {
+        if !same(h.store.view_span(h.fields[i].name), name) { continue }
+        if left == 0 { return .Some(h.store.view_span(h.fields[i].value)) }
+        left -= 1
+    }
+    .None
+}
+
+pub fn Head.count(h: Head, name: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 0..h.fields.len() { if same(h.store.view_span(h.fields[i].name), name) { n += 1 } }
+    n
+}
+
+/// Whether any header called `name` lists `word`. Both are in lower case.
+pub fn Head.lists(h: Head, name: [u8], word: [u8]) -> bool {
+    for i in 0..h.fields.len() {
+        if same(h.store.view_span(h.fields[i].name), name) && list_has(h.store.view_span(h.fields[i].value), word) { return true }
+    }
+    false
+}
+
+/// The host this request is for.
+pub fn Head.host(h: Head) -> [u8] from { h } {
+    if h.target.host.len() > 0 { return h.target.host.view_of() }
+    h.get(b"host") ?? h.store.view_range(0, 0)
+}
+
+priv fn refused(ended: Ended, status: u16, detail: str) -> HeadStep {
+    if ended is .Full { .Refused { status: 431, detail: "" } } else { .Refused { status, detail: detail.clone() } }
+}
+
+/// The bytes ran out in the middle.
+priv fn cut_short(ended: Ended) -> HeadStep {
+    match ended {
+        .Not => .More
+        .Closed => .Refused { status: 400, detail: "" }
+        .Lost => .Gone
+        .Full => .Refused { status: 431, detail: "" }
+    }
+}
+
+/// The next line without its end, or `.None` until it is whole. The last line counts as whole when
+/// nothing follows it.
+priv fn Head.line(mut h: Head, rx: [u8], ended: Ended) -> Option<(u64, u64)> {
+    match find(rx, h.seen, 10) {
+        .Some(end) => {
+            let from = h.at
+            h.at = end + 1
+            h.seen = h.at
+            .Some((from, if end > from && rx[end - 1] == 13 { end - 1 } else { end }))
+        }
+        .None => {
+            h.seen = rx.len()
+            if ended is .Not || h.at >= rx.len() { return .None }
+            let from = h.at
+            h.at = rx.len()
+            .Some((from, rx.len()))
+        }
+    }
+}
+
+/// Reads as far as `rx` allows. `rx` holds everything since the start of the request.
+pub fn Head.step(mut h: Head, rx: [u8], ended: Ended) -> HeadStep {
+    loop {
+        match h.stage {
+            .First => {
+                let .Some((from, to)) = h.line(rx, ended) else {
+                    return if ended is .Closed { .Gone } else { cut_short(ended) }
+                }
+                if !h.first_line(rx[from..to]) { return refused(ended, 400, "") }
+                h.stage = .Fields
+            }
+            .Fields => {
+                if h.fields.len() == 0 && h.at < rx.len() && is_space(rx[h.at]) {
+                    // Go quotes this line in its error and gives up after 80 bytes of it.
+                    let from = h.at
+                    match h.line(rx, ended) {
+                        .Some((a, b)) => { return refused(ended, if b - a > 80 { 431 } else { 400 }, "") }
+                        .None => { return if rx.len() - from >= 4096 { refused(ended, 431, "") } else { cut_short(ended) } }
+                    }
+                }
+                let .Some((from, to)) = h.line(rx, ended) else { return cut_short(ended) }
+                let line = rx[from..to]
+                if line.len() == 0 { return if h.trailing { .Done } else { h.finish(ended) } }
+                let .Some(_) = find(line, 0, 58) else { return refused(ended, 400, "") }
+                let start = h.store.len()
+                h.store.push_bytes(trimmed(line))
+                h.fields.push(Field { name: std.bytes.Span { off: start.to_u32(), len: 0 }, value: std.bytes.Span { off: 0, len: 0 } })
+                h.stage = .Folded
+            }
+            .Folded => {
+                if h.at >= rx.len() && ended is .Not { return .More }
+                if h.at < rx.len() && is_space(rx[h.at]) {
+                    let .Some((from, to)) = h.line(rx, ended) else { return cut_short(ended) }
+                    let more = trimmed(rx[from..to])
+                    if more.len() == 0 && to == rx.len() && !(ended is .Not) { return cut_short(ended) }
+                    h.store.push_str(" ")
+                    h.store.push_bytes(more)
+                    continue
+                }
+                if !h.field() { return refused(ended, 400, "") }
+                if h.fields.len() > MOST_FIELDS { return refused(ended, 431, "") }
+                h.stage = .Fields
+            }
+        }
+    }
+}
+
+/// Reads the headers after a chunked body. `rx` holds all of them.
+fn Head.read_trailers(mut h: Head, rx: [u8]) -> bool {
+    h.stage = .Fields
+    h.trailing = true
+    h.step(rx, .Closed) is .Done
+}
+
+priv fn Head.first_line(mut h: Head, line: [u8]) -> bool {
+    let .Some(one) = find(line, 0, 32) else { return false }
+    let .Some(two) = find(line, one + 1, 32) else { return false }
+    let method = line[0..one]
+    let address = line[one + 1..two]
+    let version = line[two + 1..line.len()]
+    if !is_token(method) { return false }
+    if version.len() != 8 || !starts(version, b"HTTP/") || version[6] != 46 { return false }
+    if !is_digit(version[5]) || !is_digit(version[7]) { return false }
+    h.major = version[5] - 48
+    h.minor = version[7] - 48
+    h.method = copy(method)
+    h.star = equal(address, b"*")
+    match try read_target(address, equal(method, b"CONNECT")) {
+        .Ok(t) => { h.target = move t; true }
+        .Err(_) => false
+    }
+}
+
+/// Takes the last line in `store` apart.
+priv fn Head.field(mut h: Head) -> bool {
+    let at = h.fields.len() - 1
+    let start = h.fields[at].name.off.to_u64()
+    let line = h.store.view_range(start, h.store.len())
+    let .Some(colon) = find(line, 0, 58) else { return false }
+    if colon == 0 { return false }
+    for i in 0..colon { if !is_token_byte(line[i]) && line[i] != 32 { return false } }
+    let value = colon + 1
+    for i in value..line.len() {
+        let c = line[i]
+        if (c < 32 && c != 9) || c == 127 { return false }
+    }
+    while value < line.len() && is_space(line[value]) { value += 1 }
+    let length = line.len()
+    h.fields[at] = Field {
+        name: std.bytes.Span { off: start.to_u32(), len: colon.to_u32() },
+        value: std.bytes.Span { off: (start + value).to_u32(), len: (length - value).to_u32() },
+    }
+    true
+}
+
+/// The checks that need all headers, in Go's order.
+priv fn Head.finish(mut h: Head, ended: Ended) -> HeadStep {
+    let hosts = h.count(b"host")
+    if hosts > 1 { return refused(ended, 400, "") }
+    let modern = h.at_least(1, 1) || (h.major == 0 && h.minor == 0)
+
+    let chunked = false
+    if modern && h.count(b"transfer-encoding") > 0 {
+        if h.count(b"transfer-encoding") > 1 || !same(h.get(b"transfer-encoding") ?? b"", b"chunked") {
+            return refused(ended, 501, "Unsupported transfer encoding")
+        }
+        chunked = true
+    }
+    let length: u64 = 0
+    match h.length() {
+        .Some(n) => { length = n }
+        .None => { return refused(ended, 400, "") }
+    }
+    h.framing = if chunked { .Chunked } else if length > 0 { .Length { bytes: length } } else { .NoBody }
+    if chunked && !h.trailers_allowed() { return refused(ended, 400, "") }
+    if chunked && h.trailers_named() > MOST_FIELDS { return refused(ended, 431, "") }
+
+    let preface = h.major == 2 && h.minor == 0 && h.star && equal(h.method, b"PRI")
+    if h.major != 1 && !preface { return refused(ended, 505, "unsupported protocol version") }
+    let upgrade = preface && h.fields.len() == 0
+    if h.at_least(1, 1) && hosts == 0 && !upgrade && !equal(h.method, b"CONNECT") {
+        return refused(ended, 400, "missing required Host header")
+    }
+    if h.get(b"host") is .Some(host) {
+        for i in 0..host.len() { if !in_host_header(host[i]) { return refused(ended, 400, "malformed Host header") } }
+    }
+    for i in 0..h.fields.len() {
+        if !is_token(h.store.view_span(h.fields[i].name)) { return refused(ended, 400, "invalid header name") }
+    }
+
+    let stays = h.at_least(1, 1) || h.lists(b"connection", b"keep-alive") || has_word(h.get(b"connection") ?? b"", b"keep-alive")
+    let close = upgrade || !stays
+    for i in 0..h.count(b"connection") { if has_word(h.nth(b"connection", i) ?? b"", b"close") { close = true } }
+    h.close = close
+    .Done
+}
+
+/// The declared body length, 0 without one, and `.None` when it is wrong.
+priv fn Head.length(h: Head) -> Option<u64> {
+    let answer: Option<u64> = .None
+    let first: Option<std.bytes.Bytes> = .None
+    for i in 0..h.fields.len() {
+        if !same(h.store.view_span(h.fields[i].name), b"content-length") { continue }
+        let value = trimmed(h.store.view_span(h.fields[i].value))
+        match first {
+            .Some(before) => { if !equal(before, value) { return .None } }
+            .None => {
+                first = .Some(copy(value))
+                if value.len() == 0 { return .None }
+                let n: u64 = 0
+                for k in 0..value.len() {
+                    if !is_digit(value[k]) { return .None }
+                    let digit = (value[k] - 48).to_u64()
+                    // 2^63 - 1, the largest number Go takes.
+                    if n > (9_223_372_036_854_775_807 - digit) / 10 { return .None }
+                    n = n * 10 + digit
+                }
+                answer = .Some(n)
+            }
+        }
+    }
+    if first is .None { .Some(0) } else { answer }
+}
+
+/// How many trailers the Trailer headers announce, counted as Go does.
+priv fn Head.trailers_named(h: Head) -> u64 {
+    let n: u64 = 0
+    for i in 0..h.fields.len() {
+        if !same(h.store.view_span(h.fields[i].name), b"trailer") { continue }
+        let value = h.store.view_span(h.fields[i].value)
+        n += 1
+        for k in 0..value.len() { if value[k] == 44 { n += 1 } }
+    }
+    n
+}
+
+priv fn Head.trailers_allowed(h: Head) -> bool {
+    if h.trailers_named() > MOST_FIELDS { return true }
+    !h.lists(b"trailer", b"transfer-encoding") && !h.lists(b"trailer", b"trailer") && !h.lists(b"trailer", b"content-length")
+}
+
+priv fn in_host_header(c: u8) -> bool {
+    is_letter(c) || is_digit(c) || match c {
+        // ! $ % & ( ) * + , - . : ; = [ ' ] _ ~
+        33 | 36 | 37 | 38 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 58 | 59 | 61 | 91 | 39 | 93 | 95 | 126 => true
+        _ => false
+    }
+}

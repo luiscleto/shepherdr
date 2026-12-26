@@ -1,0 +1,178 @@
+/// The Herdr app's own table of programs (its `defaults/programs.json` in app 0.1.20), with only
+/// what names a program. `herdr/core/names_tests.blood` compares it with today's file.
+namespace herdr.core
+
+pub struct Program {
+    key: str
+    name: str
+    /// Its other process names, with spaces between them.
+    also: str
+}
+
+/// In the order of the keys' bytes.
+pub const PROGRAMS: [Program; 124] = [
+    Program { key: "R", name: "R", also: "Rscript" }
+    Program { key: "agent", name: "Agent", also: "" }
+    Program { key: "amp", name: "Amp", also: "" }
+    Program { key: "ansible", name: "Ansible", also: "ansible-playbook" }
+    Program { key: "antigravity", name: "Antigravity", also: "agy" }
+    Program { key: "apt", name: "apt", also: "apt-get dpkg" }
+    Program { key: "astro", name: "Astro", also: "" }
+    Program { key: "biome", name: "Biome", also: "" }
+    Program { key: "brew", name: "Homebrew", also: "" }
+    Program { key: "bun", name: "Bun", also: "bunx" }
+    Program { key: "caddy", name: "Caddy", also: "" }
+    Program { key: "cargo", name: "Cargo", also: "rustc rustup" }
+    Program { key: "claude", name: "Claude Code", also: "claude-code" }
+    Program { key: "cmake", name: "CMake", also: "" }
+    Program { key: "codex", name: "Codex", also: "" }
+    Program { key: "command-code", name: "Command Code", also: "" }
+    Program { key: "composer", name: "Composer", also: "" }
+    Program { key: "copilot", name: "Copilot", also: "github-copilot" }
+    Program { key: "crush", name: "Crush", also: "" }
+    Program { key: "curl", name: "curl", also: "wget http httpie xh" }
+    Program { key: "cursor", name: "Cursor", also: "agent cursor-agent" }
+    Program { key: "dart", name: "Dart", also: "" }
+    Program { key: "deno", name: "Deno", also: "" }
+    Program { key: "django-admin", name: "Django", also: "" }
+    Program { key: "dnf", name: "dnf", also: "rpm-ostree" }
+    Program { key: "docker", name: "Docker", also: "docker-compose lazydocker" }
+    Program { key: "dotnet", name: ".NET", also: "" }
+    Program { key: "dsh-tui", name: "DeepSeek Harness", also: "" }
+    Program { key: "electron", name: "Electron", also: "" }
+    Program { key: "emacs", name: "Emacs", also: "" }
+    Program { key: "erl", name: "Erlang", also: "" }
+    Program { key: "esbuild", name: "esbuild", also: "" }
+    Program { key: "eslint", name: "ESLint", also: "" }
+    Program { key: "expo", name: "Expo", also: "" }
+    Program { key: "fastapi", name: "FastAPI", also: "" }
+    Program { key: "ffmpeg", name: "FFmpeg", also: "" }
+    Program { key: "flask", name: "Flask", also: "" }
+    Program { key: "flutter", name: "Flutter", also: "" }
+    Program { key: "fly", name: "Fly.io", also: "flyctl" }
+    Program { key: "gcloud", name: "Google Cloud", also: "" }
+    Program { key: "gemini", name: "Gemini", also: "" }
+    Program { key: "gh", name: "GitHub", also: "" }
+    Program { key: "ghci", name: "Haskell", also: "ghc stack cabal" }
+    Program { key: "git", name: "Git", also: "" }
+    Program { key: "glab", name: "GitLab", also: "" }
+    Program { key: "go", name: "Go", also: "" }
+    Program { key: "goose", name: "goose", also: "" }
+    Program { key: "gradle", name: "Gradle", also: "gradlew" }
+    Program { key: "grok", name: "Grok", also: "grok-build" }
+    Program { key: "helm", name: "Helm", also: "" }
+    Program { key: "hermes", name: "Hermes", also: "" }
+    Program { key: "htop", name: "Activity", also: "btop top btm glances" }
+    Program { key: "hx", name: "Helix", also: "helix" }
+    Program { key: "iex", name: "Elixir", also: "elixir mix" }
+    Program { key: "java", name: "Java", also: "javac jshell" }
+    Program { key: "jest", name: "Jest", also: "" }
+    Program { key: "julia", name: "Julia", also: "" }
+    Program { key: "jupyter", name: "Jupyter", also: "" }
+    Program { key: "kimi", name: "Kimi", also: "kimi-code kimicodecli" }
+    Program { key: "kiro", name: "Kiro", also: "kiro-cli" }
+    Program { key: "kotlin", name: "Kotlin", also: "kotlinc" }
+    Program { key: "kubectl", name: "Kubernetes", also: "k9s minikube kind" }
+    Program { key: "lazygit", name: "Git Changes", also: "gitui tig" }
+    Program { key: "less", name: "Pager", also: "more man bat" }
+    Program { key: "lua", name: "Lua", also: "luajit" }
+    Program { key: "make", name: "Make", also: "just ninja" }
+    Program { key: "mastracode", name: "Mastra Code", also: "" }
+    Program { key: "mongosh", name: "MongoDB", also: "mongo" }
+    Program { key: "muse", name: "Muse", also: "" }
+    Program { key: "mvn", name: "Maven", also: "mvnw" }
+    Program { key: "mysql", name: "MySQL", also: "mariadb" }
+    Program { key: "nano", name: "nano", also: "" }
+    Program { key: "netlify", name: "Netlify", also: "" }
+    Program { key: "next", name: "Next.js", also: "" }
+    Program { key: "nginx", name: "nginx", also: "" }
+    Program { key: "nix", name: "Nix", also: "nix-shell nixos-rebuild" }
+    Program { key: "node", name: "Node", also: "" }
+    Program { key: "npm", name: "npm", also: "npx" }
+    Program { key: "nuxt", name: "Nuxt", also: "nuxi" }
+    Program { key: "nvim", name: "Neovim", also: "" }
+    Program { key: "ocaml", name: "OCaml", also: "utop dune opam" }
+    Program { key: "ollama", name: "Ollama", also: "" }
+    Program { key: "omp", name: "oh-my-pi", also: "oh-my-pi" }
+    Program { key: "opencode", name: "OpenCode", also: "" }
+    Program { key: "pacman", name: "pacman", also: "yay paru" }
+    Program { key: "perl", name: "Perl", also: "" }
+    Program { key: "php", name: "PHP", also: "artisan" }
+    Program { key: "pi", name: "Pi", also: "" }
+    Program { key: "pig", name: "PiG", also: "" }
+    Program { key: "pnpm", name: "pnpm", also: "" }
+    Program { key: "podman", name: "Podman", also: "" }
+    Program { key: "poetry", name: "Poetry", also: "" }
+    Program { key: "prettier", name: "Prettier", also: "" }
+    Program { key: "prime-agent", name: "Prime", also: "" }
+    Program { key: "prisma", name: "Prisma", also: "" }
+    Program { key: "program", name: "Program", also: "" }
+    Program { key: "psql", name: "PostgreSQL", also: "postgres" }
+    Program { key: "pytest", name: "pytest", also: "" }
+    Program { key: "python", name: "Python", also: "python3 ipython pip pip3" }
+    Program { key: "qoder", name: "Qoder", also: "qodercli" }
+    Program { key: "redis-cli", name: "Redis", also: "redis-server" }
+    Program { key: "rg", name: "Search", also: "grep fzf fd find" }
+    Program { key: "ruby", name: "Ruby", also: "irb bundle gem rails" }
+    Program { key: "ruff", name: "Ruff", also: "" }
+    Program { key: "scala", name: "Scala", also: "sbt" }
+    Program { key: "shell", name: "Shell", also: "" }
+    Program { key: "sqlite3", name: "SQLite", also: "sqlite" }
+    Program { key: "ssh", name: "SSH", also: "mosh et" }
+    Program { key: "supabase", name: "Supabase", also: "" }
+    Program { key: "swift", name: "Swift", also: "" }
+    Program { key: "tauri", name: "Tauri", also: "" }
+    Program { key: "terraform", name: "Terraform", also: "tofu" }
+    Program { key: "tmux", name: "tmux", also: "zellij screen" }
+    Program { key: "tsc", name: "TypeScript", also: "tsx ts-node" }
+    Program { key: "turbo", name: "Turborepo", also: "" }
+    Program { key: "uv", name: "uv", also: "uvx" }
+    Program { key: "vercel", name: "Vercel", also: "" }
+    Program { key: "vim", name: "Vim", also: "vi view" }
+    Program { key: "vite", name: "Vite", also: "" }
+    Program { key: "vitest", name: "Vitest", also: "" }
+    Program { key: "webpack", name: "webpack", also: "" }
+    Program { key: "wrangler", name: "Cloudflare", also: "" }
+    Program { key: "yarn", name: "Yarn", also: "" }
+    Program { key: "zig", name: "Zig", also: "" }
+]
+
+pub const SHELLS: [str; 15] = ["zsh", "bash", "fish", "sh", "dash", "nu", "pwsh", "powershell", "cmd", "elvish", "xonsh", "tcsh", "csh", "ksh", "ion"]
+
+/// They run another program, which names the tab when it is known.
+pub const INTERPRETERS: [str; 19] = ["node", "bun", "bunx", "deno", "python", "python3", "npx", "pnpm", "yarn", "uv", "uvx", "ruby", "bundle", "env", "sudo", "nice", "time", "watch", "nodemon"]
+
+/// What a title may start with besides letters and digits, as pairs of a first and a last
+/// character: Unicode 17's other numbers and its opening brackets and quotes, as in Go's
+/// `[\p{N}\p{Ps}\p{Pi}]`.
+pub const LEADS: [u32; 338] = [
+    0x28, 0x28, 0x5B, 0x5B, 0x7B, 0x7B, 0xAB, 0xAB, 0xB2, 0xB3, 0xB9, 0xB9,
+    0xBC, 0xBE, 0x9F4, 0x9F9, 0xB72, 0xB77, 0xBF0, 0xBF2, 0xC78, 0xC7E, 0xD58, 0xD5E,
+    0xD70, 0xD78, 0xF2A, 0xF33, 0xF3A, 0xF3A, 0xF3C, 0xF3C, 0x1369, 0x137C, 0x169B, 0x169B,
+    0x16EE, 0x16F0, 0x17F0, 0x17F9, 0x19DA, 0x19DA, 0x2018, 0x2018, 0x201A, 0x201C, 0x201E, 0x201F,
+    0x2039, 0x2039, 0x2045, 0x2045, 0x2070, 0x2070, 0x2074, 0x2079, 0x207D, 0x207D, 0x2080, 0x2089,
+    0x208D, 0x208D, 0x2150, 0x2182, 0x2185, 0x2189, 0x2308, 0x2308, 0x230A, 0x230A, 0x2329, 0x2329,
+    0x2460, 0x249B, 0x24EA, 0x24FF, 0x2768, 0x2768, 0x276A, 0x276A, 0x276C, 0x276C, 0x276E, 0x276E,
+    0x2770, 0x2770, 0x2772, 0x2772, 0x2774, 0x2774, 0x2776, 0x2793, 0x27C5, 0x27C5, 0x27E6, 0x27E6,
+    0x27E8, 0x27E8, 0x27EA, 0x27EA, 0x27EC, 0x27EC, 0x27EE, 0x27EE, 0x2983, 0x2983, 0x2985, 0x2985,
+    0x2987, 0x2987, 0x2989, 0x2989, 0x298B, 0x298B, 0x298D, 0x298D, 0x298F, 0x298F, 0x2991, 0x2991,
+    0x2993, 0x2993, 0x2995, 0x2995, 0x2997, 0x2997, 0x29D8, 0x29D8, 0x29DA, 0x29DA, 0x29FC, 0x29FC,
+    0x2CFD, 0x2CFD, 0x2E02, 0x2E02, 0x2E04, 0x2E04, 0x2E09, 0x2E09, 0x2E0C, 0x2E0C, 0x2E1C, 0x2E1C,
+    0x2E20, 0x2E20, 0x2E22, 0x2E22, 0x2E24, 0x2E24, 0x2E26, 0x2E26, 0x2E28, 0x2E28, 0x2E42, 0x2E42,
+    0x2E55, 0x2E55, 0x2E57, 0x2E57, 0x2E59, 0x2E59, 0x2E5B, 0x2E5B, 0x3007, 0x3008, 0x300A, 0x300A,
+    0x300C, 0x300C, 0x300E, 0x300E, 0x3010, 0x3010, 0x3014, 0x3014, 0x3016, 0x3016, 0x3018, 0x3018,
+    0x301A, 0x301A, 0x301D, 0x301D, 0x3021, 0x3029, 0x3038, 0x303A, 0x3192, 0x3195, 0x3220, 0x3229,
+    0x3248, 0x324F, 0x3251, 0x325F, 0x3280, 0x3289, 0x32B1, 0x32BF, 0xA6E6, 0xA6EF, 0xA830, 0xA835,
+    0xFD3F, 0xFD3F, 0xFE17, 0xFE17, 0xFE35, 0xFE35, 0xFE37, 0xFE37, 0xFE39, 0xFE39, 0xFE3B, 0xFE3B,
+    0xFE3D, 0xFE3D, 0xFE3F, 0xFE3F, 0xFE41, 0xFE41, 0xFE43, 0xFE43, 0xFE47, 0xFE47, 0xFE59, 0xFE59,
+    0xFE5B, 0xFE5B, 0xFE5D, 0xFE5D, 0xFF08, 0xFF08, 0xFF3B, 0xFF3B, 0xFF5B, 0xFF5B, 0xFF5F, 0xFF5F,
+    0xFF62, 0xFF62, 0x10107, 0x10133, 0x10140, 0x10178, 0x1018A, 0x1018B, 0x102E1, 0x102FB, 0x10320, 0x10323,
+    0x10341, 0x10341, 0x1034A, 0x1034A, 0x103D1, 0x103D5, 0x10858, 0x1085F, 0x10879, 0x1087F, 0x108A7, 0x108AF,
+    0x108FB, 0x108FF, 0x10916, 0x1091B, 0x109BC, 0x109BD, 0x109C0, 0x109CF, 0x109D2, 0x109FF, 0x10A40, 0x10A48,
+    0x10A7D, 0x10A7E, 0x10A9D, 0x10A9F, 0x10AEB, 0x10AEF, 0x10B58, 0x10B5F, 0x10B78, 0x10B7F, 0x10BA9, 0x10BAF,
+    0x10CFA, 0x10CFF, 0x10E60, 0x10E7E, 0x10F1D, 0x10F26, 0x10F51, 0x10F54, 0x10FC5, 0x10FCB, 0x11052, 0x11065,
+    0x111E1, 0x111F4, 0x1173A, 0x1173B, 0x118EA, 0x118F2, 0x11C5A, 0x11C6C, 0x11FC0, 0x11FD4, 0x12400, 0x1246E,
+    0x16B5B, 0x16B61, 0x16E80, 0x16E96, 0x16FF4, 0x16FF6, 0x1D2C0, 0x1D2D3, 0x1D2E0, 0x1D2F3, 0x1D360, 0x1D378,
+    0x1E8C7, 0x1E8CF, 0x1EC71, 0x1ECAB, 0x1ECAD, 0x1ECAF, 0x1ECB1, 0x1ECB4, 0x1ED01, 0x1ED2D, 0x1ED2F, 0x1ED3D,
+    0x1F100, 0x1F10C
+]

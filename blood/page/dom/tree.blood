@@ -1,0 +1,297 @@
+/// The page's own elements as the module knows them, so that it changes only what is different and
+/// moves elements instead of making them again.
+namespace page.dom
+
+pub struct Item {
+    tag: Tag
+    class: str
+    text: str
+    attrs: Vec<(Attr, str)>
+    parent: Node
+    kids: Vec<Node>
+    /// What a press on it does, for whoever made it: a number above 0, and what it is for.
+    act: u32, of: str, within: str
+    used: bool
+}
+
+pub struct Tree {
+    out: Out
+    items: Vec<Item>
+    free: Vec<Node>
+    /// The element with the focus, or `NONE`.
+    active: Node
+    /// Some elements may be out of the page, so a `sweep` has something to look for.
+    loose: bool
+}
+
+priv fn blank(tag: Tag) -> Item {
+    Item { tag, class: "", text: "", attrs: [], parent: NONE, kids: [], act: 0, of: "", within: "", used: true }
+}
+
+/// The first number `page.js` leaves for elements.
+priv const FIRST: u32 = 16
+
+/// `ROOT`, `SHEETS` and `OVER` are the first items.
+priv const ROOTS: u64 = 3
+priv fn at(n: Node) -> u64 { if n.id >= FIRST { (n.id - FIRST).to_u64() + ROOTS } else if n == SHEETS { 1 } else if n == OVER { 2 } else { 0 } }
+
+pub fn Tree.new() -> Tree {
+    Tree { out: Out.new(), items: [blank(.Main), blank(.Div), blank(.Div)], free: [], active: NONE, loose: false }
+}
+
+/// Whether this is one of the page's elements.
+pub fn Tree.knows(d: Tree, n: Node) -> bool {
+    n == ROOT || n == SHEETS || n == OVER || (n.id >= FIRST && at(n) < d.items.len() && d.items[at(n)].used)
+}
+
+/// A new element that isn't in the page yet.
+pub fn Tree.make(mut d: Tree, tag: Tag, class: str, text: str) -> Node {
+    let n = NONE
+    if d.free.try_pop() is .Some(free) {
+        n = free
+    } else {
+        n = Node { id: FIRST + (d.items.len() - ROOTS).to_u32() }
+        d.items.push(blank(tag))
+    }
+    d.items[at(n)] = blank(tag)
+    d.loose = true
+    d.out.create(n, tag)
+    if class != "" { d.class(n, class) }
+    if text != "" { d.text(n, text) }
+    n
+}
+
+/// A picture of lines on a grid of 24 by 24, for the eye only.
+pub fn Tree.icon(mut d: Tree, paths: [str]) -> Node {
+    let svg = d.make(.Svg, "", "")
+    d.attr(svg, .ViewBox, "0 0 24 24")
+    d.attr(svg, .AriaHidden, "true")
+    d.attr(svg, .Focusable, "false")
+    for one in paths {
+        let path = d.make(.Path, "", "")
+        d.attr(path, .D, one)
+        d.put(path, svg, NONE)
+    }
+    svg
+}
+
+pub fn Tree.button(mut d: Tree, class: str, text: str, act: u32) -> Node {
+    let n = d.make(.Button, class, text)
+    d.attr(n, .Type, "button")
+    d.on(n, act, "", "")
+    n
+}
+
+/// What a press on `n` does.
+pub fn Tree.on(mut d: Tree, n: Node, act: u32, of: str, within: str) {
+    d.items[at(n)].act = act
+    d.items[at(n)].of = of.clone()
+    d.items[at(n)].within = within.clone()
+}
+
+pub fn Tree.item(d: Tree, n: Node) -> view Item from { d } { d.items[at(n)] }
+
+pub fn Tree.text(mut d: Tree, n: Node, s: str) {
+    if d.items[at(n)].text == s { return }
+    d.items[at(n)].text = s.clone()
+    d.out.text(n, s)
+}
+
+/// Adds text after everything that is in `n`, for what is made once and never changed.
+pub fn Tree.words(mut d: Tree, n: Node, s: str) {
+    d.items[at(n)].text.push(s)
+    d.out.words(n, s)
+}
+
+pub fn Tree.class(mut d: Tree, n: Node, s: str) {
+    if d.items[at(n)].class == s { return }
+    d.items[at(n)].class = s.clone()
+    d.out.class(n, s)
+}
+
+pub fn Tree.attr(mut d: Tree, n: Node, a: Attr, s: str) {
+    let i = at(n)
+    for j in 0..d.items[i].attrs.len() {
+        if d.items[i].attrs[j].0 != a { continue }
+        if d.items[i].attrs[j].1 == s { return }
+        d.items[i].attrs[j].1 = s.clone()
+        d.out.attr(n, a, s)
+        return
+    }
+    d.items[i].attrs.push((a, s.clone()))
+    d.out.attr(n, a, s)
+}
+
+pub fn Tree.unset(mut d: Tree, n: Node, a: Attr) {
+    if !d.has(n, a) { return }
+    d.items[at(n)].attrs.retain { x => x.0 != a }
+    d.out.unset(n, a)
+}
+
+/// Sets or takes away an attribute that has no value, such as `hidden`.
+pub fn Tree.flag(mut d: Tree, n: Node, a: Attr, on: bool) {
+    if on { d.attr(n, a, "") } else { d.unset(n, a) }
+}
+
+pub fn Tree.has(d: Tree, n: Node, a: Attr) -> bool {
+    for x in d.items[at(n)].attrs { if x.0 == a { return true } }
+    false
+}
+
+pub fn Tree.value_of(d: Tree, n: Node, a: Attr) -> str {
+    for x in d.items[at(n)].attrs { if x.0 == a { return x.1.clone() } }
+    ""
+}
+
+pub fn Tree.parent(d: Tree, n: Node) -> Node { d.items[at(n)].parent }
+
+/// The element after `n` in the same parent, or `NONE`.
+pub fn Tree.next(d: Tree, n: Node) -> Node {
+    let p = d.parent(n)
+    if p == NONE { return NONE }
+    let i = d.place_in(p, n) + 1
+    if i < d.items[at(p)].kids.len() { d.items[at(p)].kids[i] } else { NONE }
+}
+
+/// Whether `n` is `outer` or inside it.
+pub fn Tree.is_in(d: Tree, n: Node, outer: Node) -> bool {
+    if !d.knows(n) || outer == NONE { return false }
+    let x = n
+    while x != NONE {
+        if x == outer { return true }
+        x = d.parent(x)
+    }
+    false
+}
+
+/// Whether `n` is in the page.
+pub fn Tree.connected(d: Tree, n: Node) -> bool { d.is_in(n, ROOT) || d.is_in(n, SHEETS) || d.is_in(n, OVER) }
+
+/// Whether neither `n` nor anything around it is hidden.
+pub fn Tree.shown(d: Tree, n: Node) -> bool {
+    let x = n
+    while x != NONE {
+        if d.has(x, .Hidden) { return false }
+        x = d.parent(x)
+    }
+    true
+}
+
+priv fn Tree.place_in(d: Tree, parent: Node, n: Node) -> u64 {
+    let kids = d.items[at(parent)].kids.view_of()
+    for i in 0..kids.len() { if kids[i] == n { return i } }
+    kids.len()
+}
+
+/// Forgets where `n` was. The browser takes the focus from an element that it takes out or moves.
+priv fn Tree.unhook(mut d: Tree, n: Node) {
+    let p = d.parent(n)
+    if p == NONE { return }
+    if d.active != NONE && d.is_in(d.active, n) { d.active = NONE }
+    let i = d.place_in(p, n)
+    let _ = d.items[at(p)].kids.try_remove(i)
+    d.items[at(n)].parent = NONE
+}
+
+/// Puts `n` into `parent` before `before`, or at the end.
+pub fn Tree.put(mut d: Tree, n: Node, parent: Node, before: Node) {
+    if n == NONE { return }
+    d.unhook(n)
+    let i = if before == NONE { d.items[at(parent)].kids.len() } else { d.place_in(parent, before) }
+    // `place_in` gives a place in the list or its end, so there is one.
+    d.items[at(parent)].kids.insert(i, n) catch { std.NotFound {} => d.items[at(parent)].kids.push(n) }
+    d.items[at(n)].parent = parent
+    d.out.place(n, parent, before)
+}
+
+pub fn Tree.add(mut d: Tree, parent: Node, list: [Node]) {
+    for n in list { d.put(n, parent, NONE) }
+}
+
+/// Takes `n` out of the page and keeps it.
+pub fn Tree.lift(mut d: Tree, n: Node) {
+    if d.parent(n) == NONE { return }
+    d.unhook(n)
+    d.loose = true
+    d.out.lift(n)
+}
+
+/// Makes `list` all that is in `parent`, in this order, and leaves alone what is in its place.
+pub fn Tree.fill(mut d: Tree, parent: Node, list: [Node]) {
+    let p = at(parent)
+    for i in 0..list.len() {
+        let there = if i < d.items[p].kids.len() { d.items[p].kids[i] } else { NONE }
+        if there != list[i] { d.put(list[i], parent, there) }
+    }
+    while d.items[p].kids.len() > list.len() {
+        let last = d.items[p].kids[d.items[p].kids.len() - 1]
+        d.lift(last)
+    }
+}
+
+/// Gives an element the focus without scrolling to it. One that is hidden can't get it.
+pub fn Tree.focus(mut d: Tree, n: Node) {
+    if n == NONE { return }
+    if d.connected(n) && d.shown(n) && !d.has(n, .Disabled) { d.active = n }
+    d.out.focus(n)
+}
+
+/// The elements of these kinds inside `n`, in the order of the page.
+pub fn Tree.find(d: Tree, n: Node, tags: [Tag]) -> Vec<Node> {
+    let found: Vec<Node> = []
+    let left: Vec<Node> = [n]
+    while left.len() > 0 {
+        let x = left.pop() ?? break
+        if x != n && one_of(tags, d.items[at(x)].tag) { found.push(x) }
+        let kids = d.items[at(x)].kids.view_of()
+        for i in 0..kids.len() { left.push(kids[kids.len() - 1 - i]) }
+    }
+    found
+}
+
+priv fn one_of(tags: [Tag], tag: Tag) -> bool {
+    for t in tags { if t == tag { return true } }
+    false
+}
+
+/// The nearest element at or around `n` with something to do, or `NONE`.
+pub fn Tree.actor(d: Tree, n: Node) -> Node {
+    if !d.knows(n) { return NONE }
+    let x = n
+    while x != NONE {
+        if d.items[at(x)].act != 0 { return x }
+        x = d.parent(x)
+    }
+    NONE
+}
+
+/// Lets go of every element that is neither in the page nor in `keep`, with what is in them.
+pub fn Tree.sweep(mut d: Tree, keep: [Node]) {
+    d.loose = false
+    let marked = Vec.filled<bool>(d.items.len(), false)
+    let left: Vec<Node> = [ROOT, SHEETS, OVER]
+    for n in keep {
+        // What is around a kept element stays too, as long as it holds it.
+        let x = n
+        while x != NONE {
+            left.push(x)
+            x = d.parent(x)
+        }
+    }
+    while left.len() > 0 {
+        let x = left.pop() ?? break
+        if x == NONE || marked[at(x)] { continue }
+        marked[at(x)] = true
+        for k in d.items[at(x)].kids { left.push(k) }
+    }
+    let gone: Vec<Node> = []
+    for i in ROOTS..d.items.len() {
+        if marked[i] || !d.items[i].used { continue }
+        gone.push(Node { id: FIRST + (i - ROOTS).to_u32() })
+        d.items[i] = blank(.Div)
+        d.items[i].used = false
+    }
+    if gone.len() == 0 { return }
+    d.out.forget(gone.view_of())
+    for n in gone { d.free.push(n) }
+}

@@ -1,0 +1,215 @@
+base	ctrl, alt, shift, super	Herdr TUI	Herdr TUI refusal	Herdr Core	Herdr Core refusal
+ 	0000	space		space	
+!	0000	!			Herdr Core has no such key
+"	0000	"			Herdr Core has no such key
+#	0000	#			Herdr Core has no such key
+$	0000	$			Herdr Core has no such key
+%	0000	%			Herdr Core has no such key
+&	0000	&			Herdr Core has no such key
+'	0000	'		'	
+(	0000	(			Herdr Core has no such key
+)	0000	)			Herdr Core has no such key
+*	0000	*			Herdr Core has no such key
++	0000	plus			Herdr Core has no such key
+,	0000	,		,	
+-	0000	-		-	
+.	0000	.		.	
+/	0000	/		/	
+0	0000	0		0	
+1	0000	1		1	
+2	0000	2		2	
+3	0000	3		3	
+4	0000	4		4	
+5	0000	5		5	
+6	0000	6		6	
+7	0000	7		7	
+8	0000	8		8	
+9	0000	9		9	
+:	0000	:			Herdr Core has no such key
+;	0000	;		;	
+<	0000	<			Herdr Core has no such key
+=	0000	=		=	
+>	0000	>			Herdr Core has no such key
+?	0000	?			Herdr Core has no such key
+@	0000	@			Herdr Core has no such key
+A	0000	A		shift+a	
+B	0000	B		shift+b	
+C	0000	C		shift+c	
+D	0000	D		shift+d	
+E	0000	E		shift+e	
+F	0000	F		shift+f	
+G	0000	G		shift+g	
+H	0000	H		shift+h	
+I	0000	I		shift+i	
+J	0000	J		shift+j	
+K	0000	K		shift+k	
+L	0000	L		shift+l	
+M	0000	M		shift+m	
+N	0000	N		shift+n	
+O	0000	O		shift+o	
+P	0000	P		shift+p	
+Q	0000	Q		shift+q	
+R	0000	R		shift+r	
+S	0000	S		shift+s	
+T	0000	T		shift+t	
+U	0000	U		shift+u	
+V	0000	V		shift+v	
+W	0000	W		shift+w	
+X	0000	X		shift+x	
+Y	0000	Y		shift+y	
+Z	0000	Z		shift+z	
+[	0000	[		[	
+\\	0000	\\		\\	
+]	0000	]		]	
+^	0000	^			Herdr Core has no such key
+_	0000	_			Herdr Core has no such key
+`	0000	`		`	
+a	0000	a		a	
+b	0000	b		b	
+c	0000	c		c	
+d	0000	d		d	
+e	0000	e		e	
+f	0000	f		f	
+g	0000	g		g	
+h	0000	h		h	
+i	0000	i		i	
+j	0000	j		j	
+k	0000	k		k	
+l	0000	l		l	
+m	0000	m		m	
+n	0000	n		n	
+o	0000	o		o	
+p	0000	p		p	
+q	0000	q		q	
+r	0000	r		r	
+s	0000	s		s	
+t	0000	t		t	
+u	0000	u		u	
+v	0000	v		v	
+w	0000	w		w	
+x	0000	x		x	
+y	0000	y		y	
+z	0000	z		z	
+{	0000	{			Herdr Core has no such key
+|	0000	|			Herdr Core has no such key
+}	0000	}			Herdr Core has no such key
+~	0000	~			Herdr Core has no such key
+	0000		unsupported key		Herdr Core has no such key
+enter	0000	enter		enter	
+Return	0000	return		enter	
+ESC	0000	esc		esc	
+escape	0000	escape		esc	
+tab	0000	tab		tab	
+backspace	0000	backspace		backspace	
+bs	0000	bs		backspace	
+left	0000	left		left	
+up	0000	up		up	
+down	0000	down		down	
+right	0000	right		right	
+space	0000	space		space	
+minus	0000	minus		-	
+comma	0000	comma		,	
+period	0000	period		.	
+slash	0000	slash		/	
+backslash	0000	backslash		backslash	
+quote	0000	quote		'	
+double_quote	0000	double_quote			Herdr Core has no such key
+double-quote	0000	double-quote			Herdr Core has no such key
+semicolon	0000	semicolon		;	
+colon	0000	colon			Herdr Core has no such key
+percent	0000	percent			Herdr Core has no such key
+ampersand	0000	ampersand			Herdr Core has no such key
+backtick	0000	backtick		`	
+plus	0000	plus			Herdr Core has no such key
+f1	0000	f1		f1	
+F12	0000	f12		f12	
+f0	0000		unsupported key		Herdr Core has no such key
+f13	0000		unsupported key		Herdr Core has no such key
+f01	0000		unsupported key		Herdr Core has no such key
+f	0000	f		f	
+1	0000	1		1	
+12	0000		unsupported key		Herdr Core has no such key
++1	0000		unsupported key		Herdr Core has no such key
+home	0000		unsupported key		Herdr Core has no such key
+delete	0000		unsupported key		Herdr Core has no such key
+pageup	0000		unsupported key		Herdr Core has no such key
+\xc3\xa9	0000	\xc3\xa9			Herdr Core has no such key
+\xc3\x89	0000	\xc3\x89			Herdr Core has no such key
+e\xcc\x81	0000		unsupported key		Herdr Core has no such key
+\xe6\x97\xa5	0000	\xe6\x97\xa5			Herdr Core has no such key
+\xf0\x9f\x98\x80	0000	\xf0\x9f\x98\x80			Herdr Core has no such key
+\xc2\xa0	0000		invalid key character		Herdr Core has no such key
+\xe2\x80\x8b	0000		invalid key character		Herdr Core has no such key
+\xc2\xad	0000		invalid key character		Herdr Core has no such key
+\x09	0000		invalid key character		Herdr Core has no such key
+\x7f	0000		invalid key character		Herdr Core has no such key
+\xff	0000		unsupported key		Herdr Core has no such key
+\xef\xbf\xbd	0000	\xef\xbf\xbd			Herdr Core has no such key
+\xf0\x9f\xab\xa8	0000	\xf0\x9f\xab\xa8			Herdr Core has no such key
+\xcd\xb8	0000		invalid key character		Herdr Core has no such key
+K\xe2\x84\xaa	0000		unsupported key		Herdr Core has no such key
+\xe2\x84\xaa	0000	\xe2\x84\xaa			Herdr Core has no such key
+c	0000	c		c	
+C	0000	C		shift+c	
+up	0000	up		up	
++	0000	plus			Herdr Core has no such key
+c	1000	ctrl+c		ctrl+c	
+C	1000	ctrl+C		ctrl+shift+c	
+up	1000	ctrl+up		ctrl+up	
++	1000	ctrl+plus			Herdr Core has no such key
+c	0100	alt+c		alt+c	
+C	0100	alt+C		alt+shift+c	
+up	0100	alt+up		alt+up	
++	0100	alt+plus			Herdr Core has no such key
+c	1100	ctrl+alt+c		ctrl+alt+c	
+C	1100	ctrl+alt+C		ctrl+alt+shift+c	
+up	1100	ctrl+alt+up		ctrl+alt+up	
++	1100	ctrl+alt+plus			Herdr Core has no such key
+c	0010	shift+c		shift+c	
+C	0010	shift+C		shift+c	
+up	0010	shift+up		shift+up	
++	0010	shift+plus			Herdr Core has no such key
+c	1010	ctrl+shift+c		ctrl+shift+c	
+C	1010	ctrl+shift+C		ctrl+shift+c	
+up	1010	ctrl+shift+up		ctrl+shift+up	
++	1010	ctrl+shift+plus			Herdr Core has no such key
+c	0110	alt+shift+c		alt+shift+c	
+C	0110	alt+shift+C		alt+shift+c	
+up	0110	alt+shift+up		alt+shift+up	
++	0110	alt+shift+plus			Herdr Core has no such key
+c	1110	ctrl+alt+shift+c		ctrl+alt+shift+c	
+C	1110	ctrl+alt+shift+C		ctrl+alt+shift+c	
+up	1110	ctrl+alt+shift+up		ctrl+alt+shift+up	
++	1110	ctrl+alt+shift+plus			Herdr Core has no such key
+c	0001	super+c		super+c	
+C	0001	super+C		shift+super+c	
+up	0001	super+up		super+up	
++	0001	super+plus			Herdr Core has no such key
+c	1001	ctrl+super+c		ctrl+super+c	
+C	1001	ctrl+super+C		ctrl+shift+super+c	
+up	1001	ctrl+super+up		ctrl+super+up	
++	1001	ctrl+super+plus			Herdr Core has no such key
+c	0101	alt+super+c		alt+super+c	
+C	0101	alt+super+C		alt+shift+super+c	
+up	0101	alt+super+up		alt+super+up	
++	0101	alt+super+plus			Herdr Core has no such key
+c	1101	ctrl+alt+super+c		ctrl+alt+super+c	
+C	1101	ctrl+alt+super+C		ctrl+alt+shift+super+c	
+up	1101	ctrl+alt+super+up		ctrl+alt+super+up	
++	1101	ctrl+alt+super+plus			Herdr Core has no such key
+c	0011	shift+super+c		shift+super+c	
+C	0011	shift+super+C		shift+super+c	
+up	0011	shift+super+up		shift+super+up	
++	0011	shift+super+plus			Herdr Core has no such key
+c	1011	ctrl+shift+super+c		ctrl+shift+super+c	
+C	1011	ctrl+shift+super+C		ctrl+shift+super+c	
+up	1011	ctrl+shift+super+up		ctrl+shift+super+up	
++	1011	ctrl+shift+super+plus			Herdr Core has no such key
+c	0111	alt+shift+super+c		alt+shift+super+c	
+C	0111	alt+shift+super+C		alt+shift+super+c	
+up	0111	alt+shift+super+up		alt+shift+super+up	
++	0111	alt+shift+super+plus			Herdr Core has no such key
+c	1111	ctrl+alt+shift+super+c		ctrl+alt+shift+super+c	
+C	1111	ctrl+alt+shift+super+C		ctrl+alt+shift+super+c	
+up	1111	ctrl+alt+shift+super+up		ctrl+alt+shift+super+up	
++	1111	ctrl+alt+shift+super+plus			Herdr Core has no such key

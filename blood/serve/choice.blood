@@ -1,0 +1,86 @@
+/// Which form of an answer a client takes, and whether it has it already.
+namespace serve
+
+/// Whether the client takes gzip, and doesn't like the plain form better (RFC 9110, 12.5.3).
+pub fn Exchange.takes_gzip(x: Exchange) -> bool { takes_gzip(x.head) }
+
+/// Gives the answer an ETag and looks at `If-Match` and `If-None-Match`. When they ask for no
+/// body, this answers with 412 or 304 and gives `false`. Only for GET and HEAD.
+pub fn Exchange.wants(mut x: Exchange, tag: str) -> bool needs { Wire } {
+    x.set("ETag", tag)
+    if x.head.count(b"if-match") > 0 && !names_tag(x.head, b"if-match", tag, true) { x.reply(412, b""); return false }
+    if names_tag(x.head, b"if-none-match", tag, false) { x.reply(304, b""); return false }
+    true
+}
+
+pub fn takes_gzip(h: Head) -> bool {
+    let gzip: Option<u64> = .None
+    let plain: Option<u64> = .None
+    let others: Option<u64> = .None
+    for i in 0..h.count(b"accept-encoding") {
+        let text = h.nth(b"accept-encoding", i) ?? b""
+        let at: u64 = 0
+        while at < text.len() {
+            let to = at
+            while to < text.len() && text[to] != ',' { to += 1 }
+            let cut = at
+            while cut < to && text[cut] != ';' { cut += 1 }
+            let name = trimmed(text[at..cut])
+            // What can't be read is not wanted.
+            let q = weight(text[cut..to]) ?? 0
+            if same(name, b"gzip") || same(name, b"x-gzip") { gzip = .Some(std.num.min(gzip ?? q, q)) }
+            else if same(name, b"identity") { plain = .Some(std.num.min(plain ?? q, q)) }
+            else if equal(name, b"*") { others = .Some(std.num.min(others ?? q, q)) }
+            at = to + 1
+        }
+    }
+    let wanted = gzip ?? (others ?? 0)
+    wanted > 0 && wanted >= (plain ?? (others ?? 0))
+}
+
+/// `;q=0.5` in thousandths. Nothing at all means 1.
+priv fn weight(text: [u8]) -> Option<u64> {
+    if trimmed(text).len() == 0 { return .Some(1000) }
+    let q = trimmed(text[1..])
+    if q.len() < 3 || q.len() > 7 || !same(q[0..2], b"q=") || (q[2] != '0' && q[2] != '1') { return .None }
+    if q.len() > 3 && q[3] != '.' { return .None }
+    let n = (q[2] - '0').to_u64()
+    for i in 4..7 {
+        let digit: u8 = if i < q.len() { q[i] } else { '0' }
+        if !is_digit(digit) { return .None }
+        n = n * 10 + (digit - '0').to_u64()
+    }
+    if n <= 1000 { .Some(n) } else { .None }
+}
+
+/// The tag that a text begins with, and what follows it.
+pub fn first_tag(text: [u8]) -> Option<([u8], [u8])> from { text } {
+    let text = trimmed(text)
+    let at: u64 = if starts(text, b"W/") { 2 } else { 0 }
+    if at >= text.len() || text[at] != '"' { return .None }
+    at += 1
+    while at < text.len() && (text[at] == 33 || (text[at] >= 35 && text[at] != 127)) { at += 1 }
+    if at >= text.len() || text[at] != '"' { return .None }
+    .Some((text[0..at + 1], text[at + 1..text.len()]))
+}
+
+/// Whether a list of tags names this one, or any with `*`. A weak tag counts only when `strong`
+/// isn't asked for. As in Go, the list ends where it can't be read.
+pub fn lists_tag(list: [u8], tag: [u8], strong: bool) -> bool {
+    let rest = trimmed(list)
+    while rest.len() > 0 {
+        if rest[0] == '*' { return true }
+        if rest[0] == ',' { rest = trimmed(rest[1..rest.len()]); continue }
+        let .Some((found, more)) = first_tag(rest) else { return false }
+        let weak = starts(found, b"W/")
+        if equal(if weak { found[2..found.len()] } else { found }, tag) && !(weak && strong) { return true }
+        rest = trimmed(more)
+    }
+    false
+}
+
+/// The same for all headers of this name.
+pub fn names_tag(h: Head, header: [u8], tag: [u8], strong: bool) -> bool {
+    for i in 0..h.count(header) { if lists_tag(h.nth(header, i) ?? b"", tag, strong) { return true } }
+    false
+}

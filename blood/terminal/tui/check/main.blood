@@ -1,0 +1,305 @@
+/// Home of both Herdrs and the terminals of one Herdr TUI on standard input and output.
+///
+///     side TUI_SOCKET CORE_SOCKET FOLDER
+///
+/// It is as `terminal.core.check`, with these orders instead of its own for Herdr Core:
+///
+///     batch N JSON    a file is sent, see `Batch`
+///     change N JSON   something is changed in Herdr, see `Change`
+namespace terminal.tui.check
+
+/// How many pages there can be in one run.
+const PAGES: u64 = 1000
+
+struct Page {
+    query: std.sync.Mutex<str>
+    from_page: std.sync.Channel<Vec<u8>>
+    wrote: std.sync.Channel<()>
+    to_page: std.sync.Channel<terminal.core.ToPage>
+    held: std.sync.Atomic<bool>
+    slow: std.sync.Atomic<u64>
+    /// Its session is over.
+    hung_up: std.sync.Atomic<bool>
+}
+
+/// What is known of both Herdrs.
+priv struct Boards { tui: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, core: std.sync.Shared<std.sync.Mutex<herdr.core.Board>> }
+
+priv fn Boards.share(b: Boards) -> Boards { Boards { tui: b.tui.share(), core: b.core.share() } }
+
+priv fn Boards.release(move b: Boards) {
+    let Boards { tui, core } = move b
+    herdr.tui.Board.release(move tui)
+    herdr.core.Board.release(move core)
+}
+
+/// Home as the page gets it, without its epoch.
+priv fn show_home(tui: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, core_board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, out: std.sync.Shared<std.sync.Mutex<u64>>) needs { std.sys.Stdio } {
+    // Both read and written in one step, so that an older one never follows a newer one.
+    out.with_mutex { mut lines =>
+        lines += 1
+        let state = core.model.home.State { epoch: "", tui: herdr.tui.Board.side(tui), core: herdr.core.Board.side(core_board) }
+        let written = core.json.write(state, .Compact) ?? std.bytes.Bytes.new()
+        std.sys.Stdio.write_out(std.bytes.of_str("home ${core.text.owned(written.view_of())}\n")) ?? ()
+    }
+}
+
+struct App {
+    client: herdr.core.Client
+    bridges: Vec<terminal.tui.Bridge>
+    changes: herdr.tui.Client
+    boards: Boards
+    pages: Vec<Page>
+    door: std.sync.Shared<std.sync.Mutex<terminal.core.check.Door>>
+    out: std.sync.Shared<std.sync.Mutex<u64>>
+}
+
+/// Writes one line, whole.
+priv fn print(out: std.sync.Shared<std.sync.Mutex<u64>>, text: str) needs { std.sys.Stdio } {
+    out.with_mutex { mut lines =>
+        lines += 1
+        std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) ?? ()
+    }
+}
+
+priv fn App.say(a: App, text: str) needs { std.sys.Stdio } { print(a.out, text) }
+
+layer Log(): herdr.core.Log needs { std.sys.Stdio } {
+    fn write(level: herdr.core.Level, text: str, facts: [herdr.core.Fact]) {
+        let line = "$level $text"
+        for f in facts { line = "$line ${f.name}=${core.text.quote(f.value)}" }
+        std.sys.Stdio.eprintln(line)
+    }
+}
+
+layer CoreListener(tui: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, core_board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, out: std.sync.Shared<std.sync.Mutex<u64>>): herdr.core.Listener needs { std.sys.Stdio } {
+    fn heard(s: herdr.core.Snapshot, first: bool) {}
+    fn changed() { show_home(tui, core_board, out) }
+    fn published(s: herdr.core.Snapshot, first: bool) {}
+    fn ask_window() {}
+}
+
+layer Listener(tui: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, core_board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, out: std.sync.Shared<std.sync.Mutex<u64>>): herdr.tui.Listener needs { std.sys.Stdio } {
+    fn heard(s: herdr.tui.Snapshot, first: bool) {}
+    fn changed() { show_home(tui, core_board, out) }
+    fn published(s: herdr.tui.Snapshot, first: bool) {}
+}
+
+/// The terminal's side of a page.
+priv fn App.terminal(a: App, n: u64) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, terminal.tui.child.Children, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } {
+    let p: view Page = a.pages[n]
+    let query = p.query.with { mut q => q.clone() }
+    let opened: Result<core.model.terminal.Opening, core.model.terminal.Refusal> = try core.model.terminal.read_opening(std.bytes.of_str(query))
+    let refusal = "404 Terminal unavailable"
+    match opened {
+        .Ok(o) => {
+            let id = core.text.owned(core.text.query_get(std.bytes.of_str(query), "terminal") ?? [])
+            if a.bridges.len() > 0 && terminal.tui.find(a.boards.tui, o.pane, id) is .Some(target) {
+                let size = terminal.core.Size { cols: o.cols, rows: o.rows }
+                terminal.tui.run(a.bridges[0], a.boards.tui, target, o.mode, size, "", p.from_page, p.wrote, p.to_page, { || () }, { || a.pages[n].hang_up() })
+                return
+            }
+        }
+        .Err(r) => refusal = "400 ${r.text}"
+    }
+    a.say("$n refused $refusal")
+    p.to_page.close()
+}
+
+priv fn App.show(a: App, n: u64, m: terminal.core.ToPage) needs { std.sys.Stdio } {
+    if m.ping { a.say("$n ping") }
+    // A line break is a part of the message.
+    a.say("$n ${m.text.replace("\n", "<LF>")}")
+}
+
+/// The browser's side of a page.
+priv fn App.page(a: App, n: u64) needs { std.sys.Stdio, std.tasks.Tasks } {
+    let p: view Page = a.pages[n]
+    while (try p.to_page.recv()) is .Ok(m) {
+        while a.pages[n].is_held() && !a.pages[n].is_hung_up() { std.tasks.sleep(std.time.millis(20)) ?? break }
+        let slow = a.pages[n].slowness()
+        if slow > 0 { std.tasks.sleep(std.time.millis(slow.to_i64())) ?? break }
+        if a.pages[n].is_hung_up() { break }
+        if m.signed_out { a.show(n, m) } else if !terminal.core.check.Door.guard(a.door, { || a.show(n, m) }) { break }
+        let _ = p.wrote.try_send(())
+    }
+    p.wrote.close()
+    a.say("$n end")
+}
+
+priv fn App.read(a: App, n: u64) needs { herdr.core.Log, access.session.SignIn, std.sys.Poll, terminal.tui.child.Children, std.sys.Stdio, std.tasks.Tasks } {
+    let query = a.pages[n].query.with { mut q => q.clone() }
+    let r = core.model.terminal.read_reading(std.bytes.of_str(query)) catch { r => {
+        a.say("$n refused 400 ${r.text}")
+        return
+    } }
+    let id = core.text.owned(core.text.query_get(std.bytes.of_str(query), "terminal") ?? [])
+    let target = terminal.tui.find(a.boards.tui, r.pane, id)
+    if target is .None || a.bridges.len() == 0 {
+        a.say("$n refused 404 Terminal unavailable")
+        return
+    }
+    let got: Result<core.model.terminal.Output, terminal.core.Unread> = try terminal.tui.read(a.bridges[0], a.boards.tui, target ?? return, r)
+    match got {
+        .Ok(o) => a.say("$n ${core.text.owned((core.json.write(o, .Compact) ?? std.bytes.Bytes.new()).view_of())}")
+        .Err(.Gone { text }) => a.say("$n refused 404 $text")
+        .Err(.Failed { text }) => a.say("$n refused 502 $text")
+        .Err(.Stopped) => a.say("$n signed out")
+    }
+}
+
+/// One change in Herdr. Which fields count depends on `what`.
+@derive(core.json.Data)
+pub struct Change { what: str, id: str, folder: str, label: Option<str>, flag: bool }
+
+priv fn App.change(a: App, n: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } {
+    let order: Change = core.json.read(std.bytes.of_str(a.pages[n].query.with { mut q => q.clone() }), .Whole) ?? return
+    let c: view herdr.tui.Client = a.changes
+    let done: Result<str, herdr.core.NotDone> = try {
+        match order.what {
+            "create_workspace" => { c.create_workspace(order.folder, order.label, { mut l => try l.push() })?; "ok" }
+            "create_worktree" => { c.create_worktree(if order.id == "" { .Folder(order.folder.clone()) } else { .Workspace(order.id.clone()) }, order.label, { mut l => try l.push() })?; "ok" }
+            "close_workspace" => { c.close_workspace(order.id, order.flag, { mut l => try l.push() })?; "ok" }
+            "remove_worktree" => { c.remove_worktree(order.id, { mut l => try l.push() })?; "ok" }
+            "split_terminal" => c.split_terminal(order.id, order.folder, if order.flag { .Down } else { .Right }, { mut l => try l.push() })?.pane_id
+            "rename_terminal" => c.rename_terminal(order.id, order.label, { mut l => try l.push() })?.pane_id
+            "close_terminal" => { c.close_terminal(order.id, { mut l => try l.push() })?; "ok" }
+            _ => "${c.shell_pid(order.id)?}"
+        }
+    }
+    match done {
+        .Ok(text) => a.say("$n $text")
+        .Err(e) => a.say("$n ${if e.why is .Refused { .. } { "refused" } else if e.sent { "unknown" } else { "not_sent" }} ${e.why.text()}")
+    }
+}
+
+/// What a file is sent with. `chunks` are the pieces of text.
+@derive(core.json.Data)
+pub struct Batch { pane: str, terminal: str, takeover: bool, handle: str, who: str, refuse: str, chunks: Vec<str> }
+
+priv fn App.batch(a: App, n: u64) needs { access.session.SignIn, std.sys.Poll, terminal.tui.child.Children, std.sys.Stdio, std.tasks.Tasks } {
+    let order: Batch = core.json.read(std.bytes.of_str(a.pages[n].query.with { mut q => q.clone() }), .Whole) ?? return
+    let sent = if order.handle == "" {
+        terminal.tui.send(a.bridges[0], a.boards.tui, order.pane, order.terminal, order.takeover, order.chunks, { || if order.refuse == "" { .None } else { .Some(order.refuse.clone()) } }, { || false })
+    } else {
+        terminal.tui.send_through(a.bridges[0], a.boards.tui, order.handle, order.pane, order.terminal, order.who, order.chunks, { || if order.refuse == "" { .None } else { .Some(order.refuse.clone()) } })
+    }
+    let text = match sent {
+        .Forwarded => "forwarded"
+        .NotSent { why } => "not_sent $why"
+        .Occupied { why } => "occupied $why"
+        .Unknown { why } => "unknown $why"
+    }
+    a.say("$n $text")
+}
+
+priv fn Page.hold(p: Page, on: bool) { p.held.store(on, .Release) }
+
+priv fn Page.slow_down(p: Page, ms: u64) { p.slow.store(ms, .Release) }
+
+priv fn Page.slowness(p: Page) -> u64 { p.slow.load(.Acquire) }
+
+priv fn Page.hang_up(p: Page) { p.hung_up.store(true, .Release) }
+
+priv fn Page.is_hung_up(p: Page) -> bool { p.hung_up.load(.Acquire) }
+
+priv fn Page.is_held(p: Page) -> bool { p.held.load(.Acquire) }
+
+/// Does what an order says at once.
+priv fn App.obey(a: App, order: str, n: u64, text: str) needs { std.sys.Stdio } {
+    let p: view Page = a.pages[n]
+    match order {
+        "open" | "read" | "batch" | "change" => p.query.with { mut q => { q = text.clone() } }
+        "say" => if p.from_page.try_send(std.bytes.of_str(text)) is .Err(.Full { .. }) { a.say("$n full") }
+        "slow" => a.pages[n].slow_down(text.parse_u64() ?? 0)
+        "hold" => a.pages[n].hold(true)
+        "go" => a.pages[n].hold(false)
+        "leave" => p.wrote.close()
+        _ => {}
+    }
+}
+
+/// The first word of a line, and the rest.
+priv fn word(line: str) -> (str, str) {
+    let at = line.find(" ") ?? return (line.clone(), "")
+    (line[0..at].clone(), line[at + 1..line.len()].clone())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        let args = std.os.args()
+        if args.len() != 3 { return 2 }
+        let program = terminal.tui.Program.find(args[0])
+        let boards = Boards { tui: herdr.tui.Board.new(program is .Some(_)), core: herdr.core.Board.new(true) }
+        let bridges = Vec.new_linear<terminal.tui.Bridge>()
+        if program is .Some(p) { bridges.push_linear(terminal.tui.Bridge.new(p.clone(), args[0], herdr.core.REPLY_LIMIT)) }
+        let pages = Vec.new_linear<Page>()
+        for _ in 0..PAGES {
+            pages.push_linear(Page { query: std.sync.Mutex.new(""), from_page: std.sync.Channel.new<Vec<u8>>(terminal.core.PAGE_ROOM), wrote: std.sync.Channel.new<()>(1), to_page: std.sync.Channel.new<terminal.core.ToPage>(1), held: std.sync.Atomic.new(false), slow: std.sync.Atomic.new(0), hung_up: std.sync.Atomic.new(false) })
+        }
+        let out = std.sync.Shared.new_mutex(0u64)
+        let app = std.sync.Shared.new(App {
+            client: herdr.core.Client.new(args[1], herdr.core.REPLY_LIMIT), bridges, changes: herdr.tui.Client.new(args[0], herdr.core.REPLY_LIMIT), boards: boards.share(), pages, door: terminal.core.check.Door.new(), out: out.share()
+        })
+        provide { Log() } {
+            scope {
+                let home = fork {
+                    provide { CoreListener(boards.tui, boards.core, out) } { app.with { a => herdr.core.follow(a.boards.core, a.client, args[2]) } }
+                }
+                let tui = fork {
+                    provide { Listener(boards.tui, boards.core, out) } { app.with { a => herdr.tui.follow(a.boards.tui, herdr.tui.Client.new(args[0], herdr.core.REPLY_LIMIT)) } }
+                }
+                let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+                let input = std.bytes.Bytes.new()
+                loop {
+                    if (std.sys.Stdio.read_in(mut input) ?? 0u64) == 0 { break }
+                    while std.bytes.find_byte_opt(input.view_of(), 10) is .Some(end) {
+                        let line = core.text.owned(input.view_of()[0..end])
+                        input.consume(end + 1)
+                        let (order, rest) = word(line)
+                        if order == "expire" {
+                            app.with { a => terminal.core.check.Door.expire(a.door) }
+                            continue
+                        }
+                        if order == "signout" {
+                            tasks.push_linear(fork { app.with { a => a.say("signout ${terminal.core.check.Door.sign_out(a.door, { || () }) / 1_000_000}") } })
+                            continue
+                        }
+                        let (number, text) = word(rest)
+                        let n = number.parse_u64() ?? PAGES
+                        if n >= PAGES { continue }
+                        app.with { a => a.obey(order, n, text) }
+                        if order == "open" {
+                            tasks.push_linear(fork { app.with { a => provide { terminal.core.check.SignedIn(a.door) } { a.terminal(n) } } })
+                            tasks.push_linear(fork { app.with { a => a.page(n) } })
+                        }
+                        if order == "change" { tasks.push_linear(fork { app.with { a => a.change(n) } }) }
+                        if order == "batch" { tasks.push_linear(fork { app.with { a => provide { terminal.core.check.SignedIn(a.door) } { a.batch(n) } } }) }
+                        if order == "read" { tasks.push_linear(fork { app.with { a => provide { terminal.core.check.SignedIn(a.door) } { a.read(n) } } }) }
+                    }
+                }
+                app.with { a => for i in 0..PAGES { a.pages[i].wrote.close() } }
+                tasks.drain_with { move t => t.join_ok() }
+                home.cancel()
+                tui.cancel()
+            }
+        }
+        app.release_with { move a =>
+            let App { client: _, bridges, changes: _, boards, pages, door, out } = move a
+            terminal.core.check.Door.release(move door)
+            out.release_mutex()
+            boards.release()
+            bridges.drain_with { move b => b.release() }
+            pages.drain_with { move p =>
+                let Page { query, from_page, wrote, to_page, held: _, slow: _, hung_up: _ } = move p
+                let _ = query.into_inner()
+                from_page.release()
+                wrote.release()
+                to_page.release()
+            }
+        }
+        boards.release()
+        out.release_mutex()
+        0
+    } }
+}

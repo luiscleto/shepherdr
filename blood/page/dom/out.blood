@@ -1,0 +1,607 @@
+/// The fixed list of commands `js/page.js` carries out. Each is a number, the element it is
+/// for, and its values. There is no command that takes HTML.
+namespace page.dom
+
+/// An element, by the number the page knows it as.
+@derive(Copy, Eq)
+pub struct Node { id: u32 }
+
+/// Nothing: no element, or for `place`, the end.
+pub const NONE: Node = Node { id: 0 }
+/// The element the page was started in.
+pub const ROOT: Node = Node { id: 1 }
+pub const DOCUMENT: Node = Node { id: 2 }
+pub const BODY: Node = Node { id: 3 }
+pub const WINDOW: Node = Node { id: 4 }
+/// Beside `ROOT`, for what lies over the whole page.
+pub const SHEETS: Node = Node { id: 5 }
+/// Over all pages too, for the sheets about tickets and the notice of a new one.
+pub const OVER: Node = Node { id: 6 }
+
+@derive(Copy, Eq)
+pub enum Tag {
+    Div, Span, Textarea, Header, Main, Section, Aside, Nav, H1, H2, H3, P, Strong, Small, Ul, Li, Label, Input, Button, Dialog, Svg, Path, Circle,
+    Form, Code, Pre, H4, Img,
+    /// Only text, beside elements in the same parent.
+    Text, Output, I,
+    H5, H6, Hr, Ol, Blockquote, Em, S, Table, Thead, Tbody, Tr, Th, Td, Bdi, Q, Audio, Time, Fieldset, Legend, Video, A, Br,
+}
+
+@derive(Copy, Eq)
+pub enum Attr {
+    Role, AriaHidden, AriaLabel, Autocorrect, Autocapitalize, Spellcheck, Tabindex, Readonly, Dir,
+    Id, Hidden, Inert, Disabled, Type, Title, Placeholder, AriaLabelledby, AriaModal, AriaExpanded, AriaControls, AriaHaspopup, AriaPressed,
+    ViewBox, Focusable, D, PaneId, PaneKey, WorkspaceKey, Name, Maxlength, Required, Autocomplete, Rows,
+    Src, Alt, Width, Height, AriaDescribedby, SettingsSection, Cx, Cy, R,
+    Start, AriaCurrent, Datetime, DataKeep, Loading, Decoding, Controls, Preload, AriaDisabled, Accept, Multiple, AriaChecked, Playsinline, DataCode, DataStay,
+}
+
+@derive(Copy, Eq)
+pub enum Style {
+    Top, Height, Background, Color, Decoration, FontWeight, FontStyle, Opacity, Visibility, PointerEvents, MaxHeight, Agent, IntrinsicSize,
+}
+
+pub struct Out {
+    bytes: std.bytes.Bytes
+    last: u32
+}
+
+pub fn Out.new() -> Out {
+    Out { bytes: std.bytes.Bytes.new(), last: 15 }
+}
+
+fn Out.op(mut o: Out, op: u8, n: Node) {
+    o.bytes.push_byte(op)
+    o.bytes.push_u32_le(n.id)
+}
+
+fn Out.str(mut o: Out, s: [u8]) {
+    o.bytes.push_u32_le(s.len().to_u32())
+    o.bytes.push_bytes(s)
+}
+
+fn Out.f64(mut o: Out, x: f64) {
+    o.bytes.push_u64_le(std.f64.to_bits(x))
+}
+
+pub fn Out.place(mut o: Out, n: Node, parent: Node, before: Node) {
+    o.op(2, n)
+    o.bytes.push_u32_le(parent.id)
+    o.bytes.push_u32_le(before.id)
+}
+
+pub fn Out.text(mut o: Out, n: Node, s: [u8]) {
+    o.op(4, n)
+    o.str(s)
+}
+
+pub fn Out.attr(mut o: Out, n: Node, a: Attr, s: str) {
+    o.op(5, n)
+    o.bytes.push_byte(attr_code(a))
+    o.str(s)
+}
+
+pub fn Out.unset(mut o: Out, n: Node, a: Attr) {
+    o.op(6, n)
+    o.bytes.push_byte(attr_code(a))
+}
+
+pub fn Out.class(mut o: Out, n: Node, s: str) {
+    o.op(7, n)
+    o.str(s)
+}
+
+pub fn Out.style(mut o: Out, n: Node, p: Style, s: str) {
+    o.op(8, n)
+    o.bytes.push_byte(style_code(p))
+    o.str(s)
+}
+
+pub fn Out.px(mut o: Out, n: Node, p: Style, x: f64) {
+    let s = std.bytes.Bytes.new()
+    push_px(mut s, x)
+    o.op(8, n)
+    o.bytes.push_byte(style_code(p))
+    o.str(s.view_of())
+}
+
+/// `b`, or nothing if it is longer than `most`. A length that was cut short would put everything
+/// after it out of step.
+priv fn fitting(b: [u8], most: u64) -> [u8] { if b.len() > most { "" } else { b } }
+
+/// A class or the styles of one element, with their length.
+priv fn push_part(mut to: std.bytes.Bytes, part: [u8]) {
+    let b = fitting(part, 65535)
+    to.push_u16_le(b.len().to_u16())
+    to.push_bytes(b)
+}
+
+/// `styles` is written by `push_style`. A class or styles of more than 65,535
+/// bytes are left out.
+pub fn push_span(mut to: std.bytes.Bytes, class: [u8], styles: [u8], text: [u8]) {
+    push_part(mut to, class)
+    push_part(mut to, styles)
+    to.push_u32_le(text.len().to_u32())
+    to.push_bytes(text)
+}
+
+/// A value of more than 255 bytes is left out.
+pub fn push_style(mut to: std.bytes.Bytes, p: Style, value: [u8]) {
+    let b = fitting(value, 255)
+    to.push_byte(style_code(p))
+    to.push_byte(b.len().to_u8())
+    to.push_bytes(b)
+}
+
+/// Gives an element the focus without scrolling to it.
+pub fn Out.focus(mut o: Out, n: Node) {
+    o.op(10, n)
+}
+
+pub fn Out.value(mut o: Out, n: Node, s: [u8]) {
+    o.op(11, n)
+    o.str(s)
+}
+
+/// Stops the browser's own handling of the event being reported.
+pub fn Out.prevent(mut o: Out) {
+    o.op(16, NONE)
+}
+
+/// Keeps the event being reported from all other listeners.
+pub fn Out.stop(mut o: Out) {
+    o.op(17, NONE)
+}
+
+/// Lets the event being reported do nothing at all.
+pub fn Out.ignore(mut o: Out) {
+    o.stop()
+    o.prevent()
+}
+
+/// A number as `12.345px`, to a millionth.
+pub fn push_px(mut to: std.bytes.Bytes, x: f64) {
+    push_number(mut to, x)
+    to.push_str("px")
+}
+
+pub fn push_number(mut to: std.bytes.Bytes, x: f64) {
+    let v = std.num.min(std.f64.abs(if std.f64.is_finite(x) { x } else { 0.0 }), 1.0e9) * 1000000.0 + 0.5
+    let n = v.to_u64()
+    if x < 0.0 && n > 0 { to.push_byte('-') }
+    to.push_u64(n / 1000000)
+    let part = n % 1000000
+    if part == 0 { return }
+    to.push_byte('.')
+    let unit: u64 = 100000
+    while part > 0 {
+        to.push_byte('0' + (part / unit).to_u8())
+        part = part % unit
+        unit = std.num.max(unit / 10, 1)
+    }
+}
+
+priv fn attr_code(a: Attr) -> u8 {
+    match a {
+        .Role => 0, .AriaHidden => 1, .AriaLabel => 2, .Autocorrect => 3, .Autocapitalize => 4, .Spellcheck => 5, .Tabindex => 6, .Readonly => 7, .Dir => 8,
+        .Id => 9, .Hidden => 10, .Inert => 11, .Disabled => 12, .Type => 13, .Title => 14, .Placeholder => 15, .AriaLabelledby => 16,
+        .AriaModal => 17, .AriaExpanded => 18, .AriaControls => 19, .AriaHaspopup => 20, .AriaPressed => 21, .ViewBox => 22, .Focusable => 23,
+        .D => 24, .PaneId => 25, .PaneKey => 26, .WorkspaceKey => 27,
+        .Name => 28, .Maxlength => 29, .Required => 30, .Autocomplete => 31, .Rows => 32,
+        .Src => 33, .Alt => 34, .Width => 35, .Height => 36, .AriaDescribedby => 37, .SettingsSection => 38, .Cx => 39, .Cy => 40, .R => 41,
+        .Start => 42, .AriaCurrent => 43, .Datetime => 44, .DataKeep => 45, .Loading => 46, .Decoding => 47, .Controls => 48, .Preload => 49, .AriaDisabled => 50, .Accept => 51, .Multiple => 52,
+        .AriaChecked => 53, .Playsinline => 54, .DataCode => 55, .DataStay => 56,
+    }
+}
+
+priv fn tag_code(t: Tag) -> u8 {
+    match t {
+        .Div => 0, .Span => 1, .Textarea => 2, .Header => 3, .Main => 4, .Section => 5, .Aside => 6, .Nav => 7, .H1 => 8, .H2 => 9, .H3 => 10,
+        .P => 11, .Strong => 12, .Small => 13, .Ul => 14, .Li => 15, .Label => 16, .Input => 17, .Button => 18, .Dialog => 19, .Svg => 20,
+        .Path => 21, .Circle => 22, .Form => 23, .Code => 24, .Pre => 25, .H4 => 26, .Img => 27, .Text => 28, .Output => 29, .I => 30,
+        .H5 => 31, .H6 => 32, .Hr => 33, .Ol => 34, .Blockquote => 35, .Em => 36, .S => 37, .Table => 38, .Thead => 39, .Tbody => 40,
+        .Tr => 41, .Th => 42, .Td => 43, .Bdi => 44, .Q => 45, .Audio => 46, .Time => 47, .Fieldset => 48, .Legend => 49,
+        .Video => 50, .A => 51, .Br => 52,
+    }
+}
+
+priv fn style_code(p: Style) -> u8 {
+    match p {
+        .Top => 0, .Height => 1, .Background => 2, .Color => 3, .Decoration => 4,
+        .FontWeight => 5, .FontStyle => 6, .Opacity => 7, .Visibility => 8, .PointerEvents => 9, .MaxHeight => 10, .Agent => 11, .IntrinsicSize => 12,
+    }
+}
+
+// From here on, only for the page itself. `Tree` keeps the elements for these.
+
+/// A new element that isn't in the page yet.
+pub fn Out.create(mut o: Out, n: Node, tag: Tag) {
+    o.op(1, n)
+    o.bytes.push_byte(tag_code(tag))
+}
+
+/// Takes an element out of the page and keeps it.
+pub fn Out.lift(mut o: Out, n: Node) { o.op(30, n) }
+
+/// Lets go of elements that are no longer in the page.
+pub fn Out.forget(mut o: Out, list: [Node]) {
+    o.op(31, NONE)
+    o.bytes.push_u32_le(list.len().to_u32())
+    for n in list { o.bytes.push_u32_le(n.id) }
+}
+
+/// Reports `Heard` events of `n`. `first` asks before the elements inside `n`.
+pub fn Out.hear(mut o: Out, n: Node, sound: Sound, first: bool) {
+    o.op(32, n)
+    o.bytes.push_byte(sound_code(sound))
+    o.bytes.push_byte(if first { 1 } else { 0 })
+}
+
+priv fn Out.key(mut o: Out, op: u8, n: Node, key: u32) {
+    o.op(op, n)
+    o.bytes.push_u32_le(key)
+}
+
+/// Reports `Waited` with this key after `ms`. One that already waits under this key starts again.
+pub fn Out.wait(mut o: Out, key: u32, ms: f64) {
+    o.key(33, NONE, key)
+    o.f64(ms)
+}
+
+pub fn Out.stop_wait(mut o: Out, key: u32) { o.key(34, NONE, key) }
+
+/// Reports `Asked`: how far the page is scrolled, where `n` is, and the address.
+pub fn Out.ask(mut o: Out, key: u32, n: Node) { o.key(35, n, key) }
+
+/// Remembers how far `n` is scrolled, or with `DOCUMENT` the page.
+pub fn Out.keep_scroll(mut o: Out, slot: u32, n: Node) { o.key(36, n, slot) }
+
+/// Scrolls `n` back to what `keep_scroll` remembered.
+pub fn Out.scroll_back(mut o: Out, slot: u32, n: Node) { o.key(37, n, slot) }
+
+pub fn Out.scroll_to(mut o: Out, n: Node, y: f64) {
+    o.op(38, n)
+    o.f64(y)
+}
+
+/// Scrolls the page so that `n` is `top` below the top of the screen.
+pub fn Out.scroll_under(mut o: Out, n: Node, top: f64) {
+    o.op(39, n)
+    o.f64(top)
+}
+
+/// Opens a WebSocket on this server.
+pub fn Out.connect(mut o: Out, socket: u32, path: str) {
+    o.key(43, NONE, socket)
+    o.str(path)
+}
+
+pub fn Out.send(mut o: Out, socket: u32, text: str) {
+    o.key(44, NONE, socket)
+    o.str(text)
+}
+
+/// Closes a WebSocket, without a code if it is 0.
+pub fn Out.hang_up(mut o: Out, socket: u32, code: u32, why: str) {
+    o.key(45, NONE, socket)
+    o.bytes.push_u32_le(code)
+    o.str(why)
+}
+
+/// Asks this server for a path and reports `Fetched` with the status, or 0 without an answer.
+pub fn Out.fetch(mut o: Out, key: u32, path: str) {
+    o.key(46, NONE, key)
+    o.str(path)
+}
+
+/// Reports `Stored`: what the browser has under this name.
+pub fn Out.load(mut o: Out, key: u32, name: str) {
+    o.key(47, NONE, key)
+    o.str(name)
+}
+
+pub fn Out.save(mut o: Out, name: str, value: str) {
+    o.op(48, NONE)
+    o.str(name)
+    o.str(value)
+}
+
+/// Reports `Matches` for a media query, at once and whenever it changes.
+pub fn Out.watch(mut o: Out, key: u32, query: str) {
+    o.key(49, NONE, key)
+    o.str(query)
+}
+
+/// Asks the person with the browser's own question and reports `Answer`.
+pub fn Out.confirm(mut o: Out, key: u32, text: str) {
+    o.key(50, NONE, key)
+    o.str(text)
+}
+
+/// Reports `Lowered`: these texts in lower case, by the rules of the browser's language.
+pub fn Out.lower(mut o: Out, list: [str]) {
+    o.op(51, NONE)
+    o.bytes.push_u32_le(list.len().to_u32())
+    for s in list { o.str(s) }
+}
+
+/// Reports `Link`: how the browser reads this address.
+pub fn Out.read_link(mut o: Out, address: str) {
+    o.op(52, NONE)
+    o.str(address)
+}
+
+pub fn Out.open_tab(mut o: Out, address: str) {
+    o.op(53, NONE)
+    o.str(address)
+}
+
+pub fn Out.show_dialog(mut o: Out, n: Node) { o.op(54, n) }
+
+pub fn Out.close_dialog(mut o: Out, n: Node) { o.op(55, n) }
+
+/// Reports `Viewport`, what a keyboard and zooming leave of the page, at once and on each change.
+pub fn Out.watch_viewport(mut o: Out, on: bool) {
+    o.op(56, NONE)
+    o.bytes.push_byte(if on { 1 } else { 0 })
+}
+
+/// What the browser's history remembers about the page that shows.
+pub fn Out.note_visit(mut o: Out, from: Option<str>, scroll: Option<f64>) {
+    o.op(57, NONE)
+    o.bytes.push_byte(if from.is_some() { 1 } else { 0 })
+    o.str(from ?? "")
+    o.bytes.push_byte(if scroll.is_some() { 1 } else { 0 })
+    o.f64(scroll ?? 0.0)
+}
+
+/// Takes what is after the `#` out of the address, without a new page.
+pub fn Out.clean_address(mut o: Out) { o.op(58, NONE) }
+
+pub fn Out.go(mut o: Out, hash: str) {
+    o.op(59, NONE)
+    o.str(hash)
+}
+
+pub fn Out.go_back(mut o: Out) { o.op(60, NONE) }
+
+/// `Heard.moved` counts from when `n`, or what is in it, last moved.
+pub fn Out.watch_place(mut o: Out, n: Node) { o.op(61, n) }
+
+/// The same, for one that has just come under the person's finger: that counts as moving.
+pub fn Out.watch_new_place(mut o: Out, n: Node) { o.op(79, n) }
+
+/// Has the browser forget its copies of shared files that were deleted.
+pub fn Out.forget_files(mut o: Out, list: Vec<str>) {
+    o.op(94, NONE)
+    o.bytes.push_u32_le(list.len().to_u32())
+    for id in list { o.str(id) }
+}
+
+/// Sends JSON to a path of this server and reports `Replied`.
+pub fn Out.post(mut o: Out, key: u32, path: str, body: str) {
+    o.key(62, NONE, key)
+    o.str(path)
+    o.str(body)
+}
+
+/// Asks the browser to make a passkey, or to use one, and reports `Passkey`. `options` is JSON
+/// with the browser's own names. `parts` are its bytes, which JSON can't hold: the challenge, for
+/// a new passkey the person's ID, then the ID of each passkey in its list.
+pub fn Out.passkey(mut o: Out, key: u32, make: bool, options: str, parts: Vec<Vec<u8>>) {
+    o.key(63, NONE, key)
+    o.bytes.push_byte(if make { 1 } else { 0 })
+    o.str(options)
+    for part in parts { o.str(part) }
+}
+
+/// Replaces what is in `n` with blocks, each with its own spans, written by `push_block`.
+pub fn Out.blocks(mut o: Out, n: Node, count: u64, blocks: [u8]) {
+    o.op(70, n)
+    o.bytes.push_u32_le(count.to_u32())
+    o.bytes.push_bytes(blocks)
+}
+
+/// `count` spans, written by `push_span`, follow it.
+pub fn push_block(mut to: std.bytes.Bytes, class: [u8], styles: [u8], count: u64) {
+    push_part(mut to, class)
+    push_part(mut to, styles)
+    to.push_u32_le(count.to_u32())
+}
+
+/// Reports `Scrolled` with this key: how `n` is scrolled now, and whether a text in `inner` is selected.
+pub fn Out.measure(mut o: Out, key: u32, n: Node, inner: Node) {
+    o.key(71, n, key)
+    o.bytes.push_u32_le(inner.id)
+}
+
+/// Reports `Scrolled` for whatever scrolls `n` or may, and when its top comes near, until `n` is
+/// gone. It only listens, so scrolling never waits for it.
+pub fn Out.watch_scroll(mut o: Out, n: Node, inner: Node) { o.key(72, n, inner.id) }
+
+/// Opens the browser's picker for a file input and reports `Picked`, also if nothing was chosen. The
+/// browser allows it only while it handles a tap.
+pub fn Out.pick_files(mut o: Out, input: Node) { o.op(100, input) }
+
+/// Lets go of a file and its picture.
+pub fn Out.drop_file(mut o: Out, file: u32) { o.op(101, Node { id: file }) }
+
+/// Sends `head` and then the bytes of these files, and reports `Replied`. The status is `UNREADABLE`
+/// if a file can't be read any more. `stop_get` gives up on it.
+pub fn Out.send_files(mut o: Out, key: u32, path: str, head: str, files: Vec<File>) {
+    o.key(102, NONE, key)
+    o.str(path)
+    o.str(head)
+    o.bytes.push_u32_le(files.len().to_u32())
+    for f in files { o.bytes.push_u32_le(f.id) }
+}
+
+/// Asks this server for a path and reports `Replied`.
+pub fn Out.get(mut o: Out, key: u32, path: str) {
+    o.key(73, NONE, key)
+    o.str(path)
+}
+
+/// Gives up on a `get`. Nothing is reported.
+pub fn Out.stop_get(mut o: Out, key: u32) { o.key(74, NONE, key) }
+
+/// Keeps the terminal `n` in the room that it shares with Reader's `scroll` and the message box around
+/// `input`: `keepRoom` in `page.js` says how.
+pub fn Out.keep_room(mut o: Out, n: Node, scroll: Node, input: Node) {
+    o.key(75, n, scroll.id)
+    o.bytes.push_u32_le(input.id)
+}
+
+pub fn Out.blur(mut o: Out, n: Node) { o.op(76, n) }
+
+/// Remembers the text selected in `n`, for `return_selection`.
+pub fn Out.hold_selection(mut o: Out, n: Node) { o.op(77, n) }
+
+/// Selects it again, unless the person selected something else since.
+pub fn Out.return_selection(mut o: Out) { o.op(78, NONE) }
+
+/// Reports `Times`: these times in the browser's language and time zone.
+pub fn Out.times(mut o: Out, list: [str]) {
+    o.op(65, NONE)
+    o.bytes.push_u32_le(list.len().to_u32())
+    for s in list { o.str(s) }
+}
+
+/// Adds text after everything that is in `n`.
+pub fn Out.words(mut o: Out, n: Node, s: str) {
+    o.op(80, n)
+    o.str(s)
+}
+
+/// Reports `Links`: how the browser reads each of these addresses.
+pub fn Out.read_links(mut o: Out, list: [str]) {
+    o.op(81, NONE)
+    o.bytes.push_u32_le(list.len().to_u32())
+    for s in list { o.str(s) }
+}
+
+/// Ticks a box or not.
+pub fn Out.check(mut o: Out, n: Node, on: bool) {
+    o.op(66, n)
+    o.bytes.push_byte(if on { 1 } else { 0 })
+}
+
+/// Puts a text on the clipboard and reports `Answer`: whether the browser did it.
+pub fn Out.write_clipboard(mut o: Out, key: u32, text: str) {
+    o.key(67, NONE, key)
+    o.str(text)
+}
+
+/// Takes back a `save`.
+pub fn Out.unsave(mut o: Out, name: str) {
+    o.op(68, NONE)
+    o.str(name)
+}
+
+/// The same as `post`, but it takes something away.
+pub fn Out.remove(mut o: Out, key: u32, path: str, body: str) {
+    o.key(92, NONE, key)
+    o.str(path)
+    o.str(body)
+}
+
+// For Tickets.
+
+/// Shows a shared file in a picture, a sound or a video, by its ID. A small picture that the server
+/// doesn't have gives way to the picture itself, and a small video is one frame of it. Reports
+/// `Broken` for a sound that can't be played. On an `A` it is the link that saves the file.
+pub fn Out.show_file(mut o: Out, n: Node, id: str, small: bool) {
+    o.op(82, n)
+    o.str(id)
+    o.bytes.push_byte(if small { 1 } else { 0 })
+}
+
+/// Reads the start of a shared text file and reports `Replied`.
+pub fn Out.read_file(mut o: Out, key: u32, id: str, most: u32) {
+    o.key(83, NONE, key)
+    o.str(id)
+    o.bytes.push_u32_le(most)
+}
+
+/// Asks this server about tickets, with a body to change something, and reports `Answered` within 15
+/// seconds.
+pub fn Out.ask_tickets(mut o: Out, key: u32, path: str, body: str) {
+    o.key(84, NONE, key)
+    o.str(path)
+    o.str(body)
+}
+
+/// Reports `Zones`: how many minutes the browser is ahead of UTC at each of these times.
+pub fn Out.read_zones(mut o: Out, times: [f64]) {
+    o.op(85, NONE)
+    o.bytes.push_u32_le(times.len().to_u32())
+    for t in times { o.f64(t) }
+}
+
+/// Changes the address without a new page. `hash` has its `#`.
+pub fn Out.correct_address(mut o: Out, hash: str) {
+    o.op(86, NONE)
+    o.str(hash)
+}
+
+/// Opens an address in place of this one.
+pub fn Out.go_instead(mut o: Out, hash: str) {
+    o.op(87, NONE)
+    o.str(hash)
+}
+
+/// Scrolls just as far as it takes to see `n`.
+pub fn Out.bring_into_view(mut o: Out, n: Node) { o.op(88, n) }
+
+/// Notes where on the screen the person reads or types in `n`, until `put_place`, which scrolls to
+/// have it there again after parts above it changed.
+pub fn Out.hold_place(mut o: Out, n: Node) { o.op(89, n) }
+
+pub fn Out.put_place(mut o: Out) { o.op(90, NONE) }
+
+/// Has the browser save a shared file.
+pub fn Out.download(mut o: Out, id: str) {
+    o.op(91, NONE)
+    o.str(id)
+}
+
+/// What to do about notifications: only look, bring the service worker up to date, ask the person,
+/// subscribe, or end that.
+@derive(Copy, Eq)
+pub enum PushAct { Look, Update, Ask, Subscribe, Unsubscribe }
+
+/// Whatever comes of it is reported as `What.Push`. Only `Subscribe` needs the server's
+/// `public_key`, and only `Ask`, after a tap, asks the person something.
+pub fn Out.push(mut o: Out, key: u32, act: PushAct, public_key: [u8]) {
+    o.key(93, NONE, key)
+    o.bytes.push_byte(match act { .Look => 0, .Update => 1, .Ask => 2, .Subscribe => 3, .Unsubscribe => 4 })
+    o.str(public_key)
+}
+
+/// Opens a terminal in `n` as `view`. What it has to say is reported as `Said`.
+pub fn Out.open_terminal(mut o: Out, view: u32, n: Node, setup: str) {
+    o.key(97, n, view)
+    o.str(setup)
+}
+
+/// Tells it something. Until its script has come, that waits.
+pub fn Out.tell_terminal(mut o: Out, view: u32, word: u32, body: [u8]) {
+    o.key(98, NONE, view)
+    o.bytes.push_u32_le(word)
+    o.str(body)
+}
+
+pub fn Out.close_terminal(mut o: Out, view: u32) { o.key(99, NONE, view) }
+
+/// Shows the theme with this name, or today's look without one. Then comes `Themed`.
+pub fn Out.theme(mut o: Out, name: str) {
+    o.op(95, NONE)
+    o.str(name)
+}
+
+/// Reports `Marks`: what a person couldn't see in each of these texts.
+pub fn Out.read_marks(mut o: Out, list: [str]) {
+    o.op(103, NONE)
+    o.bytes.push_u32_le(list.len().to_u32())
+    for s in list { o.str(s) }
+}

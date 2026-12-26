@@ -1,0 +1,3 @@
+/// `access.session`: the sign-in of the person for whom something goes out to a Herdr or a page.
+/// Whoever sends asks it right before; the program provides it for each request.
+Package { name: "access.session", caps: [] }

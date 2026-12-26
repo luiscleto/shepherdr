@@ -1,0 +1,69 @@
+/// Limits, and what is typed into the terminal.
+namespace uploads
+
+/// The most bytes that the files of one send may have together, or `.None` for no limit.
+@derive(Copy, Eq, Show)
+pub struct Limit { bytes: Option<i64> }
+
+pub const DEFAULT_LIMIT: Limit = Limit { bytes: .Some(1 << 30) }
+/// How long the line with the names may be, beside the files.
+pub const NAMES_LIMIT: u64 = 1 << 20
+
+/// Reads `-upload-limit`, `-share-limit` and `-share-total`, such as `2GiB` or `none`.
+pub fn Limit.read(text: str) -> Limit fails { core.private.Refused } {
+    if text == "none" { return Limit { bytes: .None } }
+    let n = core.text.parse_size(text) ?? fail core.private.refused("upload limit must be a positive byte count using optional KiB, MiB, or GiB, or none")
+    Limit { bytes: .Some(n) }
+}
+
+pub fn Limit.allows(l: Limit, total: i64) -> bool { total <= (l.bytes ?? return true) }
+
+/// What became of a send.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Forwarded
+    /// Nothing was typed. The files are gone again.
+    NotSent
+    /// Somebody else controls the terminal. The files are gone again.
+    Occupied
+    /// It may have been typed. The files stay, because the agent may read them.
+    Unknown
+}
+
+/// The word that the page knows.
+pub fn Outcome.word(o: Outcome) -> str {
+    match o { .Forwarded => "forwarded", .NotSent => "not_sent", .Occupied => "occupied", .Unknown => "unknown" }
+}
+
+priv fn check(path: str) fails { core.private.Refused } {
+    core.text.check_path(std.bytes.of_str(path)) catch { core.text.Refused { text } => fail core.private.refused("generated upload path is unsafe: $text") }
+}
+
+/// Text in a paste, which it can't end. Each of its line breaks is typed as one.
+priv fn as_typed(text: str) -> str { text.replace("\x1b", "").replace("\r\n", "\r").replace("\n", "\r") }
+
+/// What is typed for files that are sent with a message: the paste, and then Enter.
+pub fn submission(paths: [str], text: str) -> Vec<str> fails { core.private.Refused } {
+    if paths.len() == 0 { fail core.private.refused("uploaded path list is empty") }
+    let s = "\x1b[200~User uploaded files:\r"
+    for path in paths {
+        check(path)?
+        s.push("- $path\r")
+    }
+    let plain = as_typed(text)
+    if plain != "" { s.push("\r$plain") }
+    s.push("\x1b[201~")
+    [s, "\r"]
+}
+
+/// What is typed for files, and perhaps a text after them, that only go to the cursor.
+pub fn insertion(paths: [str], text: str) -> Vec<str> fails { core.private.Refused } {
+    if paths.len() == 0 { fail core.private.refused("uploaded path list is empty") }
+    let s = "\x1b[200~"
+    for path in paths {
+        check(path)?
+        s.push("[User uploaded $path] ")
+    }
+    s.push("${as_typed(text)}\x1b[201~")
+    [s]
+}

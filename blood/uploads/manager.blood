@@ -1,0 +1,483 @@
+/// The sends of one Herdr's spaces, and the end of their folders.
+namespace uploads
+
+/// Where what happens is written down. The program decides how.
+pub shareable service Log {
+    fn write(level: Level, text: str, facts: [(str, str)]);
+}
+
+@derive(Copy, Eq, Show)
+pub enum Level { Debug, Info, Warn, Error }
+
+/// The group of terminals that no space has, which files are kept for like for a space.
+pub const OTHER: str = "other"
+
+/// One file of a send: the name that the page gave it, and its size.
+pub struct File { name: str, size: i64 }
+
+/// How a send ended.
+@derive(Eq, Show)
+pub struct Sent { outcome: Outcome, problem: Option<Problem> }
+
+@derive(Eq, Show)
+pub struct Problem {
+    text: str
+    /// Whether it was the files' bytes that couldn't be read.
+    unread: bool
+}
+
+/// Nothing was sent, and why.
+pub fn not_sent(why: str) -> Sent { Sent { outcome: .NotSent, problem: .Some(Problem { text: why.clone(), unread: false }) } }
+
+priv const CLOSED: str = "the workspace closed during the send"
+priv const STOPPING: str = "Shepherdr is stopping"
+
+/// Ends one send early, from another thread.
+priv struct Stop {
+    number: u64
+    /// Whether it was ended.
+    asked: std.sync.Atomic<bool>
+    /// Because Shepherdr stops, not because the space closed.
+    stopping: std.sync.Atomic<bool>
+    /// Set then, and once all files have arrived.
+    over: std.sync.WaitFlag
+}
+
+priv fn Stop.ask(s: Stop, stopping: bool) {
+    if s.asked.load(.Acquire) { return }
+    s.stopping.store(stopping, .Release)
+    s.asked.store(true, .Release)
+    s.over.notify_all()
+}
+
+priv fn Stop.check(s: Stop) fails { core.private.Refused } {
+    if s.asked.load(.Acquire) { fail core.private.refused(if s.stopping.load(.Acquire) { STOPPING } else { CLOSED }) }
+}
+
+/// What is known of one space.
+priv linear struct Gate {
+    space: str
+    record: Option<Record>
+    /// Its folder, or nothing if that isn't open.
+    owned: Vec<Owned>
+    /// The sends that are under way.
+    sends: Vec<std.sync.Shared<Stop>>
+    /// The end of its folder, if that is under way.
+    ending: Vec<std.sync.Shared<Ending>>
+}
+
+priv struct Ending { sends_gone: std.sync.WaitFlag, over: std.sync.WaitFlag }
+
+priv linear struct State {
+    root: core.folder.Folder
+    gates: Vec<Gate>
+    stopping: bool
+    /// Whether the last reading of Herdr had a layout.
+    observed: bool
+    spaces: Vec<str>
+}
+
+/// The upload folders of one Herdr's spaces, for every thread to borrow. `close` gives it back.
+pub struct Manager {
+    priv root_path: str
+    priv path: str
+    priv state: std.sync.Mutex<State>
+    /// How many sends there were.
+    priv count: std.sync.Atomic<u64>
+    /// The spaces whose folder has to go.
+    priv closed: std.sync.Channel<str>
+}
+
+priv fn Gate.close(move g: Gate) needs { core.folder.Folders, std.sys.Fs } {
+    let Gate { space: _, record: _, owned, sends, ending } = move g
+    owned.drain_with { move o => o.close() }
+    sends.drain_with { move s => s.release() }
+    ending.drain_with { move e => e.release() }
+}
+
+priv fn State.gate(mut s: State, space: str) -> u64 {
+    for i in 0..s.gates.len() { if s.gates[i].space == space { return i } }
+    s.gates.push_linear(new_gate(space, .None))
+    s.gates.len() - 1
+}
+
+priv fn new_gate(space: str, record: Option<Record>) -> Gate {
+    Gate { space: space.clone(), record: record.clone(), owned: Vec.new_linear<Owned>(), sends: Vec.new_linear<std.sync.Shared<Stop>>(), ending: Vec.new_linear<std.sync.Shared<Ending>>() }
+}
+
+/// `parent` is the folder that gets a folder for each space, `path` the file that says which is
+/// whose. Each Herdr has a file of its own.
+pub fn Manager.open(parent: str, path: str) -> Manager needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.sys.Random } fails { core.private.Refused } {
+    let root_path = prepare(parent)?
+    let root = core.folder.Folders.open(root_path) catch {
+        // Go opens a folder that nobody may enter, and stumbles later.
+        e => fail core.private.refused(if e.path == "." { "upload parent changed while it was opened" } else { "open upload parent: open ${e.path}: ${core.folder.words(e)}" })
+    }
+    let records: Result<Vec<Record>, core.private.Refused> = try load_records(path)
+    let gates = Vec.new_linear<Gate>()
+    match records {
+        .Ok(all) => for r in all { gates.push_linear(new_gate(r.workspace_id, .Some(r.clone()))) }
+        .Err(e) => {
+            gates.drain_with { move g => g.close() }
+            core.folder.Folders.close(move root)
+            fail core.private.refused(e.text)
+        }
+    }
+    Manager {
+        root_path, path: path.clone()
+        state: std.sync.Mutex.new(State { root, gates, stopping: false, observed: false, spaces: [] })
+        count: std.sync.Atomic.new(0)
+        closed: std.sync.Channel.unbounded<str>()
+    }
+}
+
+priv fn prepare(parent: str) -> str needs { std.sys.Fs } fails { core.private.Refused } {
+    if parent == "" { fail core.private.refused("upload parent is required") }
+    let whole = if parent.starts_with("/") { parent.clone() } else {
+        "${std.sys.Fs.resolve(".") catch { e => fail core.private.refused("resolve upload parent: ${core.folder.words(e)}") }}/$parent"
+    }
+    let path = std.path.normalize(whole)
+    core.folder.make_folders(path) catch { e => fail core.private.refused("create upload parent: mkdir ${e.path}: ${core.folder.words(e)}") }
+    let there = std.sys.Fs.resolve(path) catch { e => fail core.private.refused("resolve upload parent links: ${core.folder.words(e)}") }
+    let s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(there)) catch { _ => fail core.private.refused("upload parent must be a directory") }
+    if !(s.kind is .Dir) { fail core.private.refused("upload parent must be a directory") }
+    core.text.check_path(std.bytes.of_str(there)) catch { core.text.Refused { text } => fail core.private.refused("upload parent cannot be used in terminal text: $text") }
+    there
+}
+
+/// Stops everything that is under way: `run` returns and every send ends. Nothing is removed.
+pub fn Manager.stop(m: Manager) {
+    m.state.with { mut s =>
+        s.stopping = true
+        for g in 0..s.gates.len() { for i in 0..s.gates[g].sends.len() { s.gates[g].sends[i].with(|stop| stop.ask(true)) } }
+    }
+    // Only now, so that `observe` never announces an end that `run` won't see to.
+    m.closed.close()
+}
+
+pub fn Manager.close(move m: Manager) needs { core.folder.Folders, std.sys.Fs } {
+    let Manager { root_path: _, path: _, state, count: _, closed } = move m
+    let State { root, gates, stopping: _, observed: _, spaces: _ } = std.sync.Mutex.into_inner(move state)
+    gates.drain_with { move g => g.close() }
+    closed.release()
+    core.folder.Folders.close(move root)
+}
+
+/// Tells which spaces Herdr has now, after each complete reading of it. Those that are gone lose
+/// their folders, which `run` sees to. `baseline` is the first reading of a connection.
+///
+/// A reading without a layout never shows that a space closed. Only `OTHER` is nothing but its
+/// terminals, so it is gone if the reading before, on the same connection and also without a
+/// layout, had it. The next reading with a layout looks at every record again, as after a start.
+pub fn Manager.observe(m: Manager, spaces: [str], no_layout: bool, baseline: bool) {
+    m.state.with { mut s =>
+        if s.stopping { return }
+        let before: Vec<str> = []
+        if no_layout {
+            if !s.observed && !baseline { before = [each.clone() for each in s.spaces if each == OTHER] }
+        } else if s.observed {
+            before = s.spaces.clone()
+        } else {
+            for i in 0..s.gates.len() { if s.gates[i].record is .Some(_) { before.push(s.gates[i].space.clone()) } }
+        }
+        s.observed = !no_layout
+        s.spaces = [each.clone() for each in spaces]
+        for space in before {
+            if holds(spaces, space) { continue }
+            let i = s.gate(space)
+            if s.gates[i].ending.len() > 0 { continue }
+            s.gates[i].ending.push_linear(std.sync.Shared.new(Ending { sends_gone: std.sync.WaitFlag.new(), over: std.sync.WaitFlag.new() }))
+            // Its sends end now, however long the folders before it take.
+            for each in 0..s.gates[i].sends.len() { s.gates[i].sends[each].with(|stop| stop.ask(false)) }
+            let _ = m.closed.send(space.clone())
+        }
+    }
+}
+
+/// Removes the folders of spaces that closed, until `stop`. It needs a thread of its own.
+pub fn Manager.run(m: Manager) needs { core.owner.Owner, core.folder.Folders, Log, std.sys.Fs, std.sys.Random } {
+    loop {
+        let space = m.closed.recv() catch { _ => return }
+        m.end_space(space) catch { core.private.Refused { text } => Log.write(.Error, "workspace upload cleanup failed", [("workspace", space.clone()), ("error", text)]) }
+    }
+}
+
+/// Waits for the space's sends to end, removes its folder and forgets it. After a failure the
+/// record stays, and the next start or layout tries again.
+priv fn Manager.end_space(m: Manager, space: str) needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.sys.Random } fails { core.private.Refused } {
+    let wait: Option<std.sync.Shared<Ending>> = m.state.with { mut s =>
+        let i = s.gate(space)
+        if s.gates[i].sends.len() > 0 && s.gates[i].ending.len() > 0 { .Some(s.gates[i].ending[0].share()) } else { .None }
+    }
+    if move wait is .Some(ending) {
+        ending.with(|e| e.sends_gone.wait_timeout(std.u64.MAX))
+        ending.release()
+    }
+    defer m.reopen(space)
+    // New sends wait until the end is over, so nobody else has the folder now.
+    let (owned, record) = m.state.with { mut s =>
+        let i = s.gate(space)
+        let owned = Vec.new_linear<Owned>()
+        std.mem.swap(mut s.gates[i].owned, mut owned)
+        (owned, s.gates[i].record.clone())
+    }
+    let removed: Result<(), core.private.Refused> = try {
+        if owned.len() > 0 {
+            owned[0].remove(true) catch { core.private.Refused { text } => fail core.private.refused("remove owned upload directory: $text") }
+        } else if record is .Some(r) {
+            if Owned.open(r)? is .Some(o) {
+                defer o.close()
+                o.remove(true) catch { core.private.Refused { text } => fail core.private.refused("remove owned upload directory: $text") }
+            }
+        }
+    }
+    owned.drain_with { move o => o.close() }
+    removed?
+    if record is .None { return }
+    m.state.with { mut s =>
+        save_records(m.path, s.records(space))?
+        let i = s.gate(space)
+        s.gates[i].record = .None
+    }
+}
+
+priv fn Manager.reopen(m: Manager, space: str) {
+    m.state.with { mut s =>
+        let i = s.gate(space)
+        loop {
+            let ending = s.gates[i].ending.pop_linear() catch { _ => break }
+            ending.with(|e| e.over.notify_all())
+            ending.release()
+        }
+    }
+}
+
+/// Files that have arrived, and the open folder that they are in.
+pub linear struct Batch {
+    priv owned: Owned
+    priv names: Vec<Vec<u8>>
+    /// Where each file is, for the agent to read.
+    paths: Vec<str>
+    priv stop: std.sync.Shared<Stop>
+}
+
+/// Makes sure that nothing speaks against typing the paths now. Whoever types them asks this last.
+pub fn Batch.check(b: Batch) needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { core.private.Refused } {
+    let ended: Result<(), core.private.Refused> = b.stop.with { s => try s.check() }
+    ended?
+    if !b.owned.verify()? { fail core.private.refused("upload directory disappeared") }
+    b.owned.check_path()?
+}
+
+/// Receives the files of one send into the space's folder and has them typed.
+///
+/// 1. `validate` says whether the terminal still has its agent, before anything is written.
+/// 2. `read` adds the next bytes of the files to a buffer, at most as many as it is told, and
+///    answers how many. The files come one after another, without anything between them. When the
+///    space closes or Shepherdr stops, the scope it runs in is cancelled, so that it stops waiting.
+/// 3. `forward` types the text for `batch.paths`, after a last `batch.check()`.
+///
+/// Whatever is certain not to have been typed leaves no files.
+pub fn Manager.send<B: ?Discard + std.Storable>(m: Manager, space: str, label: str, files: [File], mut body: B, validate: || -> Result<(), core.private.Refused>, read: |mut B, mut std.bytes.Bytes, u64| -> Result<u64, core.private.Refused>, forward: |mut B, Batch| -> Sent from {}) -> Sent
+    needs { core.owner.Owner, core.folder.Folders, Log, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    if !is_identity(space) { return not_sent("workspace is invalid") }
+    let stop = std.sync.Shared.new(Stop { number: m.count.fetch_add(1, .Relaxed), asked: std.sync.Atomic.new(false), stopping: std.sync.Atomic.new(false), over: std.sync.WaitFlag.new() })
+    defer stop.release()
+    m.enter(space, stop) catch { core.private.Refused { text } => return not_sent(text) }
+    defer m.leave(space, stop)
+    if validate() is .Err(e) { return not_sent(e.text) }
+    let owned = m.folder_for(space, label) catch { core.private.Refused { text } => return not_sent(text) }
+    let batch = Batch { owned, names: [], paths: [], stop: stop.share() }
+    defer batch.close()
+    if batch.receive(files, mut body, read) is .Some(problem) {
+        batch.roll_back(space)
+        return Sent { outcome: .NotSent, problem: .Some(problem) }
+    }
+    batch.check() catch {
+        core.private.Refused { text } => {
+            batch.roll_back(space)
+            return not_sent(text)
+        }
+    }
+    let sent = forward(mut body, batch)
+    if sent.outcome is .NotSent || sent.outcome is .Occupied { batch.roll_back(space) }
+    sent
+}
+
+/// Counts a send in, once the end of the space's folder is over if that is under way.
+priv fn Manager.enter(m: Manager, space: str, stop: std.sync.Shared<Stop>) fails { core.private.Refused } {
+    loop {
+        let wait: Option<std.sync.Shared<Ending>> = m.state.with { mut s =>
+            if s.stopping { fail core.private.refused(STOPPING) }
+            let i = s.gate(space)
+            if s.gates[i].ending.len() > 0 { .Some(s.gates[i].ending[0].share()) } else {
+                s.gates[i].sends.push_linear(stop.share())
+                .None
+            }
+        }
+        let .Some(ending) = move wait else { return }
+        ending.with(|e| e.over.wait_timeout(std.u64.MAX))
+        ending.release()
+    }
+}
+
+priv fn Manager.leave(m: Manager, space: str, stop: std.sync.Shared<Stop>) {
+    m.state.with { mut s =>
+        let i = s.gate(space)
+        let number = stop.with(|x| x.number)
+        for at in 0..s.gates[i].sends.len() {
+            if s.gates[i].sends[at].with(|x| x.number) == number {
+                let gone = s.gates[i].sends.swap_remove(at) catch { _ => break }
+                gone.release()
+                break
+            }
+        }
+        if s.gates[i].sends.len() == 0 { for e in 0..s.gates[i].ending.len() { s.gates[i].ending[e].with(|x| x.sends_gone.notify_all()) } }
+    }
+}
+
+/// The space's folder, opened for one send. One that isn't as it has to be is left alone, and the
+/// space gets a new one.
+priv fn Manager.folder_for(m: Manager, space: str, label: str) -> Owned needs { core.owner.Owner, core.folder.Folders, Log, std.sys.Fs, std.sys.Random } fails { core.private.Refused } {
+    m.state.with { mut s =>
+        let i = s.gate(space)
+        s.gates[i].reopen()
+        if s.gates[i].owned.len() == 0 {
+            let made = Owned.make(s.root, m.root_path, space, label)?
+            let records = s.records(space)
+            records.push(made.record.clone())
+            let saved: Result<(), core.private.Refused> = try save_records(m.path, move records)
+            if saved is .Err(e) {
+                made.remove(false) catch { why => Log.write(.Error, "upload association rollback was incomplete", [("workspace", space.clone()), ("error", why.text)]) }
+                made.close()
+                fail core.private.refused(e.text)
+            }
+            s.gates[i].record = .Some(made.record.clone())
+            s.gates[i].owned.push_linear(move made)
+        }
+        s.gates[i].owned[0].again()?
+    }
+}
+
+/// The records of all other spaces.
+priv fn State.records(s: State, but: str) -> Vec<Record> {
+    let all: Vec<Record> = []
+    for i in 0..s.gates.len() { if s.gates[i].space != but && s.gates[i].record is .Some(r) { all.push(r.clone()) } }
+    all
+}
+
+priv fn Gate.let_go(mut g: Gate) needs { core.folder.Folders, std.sys.Fs } {
+    loop {
+        let o = g.owned.pop_linear() catch { _ => return }
+        o.close()
+    }
+}
+
+/// Has the folder open if it is as it has to be, and nothing open if not.
+priv fn Gate.reopen(mut g: Gate) needs { core.owner.Owner, core.folder.Folders, Log, std.sys.Fs } {
+    let refusal: Option<str> = .None
+    if g.owned.len() > 0 {
+        let fits = g.owned[0].verify() catch { core.private.Refused { text } => { refusal = .Some(text); false } }
+        if !fits { g.let_go() }
+    } else if g.record is .Some(r) {
+        let found: Result<Option<Owned>, core.private.Refused> = try Owned.open(r)
+        match move found {
+            .Ok(.Some(o)) => g.owned.push_linear(move o)
+            .Ok(.None) => {}
+            .Err(e) => refusal = .Some(e.text.clone())
+        }
+    }
+    if refusal is .Some(text) { Log.write(.Error, "recorded upload directory was refused", [("workspace", g.space.clone()), ("error", text.clone())]) }
+}
+
+priv fn Batch.close(move b: Batch) needs { core.folder.Folders, std.sys.Fs } {
+    let Batch { owned, names: _, paths: _, stop } = move b
+    owned.close()
+    stop.release()
+}
+
+/// Removes the files of this send and nothing else.
+priv fn Batch.roll_back(b: Batch, space: str) needs { core.folder.Folders, Log, std.sys.Fs } {
+    for name in b.names {
+        core.folder.Folders.remove(b.owned.folder, name) catch {
+            e => if !(e.kind is .NotFound) { Log.write(.Error, "upload rollback was incomplete", [("workspace", space.clone()), ("error", core.folder.words(e))]) }
+        }
+    }
+}
+
+/// Splits a name before its extension, which a number goes in front of.
+fn split(name: str) -> (str, str) {
+    let at = name.rfind(".") ?? return (name.clone(), "")
+    if at == 0 || at == name.len() - 1 { (name.clone(), "") } else { (name[0..at].clone(), name[at..name.len()].clone()) }
+}
+
+/// Makes a file with this name, or with a number if there is one already.
+priv fn Batch.reserve(mut b: Batch, name: str) -> std.os.Fd needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { core.private.Refused } {
+    let (stem, extension) = split(name)
+    let number: u64 = 0
+    loop {
+        let each = if number == 0 { name.clone() } else { "$stem ($number)$extension" }
+        number += 1
+        let fd = core.private.create_file(b.owned.folder, std.bytes.of_str(each)) catch {
+            core.private.Refused { text } => fail core.private.refused("reserve uploaded filename: $text")
+            std.sys.IoError { kind, path } => {
+                if kind is .Exists { continue }
+                fail core.private.refused("reserve uploaded filename: openat $path: ${core.folder.words(std.sys.io(kind, path))}")
+            }
+        }
+        b.names.push(std.bytes.of_str(each))
+        b.paths.push("${b.owned.record.directory}/$each")
+        return fd
+    }
+}
+
+/// Receives all files. Answers what went wrong.
+priv fn Batch.receive<B: ?Discard>(mut b: Batch, files: [File], mut body: B, read: |mut B, mut std.bytes.Bytes, u64| -> Result<u64, core.private.Refused>) -> Option<Problem> needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.tasks.Tasks } {
+    try {
+        if !b.owned.verify()? { fail core.private.refused("upload directory disappeared") }
+    } catch { core.private.Refused { text } => return .Some(Problem { text, unread: false }) }
+    let stop = b.stop.share()
+    defer stop.release()
+    let problem: Option<Problem> = .None
+    scope {
+        let all = std.tasks.scope_token()
+        let watch = fork {
+            stop.with { s =>
+                s.over.wait_timeout(std.u64.MAX)
+                if s.asked.load(.Acquire) { all.cancel() }
+            }
+        }
+        for file in files {
+            problem = b.receive_one(file, mut body, read)
+            if problem is .Some(_) { break }
+        }
+        stop.with(|s| s.over.notify_all())
+        watch.join_ok()
+    }
+    // Whatever failed, the reason is that the send was ended.
+    let ended: Option<Problem> = stop.with { s => try { s.check()?; .None } catch { core.private.Refused { text } => .Some(Problem { text, unread: false }) } }
+    if ended is .Some(_) { ended } else { problem }
+}
+
+priv fn Batch.receive_one<B: ?Discard>(mut b: Batch, file: File, mut body: B, read: |mut B, mut std.bytes.Bytes, u64| -> Result<u64, core.private.Refused>) -> Option<Problem> needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } {
+    let fd = b.reserve(core.text.file_name(std.bytes.of_str(file.name))) catch { core.private.Refused { text } => return .Some(Problem { text, unread: false }) }
+    defer std.sys.close_quiet(move fd)
+    let left = if file.size > 0 { file.size.to_u64() } else { 0 }
+    let data = std.bytes.Bytes.new()
+    while left > 0 {
+        data.clear()
+        match read(mut body, mut data, std.num.min<u64>(left, 64 << 10)) {
+            .Ok(_) => if data.len() == 0 || data.len() > left { return .Some(Problem { text: "write uploaded file: unexpected EOF", unread: false }) }
+            // In Go a read that fails cancels the request first, and that is what its answer goes by.
+            .Err(_) => return .Some(Problem { text: "write uploaded file: context canceled", unread: false })
+        }
+        std.sys.Fs.write_all(fd, data.view_of()) catch { e => return .Some(Problem { text: "write uploaded file: write ${b.paths[b.paths.len() - 1]}: ${core.folder.words(e)}", unread: false }) }
+        left -= data.len()
+    }
+    .None
+}
+
+priv fn holds(all: [str], one: str) -> bool {
+    for each in all { if each == one { return true } }
+    false
+}

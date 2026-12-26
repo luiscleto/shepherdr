@@ -1,0 +1,8 @@
+namespace access
+
+test "the first cookie with exactly this name counts" {
+    let one: Vec<u8> = std.bytes.of_str("__Host-shepherdr_session=abc; __Host-shepherdr_session=def")
+    assert cookie([one.clone()], SESSION_COOKIE) == .Some("abc")
+    assert cookie([one], "shepherdr_session") is .None
+    assert cookie([], SESSION_COOKIE) is .None
+}

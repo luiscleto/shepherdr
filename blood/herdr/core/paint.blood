@@ -1,0 +1,176 @@
+/// The first paint of a terminal: its history and screen as Herdr Core draws them anew for each
+/// viewer. Reader shows it as text.
+///
+/// Every first paint ends with the program's win32 input mode, `CSI ?9001h` or `CSI ?9001l`, and
+/// live output follows at once in the same stream, so that is the only place to cut it. Cells and
+/// titles can't hold an escape sequence, so the first such mark is the paint's own. That was
+/// tried with each supported version of Herdr Core.
+namespace herdr.core
+
+/// The most bytes of history that Reader takes.
+pub const MOST_PAINT: u64 = 16 << 20
+const MARK: str = "\x1b[?9001"
+
+/// Collects a paint until its end.
+pub struct Paint { bytes: std.bytes.Bytes, done: bool }
+
+pub fn Paint.new() -> Paint { Paint { bytes: std.bytes.Bytes.new(), done: false } }
+
+pub fn Paint.add(mut p: Paint, bytes: [u8]) fails { Failure } {
+    // The mark can lie across two pieces.
+    let from = p.bytes.len().saturating_sub(MARK.len())
+    p.bytes.push_bytes(bytes)
+    if paint_end(p.bytes.view_of(), from) is .Some(end) {
+        p.bytes.truncate(end)
+        p.done = true
+    } else if p.bytes.len() > MOST_PAINT {
+        fail .Wrong { text: "Herdr Core terminal history exceeded the reader limit" }
+    }
+}
+
+/// Where the paint at the start of a stream ends.
+pub fn paint_end(stream: [u8], from: u64) -> Option<u64> {
+    let at = from
+    loop {
+        at = find_in(stream, at, MARK)?
+        at += MARK.len()
+        if at < stream.len() && (stream[at] == 'h' || stream[at] == 'l') { return .Some(at + 1) }
+    }
+}
+
+priv fn find_in(bytes: [u8], from: u64, what: str) -> Option<u64> {
+    let at = std.bytes.find(bytes, from, bytes.len(), what)
+    if at < bytes.len() { .Some(at) } else { .None }
+}
+
+priv const TO_ALTERNATE: str = "\x1b[?1049h"
+priv const TO_PRIMARY: str = "\x1b[?1049l"
+
+priv fn find_last(bytes: [u8], what: str) -> Option<u64> {
+    let last: Option<u64> = .None
+    let at: u64 = 0
+    while find_in(bytes, at, what) is .Some(next) {
+        last = .Some(next)
+        at = next + 1
+    }
+    last
+}
+
+/// Whether it leaves the terminal on the alternate screen, where a full-screen program keeps its
+/// own history. The last switch decides.
+pub fn is_alternate(paint: [u8]) -> bool {
+    match (find_last(paint, TO_ALTERNATE), find_last(paint, TO_PRIMARY)) {
+        (.Some(on), .Some(off)) => on > off
+        (.Some(_), .None) => true
+        _ => false
+    }
+}
+
+/// The paint as Reader's text: history and screen as one list. Its clears come only from its own
+/// layout (a clear, the history, a line break and empty lines that push it up, a clear, the
+/// screen), so those go, but for the one line break that ends the history. Titles, reports and
+/// choices of a character set aren't output and go too. On the alternate screen the hidden
+/// primary one can come first. Its last row has no line break, so the switch becomes one.
+pub fn reader_text(paint: [u8]) -> std.bytes.Bytes {
+    let text = without_charsets(without_clears(without_reports(paint).view_of()).view_of())
+    let bytes = text.view_of()
+    let .Some(at) = find_in(bytes, 0, TO_ALTERNATE) else { return text }
+    if !(last_shown(bytes[0..at]) is .Some(last)) || last == '\n' { return text }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes[0..at])
+    out.push_byte('\n')
+    out.push_bytes(bytes[at + TO_ALTERNATE.len()..bytes.len()])
+    out
+}
+
+/// Without operating system commands: `ESC ]` up to a BEL or `ESC \`.
+priv fn without_reports(text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let from: u64 = 0
+    let at: u64 = 0
+    while std.bytes.find_byte_opt(text[at..text.len()], 0x1b) is .Some(gap) {
+        at += gap
+        let end = report_end(text, at)
+        if end > at {
+            out.push_bytes(text[from..at])
+            from = end
+            at = end
+        } else {
+            at += 1
+        }
+    }
+    out.push_bytes(text[from..text.len()])
+    out
+}
+
+/// Where the report that starts at `at` ends, or `at` if none does.
+priv fn report_end(text: [u8], at: u64) -> u64 {
+    if at + 1 >= text.len() || text[at + 1] != ']' { return at }
+    let end = at + 2
+    while end < text.len() && text[end] != 0x07 && text[end] != 0x1b { end += 1 }
+    if end >= text.len() { return at }
+    if text[end] == 0x07 { return end + 1 }
+    if end + 1 < text.len() && text[end + 1] == '\\' { end + 2 } else { at }
+}
+
+const CLEAR: str = "\x1b[H\x1b[2J"
+
+/// Without clears and the line breaks before them, but for the first of those.
+priv fn without_clears(text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let from: u64 = 0
+    while find_in(text, from, CLEAR) is .Some(at) {
+        let breaks = at
+        while breaks > from && text[breaks - 1] == '\n' { breaks -= 1 }
+        out.push_bytes(text[from..std.num.min<u64>(breaks + 1, at)])
+        from = at + CLEAR.len()
+    }
+    out.push_bytes(text[from..text.len()])
+    out
+}
+
+/// Without the choices of a character set: `ESC (`, `)`, `*` or `+` and one more character.
+priv fn without_charsets(text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let from: u64 = 0
+    let at: u64 = 0
+    while std.bytes.find_byte_opt(text[at..text.len()], 0x1b) is .Some(gap) {
+        at += gap
+        if at + 2 < text.len() && text[at + 1] >= '(' && text[at + 1] <= '+' && text[at + 2] != '\n' {
+            out.push_bytes(text[from..at])
+            from = at + 2 + core.text.char_at(text, at + 2).width
+            at = from
+        } else {
+            at += 1
+        }
+    }
+    out.push_bytes(text[from..text.len()])
+    out
+}
+
+/// The last byte that isn't part of a control sequence.
+priv fn last_shown(text: [u8]) -> Option<u8> {
+    let last: Option<u8> = .None
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text[at]
+        if b == 0x1b {
+            at = control_end(text, at)
+        } else {
+            if b == '\n' || (b >= 0x20 && b != 0x7f) { last = .Some(b) }
+            at += 1
+        }
+    }
+    last
+}
+
+/// Where the control sequence that starts with the ESC at `at` ends.
+priv fn control_end(text: [u8], at: u64) -> u64 {
+    if at + 1 < text.len() && text[at + 1] == '[' {
+        let end = at + 2
+        while end < text.len() && text[end] >= '0' && text[end] <= '?' { end += 1 }
+        while end < text.len() && text[end] >= ' ' && text[end] <= '/' { end += 1 }
+        if end < text.len() && text[end] >= '@' && text[end] <= '~' { return end + 1 }
+    }
+    if at + 1 < text.len() && text[at + 1] != '\n' { at + 1 + core.text.char_at(text, at + 1).width } else { at + 1 }
+}

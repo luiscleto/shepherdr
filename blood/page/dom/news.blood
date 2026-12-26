@@ -1,0 +1,337 @@
+/// What `js/page.js` reports to the page itself, read from its bytes. Each says where the focus is
+/// and what time it is. Anything malformed reads as no news.
+namespace page.dom
+
+/// Events of the browser that the page listens to.
+@derive(Copy, Eq)
+pub enum Sound {
+    Click, Keydown, Keyup, FocusIn, FocusOut, PointerDown, MouseDown, MouseMove, BeforeInput, Paste, Input, Close,
+    HashChange, PopState, Online, Offline, PageShow, PageHide, Visibility, Submit, CompositionStart, CompositionEnd,
+    /// A picture couldn't be shown.
+    Broken,
+}
+
+pub struct Heard {
+    sound: Sound
+    /// The element that was listened to, and the one it happened in.
+    node: Node, target: Node
+    held: Held
+    /// A key that is held down and comes again.
+    again: bool
+    /// The browser keeps the page for Back, or shows it again.
+    cached: bool
+    /// For `FocusOut`: something else gets the focus.
+    onward: bool
+    /// The mouse buttons that are down.
+    buttons: u8
+    /// Milliseconds since what it happened in last moved.
+    moved: f64
+    key: str, place: str
+    /// The text in the box. For one to tick, `on` or nothing.
+    value: str
+    /// The address after the `#`, with it, now and before.
+    hash: str, old_hash: str
+}
+
+/// A file that a person chose. The browser keeps it under its number until `Out.drop_file`. `preview`
+/// is an address to show a picture with, or empty.
+@derive(Eq)
+pub struct File { id: u32, size: u64, name: str, preview: str }
+
+/// The status of a file that the browser can't read any more, so nothing was sent.
+pub const UNREADABLE: u32 = 1
+
+/// What happened to an element that `Out.watch_scroll` watches. `Near` says that its top came near.
+@derive(Copy, Eq)
+pub enum Scrolling { Measured { key: u32 }, Scroll, Wheel, TouchStart, TouchMove, TouchEnd, Near, Selection }
+
+@derive(Copy)
+pub struct Scrolled {
+    node: Node
+    how: Scrolling
+    /// How far it is scrolled, the height of all that is in it, and its own.
+    top: f64, height: f64, room: f64
+    /// Some of the text in it is selected.
+    selected: bool
+    held: Held
+    buttons: u8, delta: f64
+    touches: u8, x: f64, y: f64
+}
+
+pub enum Wire { Open, Text(str), NotText, Closed { code: u32, why: str } }
+
+pub struct Asked {
+    key: u32
+    scroll: f64
+    /// How far the element is below the top of the screen.
+    top: f64
+    hash: str
+    /// What the browser's history remembers: see `Out.note_visit`.
+    from: Option<str>, left: Option<f64>
+}
+
+/// A passkey that the browser made or used, just as it says.
+pub struct Passkey {
+    id: str, kind: str
+    attachment: Option<str>
+    raw_id: Vec<u8>
+    client_data: Option<Vec<u8>>, attestation: Option<Vec<u8>>, authenticator_data: Option<Vec<u8>>
+    signature: Option<Vec<u8>>, user_handle: Option<Vec<u8>>, public_key: Option<Vec<u8>>
+    algorithm: Option<i64>
+    transports: Vec<str>
+    /// JSON.
+    extensions: str
+}
+
+/// What the browser has and allows for notifications, after doing what `Out.push` asked for.
+pub struct Push {
+    key: u32
+    /// Nothing went wrong.
+    done: bool
+    /// It has all that they need.
+    able: bool
+    /// It runs as an app from an Apple Home Screen.
+    installed: bool
+    /// How many fingers it can tell apart.
+    touches: f64
+    /// `default` until the person has chosen, then `granted` or `denied`.
+    permission: str
+    platform: str, agent: str
+    /// The subscription as JSON, or empty.
+    subscription: str
+}
+
+/// A part of a text. If `hidden`, it is one character that a person couldn't see.
+@derive(Eq)
+pub struct Piece { hidden: bool, text: str }
+
+pub enum What {
+    /// `hints` is what the browser says of the device, in this order: its brand's platform, its
+    /// platform and its name for itself.
+    Start { hash: str, hints: str },
+    /// The theme changed, here or in another tab. The name is empty for today's look.
+    Themed { name: str },
+    Heard(Heard),
+    Waited { key: u32 },
+    Asked(Asked),
+    Socket { socket: u32, wire: Wire },
+    Fetched { key: u32, status: u32 },
+    /// What came back for a `post` or a `get`: the status, or 0 without an answer, and the text.
+    Replied { key: u32, status: u32, text: str },
+    /// Without a passkey, `why` is the browser's name for the reason.
+    Passkey { key: u32, made: Option<Passkey>, why: str },
+    Scrolled(Scrolled),
+    /// The files a person chose in this input, or none.
+    Picked { input: Node, files: Vec<File> },
+    Stored { key: u32, value: Option<str> },
+    Matches { key: u32, yes: bool },
+    Answer { key: u32, yes: bool },
+    Lowered(Vec<str>),
+    /// Empty for what isn't a time.
+    Times(Vec<str>),
+    /// Whole addresses, in the order they were asked for. Those the browser can't read are empty.
+    Links(Vec<str>),
+    /// How many minutes the browser is ahead of UTC at each time that was asked about.
+    Zones(Vec<f64>),
+    /// The server's answer about tickets, with a status of 0 if none came. `late`: the browser gave
+    /// up waiting.
+    Answered { key: u32, status: u32, late: bool, body: str },
+    /// For each text, its pieces in order.
+    Marks(Vec<Vec<Piece>>),
+    /// A sound that can't be played.
+    Broken(Node),
+    Push(Push),
+    /// All empty if the browser can't read it.
+    Link { protocol: str, host: str, href: str },
+    Viewport { known: bool, height: f64, top: f64 },
+    /// What a view told the code around it.
+    Said { view: u32, kind: u32, body: Vec<u8> },
+}
+
+pub struct News {
+    /// The element with the focus, or the nearest known one around it. `DOCUMENT` or `NONE` if
+    /// nothing has it.
+    active: Node
+    /// A clock that never goes back, and the time of day, both in milliseconds.
+    now: f64, clock: f64
+    /// The page is in view.
+    visible: bool
+    what: What
+}
+
+pub fn read_news(b: [u8]) -> Option<News> {
+    let r = Reader.new()
+    let kind = r.u8(b)
+    if kind < 110 { return .None }
+    let active = Node { id: r.u32(b) }
+    let now = r.f64(b)
+    // The time of day is past what `Reader.f64` lets through, but whole.
+    let clock = std.f64.from_bits(r.u32(b).to_u64() | (r.u32(b).to_u64() << 32))
+    let visible = r.u8(b) == 1
+    let what: What = match kind {
+        111 => {
+            let sound = sound_of(r.u8(b)) ?? return .None
+            let node = Node { id: r.u32(b) }
+            let target = Node { id: r.u32(b) }
+            let bits = r.u8(b)
+            .Heard(Heard {
+                sound, node, target
+                held: held_of(bits)
+                again: bits & 32 != 0, cached: bits & 64 != 0, onward: bits & 128 != 0
+                buttons: r.u8(b), moved: r.f64(b), key: r.str(b), place: r.str(b), value: r.str(b), hash: r.str(b), old_hash: r.str(b)
+            })
+        },
+        140 => {
+            let input = Node { id: r.u32(b) }
+            let n = r.u32(b).to_u64()
+            if n > b.len() / 20 { return .None }
+            let files: Vec<File> = []
+            for _ in 0..n { files.push(File { id: r.u32(b), size: std.f64.max(r.f64(b), 0.0).to_u64(), name: r.str(b), preview: r.str(b) }) }
+            .Picked { input, files: move files }
+        }
+        112 => .Waited { key: r.u32(b) },
+        113 => {
+            let (key, scroll, top, hash) = (r.u32(b), r.f64(b), r.f64(b), r.str(b))
+            let from = r.option(b)
+            let known = r.u8(b) == 1
+            let left = r.f64(b)
+            .Asked(Asked { key, scroll, top, hash, from, left: if known { .Some(left) } else { .None } })
+        },
+        114 => {
+            let socket = r.u32(b)
+            let kind = r.u8(b)
+            let code = r.u32(b)
+            let text = r.str(b)
+            let wire: Wire = match kind { 0 => .Open, 1 => .Text(text), 2 => .NotText, 3 => .Closed { code, why: text }, _ => return .None }
+            .Socket { socket, wire: move wire }
+        },
+        115 => .Fetched { key: r.u32(b), status: r.u32(b) },
+        116 => .Stored { key: r.u32(b), value: r.option(b) },
+        117 => .Matches { key: r.u32(b), yes: r.u8(b) == 1 },
+        118 => .Answer { key: r.u32(b), yes: r.u8(b) == 1 },
+        119 => .Lowered(r.list(b) ?? return .None),
+        126 => .Times(r.list(b) ?? return .None),
+        127 => .Links(r.list(b) ?? return .None),
+        120 => .Link { protocol: r.str(b), host: r.str(b), href: r.str(b) },
+        121 => .Viewport { known: r.u8(b) == 1, height: r.f64(b), top: r.f64(b) },
+        122 => {
+            let (view, kind) = (r.u32(b), r.u32(b))
+            if r.bad { return .None }
+            .Said { view, kind, body: b[r.at..b.len()].to_vec() }
+        },
+        123 => {
+            let (platform, hash, brand, agent) = (r.str(b), r.str(b), r.str(b), r.str(b))
+            .Start { hints: "$brand $platform $agent", hash }
+        },
+        134 => .Themed { name: r.str(b) },
+        124 => .Replied { key: r.u32(b), status: r.u32(b), text: r.str(b) },
+        125 => {
+            let key = r.u32(b)
+            if r.u8(b) == 1 {
+                .Passkey { key, made: .Some(r.passkey(b)), why: "" }
+            } else {
+                .Passkey { key, made: .None, why: r.str(b) }
+            }
+        },
+        128 => {
+            let n = r.u32(b).to_u64()
+            if n > b.len() / 8 { return .None }
+            .Zones([r.f64(b) for _ in 0..n])
+        },
+        129 => .Broken(Node { id: r.u32(b) }),
+        130 => {
+            let node = Node { id: r.u32(b) }
+            let kind = r.u8(b)
+            let key = r.u32(b)
+            let how: Scrolling = match kind {
+                0 => .Measured { key }, 1 => .Scroll, 2 => .Wheel, 3 => .TouchStart, 4 => .TouchMove, 5 => .TouchEnd, 6 => .Near, 7 => .Selection
+                _ => return .None
+            }
+            .Scrolled(Scrolled {
+                node, how, top: r.f64(b), height: r.f64(b), room: r.f64(b), selected: r.u8(b) == 1, held: held_of(r.u8(b))
+                buttons: r.u8(b), delta: r.f64(b), touches: r.u8(b), x: r.f64(b), y: r.f64(b)
+            })
+        },
+        131 => .Push(Push {
+            key: r.u32(b), done: r.u8(b) == 1, able: r.u8(b) == 1, installed: r.u8(b) == 1, touches: r.f64(b)
+            permission: r.str(b), platform: r.str(b), agent: r.str(b), subscription: r.str(b)
+        }),
+        132 => .Answered { key: r.u32(b), status: r.u32(b), late: r.u8(b) == 1, body: r.str(b) },
+        133 => {
+            let n = r.u32(b).to_u64()
+            if n > b.len() / 4 { return .None }
+            let all: Vec<Vec<Piece>> = []
+            for _ in 0..n {
+                let count = r.u32(b).to_u64()
+                if count > b.len() / 5 { return .None }
+                all.push([Piece { hidden: r.u8(b) == 1, text: r.str(b) } for _ in 0..count])
+            }
+            .Marks(move all)
+        },
+        _ => return .None,
+    }
+    if r.bad || !std.f64.is_finite(clock) { return .None }
+    .Some(News { active, now, clock, visible, what: move what })
+}
+
+priv fn held_of(bits: u8) -> Held {
+    Held { shift: bits & 1 != 0, alt: bits & 2 != 0, ctrl: bits & 4 != 0, meta: bits & 8 != 0, alt_graph: bits & 16 != 0 }
+}
+
+priv fn Reader.option(mut r: Reader, b: [u8]) -> Option<str> {
+    let known = r.u8(b) == 1
+    let text = r.str(b)
+    if known { .Some(text) } else { .None }
+}
+
+priv fn Reader.passkey(mut r: Reader, b: [u8]) -> Passkey {
+    let (id, kind, attachment) = (r.str(b), r.str(b), r.option(b))
+    let raw_id = r.part(b) ?? []
+    let p = Passkey {
+        id, kind, attachment, raw_id: move raw_id
+        client_data: r.part(b), attestation: r.part(b), authenticator_data: r.part(b)
+        signature: r.part(b), user_handle: r.part(b), public_key: r.part(b)
+        algorithm: .None, transports: [], extensions: ""
+    }
+    let known = r.u8(b) == 1
+    let n = r.f64(b)
+    if known { p.algorithm = .Some(if n < 0.0 { 0 - (0.0 - n).to_u64().to_i64() } else { n.to_u64().to_i64() }) }
+    let count = r.u32(b).to_u64()
+    for _ in 0..count {
+        if r.bad { break }
+        p.transports.push(r.str(b))
+    }
+    p.extensions = r.str(b)
+    p
+}
+
+/// Bytes that may be missing.
+priv fn Reader.part(mut r: Reader, b: [u8]) -> Option<Vec<u8>> {
+    let known = r.u8(b) == 1
+    let n = r.u32(b).to_u64()
+    let bytes = r.take(b, n).to_vec()
+    if known { .Some(move bytes) } else { .None }
+}
+
+priv fn Reader.list(mut r: Reader, b: [u8]) -> Option<Vec<str>> {
+    let n = r.u32(b).to_u64()
+    if n > b.len() / 4 { return .None }
+    .Some([r.str(b) for _ in 0..n])
+}
+
+fn sound_code(s: Sound) -> u8 {
+    match s {
+        .Click => 0, .Keydown => 1, .Keyup => 2, .FocusIn => 3, .FocusOut => 4, .PointerDown => 5, .MouseDown => 6, .MouseMove => 7,
+        .BeforeInput => 8, .Paste => 9, .Input => 10, .Close => 11, .HashChange => 12, .PopState => 13, .Online => 14, .Offline => 15,
+        .PageShow => 16, .PageHide => 17, .Visibility => 18, .Submit => 19, .CompositionStart => 20, .CompositionEnd => 21, .Broken => 22,
+    }
+}
+
+priv fn sound_of(code: u8) -> Option<Sound> {
+    .Some(match code {
+        0 => .Click, 1 => .Keydown, 2 => .Keyup, 3 => .FocusIn, 4 => .FocusOut, 5 => .PointerDown, 6 => .MouseDown, 7 => .MouseMove,
+        8 => .BeforeInput, 9 => .Paste, 10 => .Input, 11 => .Close, 12 => .HashChange, 13 => .PopState, 14 => .Online, 15 => .Offline,
+        16 => .PageShow, 17 => .PageHide, 18 => .Visibility, 19 => .Submit, 20 => .CompositionStart, 21 => .CompositionEnd, 22 => .Broken,
+        _ => return .None,
+    })
+}

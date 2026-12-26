@@ -1,0 +1,6 @@
+/// `page.projects`: the sheets that show, create, change and delete projects, over Home and Tickets.
+Package {
+    name: "page.projects"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "page.dom" }, Dep { name: "page.home" }, Dep { name: "page.tickets" }]
+}

@@ -1,0 +1,28 @@
+namespace uploads
+
+fn typed() -> Sent { Sent { outcome: .Forwarded, problem: .None } }
+
+fn is_refused_path(path: str) -> bool {
+    let a = try { submission([path.clone()], "")?; false } catch { _ => true }
+    let b = try { insertion([path.clone()], "")?; false } catch { _ => true }
+    a && b
+}
+
+test "what is typed can't end its paste or run anything" {
+    assert submission(["/u/a b", "/u/c"], "hi\r\nyou\x1b[201~\nthere\r")? == ["\x1b[200~User uploaded files:\r- /u/a b\r- /u/c\r\rhi\ryou[201~\rthere\r\x1b[201~", "\r"]
+    assert submission(["/u/a"], "")? == ["\x1b[200~User uploaded files:\r- /u/a\r\x1b[201~", "\r"]
+    assert insertion(["/u/a", "/u/b"], "")? == ["\x1b[200~[User uploaded /u/a] [User uploaded /u/b] \x1b[201~"]
+    assert insertion(["/u/a"], "hi\r\nyou\x1b[201~\nthere")? == ["\x1b[200~[User uploaded /u/a] hi\ryou[201~\rthere\x1b[201~"]
+    assert is_refused_path("/u/\n") && is_refused_path("/u/\x1b[201~") && is_refused_path("/u/\u{202e}x")
+}
+
+test "limits are read as they are set" {
+    assert Limit.read("none")?.allows(9_000_000_000_000_000_000)
+    assert Limit.read("2KiB")? == Limit { bytes: .Some(2048) }
+    assert Limit.read("5")?.allows(5) && !Limit.read("5")?.allows(6)
+    for bad in ["", "0", "-1", "1KB", "1 KiB", "99999999999GiB", "None"] {
+        let was_refused = try { Limit.read(bad)?; false } catch { _ => true }
+        assert was_refused
+    }
+}
+

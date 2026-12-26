@@ -1,0 +1,215 @@
+/// What a sign-out leaves for whoever signs in next: nothing of the first person but what today's page
+/// keeps too.
+///
+/// A part that is added later is in these tests by itself. `checked` doesn't compile until a new field
+/// of `Page` has a line in it, and the rest taps and types at random wherever an address in `EVERYWHERE`
+/// leads. Only a new page's address and a new message of the server have to be added here.
+namespace page.shell
+
+priv const EVERYWHERE: [str; 7] = ["", "#tickets", "#ticket=1", "#ticket=3&project=2222222222222222", "#shared", "#shared=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "#terminal=t1&herdr=core"]
+
+/// Only the first person has this word.
+priv const MARK: str = "zebra"
+
+priv fn Browser.goes_to(mut b: Browser, hash: str) {
+    b.now += 2000.0
+    b.heard(12, page.dom.WINDOW, 0, "", "", hash)
+}
+
+priv fn Browser.settles(mut b: Browser, mut c: Chance) {
+    let hash = b.p.hash.clone()
+    b.answer(mut c, hash)
+    b.answer_tickets(mut c)
+    b.p.listen()
+    b.zones()
+}
+
+/// All that the server says once the page is connected, for a person with this word.
+priv fn Browser.gets_all(mut b: Browser, mut c: Chance, word: str) {
+    b.said(1, one_terminal().replace("the shell", "$word shell").replace("a space", "$word space"))
+    b.said(1, "{\"type\":\"tickets\",\"epoch\":\"0123456789abcdef0123456789abcdef\",\"tickets\":[${c.ticket(1, false)},${c.ticket(3, false)}],\"projects\":[{\"id\":\"2222222222222222\",\"name\":\"$word boats\",\"spaces\":[\"1111111111111111\"],\"by\":{\"kind\":\"person\"},\"revision\":1}],\"spaces\":[{\"key\":\"1111111111111111\",\"herdr\":\"core\",\"id\":\"w\",\"name\":\"$word space\"}],\"latest\":[],\"gone\":[],\"assigning\":true,\"waking\":true}".replace("\"T", "\"$word T").replace("lantern", "$word lantern"))
+    b.said(1, shared_list(one_file("$word.png")))
+    assert b.p.board.loaded && b.p.shared.view.files.is_some()
+}
+
+priv fn Browser.signs_in(mut b: Browser) {
+    b.sign_in = true
+    b.taps_primary()
+    b.replies(200, USE)
+    b.keyed("{}", "")
+    b.replies(200, "{\"signed_in\":true}")
+    b.fetched(200)
+    b.opens()
+    assert b.p.access == .Active
+}
+
+/// Goes everywhere, and taps and types there.
+priv fn Browser.wanders(mut b: Browser, mut c: Chance) {
+    for place in EVERYWHERE {
+        b.goes_to(place)
+        b.settles(mut c)
+        for _ in 0..12 {
+            b.now += 900.0
+            let hash = b.p.hash.clone()
+            for host in [page.dom.ROOT, page.dom.SHEETS] {
+                for n in b.p.d.find(host, [.Input, .Textarea]) { b.heard(10, n, 0, "", "$MARK typed", hash) }
+            }
+            let some = b.p.d.find(if c.below(3) == 0 { page.dom.SHEETS } else { page.dom.ROOT }, [.Button])
+            if some.len() > 0 { b.heard(0, some[c.below(some.len())], 0, "", "", hash) }
+            b.settles(mut c)
+        }
+        if place.starts_with("#terminal") { b.p.with_term { t, d, a => t.fill(mut d, mut a, "$MARK draft") } }
+        if !b.p.may_enter() { return }
+    }
+}
+
+/// All that an element and what is in it show. The numbers that name elements differ from page to page.
+priv fn picture(d: page.dom.Tree, n: page.dom.Node) -> str {
+    let i = d.item(n)
+    let s = "<${i.class} ${i.text}"
+    // In whatever order they were set.
+    let values = [value.clone() for (key, value) in i.attrs if key != .Id && key != .AriaControls && key != .AriaLabelledby]
+    values.sort()
+    for value in values { s.push(" $value") }
+    for k in i.kids { s.push(picture(d, k)) }
+    "$s>"
+}
+
+priv fn gone<T>(mut left: str, what: str, yes: bool, move x: T) -> T {
+    if !yes { left.push("$what ") }
+    x
+}
+
+/// Names in `left` each field that a sign-out didn't empty. Blood refuses this while a field of `Page` is missing, so a
+/// new one needs a line: `gone` with how it is empty, or the reason why it stays.
+priv fn checked(mut left: str, move p: Page) -> Page {
+    let (out, none) = (p.access == Access.SignedOut, p.blank.home.workspaces.len())
+    let sides = p.sides.tui.home.workspaces.len() + p.sides.core.home.workspaces.len()
+    Page {
+        // The other tests look inside these.
+        d: move p.d, home: move p.home, tickets: move p.tickets, shared: move p.shared, settings: move p.settings, sheets: move p.sheets, projects: move p.projects
+        // The browser's own, whoever uses it.
+        a: move p.a, device: move p.device, kept: p.kept, which: p.which
+        // Clocks, numbers and what the browser still has to answer.
+        live: move p.live, probing: p.probing, probes: p.probes, works: p.works, asks: p.asks, asked: move p.asked, going_back: p.going_back, since: p.since, link_asked: p.link_asked
+        // Where the page is: at the sign-in.
+        access: gone(mut left, "access", out, p.access), ready: gone(mut left, "ready", !p.ready, p.ready), form: move p.form, hash: move p.hash
+        panel: p.panel, panel_head: move p.panel_head
+        // Kept on purpose, because today's page does: ODD-60 in already-wrong.md. The last terminal and
+        // its place on Home, the terminal that waits for a message, and the shape of a terminal's page.
+        shown: move p.shown, place: move p.place, asking: move p.asking, in_term: p.in_term
+        from: move p.from, left: p.left, restores: p.restores, blank: gone(mut left, "blank", none == 0, move p.blank)
+        // The person's.
+        invitation: gone(mut left, "invitation", p.invitation.is_none(), move p.invitation)
+        work: gone(mut left, "work", p.work.is_none(), move p.work)
+        changed: gone(mut left, "changed", p.changed.is_none(), move p.changed)
+        errand: gone(mut left, "errand", p.errand.is_none(), move p.errand)
+        sides: gone(mut left, "sides", sides == 0, move p.sides)
+        raw: gone(mut left, "raw", p.raw == "", move p.raw)
+        side: gone(mut left, "side", p.side.is_none(), p.side)
+        mode: gone(mut left, "mode", p.mode == .All, p.mode)
+        all: gone(mut left, "all", p.all.pane.is_none() && p.all.space.is_none(), move p.all)
+        last_pane: gone(mut left, "last_pane", p.last_pane.is_none(), move p.last_pane)
+        last_space: gone(mut left, "last_space", p.last_space.is_none(), move p.last_space)
+        chosen: gone(mut left, "chosen", p.chosen.is_none(), move p.chosen)
+        term: gone(mut left, "term", p.term.is_none(), move p.term)
+        drafts: gone(mut left, "drafts", p.drafts.len() == 0, move p.drafts)
+        board: gone(mut left, "board", !p.board.loaded && p.board.list.tickets.len() == 0 && p.board.files.len() == 0, move p.board)
+        links: gone(mut left, "links", p.links.href == "", move p.links)
+    }
+}
+
+/// Home lives on as it was left, on purpose, because today's page does: ODD-60 in already-wrong.md.
+/// The other checks go on without that.
+priv fn Browser.leaves_home(mut b: Browser) {
+    b.p.home = page.home.View.new(mut b.p.d, page.dom.key_of(1, 2), [])
+    b.p.shown = .None
+    b.p.asking = .None
+    b.p.d.loose = true
+    b.p.listen()
+}
+
+test "a sign-out keeps the last terminal and the filter of Home, as today" {
+    let b = started("")
+    b.fetched(401)
+    b.signs_in()
+    let c = Chance { state: 1 }
+    b.gets_all(mut c, MARK)
+    let (input, hash) = (b.p.home.input, b.p.hash.clone())
+    b.heard(10, input, 0, "", "shell", hash)
+    b.goes_to("#terminal=t1&herdr=core")
+    b.settles(mut c)
+    assert b.p.term.is_some()
+    b.p.signed_out()
+    b.settles(mut c)
+    assert b.p.term.is_none() && b.p.home.query == "shell" && b.p.shown is .Some(r) && r.pane == "t1"
+}
+
+test "a sign-out leaves nothing else for whoever signs in next" {
+    let (drafts, tickets, files, settings) = (0u64, 0u64, 0u64, 0u64)
+    for seed in 1..=20u64 {
+        let c = Chance { state: seed * 7_919 }
+        let b = started("")
+        b.fetched(401)
+        b.matches(TOUCH.to_u64(), seed % 2 == 0)
+        b.signs_in()
+        b.gets_all(mut c, MARK)
+        b.wanders(mut c)
+        if b.p.may_enter() {
+            if b.p.settings.open { settings += 1 }
+            b.goes_to(EVERYWHERE[seed % 7])
+            b.settles(mut c)
+            if b.p.drafts.len() > 0 { drafts += 1 }
+            if b.p.tickets.open.is_some() { tickets += 1 }
+            if b.p.shared.view.viewer.file() != "" { files += 1 }
+            b.p.signed_out()
+        }
+        b.settles(mut c)
+        let left = ""
+        b.p = checked(mut left, move b.p)
+        b.leaves_home()
+        for i in b.p.d.items {
+            if !i.used { continue }
+            let all = "${i.text} ${i.of} ${i.within}"
+            for x in i.attrs { all.push(" ${x.1}") }
+            if all.contains(MARK) { left.push("[${i.class}: $all] ") }
+        }
+        assert left == ""
+        // The next person sees what they would see in a browser that nobody used.
+        let fresh = started("")
+        fresh.fetched(401)
+        fresh.matches(TOUCH.to_u64(), seed % 2 == 0)
+        let (now, d, e) = (b.now + 100_000.0, Chance { state: seed }, Chance { state: seed })
+        b.now = now
+        fresh.now = now
+        // What this browser has stored stays.
+        fresh.p.which = b.p.which
+        fresh.p.kept = b.p.kept
+        fresh.p.shared.sort = b.p.shared.sort
+        fresh.p.a.saved = b.p.a.saved.clone()
+        b.signs_in()
+        fresh.signs_in()
+        // Settings that was open comes back, without the devices.
+        if b.p.settings.open { b.taps("Close") }
+        for full in [false, true] {
+            if full {
+                b.gets_all(mut d, "yak")
+                fresh.gets_all(mut e, "yak")
+            }
+            for place in EVERYWHERE {
+                // Both get the same tickets.
+                d = Chance { state: seed }
+                e = Chance { state: seed }
+                b.goes_to(place)
+                fresh.goes_to(place)
+                b.settles(mut d)
+                fresh.settles(mut e)
+                for host in [page.dom.ROOT, page.dom.SHEETS] { assert "$seed $full $place${picture(b.p.d, host)}" == "$seed $full $place${picture(fresh.p.d, host)}" }
+            }
+        }
+    }
+    // The first person did get everywhere.
+    assert "$drafts $tickets $files $settings" != "" && drafts > 0
+    assert tickets > 0 && files > 0
+    assert settings > 0
+}

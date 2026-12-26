@@ -1,0 +1,110 @@
+/// Reads the command line as Go's `flag` package does.
+namespace app
+
+@derive(Copy, Eq, Show)
+enum Kind {
+    /// Takes a value; the help calls it a string and shows what it is without one.
+    Text,
+    /// Takes a value; the help says in words what happens without one.
+    Value,
+    Switch,
+}
+
+struct Rule { name: str, kind: Kind, usual: str, help: str }
+
+struct Flags {
+    priv rules: Vec<Rule>,
+    priv values: Vec<Option<str>>,
+    /// The words after the flags.
+    words: Vec<str>,
+}
+
+/// Why reading stopped: what to print above the help, and the exit code.
+struct Misused { text: str, code: u8 }
+
+fn Flags.read(move rules: Vec<Rule>, args: Vec<str>) -> Flags fails { Misused } {
+    let f = Flags { values: [], words: [], rules }
+    for _ in 0..f.rules.len() { f.values.push(.None) }
+    let at: u64 = 0
+    while at < args.len() {
+        let arg = args[at]
+        if arg.len() < 2 || arg.byte(0) != 45 { break }
+        at += 1
+        if arg == "--" { break }
+        let name = arg[if arg.byte(1) == 45 { 2 } else { 1 }..].clone()
+        if name.len() == 0 || name.byte(0) == 45 || name.byte(0) == 61 { fail Misused { text: "bad flag syntax: $arg\n", code: 2 } }
+        let value: Option<str> = .None
+        if serve.find(name, 1, 61) is .Some(equals) {
+            value = .Some(name[equals + 1..].clone())
+            name = name[0..equals].clone()
+        }
+        let .Some(i) = f.position(name) else {
+            if name == "help" || name == "h" { fail Misused { text: "", code: 0 } }
+            fail Misused { text: "flag provided but not defined: -$name\n", code: 2 }
+        }
+        if f.rules[i].kind == .Switch {
+            let text = value ?? "true"
+            let .Some(on) = read_bool(text) else {
+                fail Misused { text: "invalid boolean value ${core.text.quote(text)} for -$name: parse error\n", code: 2 }
+            }
+            f.values[i] = .Some(if on { "true" } else { "false" })
+        } else if value is .Some(text) {
+            f.values[i] = .Some(text.clone())
+        } else if at < args.len() {
+            f.values[i] = .Some(args[at].clone())
+            at += 1
+        } else {
+            fail Misused { text: "flag needs an argument: -$name\n", code: 2 }
+        }
+    }
+    while at < args.len() { f.words.push(args[at].clone()); at += 1 }
+    f
+}
+
+priv fn read_bool(text: str) -> Option<bool> {
+    for yes in ["1", "t", "T", "TRUE", "true", "True"] { if text == yes { return .Some(true) } }
+    for no in ["0", "f", "F", "FALSE", "false", "False"] { if text == no { return .Some(false) } }
+    .None
+}
+
+priv fn Flags.position(f: Flags, name: str) -> Option<u64> {
+    for i in 0..f.rules.len() { if f.rules[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The value given for a flag, if any.
+fn Flags.given(f: Flags, name: str) -> Option<str> {
+    match f.position(name) { .Some(i) => f.values[i].clone(), .None => .None }
+}
+
+fn Flags.is_given(f: Flags, name: str) -> bool { f.given(name) is .Some(_) }
+
+/// The value given, or the usual one.
+fn Flags.text(f: Flags, name: str) -> str {
+    f.given(name) ?? (match f.position(name) { .Some(i) => f.rules[i].usual.clone(), .None => "" })
+}
+
+fn Flags.is_on(f: Flags, name: str) -> bool { f.text(name) == "true" }
+
+/// Whether any flag was given that isn't in `but`.
+fn Flags.any_given_beside(f: Flags, but: [str]) -> bool {
+    for i in 0..f.rules.len() {
+        let counts = f.values[i] is .Some(_)
+        for name in but { if f.rules[i].name == name { counts = false } }
+        if counts { return true }
+    }
+    false
+}
+
+/// The help text for a program that was started as `program`.
+fn help(program: str, rules: Vec<Rule>) -> str {
+    let out = "Usage of $program:\n"
+    for r in rules {
+        out.push("  -${r.name}")
+        out.push(match r.kind { .Text => " string", .Value => " value", .Switch => "" })
+        out.push("\n    \t${r.help}")
+        if r.kind == .Text && r.usual != "" { out.push(" (default ${core.text.quote(r.usual)})") }
+        out.push("\n")
+    }
+    out
+}

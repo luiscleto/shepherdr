@@ -1,0 +1,78 @@
+/// One connection and the request it is answering: what a handler works with.
+namespace serve
+
+/// The program's own part: answers one request.
+pub shareable service Site {
+    fn answer(mut x: Exchange);
+    /// Hears that a connection could not be accepted. The next try comes after `wait` nanoseconds.
+    fn trouble(error: std.sys.IoError, wait: u64);
+}
+
+pub linear struct Exchange {
+    /// The request's first line and headers.
+    priv head: Head,
+    /// Decoded value of each `{…}` in the route.
+    priv params: Vec<std.bytes.Bytes>,
+
+    priv link: Link,
+    priv body: Body,
+    priv reply: Reply,
+    priv socket: Talk,
+    priv mail: Option<Mail>,
+    priv room: std.sync.Shared<Room>,
+    /// Its number among those that hear from the room.
+    priv place: Option<u64>,
+}
+
+pub fn Exchange.method(x: Exchange) -> [u8] from { x } { x.head.method.view_of() }
+
+/// The decoded path. Not always UTF-8.
+pub fn Exchange.path(x: Exchange) -> [u8] from { x } { x.head.target.path.view_of() }
+
+/// The first header called `name`.
+pub fn Exchange.header(x: Exchange, name: str) -> Option<[u8]> from { x } { x.head.get(name) }
+
+/// Header number `n` of those called `name`, in the order they came.
+pub fn Exchange.header_at(x: Exchange, name: str, n: u64) -> Option<[u8]> from { x } { x.head.nth(name, n) }
+
+pub fn Exchange.header_count(x: Exchange, name: str) -> u64 { x.head.count(name) }
+
+/// The query as it was sent, without the question mark.
+pub fn Exchange.query_text(x: Exchange) -> [u8] from { x } { x.head.target.query.view_of() }
+
+/// The first value of a query field.
+pub fn Exchange.query(x: Exchange, name: str) -> Option<Vec<u8>> { core.text.query_get(x.head.target.query, name) }
+
+/// The part of the path that `{…}` number `n` stands for.
+pub fn Exchange.param(x: Exchange, n: u64) -> [u8] from { x } {
+    if n < x.params.len() { x.params[n].view_of() } else { x.head.target.host.view_range(0, 0) }
+}
+
+/// Go's `http.Redirect` with 307.
+pub fn Exchange.redirect(mut x: Exchange, to: std.bytes.Bytes) needs { Wire } {
+    let place = std.bytes.Bytes.new()
+    for i in 0..to.len() {
+        let c = to.byte(i)
+        if c < 128 { place.push_byte(c) } else { place.push_str("%"); place.push_hex(c.to_u64(), 2, .Lower) }
+    }
+    x.set("Location", place)
+    let get = equal(x.head.method, b"GET")
+    if get || equal(x.head.method, b"HEAD") { x.set("Content-Type", "text/html; charset=utf-8") }
+    x.start(307)
+    if !get { return }
+    let page = std.bytes.Bytes.new()
+    page.push_str("<a href=\"")
+    for i in 0..to.len() {
+        match to.byte(i) {
+            38 => page.push_str("&amp;")
+            60 => page.push_str("&lt;")
+            62 => page.push_str("&gt;")
+            34 => page.push_str("&#34;")
+            39 => page.push_str("&#39;")
+            c => page.push_byte(c)
+        }
+    }
+    page.push_str("\">Temporary Redirect</a>.\n\n")
+    // Whether the client is still there shows when the answer ends.
+    let _ = x.write(page)
+}

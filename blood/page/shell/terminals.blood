@@ -1,0 +1,121 @@
+/// A terminal's page among the others: opening and leaving it, and what shows when it isn't there.
+namespace page.shell
+
+/// The terminal the person chose on Home.
+struct Chosen { herdr: page.home.Herdr, pane: str, id: str, title: str, status: str, agent: str, space: str }
+
+fn Page.with_term(mut p: Page, f: |mut TermPage, mut page.dom.Tree, mut Around| -> ()) {
+    let .Some(t) = std.mem.replace(mut p.term, .None) else { return }
+    f(mut t, mut p.d, mut p.a)
+    p.term = .Some(move t)
+}
+
+fn Page.open_terminal(mut p: Page, pane: str) {
+    let .Some(h) = p.side else { return }
+    if !p.usable(h) { return }
+    let home = page.home.side(p.sides, h).home
+    let s = page.home.find_terminal(home, pane) ?? return
+    let .Some(t) = page.home.terminal(home, s) else { return }
+    p.chosen = .Some(Chosen { herdr: h, pane: pane.clone(), id: t.terminal_id.clone(), title: t.title.clone(), status: status_of(t), agent: t.agent_key.clone(), space: space_id(home, s) })
+    let row = p.home.pane_row(pane)
+    p.ask(.Open { hash: terminal_address(h, pane, .None), pane: .Some(pane.clone()) }, row)
+}
+
+priv fn space_id(h: core.model.home.Home, s: page.home.Spot) -> str { if page.home.space(h, s.space) is .Some(w) { w.id.clone() } else { "" } }
+
+priv fn status_of(t: core.model.home.Terminal) -> str { if t.agent is .Some(a) { page.home.word(a.status).clone() } else { "" } }
+
+fn Page.leave_terminal(mut p: Page) {
+    p.close_terminal()
+    p.chosen = .None
+    p.restores = true
+    p.ask(.Open { hash: "", pane: .None }, page.dom.NONE)
+}
+
+fn Page.close_terminal(mut p: Page) {
+    let .Some(t) = std.mem.replace(mut p.term, .None) else { return }
+    if t.links.href != "" { p.a.taps.sheet_closed(p.a.clock) }
+    p.sheets.notice.live_in(mut p.d, page.dom.OVER)
+    t.leave(mut p.d, p.a)
+}
+
+/// Makes room for a page that is neither a terminal nor Home, and keeps the terminal's message.
+pub fn Page.put_terminal_away(mut p: Page) {
+    let kept: Option<(Target, page.reader.Draft)> = .None
+    p.with_term { t, d, _ => if t.desk.take_draft(d) is .Some(draft) { kept = .Some((t.at.clone(), draft)) } }
+    if kept is .Some(x) { p.drafts.push(x) }
+    p.close_terminal()
+    p.set_body(false)
+}
+
+fn Page.draw_terminal(mut p: Page, r: Route) {
+    p.set_body(true)
+    p.d.out.scroll_to(page.dom.DOCUMENT, 0.0)
+    let .Some(h) = r.herdr else {
+        p.unavailable("This terminal is no longer here.")
+        return
+    }
+    let side = page.home.side(p.sides, h)
+    // Until the first state comes, the page waits as usual.
+    if p.raw != "" && !side.can_open_terminals {
+        p.unavailable("")
+        return
+    }
+    let now: Option<Chosen> = if page.home.find_terminal(side.home, r.pane) is .Some(s) && page.home.terminal(side.home, s) is .Some(t) {
+        .Some(Chosen { herdr: h, pane: r.pane.clone(), id: t.terminal_id.clone(), title: t.title.clone(), status: status_of(t), agent: t.agent_key.clone(), space: space_id(side.home, s) })
+    } else {
+        .None
+    }
+    let chosen: Option<Chosen> = if p.chosen is .Some(c) && c.pane == r.pane && c.herdr == h { p.chosen.clone() } else { .None }
+    let what = outcome(
+        p.usable(h), if now is .Some(c) { .Some(c.id.clone()) } else { .None }, r.terminal, if chosen is .Some(c) { .Some(c.id.clone()) } else { .None }
+    )
+    let entry: Option<Chosen> = match what {
+        .Unavailable => {
+            p.unavailable("This terminal is no longer here.")
+            return
+        }
+        .Waiting => .None
+        .Current => now
+        .Selected => chosen
+    }
+    let .Some(c) = entry else {
+        p.close_terminal()
+        p.draw_panel("Connecting", "Waiting for this terminal.")
+        return
+    }
+    p.chosen = .Some(c.clone())
+    if p.term is .Some(t) && t.at.herdr == h && t.at.pane == c.pane && t.at.id == c.id {
+        p.with_term { t, d, a => t.update(mut d, a, c.title, c.status, c.agent) }
+        return
+    }
+    p.close_terminal()
+    let t = TermPage.new(mut p.d, mut p.a, Target { herdr: h, pane: c.pane.clone(), id: c.id.clone(), title: c.title.clone(), status: c.status.clone(), agent: c.agent.clone(), space: c.space.clone() }, p.since)
+    for (at, draft) in p.drafts { if at.same(t.at) { t.desk.restore(mut p.d, draft) } }
+    p.drafts.retain { x => !x.0.same(t.at) }
+    p.sheets.notice.live_in(mut p.d, t.notices)
+    if p.shared.view.files is .Some(files) { t.take_files(mut p.d, files) }
+    if std.mem.replace(mut p.asking, .None) is .Some(x) && x == t.here.at { t.fill(mut p.d, mut p.a, ASK_MESSAGE) }
+    p.term = .Some(move t)
+}
+
+fn Page.forget_drafts(mut p: Page) {
+    for x in p.drafts { x.1.forget(mut p.d) }
+    p.drafts.clear()
+}
+
+priv fn Page.unavailable(mut p: Page, text: str) {
+    p.close_terminal()
+    p.draw_panel("Terminal unavailable", text)
+}
+
+priv fn Page.draw_panel(mut p: Page, head: str, text: str) {
+    if p.panel_is("terminal-state-screen", "$head $text") { return }
+    let panel = p.d.make(.Section, "state-panel terminal-unavailable", "")
+    p.d.put(p.d.make(.Strong, "", head), panel, page.dom.NONE)
+    if text != "" { p.d.put(p.d.make(.P, "", text), panel, page.dom.NONE) }
+    p.d.put(page.home.settings_button(mut p.d, "terminal-notifications"), panel, page.dom.NONE)
+    p.d.put(p.d.button("", "Home", LEAVE), panel, page.dom.NONE)
+    p.d.fill(page.dom.ROOT, [panel])
+    p.panel = panel
+}

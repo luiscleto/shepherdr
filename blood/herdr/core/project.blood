@@ -1,0 +1,414 @@
+/// Turns one complete read of Herdr Core into Home.
+namespace herdr.core
+
+/// What Shepherdr knows about the Herdr app's window.
+@derive(Eq, Show)
+pub enum Window {
+    /// There is no app, or it wasn't asked yet. Home offers none of the app's actions.
+    Unpaired
+    /// `since` is when Shepherdr first saw it open, in milliseconds since 1970, or 0 if unknown.
+    Open { since: u64 }
+    /// New spaces, terminals and tabs start in Herdr Core, and the app adds them when its window
+    /// next opens.
+    Closed
+}
+
+/// One complete read: who answers, its live terminals and the app's layout.
+pub struct Read {
+    id: str
+    version: str
+    terminals: Vec<Terminal>
+    document: core.json.Raw
+    window: Window = .Unpaired
+}
+
+/// What the rest of Shepherdr has to know of the same read, besides Home.
+@derive(Eq, Show)
+pub struct Snapshot {
+    core_id: str = ""
+    version: str = ""
+    /// Herdr Core has no layout from the Herdr app, or one without a single space. `spaces` then
+    /// has only spaces that live terminals name, so one that is missing may still be open.
+    no_layout: bool = false
+    /// Also those without a live terminal, which Home leaves out. None of another machine.
+    spaces: Vec<OpenSpace> = []
+    tabs: Vec<OpenTab> = []
+    panes: Vec<Pane> = []
+    agents: Vec<Reported> = []
+}
+
+@derive(Eq, Show)
+pub struct OpenSpace { id: str, label: str, number: u64 }
+
+/// `name` is only what a person called it.
+@derive(Eq, Show)
+pub struct OpenTab { id: str, space: str, name: str, number: u64, panes: u64 }
+
+@derive(Eq, Show)
+pub struct Pane { address: str, terminal_id: str, space: str, tab: str, folder: str, title: str, own_name: str }
+
+/// An agent with Herdr Core's own word for its status, which notifications follow.
+@derive(Eq, Show)
+pub struct Reported { address: str, terminal_id: str, space: str, tab: str, status: core.model.home.Status }
+
+pub struct Projection { snapshot: Snapshot, home: core.model.home.Home }
+
+priv fn incoherent(detail: str) -> Failure { .Wrong { text: "Herdr returned an incoherent snapshot: $detail" } }
+
+/// `person_folder` is shown as `~`. `repository` gives a folder's repository if it is known.
+pub fn project(r: Read, person_folder: str, repository: |str| -> str) -> Projection fails { Failure } {
+    let spaces = read_layout(r.document)?
+    let no_layout = spaces.len() == 0
+
+    let live: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..r.terminals.len() {
+        let t: view Terminal = r.terminals[i]
+        // Other machines' addresses have a "/".
+        if t.address == "" || t.address.contains("/") { continue }
+        if live.contains(t.address) { fail incoherent("terminal address is duplicated") }
+        if t.status is .Some(s) && read_status(s.state) is .None {
+            fail .Wrong { text: "Herdr returned unsupported agent status ${core.text.quote(s.state)}" }
+        }
+        live.insert(t.address.clone(), i)
+    }
+
+    let placed: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let space_ids: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for space in spaces {
+        if space_ids.contains(space.id) || space.id == OTHER { fail incoherent("space id is duplicated") }
+        space_ids.insert(space.id.clone(), true)
+        let tab_ids: std.BTreeMap<str, bool> = std.BTreeMap.new()
+        for tab in space.tabs {
+            if tab_ids.contains(tab.id) { fail incoherent("tab id is duplicated") }
+            tab_ids.insert(tab.id.clone(), true)
+            for address in tab.terminals {
+                if placed.contains(address) { fail incoherent("terminal is placed twice") }
+                placed.insert(address.clone(), true)
+            }
+        }
+    }
+
+    // While its window is open, the app writes a space that it starts into the document a moment
+    // after its terminal, with the space's name. So only a terminal from before the window was
+    // seen open waits in a space of its own.
+    let new_spaces_before = if r.window is .Open { since } { since } else { 0 }
+    place_waiting(mut spaces, r.terminals, live, mut placed, new_spaces_before)
+
+    // A worker that the app doesn't place goes right after its nearest placed parent.
+    let followers: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    let others: Vec<u64> = []
+    for i in by_creation(r.terminals, live) {
+        let t: view Terminal = r.terminals[i]
+        if placed.contains(t.address) { continue }
+        let parent = placed_ancestor(r.terminals, i, live, placed)
+        if parent == "" {
+            others.push(i)
+        } else {
+            let list = followers.remove(parent) ?? []
+            list.push(i)
+            followers.insert(parent, move list)
+        }
+    }
+
+    let paired = !(r.window is .Unpaired)
+    let open = r.window is .Open { .. }
+    let b = Builder { snapshot: Snapshot { core_id: r.id.clone(), version: r.version.clone(), no_layout } }
+    let home = core.model.home.Home {
+        actions: if paired { .Some([.CreateSpace]) } else { .None }
+        app_window: if r.window is .Closed { .Some(.Closed) } else { .None }
+        blocked_count: 0, error_count: 0, working_count: 0, workspaces: []
+    }
+    for i in 0..spaces.len() {
+        let space: view Space = spaces[i]
+        let label = space_label(space, r.terminals, live, person_folder)
+        let renames = open && !space.waiting
+        if !space.away { b.snapshot.spaces.push(OpenSpace { id: space.id.clone(), label: label.clone(), number: i + 1 }) }
+        let tabs: Vec<core.model.home.Tab> = []
+        for j in 0..space.tabs.len() {
+            let tab: view Tab = space.tabs[j]
+            let terminals: Vec<core.model.home.Terminal> = []
+            for address in tab.terminals {
+                let .Some(at) = live.get_cloned(address) else { continue }
+                terminals.push(b.add(r.terminals[at], space.id, tab.id, paired && tab.panes.contains(address)))
+                if followers.get_view(address) is .Some(list) {
+                    for worker in list.view_of() { terminals.push(b.add(r.terminals[worker], space.id, tab.id, false)) }
+                }
+            }
+            if terminals.len() == 0 { continue }
+            let tab_name = tab_label(tab.name, tab_lead(tab, r.terminals, live))
+            if core.text.trim(tab_name).len() == 0 { tab_name = "${j + 1}" }
+            b.snapshot.tabs.push(OpenTab { id: tab.id.clone(), space: space.id.clone(), name: tab.name.clone(), number: j + 1, panes: terminals.len() })
+            tabs.push(core.model.home.Tab { current: false, id: tab.id.clone(), label: tab_name, manual_name: given(tab.name), number: j + 1, terminals: move terminals })
+        }
+        if tabs.len() == 0 { continue }
+        let actions: Vec<core.model.home.WorkspaceAction> = []
+        // A new tab needs a space that the app already has, on this machine.
+        if paired && !space.waiting && !space.away { actions.push(.NewTab) }
+        if renames { actions.push(.RenameSpace) }
+        // Home names a space's tabs only when it lists them.
+        if renames && tabs.len() > 1 { actions.push(.RenameTab) }
+        actions.push(.CloseWorkspace)
+        // New space suggests the repositories of the spaces that Home shows.
+        let checkout = if space.away { "" } else { repository(space.folder) }
+        home.workspaces.push(workspace(space.id, label, i + 1, move actions, given(space.name), given(checkout), move tabs))
+    }
+    title_terminals(mut home.workspaces)
+
+    if others.len() > 0 {
+        let terminals = [b.add(r.terminals[i], OTHER, OTHER, false) for i in others]
+        b.snapshot.tabs.push(OpenTab { id: OTHER, space: OTHER, name: "", number: 1, panes: terminals.len() })
+        let tab = core.model.home.Tab { current: false, id: OTHER, label: "Other terminals", manual_name: .None, number: 1, terminals: move terminals }
+        let group: Vec<core.model.home.Workspace> = [workspace(OTHER, "Other terminals", spaces.len() + 1, [], .None, .None, [move tab])]
+        // The group's name never stands in for a lone terminal's title.
+        if others.len() > 1 { title_terminals(mut group) }
+        home.workspaces.append_move(move group)
+    }
+
+    for i in 0..home.workspaces.len() {
+        let counts = core.model.home.NO_AGENTS
+        counts.add(home.workspaces[i])
+        home.working_count += counts.working
+        home.blocked_count += counts.blocked
+        home.error_count += counts.error
+        if counts != core.model.home.NO_AGENTS { home.workspaces[i].agent_counts = .Some(counts) }
+    }
+    Projection { snapshot: b.snapshot, home }
+}
+
+
+priv fn given(name: str) -> Option<str> { if name == "" { .None } else { .Some(name.clone()) } }
+
+priv fn workspace(id: str, label: str, number: u64, move actions: Vec<core.model.home.WorkspaceAction>, move manual_name: Option<str>, move checkout_path: Option<str>, move tabs: Vec<core.model.home.Tab>) -> core.model.home.Workspace {
+    core.model.home.Workspace {
+        agent_counts: .None, actions: move actions, checkout_path: move checkout_path, group_agent_counts: .None
+        id: id.clone(), label: label.clone(), manual_name: move manual_name, number, tabs: move tabs, worktrees: .None
+    }
+}
+
+priv struct Builder { snapshot: Snapshot }
+
+/// A terminal for Home, which is noted in the snapshot too. `splits` if the app shows it in a
+/// pane, so that another can start next to it.
+priv fn Builder.add(mut b: Builder, t: Terminal, space: str, tab: str, splits: bool) -> core.model.home.Terminal {
+    let terminal = home_terminal(b.snapshot.core_id, t, splits)
+    b.snapshot.panes.push(Pane {
+        address: t.address.clone(), terminal_id: terminal.terminal_id.clone(), space: space.clone(), tab: tab.clone()
+        folder: t.cwd.clone(), title: t.title.clone(), own_name: t.name.clone() ?? ""
+    })
+    if t.status is .Some(s) && read_status(s.state) is .Some(status) {
+        b.snapshot.agents.push(Reported { address: t.address.clone(), terminal_id: terminal.terminal_id.clone(), space: space.clone(), tab: tab.clone(), status })
+    }
+    terminal
+}
+
+/// Every terminal can be closed, those under Other terminals too. An agent can be pinned.
+priv fn home_terminal(core_id: str, t: Terminal, splits: bool) -> core.model.home.Terminal {
+    let actions: Vec<core.model.home.TerminalAction> = []
+    let agent: Option<core.model.home.Agent> = .None
+    let title = t.name.clone() ?? ""
+    if title == "" { title = if t.title != "" { t.title.clone() } else { "Terminal" } }
+    if t.status is .Some(s) {
+        let pinned = is_pinned(t)
+        actions.push(if pinned { .UnpinAgent } else { .PinAgent })
+        // The name is what the program reported, never its title, so a row keeps its name while
+        // the agent works.
+        agent = .Some(core.model.home.Agent {
+            kind: s.app.clone(), name: s.app.clone(), status: shown_status(t) ?? .Unknown, pinned: if pinned { .Some(true) } else { .None }
+        })
+        if s.app != "" { title = s.app.clone() }
+    }
+    if splits { actions.push(.SplitTerminal) }
+    actions.push(.CloseTerminal)
+    core.model.home.Terminal {
+        actions, agent: move agent, agent_key: agent_key(t), manual_name: .None, pane_id: t.address.clone()
+        terminal_id: "$core_id:${t.address}", title
+    }
+}
+
+/// The terminal that a tab without a name is named after: its first agent, or else its first
+/// pane, and none if that shows a mod. A pane whose terminal is gone counts as an empty one.
+priv fn tab_lead(tab: Tab, terminals: Vec<Terminal>, live: std.BTreeMap<str, u64>) -> Option<Terminal> {
+    for address in tab.terminals {
+        if live.get_cloned(address) is .Some(at) && program(terminals[at]).agent { return .Some(terminals[at].clone()) }
+    }
+    if tab.mod_first || tab.terminals.len() == 0 { return .None }
+    if live.get_cloned(tab.terminals[0]) is .Some(at) { return .Some(terminals[at].clone()) }
+    let gone: Terminal = core.json.Data.blank()
+    gone.address = tab.terminals[0].clone()
+    .Some(gone)
+}
+
+/// The live terminals in the order they started, and by address where that is the same.
+priv fn by_creation(terminals: Vec<Terminal>, live: std.BTreeMap<str, u64>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    // By address already, and sorting keeps that where the times are the same.
+    live.for_each(|_, at| { order.push(at) })
+    order.sort_by_key(|at| terminals[at].created_ms)
+    order
+}
+
+/// A terminal that the document doesn't place, but that has the app's labels for a space and a
+/// tab, is shown where the app puts it when its window next opens: at the end of that tab, in a
+/// tab at the end of that space, or in a space after all others. A tab that belongs to another
+/// space, the space `other`, or a new space for a terminal from `new_spaces_before` or later
+/// leaves it under Other terminals.
+priv fn place_waiting(mut spaces: Vec<Space>, terminals: Vec<Terminal>, live: std.BTreeMap<str, u64>, mut placed: std.BTreeMap<str, bool>, new_spaces_before: u64) {
+    let space_at: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    // The last space that has a tab of this id.
+    let tab_space: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for i in 0..spaces.len() {
+        space_at.insert(spaces[i].id.clone(), i)
+        for tab in spaces[i].tabs { tab_space.insert(tab.id.clone(), spaces[i].id.clone()) }
+    }
+    for i in by_creation(terminals, live) {
+        let t: view Terminal = terminals[i]
+        if placed.contains(t.address) { continue }
+        let space_id = t.label("herdr.space")
+        let tab_id = t.label("herdr.tab")
+        if space_id == "" || tab_id == "" || space_id == OTHER { continue }
+        if tab_space.get_view(tab_id) is .Some(owner) && owner != space_id { continue }
+        let known = space_at.get_cloned(space_id)
+        if known is .None && new_spaces_before != 0 && t.created_ms >= new_spaces_before { continue }
+        let at = known ?? spaces.len()
+        if at == spaces.len() {
+            spaces.push(Space { id: space_id.clone(), name: "", folder: t.cwd.clone(), away: false, waiting: true, tabs: [] })
+            space_at.insert(space_id.clone(), at)
+        }
+        let tab_at: u64 = 0
+        while tab_at < spaces[at].tabs.len() && spaces[at].tabs[tab_at].id != tab_id { tab_at += 1 }
+        if tab_at == spaces[at].tabs.len() {
+            spaces[at].tabs.push(Tab { id: tab_id.clone(), name: "" })
+            tab_space.insert(tab_id, space_id)
+        }
+        spaces[at].tabs[tab_at].terminals.push(t.address.clone())
+        placed.insert(t.address.clone(), true)
+    }
+}
+
+/// The first terminal up the line of live parents that a tab holds, or nothing.
+priv fn placed_ancestor(terminals: Vec<Terminal>, from: u64, live: std.BTreeMap<str, u64>, placed: std.BTreeMap<str, bool>) -> str {
+    let at = from
+    // More steps than there are terminals would go round in a circle.
+    for _ in 0..live.len() {
+        let .Some(parent) = terminals[at].parent else { return "" }
+        let next = live.get_cloned(parent) ?? return ""
+        if placed.contains(parent) { return parent.clone() }
+        at = next
+    }
+    ""
+}
+
+/// The name in the app: the space's own, or else the first part of what the app wrote into its
+/// first live terminal's label `where`, or else its folder's name.
+priv fn space_label(space: Space, terminals: Vec<Terminal>, live: std.BTreeMap<str, u64>, person_folder: str) -> str {
+    if space.name != "" { return space.name.clone() }
+    for tab in space.tabs {
+        for address in tab.terminals {
+            let .Some(at) = live.get_cloned(address) else { continue }
+            let place = terminals[at].label("where")
+            let end = place.find(" / ") ?? place.len()
+            if end > 0 { return place[0..end].clone() }
+            return folder_label(space.folder, person_folder)
+        }
+    }
+    folder_label(space.folder, person_folder)
+}
+
+priv fn folder_label(folder: str, person_folder: str) -> str {
+    if folder == "" { return "Space" }
+    let path = clean_path(folder)
+    if person_folder != "" && path == clean_path(person_folder) { return "~" }
+    if path == "/" { return path }
+    let from = path.rfind("/") ?? return path
+    path[from + 1..path.len()].clone()
+}
+
+/// A path without `.`, `..` and doubled slashes, as Go's `filepath.Clean` makes it.
+pub fn clean_path(path: str) -> str {
+    let rooted = path.starts_with("/")
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part == "" || part == "." { continue }
+        if part != ".." {
+            parts.push(part.clone())
+        } else if parts.len() > 0 && parts[parts.len() - 1] != ".." {
+            parts.truncate(parts.len() - 1)
+        } else if !rooted {
+            parts.push("..")
+        }
+    }
+    let joined = std.text.join(parts, "/")
+    if rooted { "/$joined" } else if joined == "" { "." } else { joined }
+}
+
+/// A space's lone terminal has the space's name. Where several in one tab have the same title,
+/// each gets a number that makes a title nobody has.
+priv fn title_terminals(mut spaces: Vec<core.model.home.Workspace>) {
+    for s in 0..spaces.len() {
+        let count: u64 = 0
+        for tab in spaces[s].tabs { count += tab.terminals.len() }
+        let label = spaces[s].label.clone()
+        for t in 0..spaces[s].tabs.len() {
+            if count == 1 {
+                if spaces[s].tabs[t].terminals.len() == 1 { spaces[s].tabs[t].terminals[0].title = label.clone() }
+                continue
+            }
+            number_titles(mut spaces[s].tabs[t].terminals)
+        }
+    }
+}
+
+priv fn number_titles(mut terminals: Vec<core.model.home.Terminal>) {
+    // How many had each title, and which numbered ones were made.
+    let titles: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for t in terminals {
+        let n = titles.get_cloned(t.title) ?? 0
+        titles.insert(t.title.clone(), n + 1)
+    }
+    let numbers: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..terminals.len() {
+        let base = terminals[i].title.clone()
+        if (titles.get_cloned(base) ?? 0) < 2 { continue }
+        let n = numbers.get_cloned(base) ?? 0
+        loop {
+            n += 1
+            if !titles.contains("$base $n") { break }
+        }
+        numbers.insert(base.clone(), n)
+        titles.insert("$base $n", 1)
+        terminals[i].title = "$base $n"
+    }
+}
+
+/// The live terminals that end with one: itself, and down the line the workers that die with
+/// their parent.
+pub fn ends_with(terminals: Vec<Terminal>, address: str) -> Vec<str> {
+    let ending: Vec<str> = []
+    for t in terminals { if t.address == address && ending.len() == 0 { ending.push(address.clone()) } }
+    let i: u64 = 0
+    while i < ending.len() {
+        for t in terminals {
+            if t.die_with_parent && t.parent is .Some(p) && p == ending[i] && !ending.contains(t.address) { ending.push(t.address.clone()) }
+        }
+        i += 1
+    }
+    ending
+}
+
+/// The app's id of a terminal's pane in that space and tab, for a split.
+pub fn pane_of(r: Read, space_id: str, tab_id: str, address: str) -> Option<str> {
+    let spaces = read_layout(r.document) ?? return .None
+    for space in spaces {
+        for tab in space.tabs { if space.id == space_id && tab.id == tab_id { return tab.panes.get_cloned(address) } }
+    }
+    .None
+}
+
+/// A space that the document has.
+pub struct Found { folder: str, tabs: u64 }
+
+pub fn find_space(r: Read, space_id: str) -> Option<Found> {
+    let spaces = read_layout(r.document) ?? return .None
+    for space in spaces { if space.id == space_id { return .Some(Found { folder: space.folder.clone(), tabs: space.tabs.len() }) } }
+    .None
+}

@@ -1,0 +1,8 @@
+/// Herdr Core, the runtime behind the Herdr app: its protocol, its state as Home, and its
+/// terminals' streams.
+Package {
+    name: "herdr.core"
+    caps: [.Clock, .Fs, .Net, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Stdio, .Scheduler]
+    deps: [Dep { name: "core", caps: [] }, Dep { name: "core.dial", caps: [.Net, .Scheduler] }]
+}

@@ -1,0 +1,249 @@
+/// What is open over the page. A sheet that the person closed while its change was on its way comes
+/// back if that fails, as soon as nothing else covers the page.
+namespace page.sheets
+
+// What a press does.
+const LAYER: u32 = 400
+const CANCEL: u32 = 401
+const SEND: u32 = 402
+const TOGGLE_WHO: u32 = 403
+const TOGGLE_PROJECT: u32 = 404
+const PICK_WHO: u32 = 405
+const PICK_PROJECT: u32 = 406
+const NOTICE_OPEN: u32 = 407
+const NOTICE_DISMISS: u32 = 408
+
+/// The keys of what is asked of the server are above this one. `Out.wait` gets `WAIT`.
+pub const ASKS: u32 = 4_500_000
+pub const WAIT: u32 = 61
+
+/// The rest of a double tap comes within this many milliseconds.
+const DOUBLE_TAP: f64 = 600.0
+const NEVER: f64 = -1.0e15
+
+/// What the page around the sheets has to do, in this order.
+pub enum Want {
+    /// A sheet closed: a tap now may be meant for it.
+    Closed,
+    /// Something came or went.
+    Changed,
+    /// The rest of the press that did it is for nobody.
+    IgnoreRest,
+    Created(page.tickets.Ticket), OpenTicket(u64),
+}
+
+/// When something happens. `early`: a sheet closed so lately that a press may be meant for it.
+@derive(Copy)
+pub struct Moment { clock: f64, early: bool }
+
+pub struct View {
+    wants: Vec<Want>
+    key: std.crypto.SipKey, keys: page.tickets.Keys, asks: u32
+    open: Option<NewTicket>
+    /// Closed, but their tickets are on their way.
+    away: Vec<NewTicket>
+    /// These wait to come back.
+    failed: Vec<NewTicket>
+    /// The open sheet came back just after another one closed.
+    returned: bool
+    notice: Notice
+}
+
+/// `key` is random and this browser page's own.
+pub fn View.new(mut d: page.dom.Tree, key: std.crypto.SipKey) -> View {
+    View { wants: [], key, keys: page.tickets.Keys.new(key), asks: 0, open: .None, away: [], failed: [], returned: false, notice: Notice.new(mut d) }
+}
+
+/// The elements to keep although they may not be in the page.
+pub fn View.nodes(v: View) -> Vec<page.dom.Node> {
+    let list: Vec<page.dom.Node> = [v.notice.node]
+    if v.open is .Some(f) { list.push(f.back) }
+    for f in v.away { list.push(f.layer) }
+    for f in v.failed { list.push(f.layer) }
+    list
+}
+
+pub fn View.is_open(v: View) -> bool { v.open.is_some() }
+
+/// New ticket, with its defaults from where it was opened.
+pub fn View.new_ticket(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, move from: From, at: Moment) {
+    let back = d.active
+    if v.open.is_some() { v.dismiss(mut d) }
+    let f = NewTicket.new(mut d, v.key, b, move from)
+    f.back = back
+    v.returned = false
+    f.show(mut d, b, at.clock)
+    d.focus(f.title)
+    v.open = .Some(move f)
+}
+
+/// The lists or the terminals changed.
+pub fn View.update(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, at: Moment) {
+    if std.mem.replace(mut v.open, .None) is .Some(f) {
+        f.render(mut d, b, at.clock)
+        v.open = .Some(move f)
+    }
+    v.notice.update(mut d, b, at.clock)
+}
+
+/// Closes the sheet. What is on its way still says if it fails.
+priv fn View.dismiss(mut v: View, mut d: page.dom.Tree) {
+    let .Some(f) = std.mem.replace(mut v.open, .None) else { return }
+    v.wants.push(.Closed)
+    d.lift(f.layer)
+    d.flag(page.dom.ROOT, .Inert, false)
+    if d.connected(f.back) { d.focus(f.back) }
+    f.back = page.dom.NONE
+    if f.saving != 0 { v.away.push(move f) }
+}
+
+/// Also forgets what is on its way and what the person wrote.
+pub fn View.forget(mut v: View, mut d: page.dom.Tree) {
+    v.dismiss(mut d)
+    v.away.clear()
+    v.failed.clear()
+    v.notice.hide(mut d)
+}
+
+/// The person goes to another page. The sheet stays, with the focus in it: what they wrote is only here.
+pub fn View.leave_page(mut v: View, mut d: page.dom.Tree) {
+    if v.open is .Some(f) { focus_sheet(mut d, f.panel, page.dom.NONE) }
+    v.notice.hide(mut d)
+}
+
+/// Brings back a sheet that failed. Call it whenever nothing covers the page.
+pub fn View.bring_back(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, at: Moment) {
+    if v.open.is_some() || v.failed.len() == 0 { return }
+    let f = v.failed.try_remove(0) ?? return
+    v.returned = at.early
+    f.show(mut d, b, at.clock)
+    focus_sheet(mut d, f.panel, page.dom.NONE)
+    v.open = .Some(move f)
+}
+
+/// Whether a tap here is meant for something else, that was here just before.
+pub fn View.drops(v: View, d: page.dom.Tree, target: page.dom.Node, at: Moment, changed: bool) -> bool {
+    if d.is_in(target, v.notice.node) { return changed || at.clock - v.notice.changed < DOUBLE_TAP }
+    v.returned && at.early && v.open is .Some(f) && d.is_in(target, f.layer)
+}
+
+/// Whether this press was in a sheet or the notice.
+pub fn View.press(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, target: page.dom.Node, at: Moment) -> bool {
+    if d.is_in(target, v.notice.node) {
+        let n = d.actor(target)
+        match if n == page.dom.NONE { 0 } else { d.item(n).act } {
+            NOTICE_OPEN => {
+                v.notice.hide(mut d)
+                v.wants.push(.OpenTicket(v.notice.number))
+            }
+            NOTICE_DISMISS => v.notice.leave(mut d)
+            _ => {}
+        }
+        return true
+    }
+    let .Some(f) = std.mem.replace(mut v.open, .None) else { return false }
+    let mine = d.is_in(target, f.layer)
+    let n = d.actor(target)
+    let act = if !mine || n == page.dom.NONE { 0 } else { d.item(n).act }
+    let of = if act == 0 { "" } else { d.item(n).of.clone() }
+    let closes = match act {
+        // A tap beside the sheet doesn't throw away what the person changed.
+        LAYER => target == n && f.entered() == f.first
+        CANCEL => !f.just_picked(at.clock)
+        _ => false
+    }
+    match act {
+        TOGGLE_WHO => toggle(mut d, f.who, f.where)
+        TOGGLE_PROJECT => toggle(mut d, f.where, f.who)
+        PICK_WHO => f.pick_who(mut d, b, of, at.clock)
+        PICK_PROJECT => f.pick_project(mut d, b, of, at.clock)
+        _ => {}
+    }
+    v.open = .Some(move f)
+    if closes { v.dismiss(mut d) }
+    if act == SEND { v.send(mut d, b, true, at.clock) }
+    mine
+}
+
+/// The browser sends the form: Enter in the title, or the button that only creates.
+pub fn View.submit(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, form: page.dom.Node, at: Moment) {
+    if !(v.open is .Some(f) && d.is_in(form, f.layer)) { return }
+    d.out.prevent()
+    v.send(mut d, b, false, at.clock)
+}
+
+pub fn View.filled(mut v: View, input: page.dom.Node, text: str) {
+    let .Some(f) = std.mem.replace(mut v.open, .None) else { return }
+    if input == f.title { f.title_text = text.clone() }
+    if input == f.details { f.details_text = text.clone() }
+    v.open = .Some(move f)
+}
+
+/// Gives whether a sheet takes the keys. One press of Escape closes one thing: not also what shows
+/// when that is gone. `dialog`: one of the browser's own is open, which closes by itself.
+pub fn View.key(mut v: View, mut d: page.dom.Tree, e: page.dom.Heard, at: Moment, dialog: bool) -> bool {
+    let .Some(f) = std.mem.replace(mut v.open, .None) else { return false }
+    let closes = e.key == "Escape" && !e.again && !dialog && !(v.returned && at.early)
+    let had = closes && f.close_list(mut d)
+    v.open = .Some(move f)
+    if closes && !had { v.dismiss(mut d) }
+    true
+}
+
+pub fn View.waited(mut v: View, mut d: page.dom.Tree) { v.notice.waited(mut d) }
+
+priv fn View.send(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, tell: bool, clock: f64) {
+    let .Some(f) = std.mem.replace(mut v.open, .None) else { return }
+    if f.may_send(mut d, clock) {
+        // Sent again because no answer came, the same ticket keeps its key, so it is created only once.
+        // It is the same one if only its project was deleted.
+        let (asks, put) = (f.filled(), known_project(b.list, f.project))
+        let key = if f.unsure is .Some(u) && u.asks == asks && known_project(b.list, u.project) == put { u.key.clone() } else { v.keys.next() }
+        v.asks += 1
+        f.start(mut d, b, tell, Unsure { asks, key, project: f.project.clone() }, v.asks)
+    }
+    v.open = .Some(move f)
+}
+
+/// The server's answer to one of the sheets, or that there is none.
+pub fn View.replied(mut v: View, mut d: page.dom.Tree, b: page.tickets.Board, key: u32, status: u32, late: bool, body: str) {
+    if key <= ASKS { return }
+    let n = key - ASKS
+    let shows = v.open is .Some(f) && f.saving == n
+    let found: Option<NewTicket> = .None
+    if shows {
+        found = std.mem.replace(mut v.open, .None)
+    } else {
+        for i in 0..v.away.len() {
+            if v.away[i].saving != n { continue }
+            found = v.away.try_remove(i)
+            break
+        }
+    }
+    let .Some(f) = found else { return }
+    let got = page.tickets.read_outcome(status, late, body)
+    f.stop(mut d, got)
+    if got.ok && got.ticket is .Some(t) {
+        if !shows { return }
+        v.open = .Some(move f)
+        v.dismiss(mut d)
+        v.wants.push(.IgnoreRest)
+        v.wants.push(.Created(t.clone()))
+        return
+    }
+    f.say(mut d, if got.ok { "That didn't work. Try again." } else { got.text })
+    if shows {
+        focus_sheet(mut d, f.panel, if f.told && !d.has(f.send, .Hidden) { f.send } else { f.create })
+        v.open = .Some(move f)
+    } else {
+        v.failed.push(move f)
+    }
+}
+
+/// Brings the focus back into a sheet, to `target` or else to the sheet itself. Focus on something
+/// in it that can be used stays there.
+fn focus_sheet(mut d: page.dom.Tree, panel: page.dom.Node, target: page.dom.Node) {
+    let now = d.active
+    if now != page.dom.NONE && now != panel && d.is_in(now, panel) && !d.has(now, .Disabled) { return }
+    d.focus(if target == page.dom.NONE { panel } else { target })
+}

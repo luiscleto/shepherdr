@@ -1,0 +1,15 @@
+/// Terminals of the Herdr TUI for the Terminal page and Reader.
+Package {
+    name: "terminal.tui"
+    // `herdr.core` uses the clock and files, and Blood wants whoever uses it to hold them as well.
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "access.session", caps: [] }
+        Dep { name: "core", caps: [] }
+        Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "herdr.tui", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "terminal.tui.child", caps: [.Process], allow_ffi: true }
+        Dep { name: "terminal.core", caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+    ]
+}

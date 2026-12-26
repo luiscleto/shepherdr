@@ -1,0 +1,90 @@
+/// Which shown folders are in a Git repository, for New space. Making Home never touches files: a
+/// new folder has no answer until its check, once and on a thread of its own, is done.
+namespace herdr.core
+
+struct Repositories {
+    known: std.BTreeMap<str, str>
+    checking: std.BTreeMap<str, bool>
+    /// Those of them that no thread has taken yet.
+    to_check: Vec<str>
+    /// The threads that check, by their numbers, and those of them that are done.
+    checkers: Vec<u64>
+    /// How many of them haven't taken a folder yet.
+    starting: u64
+    done: Vec<u64>
+    last_checker: u64
+    /// The folders of the last Home. Others are forgotten, so they are checked anew if they come
+    /// back.
+    wanted: std.BTreeMap<str, bool>
+}
+
+fn Repositories.new() -> Repositories { Repositories { known: std.BTreeMap.new(), checking: std.BTreeMap.new(), to_check: [], checkers: [], starting: 0, done: [], last_checker: 0, wanted: std.BTreeMap.new() } }
+
+/// How many threads may check at once. Each one takes one folder after another. On a disk that
+/// hangs they all wait, and new folders have no answer until it is back.
+const MOST_CHECKERS: u64 = 4
+
+/// Notes the folders that Home has now, and answers how many of them are to be checked.
+fn Repositories.settle(mut r: Repositories, folders: Vec<str>) -> u64 {
+    let wanted: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let known: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let new: u64 = 0
+    for folder in folders {
+        if wanted.contains(folder) { continue }
+        wanted.insert(folder.clone(), true)
+        if r.known.get_cloned(folder) is .Some(repository) {
+            known.insert(folder.clone(), repository)
+        } else if !r.checking.contains(folder) {
+            r.checking.insert(folder.clone(), true)
+            r.to_check.push(folder.clone())
+            new += 1
+        }
+    }
+    r.wanted = wanted
+    r.known = known
+    new
+}
+
+/// The number of one more thread, if one is needed.
+fn Repositories.one_more(mut r: Repositories) -> Option<u64> {
+    if r.checkers.len() >= MOST_CHECKERS || r.starting >= r.to_check.len() { return .None }
+    r.starting += 1
+    r.last_checker += 1
+    r.checkers.push(r.last_checker)
+    .Some(r.last_checker)
+}
+
+/// The next folder for a thread. `.None` means that it is done, which is noted.
+fn Repositories.take(mut r: Repositories, checker: u64, first: bool) -> Option<str> {
+    if first { r.starting -= 1 }
+    if r.to_check.try_pop() is .Some(folder) { return .Some(folder) }
+    r.checkers = [c for c in r.checkers if c != checker]
+    r.done.push(checker)
+    .None
+}
+
+/// Takes an answer. Says whether Home still wants it.
+fn Repositories.found(mut r: Repositories, folder: str, repository: str) -> bool {
+    let _ = r.checking.remove(folder)
+    if !r.wanted.contains(folder) { return false }
+    r.known.insert(folder.clone(), repository.clone())
+    true
+}
+
+/// The Git repository that a folder is in, by looking at files only: with links followed, the
+/// nearest folder up from it that has a `.git`. That has to be a real folder with a `HEAD`. A
+/// file, as a linked worktree or a submodule has, or a link ends the search with nothing.
+pub fn repository_of(folder: str) -> str needs { std.sys.Fs } {
+    if !folder.starts_with("/") { return "" }
+    let at = std.sys.Fs.resolve(folder) ?? return ""
+    loop {
+        let git = if at == "/" { "/.git" } else { "$at/.git" }
+        if (try std.sys.Fs.stat(git)) is .Ok(found) {
+            let whole = found.kind is .Dir && ((try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$git/HEAD"))) is .Ok(_))
+            return if whole { at } else { "" }
+        }
+        if at == "/" { return "" }
+        let slash = at.rfind("/") ?? return ""
+        at = if slash == 0 { "/" } else { at[0..slash].clone() }
+    }
+}

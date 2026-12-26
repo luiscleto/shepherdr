@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "public_origin": "https://shepherdr.example",
+  "rp_id": "shepherdr.example",
+  "session_lifetime": "30d",
+  "user_handle": "oij43iyNFJBdOnSPtKFSc-d3UAQeMJHbtSd3Y5hIlll7ghP9VIbO2GX11ModvR2EEZtSIrwcsPOn0xNefiKPIQ",
+  "credentials": [
+    {
+      "trust_id": "Ep-E95itlmI5tmtRqnvYiA",
+      "label": "Sample",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:02:00Z",
+      "backup_observed_at": "2026-12-25T10:02:00Z",
+      "credential": {
+        "id": "Wx/y+nrX0/+IFjTQKvYZkd5DPmnwogi56WNWZHMNn4Y=",
+        "publicKey": "pQECAzgiIAIhWDB9DVP9iYwRgZ339OB+X5WFQ0f56XYSO6Zfcp0LDmNvACwUmmgc1hdZMKWP3i/36JwiWDD8isTTpBOw4GKsi8gIRfMU2b7AqSdY9DeP+P6YIvIylgK1ZgehCWExn4zoxOJruTo=",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 6
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiaE8xTzhlN1Z2Tk0zZVVySzlaVTVUby16Q3JaNlllU3Z6RGJoSEFuWVR0cyIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "sx5kxNS2zDhGMvcdWNW5Gd27tToY+nO9VSuP0ZlSLqo=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjFNhrvsYceh8tJIoqXYHtXr7MhlRBO7LxSxMpsFpU6185FAAAABQAAAAAAAAAAAAAAAAAAAAAAIFsf8vp619P/iBY00Cr2GZHeQz5p8KIIueljVmRzDZ+GpQECAzgiIAIhWDB9DVP9iYwRgZ339OB+X5WFQ0f56XYSO6Zfcp0LDmNvACwUmmgc1hdZMKWP3i/36JwiWDD8isTTpBOw4GKsi8gIRfMU2b7AqSdY9DeP+P6YIvIylgK1ZgehCWExn4zoxOJruTo="
+        }
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "digest": "ItZQDBIRwZkRdSvD9JhmKk7ZXccg6wo_yBJFRlSnKvU",
+      "trust_id": "Ep-E95itlmI5tmtRqnvYiA",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "Ep-E95itlmI5tmtRqnvYiA",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "EPADKKrXan5UEPTjvhXZslG6li6JtK0dW8tGlp3zGLA",
+      "trust_id": "Ep-E95itlmI5tmtRqnvYiA",
+      "created_at": "2026-12-25T10:02:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:02:00Z",
+      "fresh_trust_id": "Ep-E95itlmI5tmtRqnvYiA",
+      "fresh_at": "2026-12-25T10:02:00Z"
+    }
+  ],
+  "invitations": []
+}

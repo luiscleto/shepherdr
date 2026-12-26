@@ -1,0 +1,681 @@
+/// The Shared files page: the list with its sort, filter, menus and questions, and the preview over
+/// it.
+namespace page.shared
+
+// What a press does.
+const GO_BACK: u32 = 300
+const OPEN_MENU: u32 = 301
+const OPEN_FILE: u32 = 302
+const DOWNLOAD: u32 = 303
+const OPEN_TERMINAL: u32 = 304
+const ASK_DELETE: u32 = 305
+const ASK_DELETE_SHOWN: u32 = 306
+const ASK_FOR_FILE: u32 = 307
+const SHOW_ALL: u32 = 308
+const OPEN_SORT: u32 = 309
+const PICK_SORT: u32 = 310
+const CLOSE_SHEET: u32 = 311
+const SHEET_LAYER: u32 = 312
+const DELETE_ALL: u32 = 313
+const DELETE_OTHERS: u32 = 314
+const CLOSE_VIEWER: u32 = 315
+const SHOW_RENDERED: u32 = 316
+const SHOW_RAW: u32 = 317
+const OPEN_LINK: u32 = 318
+
+/// For `page.dom.Out.wait`: times like "2 min ago" move on while the page is open.
+pub const WAIT: u32 = 60
+pub const TICK: f64 = 30_000.0
+
+/// The rest of a double tap comes within this many milliseconds.
+const DOUBLE_TAP: f64 = 600.0
+priv const NEVER: f64 = -1.0e15
+priv const MOST_NAMED: u64 = 5
+
+/// The numbers of this page's questions to the server come after this one.
+pub const FIRST_QUESTION: u32 = 5_000_000
+
+/// Where the person is, and what the page around knows.
+pub struct At {
+    route: Route
+    sort: Sort
+    /// The filter's terminal as Home names it now, if it is still there.
+    label: Option<page.tickets.From>
+    /// That terminal can be asked for a file.
+    can_ask: bool
+    /// Files from this Herdr say so: both are there, and Home shows the other one.
+    mark: Option<page.tickets.Herdr>
+}
+
+/// What the page asks of the shell around it.
+pub enum Want {
+    Back, Go(Route), AskForFile, Sort(Sort), Terminal { herdr: page.home.Herdr, pane: str, id: str }, Link(str),
+    /// Taps for a moment after this may be meant for what was there.
+    SheetClosed,
+}
+
+/// The question before files are deleted. It is asked again from the tickets there are, whenever
+/// they change.
+priv struct Deleting {
+    title: str, copy: Vec<page.tickets.El>
+    /// The label of the button that deletes every one of `ids`.
+    all: str
+    ids: Vec<str>
+    linking: Vec<Linking>
+    /// The question to the server that is under way, or 0.
+    key: u32
+    feedback: str
+    /// Where the focus goes when it closes.
+    back: str
+}
+
+priv enum Sheet { Sort, Delete(Deleting) }
+
+pub struct View {
+    wants: Vec<Want>
+    page: page.dom.Node, layer: page.dom.Node
+    /// Where the question before a link goes.
+    links: page.dom.Node
+    viewer: Viewer
+    painter: page.tickets.Painter, zones: page.tickets.Zones
+    /// The files as they came, once they did, and as they are named now.
+    files: Option<Vec<page.tickets.File>>, named: Vec<page.tickets.File>
+    at: At
+    shown: bool
+    /// The list was there when the page last drew.
+    listed: bool
+    /// The file whose menu is open, or empty for the page's own.
+    menu: Option<str>
+    /// The menu that was just opened takes the focus once it is drawn, which may wait for `zones`.
+    to_menu: bool
+    sheet: Option<Sheet>, sheets: page.dom.Node
+    /// When the choices of a question last changed under the finger.
+    changed: f64
+    /// The file the person opened from the list.
+    opened: str
+    asks: u32
+    deletes: Vec<(u32, Vec<str>)>
+}
+
+pub fn View.new(mut d: page.dom.Tree, key: std.crypto.SipKey) -> View {
+    let layer = d.make(.Div, "shared-layer", "")
+    let viewer = Viewer.new(mut d, key, FIRST_QUESTION + 1_000_000)
+    let (links, sheets) = (d.make(.Div, "", ""), d.make(.Div, "", ""))
+    d.add(layer, [viewer.layer, links, sheets])
+    d.out.hear(sheets, .MouseDown, true)
+    View {
+        wants: [], page: d.make(.Main, "shared-page", ""), layer, links, viewer: move viewer
+        painter: page.tickets.Painter.new(key, OPEN_LINK), zones: page.tickets.Zones.new(key)
+        files: .None, named: [], at: At { route: everything(), sort: .Newest, label: .None, can_ask: false, mark: .None }
+        shown: false, listed: false, menu: .None, to_menu: false, sheet: .None, sheets, changed: NEVER, opened: "", asks: FIRST_QUESTION, deletes: []
+    }
+}
+
+/// Takes the page away.
+pub fn View.hide(mut v: View, mut d: page.dom.Tree) {
+    if !v.shown { return }
+    let _ = v.viewer.close(mut d)
+    v.shown = false
+    v.listed = false
+    v.menu = .None
+    v.sheet = .None
+    v.opened = ""
+    v.painter.paint(mut d, v.sheets, [])
+    d.out.stop_wait(WAIT)
+}
+
+/// Forgets the files, for whoever signs in next.
+pub fn View.forget(mut v: View, mut d: page.dom.Tree) {
+    v.hide(mut d)
+    v.files = .None
+    v.named = []
+    v.painter.paint(mut d, v.page, [])
+}
+
+/// Shows where the person is now, with everybody's names as Home has them.
+pub fn View.update(mut v: View, mut d: page.dom.Tree, s: core.model.home.State, tickets: Vec<page.tickets.Ticket>, move at: At, now: f64) {
+    v.at = move at
+    v.named = if v.files is .Some(files) { named(files, s) } else { [] }
+    if !v.shown {
+        v.shown = true
+        d.out.scroll_to(page.dom.DOCUMENT, 0.0)
+        d.out.wait(WAIT, TICK)
+    }
+    v.draw(mut d, tickets, now)
+}
+
+priv fn View.has(v: View, id: str) -> bool { v.named.any(|f| f.id == id) }
+
+/// Draws the page, or asks the browser first about times it needs to know. The answer comes before
+/// the browser shows anything, and whoever takes it draws again.
+pub fn View.draw(mut v: View, mut d: page.dom.Tree, tickets: Vec<page.tickets.Ticket>, now: f64) {
+    if !v.shown { return }
+    v.zones.want(now.to_i64())
+    for f in v.named { v.zones.want(f.shared_at) }
+    let times = v.zones.asked()
+    if times.len() > 0 {
+        d.out.read_zones(times)
+        return
+    }
+    if v.menu is .Some(id) && id != "" && !v.has(id) { v.menu = .None }
+    let focused = if d.active != page.dom.NONE && d.is_in(d.active, v.page) { d.item(d.active).of.clone() } else { "" }
+    let list = shown(v.named, v.at.route.filter)
+    if v.menu is .Some(id) && id == "" && list.len() == 0 && !v.at.can_ask { v.menu = .None }
+    v.painter.paint(mut d, v.page, v.whole(list, now.to_i64()))
+    if v.files is .None { return }
+    if std.mem.replace(mut v.to_menu, false) && v.menu.is_some() {
+        for x in d.find(v.page, [page.dom.Tag.Button]) {
+            if d.value_of(x, .Role) == "menuitem" {
+                d.focus(x)
+                break
+            }
+        }
+    }
+    // The row that had the focus is gone.
+    if focused != "" && d.active == page.dom.NONE && !list.any(|i| v.named[i].id == focused) { focus_on(mut d, v.page, "back") }
+    v.check_sheet(mut d, tickets, now)
+    v.show_file(mut d, now)
+    if !v.listed && v.at.route.file == "" { focus_on(mut d, v.page, "back") }
+    v.listed = true
+}
+
+/// Gives the focus to the button kept as `keep`.
+priv fn focus_on(mut d: page.dom.Tree, within: page.dom.Node, keep: str) {
+    if keep == "" { return }
+    for n in d.find(within, [page.dom.Tag.Button]) {
+        if d.value_of(n, .DataKeep) == keep {
+            d.focus(n)
+            return
+        }
+    }
+}
+
+// The list
+
+priv fn unless(e: page.tickets.El, shows: bool) -> page.tickets.El { if shows { e.clone() } else { e.clone().with(.Hidden, "") } }
+
+priv fn span(class: str, text: str) -> page.tickets.El { page.tickets.el(.Span, class, text) }
+
+priv fn View.whole(v: View, list: Vec<u64>, now: i64) -> Vec<page.tickets.El> {
+    let known = v.files.is_some()
+    let count = v.named.len()
+    let some = list.len() > 0
+    let files = "$count ${if count == 1 { "file" } else { "files" }}"
+    let about = if !known { "" } else if count == 0 { "Nothing shared" } else if v.at.route.filter.is_some() {
+        "${list.len()} of $files · ${size_text(total(v.named, list))}"
+    } else {
+        "$files · ${size_text(total(v.named, list))}"
+    }
+    let to_terminal = v.at.route.back.is_some()
+    let back = page.tickets.press("terminal-home", if to_terminal { "Back" } else { "Home" }, GO_BACK, "", "back")
+        .with(.AriaLabel, if to_terminal { "Back to the terminal" } else { "Home" })
+    let title = page.tickets.el(.Div, "terminal-title", "").holds([page.tickets.el(.H1, "shared-title", "Shared files"), span("terminal-connection", about)])
+    let items: Vec<page.tickets.El> = []
+    if v.at.can_ask { items.push(menu_item("Ask for a file", ASK_FOR_FILE, "")) }
+    if some { items.push(menu_item("Delete all shown (${list.len()})", ASK_DELETE_SHOWN, "")) }
+    let menu = menu_of("", "More for shared files", "workspace-menu shared-page-menu", v.menu is .Some(id) && id == "", items)
+    let columns = page.tickets.el(.Div, "shared-head", "").with(.AriaHidden, "true").holds([span("", x) for x in ["", "Name", "From", "Shared", "Size"]])
+    [
+        page.tickets.el(.Header, "terminal-header shared-header", "").holds([back, title, unless(menu, known && items.len() > 0)])
+        unless(v.filter_bar(list), known && v.at.route.filter.is_some())
+        unless(page.tickets.el(.Section, "shared-tools", "").with(.AriaLabel, "Shared files controls").holds([
+            page.tickets.press("shared-sort", v.at.sort.label(), OPEN_SORT, "", "sort").with(.AriaHaspopup, "dialog")
+        ]), some)
+        unless(columns, some && v.at.sort != Sort.Agent)
+        page.tickets.el(.Div, "shared-lists", "").holds(v.lists(list, now))
+        unless(page.tickets.el(.Section, "shared-empty", "").holds(v.nothing()), known && !some)
+    ]
+}
+
+priv fn menu_item(text: str, act: u32, id: str) -> page.tickets.El {
+    page.tickets.press("", text, act, id, "item-$act-$id").with(.Role, "menuitem")
+}
+
+priv fn menu_of(id: str, label: str, class: str, open: bool, items: Vec<page.tickets.El>) -> page.tickets.El {
+    let trigger = page.tickets.press("workspace-menu-trigger", "⋮", OPEN_MENU, id, "menu-$id")
+        .with(.AriaHaspopup, "menu").with(.AriaExpanded, if open { "true" } else { "false" }).with(.AriaLabel, label)
+    let parts: Vec<page.tickets.El> = [trigger]
+    if open { parts.push(page.tickets.el(.Div, "workspace-menu-popover", "").with(.Role, "menu").holds(items.clone())) }
+    page.tickets.el(.Div, class, "").holds(parts)
+}
+
+/// The terminal the list is from: by its name on Home, or by its newest file once it is gone, since
+/// a file may carry an older name.
+priv fn View.filter_from(v: View, list: Vec<u64>) -> Option<page.tickets.From> {
+    let newest = sorted(v.named, list, .Newest)
+    let saved: Option<page.tickets.From> = if newest.len() > 0 { v.named[newest[0]].from.clone() } else { .None }
+    let .Some(live) = v.at.label else { return saved }
+    .Some(keep_agent(live, if saved is .Some(f) { f.agent.clone() } else { "" }))
+}
+
+priv fn View.filter_bar(v: View, list: Vec<u64>) -> page.tickets.El {
+    let text = page.tickets.el(.P, "", "")
+    if v.filter_from(list) is .Some(from) {
+        let parts: Vec<page.tickets.El> = [page.tickets.words("From "), page.tickets.el(.Strong, "", page.tickets.place_text(from))]
+        let agent = agent_text(from)
+        if agent != "" {
+            parts.push(page.tickets.words(" "))
+            parts.push(span("quiet-inline", "· $agent"))
+        }
+        text = text.holds(parts)
+    } else {
+        text.text = "From this terminal"
+    }
+    let count = v.named.len()
+    page.tickets.el(.Div, "shared-filter", "").holds([text, unless(page.tickets.press("", "Show all $count", SHOW_ALL, "", "all"), count > 0)])
+}
+
+/// What the page says when no file shows.
+priv fn View.nothing(v: View) -> Vec<page.tickets.El> {
+    if v.at.route.filter.is_none() {
+        return [
+            page.tickets.el(.H2, "", "Nothing shared yet")
+            page.tickets.el(.P, "", "When an agent shares a file, it appears here, newest first, until you delete it.")
+            page.tickets.el(.P, "", "").holds([page.tickets.words("Ask an agent to run "), page.tickets.el(.Code, "", "shepherdr share <file>"), page.tickets.words(".")])
+        ]
+    }
+    let parts = [page.tickets.el(.H2, "", if v.at.label is .Some(f) { "Nothing shared from ${page.tickets.place_text(f)}" } else { "Nothing shared from this terminal" })]
+    if v.named.len() > 0 {
+        parts.push(page.tickets.el(.P, "", "").holds([
+            page.tickets.words("Files shared from other terminals are under "), page.tickets.el(.Strong, "", "Show all"), page.tickets.words(".")
+        ]))
+    }
+    if v.at.can_ask { parts.push(page.tickets.press("", "Ask for a file", ASK_FOR_FILE, "", "ask")) }
+    parts
+}
+
+priv fn View.lists(v: View, list: Vec<u64>, now: i64) -> Vec<page.tickets.El> {
+    if list.len() == 0 { return [] }
+    if v.at.sort != Sort.Agent { return [v.list_of(sorted(v.named, list, v.at.sort), "", now)] }
+    let parts: Vec<page.tickets.El> = []
+    for g in by_agent(v.named, list) {
+        let name = page.tickets.el(.Strong, "", "Outside Herdr")
+        let rest = ""
+        if v.named[g.files[0]].from is .Some(from) {
+            name.text = page.tickets.place_text(from)
+            let agent = agent_text(from)
+            if agent != "" { rest.push(" · $agent") }
+            if v.at.mark == .Some(from.herdr) { rest.push(" · ${page.tickets.herdr_name(from.herdr)}") }
+        }
+        parts.push(page.tickets.el(.H2, "shared-group-heading", "").keyed("of ${g.source}").holds([name, page.tickets.words("$rest · ${g.files.len()}")]))
+        parts.push(v.list_of(g.files, g.source, now))
+    }
+    parts
+}
+
+priv fn View.list_of(v: View, list: Vec<u64>, key: str, now: i64) -> page.tickets.El {
+    page.tickets.el(.Ul, "shared-list", "").keyed("list $key").holds([v.row(v.named[i], now) for i in list])
+}
+
+priv fn View.marks(v: View, f: page.tickets.File) -> bool { f.from is .Some(from) && v.at.mark == .Some(from.herdr) }
+
+priv fn View.row(v: View, f: page.tickets.File, now: i64) -> page.tickets.El {
+    let from = from_text(f.from, v.marks(f))
+    let when = v.zones.ago(f.shared_at, now)
+    let size = size_text(f.size)
+    let main = span("shared-main", "").holds([span("shared-name", f.name), span("shared-from", from), span("shared-when", "$when · $size")])
+    let open = page.tickets.press("shared-open", "", OPEN_FILE, f.id, "open-${f.id}").with(.AriaLabel, "Open ${f.name}, from $from, $when, $size")
+        .holds([thumb(f), main, span("shared-col", from), span("shared-col mono", when), span("shared-col mono size", size)])
+    let save = page.tickets.el(.A, "shared-download", "").with(.AriaLabel, "Download ${f.name}")
+        .holds([page.tickets.icon(["M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"])])
+    save.file = f.id.clone()
+    save.of = f.id.clone()
+    let items: Vec<page.tickets.El> = [menu_item("Open", OPEN_FILE, f.id), menu_item("Download", DOWNLOAD, f.id)]
+    if f.from is .Some(x) && x.current.is_some() { items.push(menu_item("Open terminal", OPEN_TERMINAL, f.id)) }
+    items.push(menu_item("Delete", ASK_DELETE, f.id))
+    let menu = menu_of(f.id, "Actions for ${f.name}", "workspace-menu", v.menu is .Some(id) && id == f.id, items)
+    page.tickets.el(.Li, "shared-item", "").keyed(f.id).holds([open, save, menu])
+}
+
+priv fn thumb(f: page.tickets.File) -> page.tickets.El {
+    match f.kind {
+        .Image => span("shared-thumb", "").holds([page.tickets.picture("", "", f.id, page.tickets.has_small(f)).with(.Loading, "lazy").with(.Decoding, "async")])
+        .Video => {
+            let video = page.tickets.el(.Video, "", "").with(.Preload, "metadata").with(.Playsinline, "").with(.AriaHidden, "true").with(.Tabindex, "-1")
+            video.file = f.id.clone()
+            video.small = true
+            span("shared-thumb video", "").holds([video])
+        }
+        .Audio | .Text | .Pdf | .Other => span("shared-thumb", "").holds([span("file-kind", f.tag)])
+    }
+}
+
+// The preview
+
+priv fn View.show_file(mut v: View, mut d: page.dom.Tree, now: f64) {
+    let id = v.at.route.file.clone()
+    let found: Option<u64> = .None
+    for i in 0..v.named.len() { if v.named[i].id == id { found = .Some(i) } }
+    let .Some(i) = found else {
+        if v.viewer.close(mut d) {
+            let from = std.mem.replace(mut v.opened, "")
+            if from != "" { focus_on(mut d, v.page, "open-$from") }
+        }
+        // It was deleted, or never listed.
+        if id != "" { v.close_file() }
+        return
+    }
+    let f = v.named[i].clone()
+    let where = span("", "").holds([
+        page.tickets.words("From "), page.tickets.el(.Strong, "", from_text(f.from, v.marks(f))), page.tickets.el(.Br, "", ""), page.tickets.words(v.zones.ago(f.shared_at, now.to_i64()))
+    ])
+    let info: Vec<page.tickets.El> = [where]
+    v.viewer.back = "Back to shared files"
+    if f.from is .Some(x) && x.current.is_some() { info.push(page.tickets.press("", "Open terminal", OPEN_TERMINAL, f.id, "viewer-terminal")) }
+    v.viewer.show(mut d, f, [
+        page.tickets.el(.Div, "viewer-info", "").holds(info)
+        page.tickets.el(.Div, "viewer-actions", "").holds([
+            page.tickets.press("home-action-primary", "Download", DOWNLOAD, f.id, "viewer-download"), page.tickets.press("", "Delete", ASK_DELETE, f.id, "viewer-delete")
+        ])
+    ], now)
+}
+
+/// Shows a file over a ticket. Closing it is `Want.Go`, as on the page of shared files.
+pub fn View.show_over(mut v: View, mut d: page.dom.Tree, f: page.tickets.File, from: page.tickets.Name, when: str, now: f64) {
+    v.viewer.back = "Back to the ticket"
+    v.viewer.show(mut d, f, [
+        page.tickets.el(.Div, "viewer-info", "").holds([
+            span("", "").holds([page.tickets.words("From "), page.tickets.name_el(from), page.tickets.el(.Br, "", ""), page.tickets.words(when)])
+        ])
+        page.tickets.el(.Div, "viewer-actions", "").holds([page.tickets.press("home-action-primary", "Download", DOWNLOAD, f.id, "viewer-download")])
+    ], now)
+}
+
+priv fn View.close_file(mut v: View) {
+    let route = v.at.route.clone()
+    route.file = ""
+    v.wants.push(.Go(move route))
+}
+
+// The sheets
+
+/// Closes a sheet about files that are gone, and asks again if the tickets changed.
+priv fn View.check_sheet(mut v: View, mut d: page.dom.Tree, tickets: Vec<page.tickets.Ticket>, now: f64) {
+    let .Some(.Delete(open)) = v.sheet else { return }
+    if open.ids.any(|id| !v.has(id)) {
+        v.close_sheet(mut d)
+        return
+    }
+    // The answer to what was chosen comes first.
+    if open.key != 0 { return }
+    let linking = linking(tickets, open.ids)
+    if says_the_same(linking, open.linking) { return }
+    let next = open.clone()
+    next.linking = move linking
+    v.sheet = .Some(.Delete(move next))
+    v.changed = now
+    let chosen = d.active != page.dom.NONE && is_choice(d, d.active)
+    v.draw_sheet(mut d)
+    if chosen || d.active == page.dom.NONE { focus_on(mut d, v.sheets, "cancel") }
+}
+
+/// Of a ticket that is over, only its number shows.
+priv fn says_the_same(a: Vec<Linking>, b: Vec<Linking>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].number != b[i].number || a[i].open != b[i].open || (a[i].open && a[i] != b[i]) { return false } }
+    true
+}
+
+priv fn is_choice(d: page.dom.Tree, n: page.dom.Node) -> bool {
+    let act = d.item(n).act
+    act == DELETE_ALL || act == DELETE_OTHERS || act == CLOSE_SHEET
+}
+
+priv fn View.draw_sheet(mut v: View, mut d: page.dom.Tree) {
+    let now: Vec<page.tickets.El> = match v.sheet { .None => [], .Some(.Sort) => [sort_sheet(v.at.sort)], .Some(.Delete(x)) => [x.sheet()] }
+    v.painter.paint(mut d, v.sheets, now)
+}
+
+priv fn sheet_of(title: str, parts: Vec<page.tickets.El>) -> page.tickets.El {
+    let all: Vec<page.tickets.El> = [page.tickets.el(.H2, "home-action-title", title).with(.Id, "shared-sheet-title")]
+    for p in parts { all.push(p.clone()) }
+    let layer = page.tickets.el(.Div, "home-action-layer shared-sheet", "").holds([
+        page.tickets.el(.Section, "home-action-panel", "").with(.Role, "dialog").with(.AriaModal, "true").with(.Tabindex, "-1")
+            .with(.AriaLabelledby, "shared-sheet-title").holds(all)
+    ])
+    layer.act = SHEET_LAYER
+    layer
+}
+
+priv fn sort_sheet(now: Sort) -> page.tickets.El {
+    let choices: Vec<page.tickets.El> = []
+    for s in SORTS {
+        let choice = page.tickets.press("", "", PICK_SORT, s.word(), "sort-${s.word()}").with(.Role, "radio").with(.AriaChecked, if s == now { "true" } else { "false" })
+        if s == Sort.Agent {
+            choice.kids = [span("", "").holds([page.tickets.words(s.label()), page.tickets.el(.Small, "", "Grouped by the terminal that shared them")])]
+        } else {
+            choice.text = s.label()
+        }
+        choices.push(choice)
+    }
+    sheet_of("Sort shared files", [
+        page.tickets.el(.Div, "sheet-options", "").with(.Role, "radiogroup").with(.AriaLabel, "Sort").holds(choices)
+        page.tickets.el(.Div, "home-action-buttons", "").holds([page.tickets.press("", "Close", CLOSE_SHEET, "", "cancel")])
+    ])
+}
+
+/// The files that a ticket which isn't over still links to.
+priv fn Deleting.kept(x: Deleting) -> Vec<str> { [id.clone() for id in x.ids if x.linking.any(|t| t.open && t.files.contains(id))] }
+
+priv fn Deleting.sheet(x: Deleting) -> page.tickets.El {
+    let (kept, count) = (x.kept().len(), x.ids.len())
+    let copy = x.copy.clone()
+    if kept == 0 { copy.push(page.tickets.words(x.about_tickets())) }
+    let buttons: Vec<page.tickets.El> = []
+    if kept > 0 && kept < count { buttons.push(page.tickets.press("home-action-primary", "Skip $kept linked ${if kept == 1 { "file" } else { "files" }}", DELETE_OTHERS, "", "others")) }
+    let all = if kept == 0 || count == 1 { x.all.clone() } else if count == 2 { "Delete both" } else { "Delete all $count" }
+    buttons.push(page.tickets.press(if buttons.len() == 0 { "home-action-primary" } else { "" }, all, DELETE_ALL, "", "every"))
+    buttons.push(page.tickets.press("shared-cancel", "Cancel", CLOSE_SHEET, "", "cancel"))
+    if x.key != 0 { buttons = [b.clone().with(.Disabled, "") for b in buttons] }
+    sheet_of(x.title, [
+        page.tickets.el(.P, "home-action-copy", "").holds(copy)
+        page.tickets.el(.Div, "shared-linked", "").holds(if kept == 0 { [] } else { x.linked_tickets(kept) })
+        unless(page.tickets.el(.P, "home-action-help", x.feedback).with(.Role, "status"), x.feedback != "")
+        page.tickets.el(.Div, "home-action-buttons", "").holds(buttons)
+    ])
+}
+
+/// Which tickets that are over link to the files. They keep only the names.
+priv fn Deleting.about_tickets(x: Deleting) -> str {
+    let n = x.linking.len()
+    if n == 0 { return "" }
+    let (tickets, link) = if n == 1 { ("Ticket", "links") } else { ("Tickets", "link") }
+    let what = if x.ids.len() == 1 { "it and will show only its name" } else { "some of them and will show only their names" }
+    " $tickets ${page.tickets.number_list([t.number for t in x.linking])} $link to $what."
+}
+
+/// Names the tickets that aren't over and link to `kept` of the files.
+priv fn Deleting.linked_tickets(x: Deleting, kept: u64) -> Vec<page.tickets.El> {
+    let open = [t.clone() for t in x.linking if t.open]
+    let count = x.ids.len()
+    let to = if open.len() == 1 { "a ticket that isn't finished or dropped:" } else { "tickets that aren't finished or dropped:" }
+    let lead = if count == 1 { "It's linked to $to" } else if kept == count {
+        "${if count == 2 { "Both are" } else { "All $count are" }} linked to $to"
+    } else {
+        "$kept of them ${if kept == 1 { "is" } else { "are" }} linked to $to"
+    }
+    let list: Vec<page.tickets.El> = []
+    for i in 0..std.num.min(open.len(), MOST_NAMED) {
+        list.push(page.tickets.el(.Li, "", "").holds([span("shared-linked-number", "#${open[i].number}"), page.tickets.words(" "), span("shared-linked-title", open[i].title)]))
+    }
+    if open.len() > MOST_NAMED { list.push(page.tickets.el(.Li, "shared-linked-more", "and ${open.len() - MOST_NAMED} more")) }
+    let note = if count == 1 { "Linked tickets show only its name once it's deleted." } else { "Linked tickets show only the names of deleted files." }
+    [page.tickets.el(.P, "home-action-copy", lead), page.tickets.el(.Ul, "shared-linked-tickets", "").holds(list), page.tickets.el(.P, "home-action-help", note)]
+}
+
+priv fn View.ask_delete(mut v: View, mut d: page.dom.Tree, tickets: Vec<page.tickets.Ticket>, title: str, copy: Vec<page.tickets.El>, all: str, ids: Vec<str>) {
+    // From the preview, the focus returns to its button. A menu it was asked from is gone.
+    let back = if d.active == page.dom.NONE { "" } else { d.value_of(d.active, .DataKeep) }
+    v.sheet = .Some(.Delete(Deleting {
+        title: title.clone(), copy: copy.clone(), all: all.clone(), linking: linking(tickets, ids), ids: ids.clone(), key: 0, feedback: "", back
+    }))
+    v.draw_sheet(mut d)
+    focus_on(mut d, v.sheets, "cancel")
+}
+
+priv fn View.ask_delete_one(mut v: View, mut d: page.dom.Tree, tickets: Vec<page.tickets.Ticket>, id: str) {
+    for f in v.named.clone() {
+        if f.id != id { continue }
+        let copy: Vec<page.tickets.El> = [page.tickets.words("This removes Shepherdr's copy for every device. The file the agent shared from stays where it was.")]
+        v.ask_delete(mut d, tickets, "Delete ${f.name}?", copy, "Delete", [f.id])
+    }
+}
+
+priv fn View.ask_delete_shown(mut v: View, mut d: page.dom.Tree, tickets: Vec<page.tickets.Ticket>) {
+    let list = shown(v.named, v.at.route.filter)
+    let count = list.len()
+    if count == 0 { return }
+    let from: Option<page.tickets.From> = if v.at.route.filter.is_some() { v.filter_from(list) } else { .None }
+    let copy: Vec<page.tickets.El> = if from is .Some(f) {
+        [
+            page.tickets.words("This removes the ${if count == 1 { "file" } else { "$count files" }} shared from "), page.tickets.bold(page.tickets.full_name(f))
+            page.tickets.words(", for every device. The agent's own files stay where they were.")
+        ]
+    } else {
+        [page.tickets.words("This removes ${if count == 1 { "this file" } else { "all $count files" }} for every device. The agents' own files stay where they were.")]
+    }
+    let ids = [v.named[i].id.clone() for i in list]
+    v.ask_delete(mut d, tickets, "Delete all $count shown?", copy, if count == 1 { "Delete 1 file" } else { "Delete $count files" }, ids)
+}
+
+priv fn View.close_sheet(mut v: View, mut d: page.dom.Tree) {
+    let .Some(was) = std.mem.replace(mut v.sheet, .None) else { return }
+    v.wants.push(.SheetClosed)
+    v.draw_sheet(mut d)
+    match was {
+        .Sort => focus_on(mut d, v.page, "sort")
+        .Delete(x) => focus_on(mut d, v.viewer.layer, x.back)
+    }
+}
+
+/// Deletes all the files, or those that no ticket still needs.
+priv fn View.delete(mut v: View, mut d: page.dom.Tree, every: bool) {
+    let .Some(.Delete(open)) = v.sheet else { return }
+    if open.key != 0 { return }
+    let kept = open.kept()
+    let ids = if every { open.ids.clone() } else { [id.clone() for id in open.ids if !kept.contains(id)] }
+    v.asks += 1
+    d.out.post(v.asks, "/api/shared/delete", delete_message(ids, every && kept.len() > 0))
+    v.deletes.push((v.asks, ids))
+    let next = open.clone()
+    next.key = v.asks
+    v.sheet = .Some(.Delete(move next))
+    v.draw_sheet(mut d)
+}
+
+/// Takes an answer of the server.
+pub fn View.replied(mut v: View, mut d: page.dom.Tree, tickets: Vec<page.tickets.Ticket>, key: u32, status: u32, body: str, now: f64) {
+    if v.viewer.replied(mut d, key, status, body) { return }
+    let deleted = status >= 200 && status < 300
+    for i in 0..v.deletes.len() {
+        if v.deletes[i].0 != key { continue }
+        if deleted { d.out.forget_files(v.deletes[i].1) }
+        let _ = v.deletes.try_remove(i)
+        break
+    }
+    let .Some(.Delete(open)) = v.sheet else { return }
+    if open.key != key { return }
+    if deleted {
+        v.close_sheet(mut d)
+        return
+    }
+    let next = open.clone()
+    next.key = 0
+    next.feedback = if status == 409 {
+        "A ticket changed, so nothing was deleted. Check the tickets above and choose again."
+    } else {
+        "The files weren't deleted. Try again."
+    }
+    v.sheet = .Some(.Delete(move next))
+    v.draw_sheet(mut d)
+    v.check_sheet(mut d, tickets, now)
+}
+
+// Presses and keys
+
+/// Whether a tap was meant for a choice that was there before the tickets changed, or before
+/// something else over the page went away: `ignored` says that.
+pub fn View.drops(v: View, d: page.dom.Tree, target: page.dom.Node, now: f64, ignored: bool) -> bool {
+    let n = d.actor(target)
+    v.sheet is .Some(.Delete(_)) && n != page.dom.NONE && d.is_in(n, v.sheets) && is_choice(d, n) && (ignored || now - v.changed < DOUBLE_TAP)
+}
+
+/// Escape closes what is on top. Gives whether there was something.
+pub fn View.escape(mut v: View, mut d: page.dom.Tree, tickets: Vec<page.tickets.Ticket>, now: f64) -> bool {
+    if v.sheet.is_some() {
+        v.close_sheet(mut d)
+    } else if v.menu is .Some(id) {
+        let from = "menu-$id"
+        v.menu = .None
+        v.draw(mut d, tickets, now)
+        focus_on(mut d, v.page, from)
+    } else if v.viewer.file() != "" {
+        v.close_file()
+    } else {
+        return false
+    }
+    true
+}
+
+/// `early` says that a tap may be the rest of one that closed something over the page.
+pub fn View.press(mut v: View, mut d: page.dom.Tree, tickets: Vec<page.tickets.Ticket>, target: page.dom.Node, now: f64, early: bool) {
+    let n = d.actor(target)
+    let (act, of) = if n == page.dom.NONE { (0u32, "") } else { (d.item(n).act, d.item(n).of.clone()) }
+    // A press anywhere but in an open menu closes it. In it, it does so too, once something is chosen.
+    let was = v.menu.clone()
+    if was is .Some(id) && !(act == OPEN_MENU && of == id) && (act != 0 || !in_menu(d, target)) {
+        v.menu = .None
+        v.draw(mut d, tickets, now)
+    }
+    match act {
+        GO_BACK => v.wants.push(.Back)
+        OPEN_MENU => {
+            v.menu = if was is .Some(id) && id == of { .None } else { .Some(of.clone()) }
+            v.to_menu = true
+            v.draw(mut d, tickets, now)
+        }
+        OPEN_FILE => {
+            v.opened = of.clone()
+            let route = v.at.route.clone()
+            route.file = of
+            v.wants.push(.Go(move route))
+        }
+        DOWNLOAD => d.out.download(of)
+        OPEN_TERMINAL => for f in v.named {
+            if f.id == of && f.from is .Some(from) && from.current is .Some(at) {
+                v.wants.push(.Terminal { herdr: page.tickets.home_herdr(from.herdr), pane: at.pane_id.clone(), id: at.terminal_id.clone() })
+            }
+        }
+        ASK_DELETE => v.ask_delete_one(mut d, tickets, of)
+        ASK_DELETE_SHOWN => v.ask_delete_shown(mut d, tickets)
+        ASK_FOR_FILE => v.wants.push(.AskForFile)
+        SHOW_ALL => v.wants.push(.Go(Route { back: v.at.route.back.clone(), file: "", filter: .None }))
+        OPEN_SORT => {
+            v.sheet = .Some(.Sort)
+            v.draw_sheet(mut d)
+            focus_on(mut d, v.sheets, "sort-${v.at.sort.word()}")
+        }
+        PICK_SORT => {
+            v.close_sheet(mut d)
+            v.wants.push(.Sort(read_sort(of)))
+        }
+        CLOSE_SHEET => v.close_sheet(mut d)
+        SHEET_LAYER => if target == n { v.close_sheet(mut d) }
+        DELETE_ALL => v.delete(mut d, true)
+        DELETE_OTHERS => v.delete(mut d, false)
+        CLOSE_VIEWER => v.close_file()
+        SHOW_RENDERED => v.viewer.pick(mut d, false)
+        SHOW_RAW => v.viewer.pick(mut d, true)
+        OPEN_LINK => if !early && !v.viewer.is_new(now) { v.wants.push(.Link(of)) }
+        _ => {}
+    }
+}
+
+priv fn in_menu(d: page.dom.Tree, target: page.dom.Node) -> bool {
+    let n = target
+    while n != page.dom.NONE && d.knows(n) {
+        if d.item(n).class.starts_with("workspace-menu") { return true }
+        n = d.parent(n)
+    }
+    false
+}

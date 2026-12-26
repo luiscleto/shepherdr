@@ -1,0 +1,315 @@
+/// The server process: puts the parts together, serves, and stops.
+namespace app
+
+/// What an address may use to answer.
+bundle Handler = {
+    core.folder.Folders, core.mac.System, core.owner.Owner, serve.Wire, shares.Herdrs, shares.Listener, std.Log, std.sys.Fs, std.sys.Random, std.tasks.Tasks, terminal.tui.child.Children, tickets.Files,
+    tickets.Herdrs, tickets.Listener, tickets.Log, uploads.Log,
+}
+
+/// What all connections share.
+struct App {
+    routes: serve.Routes<Public, Private>,
+    boundary: serve.Boundary,
+    pages: Pages,
+    body_time: u64,
+    /// Names this start of the server, so that a page knows when it is another one.
+    epoch: str,
+    /// One, or none when Shepherdr was started without sign-in: then everybody may do everything.
+    /// It isn't an `Option` because Blood can't lend out of one what holds a lock.
+    access: Vec<access.Manager>,
+    /// Without sign-in, what keeps a second Shepherdr away.
+    lock: Option<std.os.Fd>,
+    doors: access.Doors<Door>,
+    core: Core,
+    tui: Tui,
+    agents: Agents,
+    actions: herdr.actions.Actions,
+    files: Files,
+    push: push.Manager,
+    /// Rung when what Home shows has changed.
+    home_changed: serve.Bell,
+    /// Lets `MOST_READS` of Reader's questions through at once.
+    reads: std.sync.Semaphore,
+}
+
+/// Ends every sign-in's pages and gives the lock back.
+priv fn give_back(move all: Vec<access.Manager>, move doors: access.Doors<Door>, move lock: Option<std.os.Fd>) needs { std.sys.Fs } {
+    all.drain_with { move m => close_access(move m, doors) }
+    doors.close()
+    if move lock is .Some(l) { std.sys.close_quiet(move l) }
+}
+
+priv fn close_access(move m: access.Manager, doors: access.Doors<Door>) needs { std.sys.Fs } {
+    let stopped = provide { OpenPages(doors) } { m.stop() }
+    m.close(move stopped)
+}
+
+fn release_app(move app: std.sync.Shared<App>) needs { core.folder.Folders, std.sys.Fs, terminal.tui.child.Children } {
+    app.release_with { move a =>
+        let App { routes: _, boundary: _, pages: _, body_time: _, epoch: _, access: manager, lock, doors, core, tui, agents, actions: _, files, push: notices, home_changed, reads: _ } = move a
+        notices.close()
+        agents.close()
+        give_back(move manager, move doors, move lock)
+        core.close()
+        tui.close()
+        files.close()
+        home_changed.close()
+    }
+}
+
+layer Site(move app: std.sync.Shared<App>): serve.Site needs { Handler } {
+    defer release_app(move app)
+    fn answer(mut x: serve.Exchange) { app.with { a => a.answer(mut x) } }
+    fn trouble(error: std.sys.IoError, wait: u64) {
+        let why = "$error"
+        let next = core.text.show_duration(wait.to_i64())
+        std.Log.error("A connection could not be accepted", [.Str("error", why), .Str("next_try_in", next)])
+    }
+}
+
+/// Threads the program uses beside connections: the main one, the one that accepts, the one that
+/// listens to the parent, the ones that follow both Herdrs, ask the app, clean up after closed
+/// spaces and end sign-ins, those for commands of agents, for small pictures, for typing and for
+/// notifications, and room for the parts to come.
+priv const OWN_THREADS: u64 = 16 + 4 + push.THREADS + 2 * shares.MOST_COMMANDS + MOST_TYPING
+/// Files the same parts have open at most: the listening one, those of Herdr, of `MOST_READS`
+/// questions (five each for the Herdr TUI), the stores and the locks, of commands, of typing, and of
+/// notifications on their way.
+priv const OWN_FILES: u64 = 96 + 3 * shares.MOST_COMMANDS + shares.MOST_WAITING + 4 * MOST_TYPING
+priv const MOST_TYPING: u64 = MOST_TAPS + tickets.wake.MOST_AT_ONCE
+
+/// How long requests that are being answered may take after a stop.
+priv const GRACE: u64 = 5_000_000_000
+
+/// Serves until the parent asks for a stop.
+fn run_server(s: Settings) -> u8 needs { Machine, std.tasks.Tasks } fails { Stop } {
+    core.open_files.raise(std.sys.Fs.read_text("/proc/self/limits") ?? "")
+    provide { Log(s.log_level) } {
+        let epoch = new_epoch()?
+        let list = serve.RouteList.new<Public, Private>()
+        add_routes(mut list, !s.no_sign_in)
+        let routes = list.done() catch { c => fail Stop { text: "${c.method} ${c.first} and ${c.second} are the same address" } }
+
+        let (manager, lock) = open_access(s)?
+        let opened: Result<Files, Stop> = try open_files(s)
+        let files = match move opened {
+            .Ok(f) => move f
+            .Err(stop) => {
+                give_back(move manager, access.Doors.new<Door>(), move lock)
+                fail stop
+            }
+        }
+        let notices = open_notices(s, manager)
+        let core = Core.new(s.core_socket, s.herdr_reply_most, say_what_is_off(s))
+        let tui = Tui.new(s.herdr_socket, s.herdr_reply_most)
+        match try Agents.open(s, core, tui) {
+            .Ok(agents) => match try listen_on(s.listen) {
+                .Ok(l) => serve_on(s, l, routes, epoch, move manager, move lock, move core, move tui, move agents, move files, move notices)
+                .Err(stop) => {
+                    files.close()
+                    notices.close()
+                    agents.close()
+                    tui.close()
+                    core.close()
+                    give_back(move manager, access.Doors.new<Door>(), move lock)
+                    fail stop
+                }
+            }
+            .Err(stop) => {
+                files.close()
+                notices.close()
+                tui.close()
+                core.close()
+                give_back(move manager, access.Doors.new<Door>(), move lock)
+                fail stop
+            }
+        }
+    }
+}
+
+/// Serves on `l`. It ends the process itself, because open WebSockets are not waited for.
+priv fn serve_on(s: Settings, move l: Listening, move routes: serve.Routes<Public, Private>, epoch: str, move manager: Vec<access.Manager>, move lock: Option<std.os.Fd>, move followed: Core, move tui: Tui, move agents: Agents, move files: Files, move notices: push.Manager) -> u8
+    needs { Machine, std.Log, std.tasks.Tasks } {
+    let Listening { listener, port, local } = move l
+    defer std.sys.Net.close_quiet(move listener)
+    let origin: Option<str> = if manager.len() > 0 { .Some(manager[0].origin().text()) } else { .None }
+    let boundary = if manager.len() > 0 { serve.Boundary.protected(manager[0].origin()) } else { serve.Boundary.no_sign_in(port, s.named) }
+    let person_folder = std.sys.Env.var("HOME") ?? ""
+    let app = App {
+        actions: open_actions(s, followed, person_folder),
+        routes, boundary, access: move manager, lock, doors: access.Doors.new<Door>(), pages: Pages.load(),
+        body_time: s.body_time.to_u64(), epoch: epoch.clone(), home_changed: serve.Bell.new(), reads: std.sync.Semaphore.new(MOST_READS),
+        core: move followed, tui: move tui, agents: move agents, files, push: notices,
+    }
+    let app = std.sync.Shared.new(move app)
+    let room = std.sync.Shared.new(serve.Room.new(serve.Allowance {
+        threads: std.tasks.Tasks.carrier_limit(), own_threads: OWN_THREADS,
+        files: std.os.nofile_soft_limit(), own_files: OWN_FILES,
+    }))
+    let asked = std.sync.Shared.new(Asked { times: std.sync.Atomic.new<u64>(0), first: std.sync.WaitFlag.new() })
+    let shown = origin ?? (match s.named { .Some(o) => o.text(), .None => "" })
+    let door = app.with { a => a.open_socket(s.share_socket) }
+    say_ready(s, origin, local, door is .Some(_))
+    // Blood can't move a socket into a new task, so it goes through a channel.
+    let doors = std.sync.Channel.new<shares.Door>(1)
+    if move door is .Some(d) { match doors.try_send(move d) { .Ok(_) => {}, .Err(.Full { item } | .Closed { item }) => item.close() } }
+    doors.close()
+
+    let code: u8 = 0
+    let herdrs = app.with { a => a.agents.herdrs.share() }
+    provide { FileLog(), TicketLog(), HerdrLog(), TicketsHeard(app), FilesHeard(app), Linked(app) } { provide { tickets.wake.ForShares(herdrs) } { provide { tickets.wake.ForTickets(herdrs) } { provide { Site(app.share()) } {
+        scope {
+            let serving = fork {
+                serve.run(listener, room) catch { e => { say_stopped(core.text.lower(e.kind.message())); std.sys.Process.exit(1) } }
+            }
+            let following = fork { follow_core(app, person_folder) }
+            let following_tui = fork { follow_tui(app) }
+            let cleaning_core = fork { clean_uploads(app, true) }
+            let cleaning_tui = fork { clean_uploads(app, false) }
+            let asking = fork { follow_window(app) }
+            let expiring = fork { app.with { a => a.keep_expiring() } }
+            let telling = fork { app.with { a => a.send_notices() } }
+            let hearing = fork { hear_parent(asked, room) }
+            let hearing_agents = fork { app.with { a => a.hear_agents(doors, shares.Options { origin: shown.clone(), min_rate: s.upload_slowest }) } }
+            let drawing = fork { app.with { a => a.make_pictures() } }
+            let waking = fork { app.with { a => a.wake_agents() } }
+            let dropping = fork { app.with { a => a.drop_closed() } }
+            let typing = fork { app.with { a => a.type_taps() } }
+            let _ = asked.with { a => a.first.wait_cancel(.None) }
+            app.with { a =>
+                a.stop_agents()
+                // A request that ends a sign-in may be waiting for a notification on its way.
+                a.push.stop()
+            }
+            let left = wait_for_requests(asked, room)
+            if left is .Some(why) {
+                app.with { a => a.files.stop() }
+                say_stopped(why)
+                std.sys.Process.exit(1)
+            }
+            // What was stopped ends within about a second. A Herdr that doesn't answer isn't waited for.
+            app.with { a => a.wait_for_agents(GRACE) }
+            // Open WebSockets and the read of the parent's pipe can't be waited for, so this ends
+            // here, and the system takes back the files and locks. Nothing below runs, but Blood
+            // wants every task joined and every share given back.
+            std.sys.Process.exit(0)
+            serving.join_ok()
+            following.join_ok()
+            following_tui.join_ok()
+            cleaning_core.join_ok()
+            cleaning_tui.join_ok()
+            asking.join_ok()
+            expiring.join_ok()
+            telling.join_ok()
+            hearing.join_ok()
+            hearing_agents.join_ok()
+            drawing.join_ok()
+            waking.join_ok()
+            dropping.join_ok()
+            typing.join_ok()
+        }
+    } } } }
+    tickets.wake.Herdrs.release(move herdrs)
+    doors.close_drain { move d => d.close() }
+    asked.release_with { move a => { let Asked { times: _, first } = move a; first.close() } }
+    release_app(move app)
+    serve.release_room(move room)
+    code
+}
+
+priv linear struct Listening { listener: std.os.Fd, port: u16, local: str }
+
+priv fn listen_on(text: str) -> Listening needs { Machine } fails { Stop } {
+    let ip = read_listen(text)?.ip
+    let listener = open_listener(text)?
+    let port: Result<u16, std.sys.IoError> = try std.sys.Net.local_port(listener)
+    match port {
+        .Ok(n) => Listening { listener, port: n, local: std.sys.SocketAddr.from_ip(ip, n).text() }
+        .Err(e) => {
+            std.sys.Net.close_quiet(move listener)
+            fail Stop { text: "listen: ${core.text.lower(e.kind.message())}" }
+        }
+    }
+}
+
+/// Answers the Herdr app, if its actions are on.
+priv fn say_what_is_off(s: Settings) -> Option<herdr.actions.App> needs { Machine, std.Log } {
+    let herdr_app: Option<herdr.actions.App> = .None
+    if s.core_socket == "" { std.Log.info("Herdr Core is not followed: set -herdr-core-socket") } else { herdr_app = find_app(s) }
+    if std.sys.which("herdr", .BinaryOnly) is .None { std.Log.warn("Herdr TUI terminals can't open: herdr is not on PATH") }
+    herdr_app
+}
+
+/// Sign-in, or without it only the lock that keeps a second Shepherdr and the access commands away.
+priv fn open_access(s: Settings) -> (Vec<access.Manager>, Option<std.os.Fd>) needs { Machine, std.Log } fails { Stop } {
+    if s.no_sign_in {
+        let lock = access.hold_lock(s.access_path) catch { b => fail Stop { text: "hold access service lock: ${b.text}" } }
+        std.Log.warn("Sign-in is off; every browser that can reach Shepherdr has operator authority")
+        return (Vec.new_linear<access.Manager>(), .Some(move lock))
+    }
+    let (m, link) = access.Manager.open(access.Settings { path: s.access_path.clone(), public_origin: s.public_origin.clone(), lifetime: s.lifetime.clone() }) catch {
+        b => fail Stop { text: b.text }
+    }
+    if link is .Some(l) { print(access.invitation_text(l)) }
+    let one = Vec.new_linear<access.Manager>()
+    one.push_linear(move m)
+    (move one, .None)
+}
+
+priv fn new_epoch() -> str needs { std.sys.Random } fails { Stop } {
+    let bytes = std.sys.Random.bytes(16) catch { _ => fail Stop { text: "read random bytes" } }
+    let out = std.bytes.Bytes.new()
+    for b in bytes { out.push_hex(b.to_u64(), 2, .Lower) }
+    core.text.owned(out)
+}
+
+/// How often the parent has asked for a stop.
+priv struct Asked { times: std.sync.Atomic<u64>, first: std.sync.WaitFlag }
+
+/// Counts what the parent sends: one byte for each signal. The end of the input means that the
+/// parent is gone. The second one ends the wait for requests.
+priv fn hear_parent(asked: std.sync.Shared<Asked>, room: std.sync.Shared<serve.Room>) needs { std.sys.Stdio } {
+    loop {
+        let bytes = std.bytes.Bytes.new()
+        // An input that can't be read can bring no signal either, so it counts as its end.
+        let n = std.sys.Stdio.read_in(mut bytes) ?? 0
+        let more = std.num.max(n, 1)
+        let times = asked.with { a => { let before = a.times.fetch_add(more, .AcqRel); a.first.notify_all(); before + more } }
+        if times > 1 { room.with { r => r.give_up() } }
+        if n == 0 { return }
+    }
+}
+
+/// Answers why requests were cut, or nothing after a clean end.
+priv fn wait_for_requests(asked: std.sync.Shared<Asked>, room: std.sync.Shared<serve.Room>) -> Option<str> {
+    room.with { r =>
+        r.stop()
+        if !r.wait_until_quiet(GRACE) { return .Some("context deadline exceeded") }
+        if r.answering() > 0 && asked.with({ a => a.times.load(.Acquire) }) > 1 { return .Some("context canceled") }
+        .None
+    }
+}
+
+/// A nap fails only when its task is cancelled, and nobody does that.
+fn nap(ms: i64) needs { std.tasks.Tasks } { let _ = try std.tasks.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+
+priv fn say_ready(s: Settings, origin: Option<str>, local: str, is_sharing: bool) needs { std.Log, std.os.Libc, std.sys.Env } {
+    let here = "http://$local"
+    let address = origin ?? (match s.named { .Some(o) => o.text(), .None => here.clone() })
+    let tickets = join_path(s.share_dir, "tickets")
+    let body_time = core.text.show_duration(s.body_time)
+    let command = "shepherdr share FILE"
+    if is_sharing {
+        let program = std.os.self_path() ?? program_name()
+        command = if s.share_socket_given { "$program share -socket ${s.share_socket} FILE" } else { "$program share FILE" }
+    }
+    std.Log.info("Shepherdr is ready", [
+        .Str("address", address), .Str("local_address", here), .Str("herdr_socket", s.herdr_socket),
+        .Str("herdr_core_socket", s.core_socket), .Bool("sign_in_off", s.no_sign_in), .Str("upload_parent", s.upload_parent),
+        .Str("upload_limit", s.upload_limit), .Str("upload_min_rate", s.upload_min_rate), .Str("request_body_time", body_time),
+        .Str("herdr_reply_limit", s.herdr_reply_limit), .Str("share_dir", s.share_dir), .Str("ticket_dir", tickets),
+        .Str("share_limit", s.share_limit), .Str("share_total", s.share_total), .Str("share_command", command),
+    ])
+    if BUILD != "" { std.Log.debug(BUILD) }
+}

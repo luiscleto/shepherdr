@@ -1,0 +1,102 @@
+/// Which actions a workspace has, and what each is about. A snapshot was checked by `project`, so
+/// its workspaces, tabs and panes have ids of their own.
+namespace herdr.tui
+
+/// What a new worktree starts from.
+@derive(Eq, Show)
+pub enum Source { Workspace { id: str }, Folder { path: str } }
+
+@derive(Eq, Show)
+pub struct ActionTarget {
+    /// The workspaces that the action is about.
+    scope: Vec<str>
+    /// The repository's own folder, for a new worktree, or the one that is deleted.
+    checkout_path: str = ""
+    /// Only for a new worktree.
+    source: Option<Source> = .None
+}
+
+/// In the order in which Home has them.
+const ACTIONS: [core.model.home.WorkspaceAction; 4] = [.CreateWorktree, .CloseWorkspace, .CloseGroup, .DeleteCheckout]
+
+/// What `Snapshot.target` needs to know of all workspaces.
+pub struct Checkouts { places: std.BTreeMap<str, Worktree>, roots: std.BTreeMap<str, u64> }
+
+pub fn Snapshot.checkouts(s: Snapshot) -> Checkouts {
+    let c = Checkouts { places: std.BTreeMap.new(), roots: std.BTreeMap.new() }
+    for w in s.workspaces {
+        let place = w.checkout()
+        if place is .In { checkout } && !checkout.linked { c.roots.insert(checkout.repository.clone(), (c.roots.get_cloned(checkout.repository) ?? 0) + 1) }
+        c.places.insert(w.workspace_id.clone(), move place)
+    }
+    c
+}
+
+/// The only one that has the repository itself.
+priv fn Checkouts.is_root(c: Checkouts, p: Checkout) -> bool { !p.linked && c.roots.get_cloned(p.repository) == .Some(1) }
+
+/// What an action of a workspace is about, or nothing if it doesn't have that action.
+pub fn Snapshot.target(s: Snapshot, c: Checkouts, action: core.model.home.WorkspaceAction, id: str) -> Option<ActionTarget> {
+    let own: Option<Checkout> = match c.places.get_view(id)? {
+        .Unusable => return .None
+        .None => .None
+        .In { checkout } => .Some(checkout.clone())
+    }
+    let t = ActionTarget { scope: [id.clone()] }
+    match action {
+        .CreateWorktree => match own {
+            .None => t.source = .Some(.Folder { path: s.folder_of(id)? })
+            .Some(p) => {
+                if !c.is_root(p) { return .None }
+                t.checkout_path = p.path.clone()
+                t.source = .Some(.Workspace { id: id.clone() })
+            }
+        }
+        .CloseWorkspace => if own is .Some(p) && !p.linked { return .None }
+        .CloseGroup => {
+            let p = own?
+            if !c.is_root(p) { return .None }
+            t.scope = []
+            // By id already.
+            c.places.for_each(|each, place| { if place is .In { checkout } && checkout.repository == p.repository { t.scope.push(each.clone()) } })
+        }
+        .DeleteCheckout => {
+            let p = own?
+            if !p.linked || p.path == "" { return .None }
+            t.checkout_path = p.path.clone()
+        }
+        _ => return .None
+    }
+    .Some(t)
+}
+
+/// The same for somebody who asks only once.
+pub fn Snapshot.action(s: Snapshot, action: core.model.home.WorkspaceAction, id: str) -> Option<ActionTarget> { s.target(s.checkouts(), action, id) }
+
+fn Snapshot.actions(s: Snapshot, c: Checkouts, id: str) -> Vec<core.model.home.WorkspaceAction> { [a for a in ACTIONS if s.target(c, a, id) is .Some(_)] }
+
+/// The folder of a workspace outside of a repository: that of its only pane, or else of the pane
+/// in front in its current tab.
+priv fn Snapshot.folder_of(s: Snapshot, id: str) -> Option<str> {
+    let count: u64 = 0
+    let last: u64 = 0
+    for i in 0..s.panes.len() {
+        if s.panes[i].workspace_id == id {
+            count += 1
+            last = i
+        }
+    }
+    if count == 0 { return .None }
+    let folder = s.panes[last].cwd.clone()
+    if count > 1 {
+        let tab = ""
+        for w in s.workspaces { if w.workspace_id == id { tab = w.active_tab_id.clone() } }
+        if tab == "" { return .None }
+        let layouts = [i for i in 0..s.layouts.len() if s.layouts[i].tab_id == tab]
+        if layouts.len() != 1 || s.layouts[layouts[0]].workspace_id != id { return .None }
+        let front = s.layouts[layouts[0]].focused_pane_id.clone()
+        folder = ""
+        for p in s.panes { if front != "" && p.pane_id == front && p.workspace_id == id && p.tab_id == tab { folder = p.cwd.clone() } }
+    }
+    if folder.starts_with("/") { .Some(folder) } else { .None }
+}

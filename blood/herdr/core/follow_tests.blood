@@ -1,0 +1,31 @@
+/// When those who listen hear of a change.
+namespace herdr.core
+
+priv layer Counting(n: std.sync.Shared<std.sync.Atomic<u64>>): Listener {
+    fn heard(s: Snapshot, first: bool) {}
+    fn changed() { n.with { n => { let _ = n.fetch_add(1, .AcqRel) } } }
+    fn published(s: Snapshot, first: bool) {}
+    fn ask_window() {}
+}
+
+/// How often a change is told while an agent has these statuses one after another, and Home always
+/// looks the same.
+priv fn times_told(statuses: Vec<core.model.home.Status>) -> u64 {
+    let (n, board) = (std.sync.Shared.new(std.sync.Atomic.new(0u64)), Board.new(true))
+    let home = Board.side(board).home
+    provide { Counting(n) } {
+        for status in statuses {
+            let agents: Vec<Reported> = [Reported { address: "t1", terminal_id: "1", space: "s", tab: "t", status }]
+            Board.live(board, Projection { snapshot: Snapshot { agents }, home: home.clone() }, false)
+        }
+    }
+    Board.release(move board)
+    let told = n.with { n => n.load(.Acquire) }
+    n.release()
+    told
+}
+
+test "an agent's own status is told though Home shows the same, and nothing is told twice" {
+    // An unseen turn shows as done, whether Herdr Core says done or idle.
+    assert times_told([.Done, .Done, .Idle, .Idle, .Done]) == 3
+}

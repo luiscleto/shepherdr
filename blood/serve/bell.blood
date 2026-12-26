@@ -1,0 +1,61 @@
+/// Tells every connection that joined that something changed.
+namespace serve
+
+priv struct Listener { id: u64, post: Post }
+priv struct Listeners { next: u64, all: Vec<Listener> }
+
+/// One for each thing that changes. Any task may ring it.
+pub struct Bell { priv listeners: std.sync.Mutex<Listeners> }
+
+pub fn Bell.new() -> Bell {
+    Bell { listeners: std.sync.Mutex.new(Listeners { next: 1, all: Vec.new_linear<Listener>() }) }
+}
+
+/// A connection's place at a bell. It holds a handle itself, so that Blood refuses code that forgets
+/// to give it back.
+pub struct Seat { priv id: u64, priv post: Post }
+
+/// Wakes this connection at every ring until `leave`.
+pub fn Bell.join(b: Bell, move post: Post) -> Seat {
+    let own = post.share()
+    b.listeners.with { mut l =>
+        let id = l.next
+        l.next += 1
+        l.all.push_linear(Listener { id, post })
+        Seat { id, post: own }
+    }
+}
+
+pub fn Bell.leave(b: Bell, move seat: Seat) {
+    let Seat { id, post: own } = move seat
+    own.release()
+    let left: Option<Listener> = b.listeners.with { mut l =>
+        let found: Option<u64> = .None
+        for i in 0..l.all.len() { if l.all[i].id == id { found = .Some(i) } }
+        match found {
+            .Some(at) => l.all.try_remove(at)
+            .None => .None
+        }
+    }
+    match move left {
+        .Some(gone) => { let Listener { id: _, post } = move gone; post.release() }
+        .None => {}
+    }
+}
+
+/// Wakes everyone who joined. A waker may not be used while a lock is held, so this collects the
+/// handles first.
+pub fn Bell.ring(b: Bell) {
+    let posts = b.listeners.with { mut l =>
+        let out = Vec.new_linear<Post>()
+        for i in 0..l.all.len() { out.push_linear(l.all[i].post.share()) }
+        out
+    }
+    posts.drain_with { move p => { p.wake(); p.release() } }
+}
+
+pub fn Bell.close(move b: Bell) {
+    let Bell { listeners } = move b
+    let Listeners { next: _, all } = std.sync.Mutex.into_inner(move listeners)
+    all.drain_with { move l => { let Listener { id: _, post } = move l; post.release() } }
+}

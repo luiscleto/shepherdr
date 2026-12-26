@@ -1,0 +1,28 @@
+namespace serve
+
+priv fn asks(headers: str) -> Head {
+    let h = Head.new()
+    let text = "GET / HTTP/1.1\r\nHost: a\r\n$headers\r\n"
+    assert h.step(std.bytes.of_str(text), .Not) is .Done
+    h
+}
+
+test "gzip goes only to a client that takes it" {
+    for yes in ["gzip", "GZIP", "x-gzip", "br, gzip", "gzip, deflate, br, zstd", "*", "gzip;q=0.001", "gzip ; Q=1.000", "a,,\tgzip", "identity;q=0.5, gzip;q=0.5", "*;q=0, gzip", "identity;q=0, *"] {
+        assert takes_gzip(asks("Accept-Encoding: $yes\r\n"))
+    }
+    for no in ["", "br", "gzip;q=0", "gzip;q=0.000", "gzip; q=0.", "*;q=0", "*, gzip;q=0", "gzip, gzip;q=0", "identity, gzip;q=0.9", "*;q=0.5, gzip;q=0.1", "gzipped", "gzip;q=2", "gzip;q=1.001", "gzip;q=0.0001", "gzip;q=x", "gzip;q", "gzip;", "gzip;a=1", "gzip q=1", "\"gzip\""] {
+        assert !takes_gzip(asks("Accept-Encoding: $no\r\n"))
+    }
+    assert !takes_gzip(asks(""))
+    assert takes_gzip(asks("Accept-Encoding: br\r\naccept-encoding: gzip\r\n"))
+    assert !takes_gzip(asks("Accept-Encoding: gzip\r\nAccept-Encoding: gzip;q=0\r\n"))
+}
+
+test "a tag is found in a list of tags" {
+    for yes in ["\"x\"", "W/\"x\"", "\"a\", \"x\"", "\"a,b\" ,W/\"x\"", "*", ",,\"x\"", "\"a\"\"x\""] { assert names_tag(asks("If-None-Match: $yes\r\n"), b"if-none-match", b"\"x\"", false) }
+    for no in ["", "x", "\"X\"", "\"x", "\"a\" x, \"x\"", "w/\"x\"", "W/", "\"a b\", \"x\"", "\"\""] { assert !names_tag(asks("If-None-Match: $no\r\n"), b"if-none-match", b"\"x\"", false) }
+    assert names_tag(asks("If-None-Match: \"a\"\r\nIf-None-Match: \"x\"\r\n"), b"if-none-match", b"\"x\"", false)
+    assert names_tag(asks("If-Match: W/\"x\", \"x\"\r\n"), b"if-match", b"\"x\"", true)
+    assert !names_tag(asks("If-Match: W/\"x\"\r\n"), b"if-match", b"\"x\"", true)
+}

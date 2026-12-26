@@ -1,0 +1,200 @@
+/// What the page and the server say to each other about one terminal.
+namespace core.model.terminal
+
+/// The most bytes of input in one message.
+pub const MOST_INPUT: u64 = 1 << 20
+
+/// How a page opens a terminal: only to watch, to type into it, or to type into it although
+/// another does.
+@derive(Copy, Eq, Show)
+pub enum Mode { Observe, Control, Takeover }
+
+@derive(Eq, Show)
+pub struct Refusal { text: str }
+
+/// What a page asks for when it opens a terminal.
+@derive(Eq, Show)
+pub struct Opening { pane: str, mode: Mode, cols: u64, rows: u64 }
+
+/// What Reader asks for: the output so far.
+@derive(Eq, Show)
+pub struct Reading { pane: str, lines: u64, source: str }
+
+/// Whether a text can be the name of a terminal, so it can't be taken for an option.
+pub fn is_name(name: [u8]) -> bool {
+    if name.len() == 0 || name.len() > 256 { return false }
+    for i in 0..name.len() {
+        let b = name[i]
+        if !std.text.is_ascii_alnum(b) && (i == 0 || (b != '_' && b != ':' && b != '.' && b != '-')) { return false }
+    }
+    true
+}
+
+priv fn pane_of(query: [u8]) -> str fails { Refusal } {
+    let pane = core.text.query_get(query, "pane") ?? []
+    if !is_name(pane) { fail Refusal { text: "pane must be a non-empty Herdr target" } }
+    core.text.owned(pane)
+}
+
+priv fn number_of(query: [u8], name: str, least: u64, most: u64) -> u64 fails { Refusal } {
+    let text = core.text.owned(core.text.query_get(query, name) ?? [])
+    let n = text.parse_i64() ?? -1
+    if n < least.to_i64() || n > most.to_i64() { fail Refusal { text: "$name must be between $least and $most" } }
+    n.to_u64()
+}
+
+pub fn read_opening(query: [u8]) -> Opening fails { Refusal } {
+    let pane = pane_of(query)?
+    let mode: Mode = match core.text.owned(core.text.query_get(query, "mode") ?? []) {
+        "observe" => .Observe
+        "control" => .Control
+        "takeover" => .Takeover
+        _ => fail Refusal { text: "mode must be observe, control, or takeover" }
+    }
+    Opening { pane, mode, cols: number_of(query, "cols", 2, 1000)?, rows: number_of(query, "rows", 1, 1000)? }
+}
+
+pub fn read_reading(query: [u8]) -> Reading fails { Refusal } {
+    let pane = pane_of(query)?
+    let lines = number_of(query, "lines", 1, 20_000)?
+    let source = core.text.owned(core.text.query_get(query, "source") ?? [])
+    if source != "recent" && source != "recent-unwrapped" { fail Refusal { text: "source must be recent or recent-unwrapped" } }
+    Reading { pane, lines, source }
+}
+
+/// The answer to `Reading`.
+@derive(core.json.Data, Eq, Show)
+pub struct Output {
+    ansi: str
+    cols: u64
+    generation: u64
+    rows: u64
+    terminal_id: str
+    /// Whether a full-screen program holds the terminal.
+    @core.json.Data(omit) alternate_screen: bool
+}
+
+/// A piece of a terminal's output. `full` says that it starts from an empty screen.
+@derive(core.json.Data, Eq, Show)
+pub struct Frame {
+    /// Base64. `frame` and `Frame.data` translate.
+    bytes: str
+    encoding: str
+    full: bool
+    height: u64
+    seq: u64
+    @core.json.Data(name: "type") kind: str
+    width: u64
+}
+
+pub fn frame(data: [u8], full: bool, seq: u64, width: u64, height: u64) -> Frame {
+    Frame { bytes: core.text.Base64.write(.Standard, data), encoding: "ansi", full, height, seq, kind: "terminal.frame", width }
+}
+
+pub fn Frame.data(f: Frame) -> Vec<u8> { core.text.Base64.read(.Standard, f.bytes) ?? [] }
+
+/// What became of a key.
+@derive(core.json.Data, Copy, Eq, Show)
+pub enum KeyResult { Accepted, NotSent, Refused, Unknown }
+
+/// What the server says.
+@derive(Eq, Show)
+pub enum Event {
+    Frame { frame: Frame }
+    /// The page controls the terminal; `handle` proves it when it sends files.
+    Controller { handle: str }
+    Status { message: str }
+    InputForwarded { request_id: u64 }
+    KeyDone { request_id: u64, result: KeyResult }
+    Heartbeat
+}
+
+/// Every event but a frame. Their names are in the order of the alphabet.
+@derive(core.json.Data, Eq, Show)
+pub struct Note {
+    @core.json.Data(omit) handle: Option<str> = .None
+    @core.json.Data(omit) message: Option<str> = .None
+    @core.json.Data(omit) request_id: Option<u64> = .None
+    @core.json.Data(omit) result: Option<KeyResult> = .None
+    @core.json.Data(name: "type") kind: str
+}
+
+pub fn Event.write(e: Event) -> str {
+    let note = match e {
+        .Frame { frame } => return text_of(frame)
+        .Controller { handle } => Note { handle: .Some(handle.clone()), kind: "terminal.controller" }
+        .Status { message } => Note { message: .Some(message.clone()), kind: "terminal.status" }
+        .InputForwarded { request_id } => Note { request_id: .Some(request_id), kind: "terminal.input-forwarded" }
+        .KeyDone { request_id, result } => Note { request_id: .Some(request_id), result: .Some(result), kind: "terminal.key-result" }
+        .Heartbeat => Note { kind: "terminal.heartbeat" }
+    }
+    text_of(note)
+}
+
+/// None of these types can fail to be written.
+priv fn text_of<T: core.json.Data>(x: T) -> str { core.text.owned((core.json.write(x, .Line) ?? std.bytes.Bytes.new()).view_of()) }
+
+@derive(core.json.Data)
+pub struct Kind { @core.json.Data(name: "type") kind: str }
+
+priv fn kind_of(message: [u8]) -> str {
+    let k = Kind { kind: "" }
+    core.json.fill(mut k, message, .Whole) ?? 0
+    k.kind
+}
+
+/// Reads the server's events on the page, which takes nothing that isn't exactly one, and no
+/// frame that doesn't follow the one before.
+pub struct Events { last: u64 = 0 }
+
+pub fn Events.read(mut s: Events, message: [u8]) -> Event fails { Refusal } {
+    if kind_of(message) != "terminal.frame" { return read_note(message) ?? fail Refusal { text: "terminal message fields are invalid" } }
+    let bad = "terminal frame fields are invalid"
+    let f: Frame = core.json.read(message, .Exact) ?? fail Refusal { text: bad }
+    if f.kind != "terminal.frame" || f.encoding != "ansi" || f.seq == 0 || f.width == 0 || f.width > 1000 || f.height == 0 || f.height > 1000 { fail Refusal { text: bad } }
+    if s.last == 0 && !f.full { fail Refusal { text: "first terminal frame is not full" } }
+    if s.last > 0 && f.seq <= s.last { fail Refusal { text: "terminal frame sequence is not monotonic" } }
+    if s.last > 0 && !f.full && f.seq != s.last + 1 { fail Refusal { text: "terminal delta frame has a sequence gap" } }
+    // Without the line breaks that `Base64` would skip.
+    if f.bytes.contains("\n") || f.bytes.contains("\r") { fail Refusal { text: "invalid terminal frame bytes" } }
+    core.text.Base64.read(.Standard, f.bytes) catch { _ => fail Refusal { text: "invalid terminal frame bytes" } }
+    s.last = f.seq
+    .Frame { frame: f }
+}
+
+priv fn read_note(message: [u8]) -> Option<Event> {
+    let n: Note = core.json.read(message, .Exact) ?? return .None
+    // Which of the names each kind has, and no others.
+    let has = (n.handle is .Some(_), n.message is .Some(_), n.request_id is .Some(_), n.result is .Some(_))
+    if n.request_id is .Some(0) { return .None }
+    match n.kind {
+        "terminal.heartbeat" => if has == (false, false, false, false) { return .Some(.Heartbeat) }
+        "terminal.controller" => {
+            if has == (true, false, false, false) && n.handle is .Some(handle) && core.model.is_hex(handle, 64) {
+                return .Some(.Controller { handle: handle.clone() })
+            }
+        }
+        "terminal.status" => {
+            if has == (false, true, false, false) && n.message is .Some(text) && units(text) <= 8192 {
+                return .Some(.Status { message: text.clone() })
+            }
+        }
+        "terminal.input-forwarded" => {
+            if has == (false, false, true, false) && n.request_id is .Some(request_id) { return .Some(.InputForwarded { request_id }) }
+        }
+        "terminal.key-result" => {
+            if has == (false, false, true, true) && n.request_id is .Some(request_id) && n.result is .Some(result) {
+                return .Some(.KeyDone { request_id, result })
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+/// A text's length as JavaScript counts it.
+priv fn units(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() { n += if c > 0xFFFF { 2 } else { 1 } }
+    n
+}

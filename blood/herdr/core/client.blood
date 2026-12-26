@@ -1,0 +1,201 @@
+/// What Shepherdr asks of Herdr Core. Each question has a short connection of its own.
+namespace herdr.core
+
+/// Where what happens is written down. The program decides how.
+pub shareable service Log {
+    fn write(level: Level, text: str, facts: [Fact]);
+}
+
+@derive(Copy, Eq, Show)
+pub enum Level { Debug, Info, Warn, Error }
+
+pub struct Fact { name: str, value: str }
+
+pub fn fact(name: str, value: str) -> Fact { Fact { name: name.clone(), value: value.clone() } }
+
+/// One Herdr Core, by the path of its socket.
+pub struct Client {
+    path: str
+    limit: u64
+    /// A version that wasn't tried is told once.
+    priv warned: std.sync.Atomic<bool>
+    /// The number of the last call on any plain connection.
+    priv last_id: std.sync.Atomic<u64>
+}
+
+pub fn Client.new(path: str, limit: u64) -> Client { Client { path: path.clone(), limit, warned: std.sync.Atomic.new(false), last_id: std.sync.Atomic.new(0) } }
+
+/// Checks who answered, and tells once about a version that wasn't tried.
+pub fn Client.check(c: Client, h: Hello) needs { Log } fails { Failure } {
+    if h.check()? is .Some(warning) { c.warn(warning) }
+}
+
+pub fn Client.warn(c: Client, warning: str) needs { Log } { if !c.warned.swap(true, .AcqRel) { Log.write(.Warn, warning, []) } }
+
+fn Client.next_id(c: Client) -> u64 { c.last_id.fetch_add(1, .Relaxed) + 1 }
+
+/// Connects. That and what follows has five seconds, unless `until` is set anew.
+pub fn Client.link(c: Client, mut slot: std.sync.IoSlot) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Failure } {
+    let until = std.sync.wait_clock_ns() + PATIENCE_NS
+    let .Some(fd) = dial(c.path, std.time.seconds(5))? else { fail no_room() }
+    Link.new(move fd, mut slot, c.limit, until)?
+}
+
+/// Connects and says hello.
+pub fn Client.open(c: Client, mut slot: std.sync.IoSlot) -> (Link, Hello) needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Failure } {
+    let l = c.link(mut slot)?
+    match try c.greet(mut l, mut slot) {
+        .Ok(hello) => (l, hello)
+        .Err(f) => {
+            l.close(mut slot)
+            fail f
+        }
+    }
+}
+
+priv fn Client.greet(c: Client, mut l: Link, mut slot: std.sync.IoSlot) -> Hello needs { Log, std.sys.Net, std.sys.Poll } fails { Failure } {
+    let hello: Hello = c.call(mut l, mut slot, "hello", HelloParams { framed: false, generation: GENERATION }) catch { f => fail of_hello(f) }
+    c.check(hello)?
+    hello
+}
+
+/// What it means that Herdr Core refuses the hello.
+fn of_hello(f: Failure) -> Failure {
+    if f is .Refused { code, .. } && code == "unsupported_generation" { cannot_serve("protocol generation $GENERATION") } else { f.clone() }
+}
+
+/// Reads everything Home needs.
+pub fn Client.read(c: Client, mut slot: std.sync.IoSlot) -> Read needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Failure } {
+    let (l, hello) = c.open(mut slot)?
+    let both = try {
+        let list: List = c.call(mut l, mut slot, "terminal.list", Nothing {})?
+        let document: Document = c.call(mut l, mut slot, "doc.get", NameParams { name: DOCUMENT })?
+        (list, document)
+    }
+    l.close(mut slot)
+    let (list, document) = both?
+    Read { id: hello.core.id.clone(), version: hello.version.clone(), terminals: list.terminals.clone(), document: core.json.Raw { doc: document.value.doc.clone() } }
+}
+
+/// Opens a connection on which Herdr Core tells what happens. The state in its answer isn't used:
+/// Home always comes from a complete read.
+pub fn Client.subscribe(c: Client, mut slot: std.sync.IoSlot) -> Link needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Failure } {
+    let (l, _) = c.open(mut slot)?
+    let started: Result<Started, Failure> = try c.call(mut l, mut slot, "events.subscribe", Nothing {})
+    match started {
+        .Ok(s) => if s.seq is .Some(_) { return l } else {
+            l.close(mut slot)
+            fail .Wrong { text: "Herdr Core returned an unexpected subscription response" }
+        }
+        .Err(f) => {
+            l.close(mut slot)
+            fail f
+        }
+    }
+}
+
+/// Whether it can be the address of a terminal of this machine.
+pub fn is_address(address: str) -> bool { address != "" && !address.contains("/") }
+
+/// Why a change wasn't made. `sent` if Herdr Core may have made it all the same.
+@derive(Eq, Show)
+pub struct NotDone { why: Failure, sent: bool }
+
+priv fn not_done(why: Failure, sent: bool) -> NotDone { NotDone { why: why.clone(), sent: sent && !(why is .Refused { .. }) } }
+
+/// One call on a connection of its own. `send` is as in `Link.value_by`.
+priv fn Client.ask<P: core.json.Data, T: core.json.Data>(c: Client, method: str, move params: P, send: |mut Link| -> Result<(), Failure>) -> T needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { NotDone } {
+    let slot = std.sync.IoSlot.new()
+    let answered: Result<T, NotDone> = try {
+        let (l, _) = c.open(mut slot) catch { f => fail not_done(f, false) }
+        let got: Result<T, Failure> = try c.call_by(mut l, mut slot, method, move params, send)
+        l.close(mut slot)
+        match got {
+            .Ok(answer) => answer
+            .Err(f) => fail not_done(f, true)
+        }
+    }
+    let _ = try std.sync.IoSlot.close(move slot)
+    answered?
+}
+
+/// Sets labels on a terminal, or takes away those without a value. Answers the labels it has then.
+pub fn Client.label(c: Client, address: str, move labels: std.BTreeMap<str, str>, send: |mut Link| -> Result<(), Failure>) -> core.json.Object<str> needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { NotDone } {
+    if !is_address(address) { fail not_done(.Wrong { text: "label target is invalid" }, false) }
+    let t: Terminal = c.ask("terminal.label", LabelParams { labels: core.json.Object { entries: move labels }, terminal: address.clone() }, send)?
+    if t.address != address { fail not_done(.Wrong { text: "Herdr Core answered the label for ${core.text.quote(t.address)}" }, true) }
+    t.clone().labels
+}
+
+/// Ends a terminal and answers the state Herdr Core saw. It also answers for one that had already
+/// finished, so whether it was live has to come from a read just before.
+pub fn Client.kill(c: Client, address: str, send: |mut Link| -> Result<(), Failure>) -> str needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { NotDone } {
+    if !is_address(address) { fail not_done(.Wrong { text: "kill target is invalid" }, false) }
+    let e: Ended = c.ask("terminal.kill", TerminalParams { terminal: address.clone() }, send)?
+    if e.address != address { fail not_done(.Wrong { text: "Herdr Core answered the kill for ${core.text.quote(e.address)}" }, true) }
+    e.state.clone()
+}
+
+/// Starts Herdr Core's own shell in a folder, with the labels of the app's space and tab, and
+/// answers its address. The app adds such a terminal when its window next opens, so this is only
+/// for while it is closed.
+pub fn Client.run(c: Client, folder: str, space: str, tab: str, send: |mut Link| -> Result<(), Failure>) -> str needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { NotDone } {
+    let labels: std.BTreeMap<str, str> = std.BTreeMap.new()
+    labels.insert("herdr.space", space.clone())
+    labels.insert("herdr.tab", tab.clone())
+    // A terminal that a Herdr client starts begins with nothing seen.
+    labels.insert(SEEN.clone(), "0")
+    let r: Ran = c.ask("terminal.run", RunParams { cwd: folder.clone(), keep: true, labels: core.json.Object { entries: labels } }, send)?
+    if !is_address(r.address) { fail not_done(.Wrong { text: "Herdr Core answered the run with ${core.text.quote(r.address)}" }, true) }
+    r.address.clone()
+}
+
+/// One terminal as Herdr Core tells about it on an event connection of its own.
+pub struct Watched { terminal: Terminal }
+
+@derive(Eq, Show)
+pub enum Change {
+    Nothing
+    /// The agent stopped working. That is when somebody who looks marks it seen.
+    TurnEnded
+    /// It finished or was removed.
+    Gone
+}
+
+/// Starts to follow a terminal. The answer is for `Watched.start`.
+pub fn Client.watch(c: Client, address: str) -> Talk fails { Failure } {
+    if !is_address(address) { fail .Wrong { text: "follow target is invalid" } }
+    c.begin("events.subscribe", TerminalParams { terminal: address.clone() })?
+}
+
+pub fn Watched.start(f: Followed, address: str) -> Watched fails { Failure } {
+    if f.seq is .None || f.terminals.len() != 1 || f.terminals[0].address != address { fail .Wrong { text: "Herdr Core did not follow terminal ${core.text.quote(address)}" } }
+    Watched { terminal: f.terminals[0].clone() }
+}
+
+/// Takes one event of its connection.
+pub fn Watched.take(mut w: Watched, value: [u8]) -> Change fails { Failure } {
+    let n: Note = read(value, .Whole)?
+    if n.method == "missed" { fail .Wrong { text: "Herdr Core terminal events were missed" } }
+    if n.method != "event" || n.params.terminal != w.terminal.address { return .Nothing }
+    match n.params.kind {
+        "status" => {
+            let d: StatusData = read(n.params.data.doc, .Whole)?
+            w.terminal.status = d.status.clone()
+        }
+        "turn" => {
+            let d: TurnData = core.json.read(n.params.data.doc, .Whole) ?? TurnData { turn: .None }
+            let .Some(turn) = d.turn else { fail .Wrong { text: "Herdr Core sent an unreadable turn" } }
+            w.terminal.turn = turn
+            return .TurnEnded
+        }
+        "labels" => {
+            let d: LabelsData = core.json.read(n.params.data.doc, .Whole) ?? LabelsData { labels: .None }
+            let .Some(labels) = d.labels else { fail .Wrong { text: "Herdr Core sent unreadable labels" } }
+            w.terminal.labels = labels.clone()
+        }
+        "finished" | "removed" => return .Gone
+        _ => {}
+    }
+    .Nothing
+}

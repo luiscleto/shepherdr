@@ -1,0 +1,26 @@
+/// Moments and the time between them, in nanoseconds.
+namespace tickets
+
+const SECOND: i64 = 1_000_000_000
+
+/// Now, as files keep it: to the millisecond, by the clock of UTC.
+fn now() -> core.text.Time needs { std.sys.Clock } { core.text.Time.stored(exactly_now()) }
+
+fn exactly_now() -> core.text.Time needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    let part = ((ns % SECOND) + SECOND) % SECOND
+    core.text.Time { seconds: (ns - part) / SECOND, nanos: part.to_u32(), offset: 0 }
+}
+
+/// How two moments compare, wherever their clocks stand.
+fn compare(a: core.text.Time, b: core.text.Time) -> std.Ordering { if a.seconds != b.seconds { a.seconds.cmp(b.seconds) } else { a.nanos.cmp(b.nanos) } }
+
+fn is_before(a: core.text.Time, b: core.text.Time) -> bool { compare(a, b) == .Less }
+
+/// How long after `b` it was at `a`, up to about 292 years either way.
+fn since(a: core.text.Time, b: core.text.Time) -> i64 { a.seconds.saturating_sub(b.seconds).saturating_mul(SECOND).saturating_add(a.nanos.to_i64() - b.nanos.to_i64()) }
+
+fn is_set(t: core.text.Time) -> bool { t.seconds != core.text.NO_TIME.seconds || t.nanos != 0 }
+
+/// Since 1970, in milliseconds
+pub fn millis(t: core.text.Time) -> i64 { t.seconds.saturating_mul(1000).saturating_add((t.nanos / 1_000_000).to_i64()) }

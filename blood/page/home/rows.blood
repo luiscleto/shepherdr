@@ -1,0 +1,500 @@
+/// The rows of Home's list: spaces, tabs and terminals, one inside the other.
+namespace page.home
+
+@derive(Copy)
+struct SpaceNodes { section: page.dom.Node, heading: page.dom.Node }
+
+/// A row that opens the picker.
+@derive(Copy)
+struct PickNodes { row: page.dom.Node, usable: bool, name: page.dom.Node, summary: page.dom.Node, badge: page.dom.Node, badges: [page.dom.Node; 6] }
+
+/// A workspace with its worktrees.
+@derive(Copy)
+struct SetNodes {
+    section: page.dom.Node, header: page.dom.Node, press: page.dom.Node, marker: page.dom.Node, heading: page.dom.Node
+    title: page.dom.Node, summary: page.dom.Node, body: page.dom.Node, contents: page.dom.Node, badges: [page.dom.Node; 6]
+}
+
+/// A space that lists its tabs.
+@derive(Copy)
+struct TabsNodes {
+    section: page.dom.Node, heading: page.dom.Node, header: page.dom.Node, press: page.dom.Node, marker: page.dom.Node
+    heading_text: page.dom.Node, title: page.dom.Node, summary: page.dom.Node, body: page.dom.Node, list: page.dom.Node, badges: [page.dom.Node; 6]
+}
+
+/// A tab in the picker.
+@derive(Copy)
+struct GroupNodes { group: page.dom.Node, heading: page.dom.Node, title: page.dom.Node, current: page.dom.Node, list: page.dom.Node }
+
+@derive(Copy)
+struct PinnedNodes { section: page.dom.Node, heading: page.dom.Node, list: page.dom.Node }
+
+@derive(Copy)
+struct RowNodes {
+    row: page.dom.Node, usable: bool, name: page.dom.Node, agent: page.dom.Node, status: page.dom.Node, meta: page.dom.Node
+    pin: page.dom.Node
+}
+
+/// What one drawing of Home used, by the names in the maps above.
+struct Used {
+    spaces: std.SecureMap<str, bool>, sets: std.SecureMap<str, bool>, listed: std.SecureMap<str, bool>, pinned: std.SecureMap<str, bool>
+    tab_rows: std.SecureMap<str, bool>, groups: std.SecureMap<str, bool>, panes: std.SecureMap<str, bool>
+}
+
+fn Used.new(key: std.crypto.SipKey) -> Used {
+    Used {
+        spaces: std.SecureMap.with_key(key), sets: std.SecureMap.with_key(key), listed: std.SecureMap.with_key(key), pinned: std.SecureMap.with_key(key)
+        tab_rows: std.SecureMap.with_key(key), groups: std.SecureMap.with_key(key), panes: std.SecureMap.with_key(key)
+    }
+}
+
+/// Workspaces with worktrees, and spaces that list their tabs, open and close.
+fn View.folds(v: View, w: core.model.home.Workspace, one: Shown) -> bool { one.inner.len() > 0 || lists_tabs(v.herdr(), w) }
+
+fn View.draw_all(
+    mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, shown: Vec<Shown>, usable: bool, filtering: bool, empty: bool
+    mut list: Vec<page.dom.Node>, mut u: Used
+) {
+    let menus = v.managed()
+    let folds: Vec<str> = []
+    for one in shown {
+        let .Some(w) = space(h, one.at) else { continue }
+        if !v.folds(w, one) { continue }
+        folds.push(w.id.clone())
+        if v.opened.contains_str(w.id) { continue }
+        let c = (if lists_tabs(v.herdr(), w) { w.agent_counts } else { w.group_agent_counts }) ?? no_counts()
+        v.opened.insert(w.id.clone(), c.working > 0 || c.blocked > 0)
+    }
+    d.flag(v.expand, .Hidden, filtering || folds.len() == 0)
+    let tools: Vec<page.dom.Node> = [v.filter, v.expand]
+    if menus && v.offers.contains(Item.NewSpace) && (v.herdr() == Herdr.Tui || (h.actions is .Some(a) && a.contains(core.model.home.HomeAction.CreateSpace))) {
+        tools.push(v.new_space)
+    }
+    d.fill(v.tools, tools.view_of())
+    list.push(v.tools)
+    // The empty state takes the list's place, below the tools.
+    if empty { list.push(v.empty) }
+    if folds.len() > 0 && !filtering { d.text(v.expand, if v.any_closed(folds) { "Expand all" } else { "Collapse all" }) }
+    if filtering && shown.len() == 0 { list.push(v.no_matches) }
+    for one in shown {
+        let .Some(w) = space(h, one.at) else { continue }
+        if one.inner.len() > 0 {
+            u.sets.insert(w.id.clone(), true)
+            list.push(v.draw_set(mut d, h, one, usable, filtering))
+        } else if lists_tabs(v.herdr(), w) {
+            list.push(v.draw_tabs(mut d, h, one.at, one.tabs, false, usable, menus, filtering, mut u))
+        } else {
+            list.push(v.draw_space(mut d, h, one.at, one.tabs, usable, menus, false, w.agent_counts ?? no_counts(), true))
+        }
+    }
+}
+
+fn View.is_open(v: View, id: str) -> bool { v.opened.get_cloned_str(id) ?? false }
+
+fn View.any_closed(v: View, folds: Vec<str>) -> bool {
+    for id in folds { if !v.is_open(id) { return true } }
+    false
+}
+
+/// A space as one row, or as its name if it has no terminals. `tabs` are those a filter or a view
+/// leaves.
+fn View.draw_space(
+    mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, at: Space, tabs: Vec<Group>, usable: bool, menus: bool, bare: bool
+    counts: core.model.home.AgentCounts, own_counts: bool
+) -> page.dom.Node {
+    let .Some(w) = space(h, at) else { return NONE }
+    let n = v.spaces.get_cloned_str(w.id) ?? v.make_space(mut d, w.id)
+    let total = terminal_count(w)
+    if total == 0 {
+        let menu = menus && v.has_menu(w)
+        d.class(n.section, if menu { "workspace workspace-heading-menu" } else { "workspace" })
+        d.class(n.heading, if bare { "visually-hidden" } else { "workspace-title" })
+        d.text(n.heading, w.label)
+        if menu {
+            let m = v.space_menu(mut d, w)
+            d.class(m.root, "workspace-menu workspace-menu-heading")
+            d.fill(n.section, [n.heading, m.root])
+        } else {
+            d.fill(n.section, [n.heading])
+        }
+        return n.section
+    }
+    d.class(n.heading, "visually-hidden")
+    if total == 1 && first_terminal(w, at) is .Some(s) && terminal(h, s) is .Some(t) {
+        d.class(n.section, "workspace")
+        d.text(n.heading, t.title)
+        let row = v.draw_row(mut d, h, s, false, usable, false)
+        let whole = v.terminal_action_row(mut d, h, s, row, menus, true, false)
+        d.fill(n.section, [n.heading, whole])
+        return n.section
+    }
+    d.class(n.section, "workspace workspace-multiple-terminals")
+    d.text(n.heading, w.label)
+    let c = if own_counts { counts } else { w.agent_counts ?? no_counts() }
+    let text = "Choose a terminal in ${w.label}, $total terminals"
+    let row = v.draw_pick(mut d, w.id, .None, w.label, text, total, c, usable)
+    let whole = v.space_action_row(mut d, w, row, menus)
+    d.fill(n.section, [n.heading, whole])
+    n.section
+}
+
+fn View.make_space(mut v: View, mut d: page.dom.Tree, id: str) -> SpaceNodes {
+    let n = SpaceNodes { section: d.make(.Section, "workspace", ""), heading: d.make(.H2, "", "") }
+    v.headings += 1
+    d.attr(n.heading, .Id, "workspace-heading-${v.headings}")
+    d.attr(n.section, .AriaLabelledby, "workspace-heading-${v.headings}")
+    d.put(n.heading, n.section, NONE)
+    v.spaces.insert(id.clone(), n)
+    n
+}
+
+/// A workspace with its worktrees under it.
+fn View.draw_set(mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, one: Shown, usable: bool, forced: bool) -> page.dom.Node {
+    let .Some(w) = space(h, one.at) else { return NONE }
+    let n = v.sets.get_cloned_str(w.id) ?? v.make_set(mut d, w.id)
+    let open = forced || v.is_open(w.id)
+    let counts = w.group_agent_counts ?? no_counts()
+    d.attr(n.press, .AriaExpanded, if open { "true" } else { "false" })
+    d.attr(n.press, .AriaLabel, "${if open { "Collapse" } else { "Expand" }} ${w.label} worktrees")
+    d.text(n.marker, if open { "⌄" } else { "›" })
+    d.text(n.title, w.label)
+    summarize(mut d, n.summary, mut n.badges, counts)
+    v.sets.insert(w.id.clone(), n)
+    d.flag(n.body, .Hidden, !open)
+    let own = group_count(one.tabs)
+    if own > 0 {
+        let row = v.draw_space(mut d, h, one.at, one.tabs, usable, v.managed(), true, if own > 1 { counts } else { w.agent_counts ?? no_counts() }, true)
+        if own == 1 {
+            let main = first_of(d, row, "terminal-main")
+            if main != NONE {
+                let meta = first_of(d, main, "terminal-meta")
+                if d.parent(n.summary) != main || d.next(n.summary) != meta { d.put(n.summary, main, meta) }
+            }
+            let press = first_of(d, row, "terminal-row")
+            let sum = totals(counts)
+            if press != NONE && sum != "" {
+                let label = d.value_of(press, .AriaLabel)
+                if label != "" { d.attr(press, .AriaLabel, "$label, workspace totals: $sum") }
+            }
+        } else {
+            d.lift(n.summary)
+        }
+        d.fill(n.header, [n.press, row])
+    } else {
+        if d.parent(n.summary) != n.heading { d.put(n.summary, n.heading, NONE) }
+        let whole = v.space_action_row(mut d, w, n.heading, v.managed())
+        d.fill(n.header, [n.press, whole])
+    }
+    let inner = [v.draw_space(mut d, h, x.at, x.tabs, usable, v.managed(), false, no_counts(), false) for x in one.inner]
+    d.fill(n.contents, inner.view_of())
+    n.section
+}
+
+/// The first element inside `n` with this class.
+priv fn first_of(d: page.dom.Tree, n: page.dom.Node, class: str) -> page.dom.Node {
+    for k in d.item(n).kids {
+        let c = d.item(k).class.clone()
+        if c == class || c.starts_with("$class ") { return k }
+        let found = first_of(d, k, class)
+        if found != NONE { return found }
+    }
+    NONE
+}
+
+priv fn no_badges() -> [page.dom.Node; 6] { [NONE; 6] }
+
+fn View.make_set(mut v: View, mut d: page.dom.Tree, id: str) -> SetNodes {
+    let n = SetNodes {
+        section: d.make(.Section, "workspace-set", ""), header: d.make(.Div, "workspace-set-header", ""), press: d.button("workspace-set-disclosure", "", TOGGLE)
+        marker: d.make(.Span, "workspace-set-marker", ""), heading: d.make(.Span, "workspace-set-heading", ""), title: d.make(.Span, "workspace-set-title", "")
+        summary: d.make(.Span, "workspace-set-summary", ""), body: d.make(.Div, "workspace-set-body", ""), contents: d.make(.Div, "workspace-set-contents", "")
+        badges: no_badges()
+    }
+    d.on(n.press, TOGGLE, id, "")
+    d.attr(n.marker, .AriaHidden, "true")
+    d.add(n.heading, [n.title, n.summary])
+    d.put(n.marker, n.press, NONE)
+    v.sets_made += 1
+    d.attr(n.body, .Id, "workspace-set-contents-${v.sets_made}")
+    d.attr(n.press, .AriaControls, "workspace-set-contents-${v.sets_made}")
+    d.put(n.contents, n.body, NONE)
+    d.add(n.header, [n.press, n.heading])
+    d.add(n.section, [n.header, n.body])
+    n
+}
+
+/// A space of Herdr Core with a row for each of `tabs`. In Blocked and Error, `plain`, there is
+/// nothing to open or close.
+fn View.draw_tabs(
+    mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, at: Space, tabs: Vec<Group>, plain: bool, usable: bool, menus: bool, forced: bool, mut u: Used
+) -> page.dom.Node {
+    let .Some(w) = space(h, at) else { return NONE }
+    // What stood for it while it had one tab doesn't now.
+    let _ = v.spaces.remove(w.id)
+    let _ = v.picks.remove(w.id)
+    u.listed.insert(w.id.clone(), true)
+    let n = v.listed.get_cloned_str(w.id) ?? v.make_tabs(mut d, w.id)
+    let open = forced || v.is_open(w.id)
+    let counts = w.agent_counts ?? no_counts()
+    d.text(n.heading, w.label)
+    d.text(n.title, w.label)
+    summarize(mut d, n.summary, mut n.badges, counts)
+    v.listed.insert(w.id.clone(), n)
+    d.flag(n.body, .Hidden, !open)
+    if plain {
+        d.class(n.heading_text, "workspace-set-heading space-tabs-plain")
+        d.fill(n.header, [n.heading_text])
+    } else {
+        d.class(n.heading_text, "workspace-set-heading")
+        d.attr(n.press, .AriaExpanded, if open { "true" } else { "false" })
+        let sum = totals(counts)
+        d.attr(n.press, .AriaLabel, "${if open { "Collapse" } else { "Expand" }} ${w.label} tabs${if sum == "" { "" } else { ", $sum" }}")
+        d.text(n.marker, if open { "⌄" } else { "›" })
+        d.fill(n.press, [n.marker, n.heading_text])
+        let whole = v.space_action_row(mut d, w, n.press, menus)
+        d.fill(n.header, [whole])
+    }
+    let rows = [v.draw_tab(mut d, h, at, g.tab, usable, menus, mut u) for g in tabs]
+    d.fill(n.list, rows.view_of())
+    n.section
+}
+
+fn View.make_tabs(mut v: View, mut d: page.dom.Tree, id: str) -> TabsNodes {
+    let n = TabsNodes {
+        section: d.make(.Section, "workspace-set space-tabs", ""), heading: d.make(.H2, "visually-hidden", "")
+        header: d.make(.Div, "workspace-set-header space-tabs-header", ""), press: d.button("workspace-set-disclosure space-tabs-disclosure", "", TOGGLE)
+        marker: d.make(.Span, "workspace-set-marker", ""), heading_text: d.make(.Span, "workspace-set-heading", "")
+        title: d.make(.Span, "workspace-set-title", ""), summary: d.make(.Span, "workspace-set-summary", "")
+        body: d.make(.Div, "workspace-set-body", ""), list: d.make(.Ul, "terminal-list space-tabs-list", ""), badges: no_badges()
+    }
+    v.lists_made += 1
+    d.attr(n.heading, .Id, "space-tabs-heading-${v.lists_made}")
+    d.attr(n.section, .AriaLabelledby, "space-tabs-heading-${v.lists_made}")
+    d.on(n.press, TOGGLE, id, "")
+    d.attr(n.marker, .AriaHidden, "true")
+    d.add(n.heading_text, [n.title, n.summary])
+    d.attr(n.body, .Id, "space-tabs-contents-${v.lists_made}")
+    d.attr(n.press, .AriaControls, "space-tabs-contents-${v.lists_made}")
+    let contents = d.make(.Div, "workspace-set-contents", "")
+    d.put(n.list, contents, NONE)
+    d.put(contents, n.body, NONE)
+    d.add(n.section, [n.heading, n.header, n.body])
+    n
+}
+
+/// A tab with one terminal opens that. A split one opens the picker.
+fn View.draw_tab(
+    mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, at: Space, i: u64, usable: bool, menus: bool, mut u: Used
+) -> page.dom.Node {
+    let .Some(w) = space(h, at) else { return NONE }
+    let .Some(t) = w.tabs.get_view(i) else { return NONE }
+    let key = tab_key(w.id, t.id)
+    u.tab_rows.insert(key.clone(), true)
+    let item = v.tab_items.get_cloned_str(key) ?? d.make(.Li, "", "")
+    v.tab_items.insert(key.clone(), item)
+    if t.terminals.len() == 1 {
+        let s = Spot { space: at, tab: i, terminal: 0 }
+        let row = v.draw_row(mut d, h, s, true, usable, true)
+        let whole = v.terminal_action_row(mut d, h, s, row, menus, false, true)
+        d.fill(item, [whole])
+        return item
+    }
+    let total = t.terminals.len()
+    let text = "Choose a terminal in ${t.label}, space ${w.label}, $total terminals"
+    let row = v.draw_pick(mut d, w.id, .Some(t.id.clone()), t.label, text, total, tab_counts(t), usable)
+    let whole = v.tab_action_row(mut d, w, t, key, row, menus)
+    d.fill(item, [whole])
+    item
+}
+
+fn View.draw_pinned(mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, at: Space, usable: bool, mut u: Used) -> Option<page.dom.Node> {
+    let .Some(w) = space(h, at) else { return .None }
+    let tabs = groups(w, .Pinned)
+    if tabs.len() == 0 { return .None }
+    u.pinned.insert(w.id.clone(), true)
+    let n = v.pinned_spaces.get_cloned_str(w.id) ?? {
+        let n = PinnedNodes {
+            section: d.make(.Section, "workspace pinned-space", ""), heading: d.make(.H2, "workspace-title", ""), list: d.make(.Ul, "terminal-list", "")
+        }
+        v.headings += 1
+        d.attr(n.heading, .Id, "pinned-heading-${v.headings}")
+        d.attr(n.section, .AriaLabelledby, "pinned-heading-${v.headings}")
+        d.add(n.section, [n.heading, n.list])
+        v.pinned_spaces.insert(w.id.clone(), n)
+        n
+    }
+    d.text(n.heading, w.label)
+    let items: Vec<page.dom.Node> = []
+    for g in tabs {
+        for i in g.terminals {
+            let s = Spot { space: at, tab: g.tab, terminal: i }
+            let .Some(t) = terminal(h, s) else { continue }
+            let pane = t.pane_id.clone()
+            let item = v.pinned_items.get_cloned_str(pane) ?? d.make(.Li, "", "")
+            v.pinned_items.insert(pane.clone(), item)
+            let as_tab = lists_tabs(v.herdr(), w) && w.tabs.get_view(g.tab) is .Some(one) && one.terminals.len() == 1
+            let row = v.draw_row(mut d, h, s, shows_tabs(w), usable, as_tab)
+            d.fill(item, [row])
+            items.push(item)
+        }
+    }
+    d.fill(n.list, items.view_of())
+    .Some(n.section)
+}
+
+/// Shows the counts that aren't 0.
+priv fn summarize(mut d: page.dom.Tree, summary: page.dom.Node, mut badges: [page.dom.Node; 6], counts: core.model.home.AgentCounts) {
+    let list: Vec<page.dom.Node> = []
+    for i in 0..STATUSES.len() {
+        let n = count(counts, STATUSES[i])
+        if n == 0 { continue }
+        if badges[i] == NONE { badges[i] = d.make(.Span, "workspace-summary-status workspace-summary-${word(STATUSES[i])}", "") }
+        d.text(badges[i], "$n ${word(STATUSES[i])}")
+        list.push(badges[i])
+    }
+    d.fill(summary, list.view_of())
+}
+
+/// The row that opens the picker for a space, or for one tab of it.
+fn View.draw_pick(
+    mut v: View, mut d: page.dom.Tree, id: str, tab: Option<str>, name: str, text: str, total: u64, counts: core.model.home.AgentCounts, usable: bool
+) -> page.dom.Node {
+    let key = if tab is .Some(t) { tab_key(id, t) } else { id.clone() }
+    let known = if tab.is_some() { v.tab_picks.get_cloned_str(key) } else { v.picks.get_cloned_str(key) }
+    let n = if known is .Some(n) && n.usable == usable { n } else { make_pick(mut d, id, tab, key, usable) }
+    d.class(n.row, if usable { "terminal-row workspace-terminal-trigger" } else { "terminal-row workspace-terminal-trigger terminal-row-stale" })
+    if usable {
+        let sum = totals(counts)
+        d.attr(n.row, .AriaLabel, if sum == "" { text.clone() } else { "$text, $sum" })
+    }
+    d.text(n.name, name)
+    d.text(n.badge, "$total")
+    summarize(mut d, n.summary, mut n.badges, counts)
+    if tab.is_some() { v.tab_picks.insert(move key, n) } else { v.picks.insert(move key, n) }
+    n.row
+}
+
+priv fn make_pick(mut d: page.dom.Tree, id: str, tab: Option<str>, key: str, usable: bool) -> PickNodes {
+    let row = if usable { d.button("", "", PICK) } else { d.make(.Div, "", "") }
+    if usable { d.on(row, if tab.is_some() { PICK_TAB } else { PICK }, id, tab ?? "") }
+    d.attr(row, .WorkspaceKey, key)
+    let main = d.make(.Span, "terminal-main", "")
+    let name = d.make(.Span, "terminal-name", "")
+    let summary = d.make(.Span, "workspace-set-summary workspace-picker-summary", "")
+    d.add(main, [name, summary])
+    let control = d.make(.Span, "terminal-picker-control", "")
+    let badge = d.make(.Span, "terminal-count-badge", "")
+    let chevron = d.make(.Span, "terminal-chevron", "")
+    for n in [badge, chevron] { d.attr(n, .AriaHidden, "true") }
+    d.add(control, [badge, chevron])
+    d.add(row, [main, control])
+    PickNodes { row, usable, name, summary, badge, badges: no_badges() }
+}
+
+/// A terminal's own row. With `as_tab` it has its tab's name, and what is in the tab beneath.
+fn View.draw_row(mut v: View, mut d: page.dom.Tree, h: core.model.home.Home, s: Spot, tabs: bool, usable: bool, as_tab: bool) -> page.dom.Node {
+    let .Some(w) = space(h, s.space) else { return NONE }
+    let .Some(in_tab) = tab(h, s) else { return NONE }
+    let .Some(t) = terminal(h, s) else { return NONE }
+    v.known.insert(t.pane_id.clone(), true)
+    let known = v.rows.get_cloned_str(t.pane_id)
+    let n = if known is .Some(n) && n.usable == usable { n } else { make_row(mut d, t.pane_id, usable) }
+    d.class(n.row, if usable { "terminal-row" } else { "terminal-row terminal-row-stale" })
+    if usable { d.attr(n.row, .AriaLabel, if as_tab { spoken_tab(w, in_tab, t) } else { spoken(w, in_tab, t, tabs, v.herdr()) }) }
+    let label = if as_tab { in_tab.label.clone() } else { t.title.clone() }
+    d.text(n.name, label)
+    let agent = if t.agent is .Some(a) { a.name.clone() } else { "" }
+    let first = if as_tab { t.title.clone() } else { w.label.clone() }
+    let both = first != label || (!as_tab && terminal_count(w) > 1)
+    let second = if both { first.clone() } else { "" }
+    if agent != "" && agent != label && agent != first {
+        if both { second.push(" · ") }
+        second.push(agent)
+    }
+    d.text(n.agent, second)
+    d.flag(n.agent, .Hidden, second == "")
+    let status = if t.agent is .Some(a) { word(a.status) } else { "" }
+    d.class(n.status, if status == "" { "" } else { "status status-$status" })
+    d.text(n.status, status)
+    d.flag(n.status, .Hidden, status == "")
+    if !is_pinned(t) {
+        if n.pin != NONE { d.lift(n.pin) }
+        n.pin = NONE
+    } else {
+        if n.pin == NONE { n.pin = make_pin(mut d) }
+        if d.parent(n.pin) != n.meta || d.next(n.pin) != NONE { d.put(n.pin, n.meta, NONE) }
+    }
+    v.rows.insert(t.pane_id.clone(), n)
+    n.row
+}
+
+priv fn make_row(mut d: page.dom.Tree, pane: str, usable: bool) -> RowNodes {
+    let row = if usable { d.button("", "", OPEN) } else { d.make(.Div, "", "") }
+    if usable {
+        d.on(row, OPEN, pane, "")
+        d.attr(row, .PaneId, pane)
+    }
+    let main = d.make(.Span, "terminal-main", "")
+    let name = d.make(.Span, "terminal-name", "")
+    let agent = d.make(.Span, "terminal-agent", "")
+    let status = d.make(.Span, "status", "")
+    let meta = d.make(.Span, "terminal-meta", "")
+    let chevron = d.make(.Span, "terminal-chevron", "")
+    d.attr(chevron, .AriaHidden, "true")
+    d.add(meta, [agent, status])
+    d.add(main, [name, meta])
+    d.add(row, [main, chevron])
+    d.attr(row, .PaneKey, pane)
+    RowNodes { row, usable, name, agent, status, meta, pin: NONE }
+}
+
+priv fn make_pin(mut d: page.dom.Tree) -> page.dom.Node {
+    let pin = d.make(.Span, "terminal-pin", "")
+    d.attr(pin, .Role, "img")
+    d.attr(pin, .AriaLabel, "Pinned")
+    d.attr(pin, .Title, "Pinned")
+    let icon = d.make(.Svg, "", "")
+    d.attr(icon, .ViewBox, "0 0 16 16")
+    d.attr(icon, .AriaHidden, "true")
+    d.attr(icon, .Focusable, "false")
+    let path = d.make(.Path, "", "")
+    d.attr(path, .D, "M5.5 1.5h5l-1 4 2.5 2.5v1.5h-3.25V15L8 15.5 7.25 15V9.5H4V8l2.5-2.5z")
+    d.put(path, icon, NONE)
+    d.put(icon, pin, NONE)
+    pin
+}
+
+/// Drops what stands for things that are gone.
+fn View.prune(mut v: View, mut d: page.dom.Tree, u: Used) {
+    for id in v.spaces.keys() {
+        if u.spaces.contains_str(id) { continue }
+        let _ = v.spaces.remove(id)
+        let _ = v.picks.remove(id)
+        v.drop_menu(mut d, .Space(id.clone()))
+    }
+    for id in v.sets.keys() {
+        if u.sets.contains_str(id) { continue }
+        if v.sets.remove(id) is .Some(n) { d.lift(n.summary) }
+    }
+    for key in v.groups.keys() { if !u.groups.contains_str(key) { let _ = v.groups.remove(key) } }
+    for id in v.listed.keys() {
+        if u.listed.contains_str(id) { continue }
+        let _ = v.listed.remove(id)
+        if !u.spaces.contains_str(id) { v.drop_menu(mut d, .Space(id.clone())) }
+    }
+    for id in v.pinned_spaces.keys() { if !u.pinned.contains_str(id) { let _ = v.pinned_spaces.remove(id) } }
+    for key in v.tab_items.keys() {
+        if u.tab_rows.contains_str(key) { continue }
+        let _ = v.tab_items.remove(key)
+        let _ = v.tab_picks.remove(key)
+        v.drop_menu(mut d, .Tab(key.clone()))
+    }
+    for pane in v.rows.keys() {
+        if u.panes.contains_str(pane) { continue }
+        let _ = v.rows.remove(pane)
+        let _ = v.items.remove(pane)
+        let _ = v.pinned_items.remove(pane)
+        let _ = v.known.remove(pane)
+        v.drop_menu(mut d, .Terminal(pane.clone()))
+    }
+}

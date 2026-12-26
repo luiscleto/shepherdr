@@ -1,0 +1,132 @@
+/// Text for people and logs, where what can't be seen shows as a code.
+namespace core.text
+
+/// As Go's `%q` writes it.
+pub fn quote(text: [u8]) -> str {
+    let out = "\""
+    let at: u64 = 0
+    while at < text.len() {
+        let c = char_at(text, at)
+        push_escaped(mut out, c, text[at], '"')
+        at += c.width
+    }
+    out.push("\"")
+    out
+}
+
+/// One character between apostrophes, as Go's `%q` writes a character.
+pub fn quote_char(cp: u32) -> str {
+    let out = "'"
+    push_escaped(mut out, Char { cp, width: 4 }, 0, '\'')
+    out.push("'")
+    out
+}
+
+priv fn push_escaped(mut out: str, c: Char, byte: u8, mark: u8) {
+    if c.is_broken() {
+        out.push("\\x")
+        out.push_hex_u64(byte.to_u64(), 2)
+        return
+    }
+    if c.cp == mark.to_u32() || c.cp == 92 {
+        out.push("\\")
+        out.push_scalar(c.cp)
+        return
+    }
+    if is_print(c.cp) {
+        out.push_scalar(c.cp)
+        return
+    }
+    let short = match c.cp { 7 => "\\a", 8 => "\\b", 12 => "\\f", 10 => "\\n", 13 => "\\r", 9 => "\\t", 11 => "\\v", _ => "" }
+    if short != "" {
+        out.push(short)
+    } else if c.cp < 32 || c.cp == 127 {
+        out.push("\\x")
+        out.push_hex_u64(c.cp.to_u64(), 2)
+    } else if c.cp < 0x10000 {
+        out.push("\\u")
+        out.push_hex_u64(c.cp.to_u64(), 4)
+    } else {
+        out.push("\\U")
+        out.push_hex_u64(c.cp.to_u64(), 8)
+    }
+}
+
+/// A value in a log line: in quotes only where it needs them.
+pub fn log_value(text: [u8]) -> str {
+    let plain = text.len() > 0
+    let at: u64 = 0
+    while plain && at < text.len() {
+        let c = char_at(text, at)
+        plain = if c.cp < 128 { c.cp > 32 && c.cp != 34 && c.cp != 61 } else { c.cp != BAD && is_print(c.cp) }
+        at += c.width
+    }
+    if plain { owned(text) } else { quote(text) }
+}
+
+/// A value in the query of an address.
+pub fn query_value(text: [u8]) -> str {
+    let out = ""
+    for b in text {
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push_byte(b & 127)
+        } else if b == ' ' {
+            out.push("+")
+        } else {
+            out.push("%")
+            out.push_hex_u64_upper(b.to_u64(), 2)
+        }
+    }
+    out
+}
+
+/// Followed by spaces up to `width` characters.
+pub fn padded(text: [u8], width: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(text)
+    for _ in count(text)..std.num.max(width, count(text)) { out.push_byte(' ') }
+    out
+}
+
+/// The first value of a name in an address's query, without its escapes, or nothing. As in Go,
+/// parts with a `;` or a broken escape don't count.
+pub fn query_get(query: [u8], name: str) -> Option<Vec<u8>> {
+    let parts: u64 = 1
+    for b in query { if b == '&' { parts += 1 } }
+    // Go gives up on longer ones.
+    if parts > 10_000 { return .None }
+    let start: u64 = 0
+    while start < query.len() {
+        let end = start
+        while end < query.len() && query[end] != '&' { end += 1 }
+        let split = start
+        while split < end && query[split] != '=' { split += 1 }
+        let usable = true
+        for i in start..end { if query[i] == ';' { usable = false } }
+        if usable && end > start && unescaped(query[start..split]) is .Some(key) && core.text.owned(key) == name {
+            if unescaped(query[std.num.min(split + 1, end)..end]) is .Some(value) { return .Some(value.clone()) }
+        }
+        start = end + 1
+    }
+    .None
+}
+
+priv fn unescaped(text: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text[at]
+        at += 1
+        if b == '%' {
+            if at + 2 > text.len() || !std.text.is_ascii_hexdigit(text[at]) || !std.text.is_ascii_hexdigit(text[at + 1]) { return .None }
+            let v = text[at..at + 2]
+            let from: u64 = 0
+            b = (v.parse_u64(16, mut from) ?? 0).to_u8()
+            at += 2
+        } else if b == '+' {
+            b = ' '
+        }
+        out.push(b)
+    }
+    .Some(out)
+}

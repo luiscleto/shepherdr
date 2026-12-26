@@ -1,0 +1,377 @@
+/// Saving the person's changes, and keeping what they wrote until it is saved. A ticket can change
+/// under their hands, a reply can fail to come, and they can be on another page by then.
+namespace page.tickets
+
+/// What the person wrote and chose on a ticket, while they are elsewhere.
+pub struct Draft { number: u64, comment: str, note: str, option: Option<str>, approval: Option<Verdict>, revision: u64 }
+
+@derive(core.json.Data, Eq)
+pub struct Send { source: str, text: str }
+
+@derive(core.json.Data, Eq)
+pub struct Body {
+    number: u64
+    @core.json.Data(omit) answer: Option<Verdict>
+    @core.json.Data(omit) key: Option<str>
+    @core.json.Data(omit) option: Option<str>
+    @core.json.Data(omit) project: Option<str>
+    @core.json.Data(omit) revision: Option<u64>
+    @core.json.Data(omit) send: Option<Send>
+    /// Shepherdr refuses a save that would do something other than what the page shows.
+    @core.json.Data(omit) send_offered: Option<bool>
+    @core.json.Data(omit) terminal: Option<Picked>
+    @core.json.Data(omit) text: Option<str>
+    @core.json.Data(omit) ticket: Option<u64>
+    @core.json.Data(omit) title: Option<str>
+    @core.json.Data(omit) to: Option<str>
+    @core.json.Data(omit) watcher: Option<str>
+}
+
+pub fn body_for(number: u64) -> Body {
+    Body {
+        number, answer: .None, key: .None, option: .None, project: .None, revision: .None, send: .None, send_offered: .None, terminal: .None
+        text: .None, ticket: .None, title: .None, to: .None, watcher: .None
+    }
+}
+
+/// A change as it was sent. `changes` is how long the trail was then.
+pub struct SentChange { change: Change, body: Body, changes: u64 }
+
+/// A change on its way. It outlasts the ticket's view, so leaving and coming back can't send another.
+pub struct Going {
+    ask: u32, sent: SentChange
+    /// The view it was made in.
+    visit: u32
+    /// What to say once an answer is saved without Send.
+    after: Option<Vec<El>>
+}
+
+/// A change that may not have been saved, or wasn't, and that nobody was there to be told of.
+pub struct Unsaved { number: u64, change: Change, text: str, unsure: bool }
+
+fn unsaved_text(u: Unsaved) -> str {
+    let what = match u.change { .Answer => "Your answer", .Comment => "Your comment", .Edit => "Your edit", _ => "Your last change" }
+    let kept = "What you wrote is still under Edit."
+    if !u.unsure { return "$what wasn't saved. ${u.text}${if u.change == Change.Edit { " $kept" } else { "" }}" }
+    "$what may not have been saved. ${match u.change {
+        .Answer => "Check it, then save it again."
+        .Edit => kept
+        .Comment => "Check the trail, and add it again if it isn't there."
+        _ => "Check this ticket, and try again if nothing changed."
+    }}"
+}
+
+/// Whether an answer or a comment is in the ticket's trail.
+priv fn was_saved(t: Ticket, s: SentChange) -> bool {
+    let .Some(trail) = t.trail else { return false }
+    let text = page.home.trimmed(s.body.text ?? "")
+    for i in std.num.min(s.changes, trail.len())..trail.len() {
+        let e = trail[i]
+        if e.who.kind != Being.Person { continue }
+        if s.change == Change.Comment {
+            if e.what == What.Commented && page.home.trimmed(e.text) == text { return true }
+        } else if e.answer is .Some(a) && s.body.answer == .Some(a.kind) && a.option == (s.body.option ?? "") && page.home.trimmed(a.note) == text {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether what the person answers is another question now.
+priv fn differs(a: Ticket, b: Ticket) -> bool {
+    a.kind != b.kind || a.title != b.title || body_text(a) != body_text(b) || a.options != b.options || [f.id.clone() for f in a.files] != [f.id.clone() for f in b.files]
+}
+
+/// The ticket to open once this one is answered: the one after it on the list, or the first when it
+/// was the last. The list may have lost it already, so its place comes from when it was asked.
+fn next_for_you(list: Vec<Ticket>, among: Vec<u64>, number: u64, asked_at: i64) -> Option<u64> {
+    let rest = [i for i in for_you(list, among) if list[i].number != number]
+    for i in rest {
+        let since = waiting_since(list[i])
+        if since > asked_at || (since == asked_at && list[i].number > number) { return .Some(list[i].number) }
+    }
+    if rest.len() > 0 { .Some(list[rest[0]].number) } else { .None }
+}
+
+fn View.saves(v: View, number: u64) -> Option<Change> {
+    for g in v.going { if g.sent.body.number == number { return .Some(g.sent.change) } }
+    .None
+}
+
+/// Whether the open ticket stays as it is while its answer is on its way. The live list can have the
+/// answer first, and it isn't from elsewhere.
+fn View.held(v: View, number: u64) -> bool {
+    v.open is .Some(o) && o.number == number && o.detail.is_some() && v.saves(number) == .Some(.Answer)
+}
+
+/// Makes one change at a time to a ticket, and ignores any other. An answer or a comment has a name,
+/// the same one when it is sent again because no reply came, so it is saved only once.
+fn View.change(mut v: View, mut d: page.dom.Tree, mut o: One, change: Change, move body: Body, after: Option<Vec<El>>, now: f64) -> bool {
+    let number = o.number
+    if v.closed || v.saves(number).is_some() || (v.appeared is .Some(at) && now - at < DOUBLE_TAP) { return false }
+    let sent = SentChange { change, body: move body, changes: if o.detail is .Some(t) { t.changes } else { 0 } }
+    if change == Change.Answer || change == Change.Comment {
+        let again = false
+        for old in v.unsure {
+            let same = old.body.clone()
+            same.key = .None
+            if old.change == change && same == sent.body {
+                sent = old.clone()
+                again = true
+                break
+            }
+        }
+        if !again { sent.body.key = .Some(v.keys.next()) }
+    }
+    v.unsaved.retain { u => u.number != number }
+    v.asks += 1
+    d.out.ask_tickets(v.asks, change.path(), written(sent.body))
+    v.going.push(Going { ask: v.asks, sent: move sent, visit: o.visit, after: after.clone() })
+    true
+}
+
+/// A reply to a change. Gives whether it was one.
+fn View.changed(mut v: View, mut d: page.dom.Tree, b: Board, key: u32, answer: Outcome, now: f64) -> bool {
+    let found: Option<Going> = .None
+    for g in v.going { if g.ask == key { found = .Some(g.clone()) } }
+    let .Some(g) = found else { return false }
+    v.going.retain { x => x.ask != key }
+    let (change, number) = (g.sent.change, g.sent.body.number)
+    let text = g.sent.body.text ?? ""
+    let (ok, unsure, ticket) = (answer.ok, answer.unsure, answer.ticket.clone())
+    let open = std.mem.replace(mut v.open, .None)
+    if change == Change.Answer || change == Change.Comment {
+        // The live list can have shown it saved before the wait for a reply ended.
+        if unsure && open is .Some(o) && o.number == number && o.detail is .Some(t) && was_saved(t, g.sent) {
+            ok = true
+            unsure = false
+            ticket = .Some(t.clone())
+        }
+        let name = g.sent.body.key.clone()
+        v.unsure.retain { s => s.body.key != name }
+        if unsure { v.unsure.push(g.sent.clone()) }
+    }
+    let sheet = v.settle_over(mut d, key, change, answer, now)
+    if ok && change == Change.Edit { v.edits.retain { e => e.number != number } }
+    let known = answer.reason == "stale" || answer.reason == "already_answered"
+    let here = open is .Some(o) && o.visit == g.visit
+    if move open is .Some(o) {
+        if ticket is .Some(t) { v.take(mut d, mut o, t, if ok { .Some(change) } else { .None }, now) }
+        if o.number == number && ok && change == Change.Comment { o.commented(mut d, text) }
+        // A changed or already answered question says so above the ticket.
+        if here && !ok && !known {
+            match change {
+                .Answer => o.said = .Text(answer.text.clone())
+                .Comment | .Finish => o.comment_said = answer.text.clone()
+                .StopWaiting => o.waits_said = answer.text.clone()
+                .RemoveWatcher => {
+                    o.watch_said = answer.text.clone()
+                    d.attr(o.watchers.toggle, .AriaExpanded, "true")
+                }
+                _ => {}
+            }
+        }
+        if ok && change == Change.Answer && here { o.write_note(mut d, "") }
+        // The next row is under the finger now.
+        if ok && change == Change.StopWaiting && here { v.moved = now }
+        v.open = .Some(o)
+    }
+    // Of an edit whose sheet they closed meanwhile, the ticket says that it failed.
+    if !here || (change == Change.Edit && !sheet) {
+        if ok && change == Change.Comment { for x in mut v.drafts { if x.number == number && x.comment == text { x.comment = "" } } }
+        if !ok && !known {
+            v.unsaved.retain { u => u.number != number }
+            v.unsaved.push(Unsaved { number, change, text: answer.text.clone(), unsure })
+        }
+    }
+    if ok && change == Change.Answer { v.answered(mut d, b, number, g.after.clone()) }
+    true
+}
+
+/// Shows the ticket as it is now. A question that changed, or was answered elsewhere, while the
+/// person had it open says so, whatever brought the ticket. `own` is the change that did, once made.
+fn View.take(mut v: View, mut d: page.dom.Tree, mut o: One, t: Ticket, own: Option<Change>, now: f64) {
+    let before = o.detail.clone()
+    if o.number != t.number || before is .Some(was) && t.changes < was.changes { return }
+    v.failed = .None
+    v.fresh = true
+    o.detail = .Some(t.clone())
+    let late = [s.clone() for s in v.unsure if s.body.number == t.number && was_saved(t, s)]
+    v.unsure.retain { s => s.body.number != t.number || !was_saved(t, s) }
+    for s in late {
+        if s.change == Change.Comment {
+            o.commented(mut d, s.body.text ?? "")
+        } else {
+            if o.note == (s.body.text ?? "") { o.write_note(mut d, "") }
+            o.look_again(false)
+        }
+        let change = s.change
+        v.unsaved.retain { u => u.number != t.number || u.change != change }
+    }
+    if before is .None && v.saved is .Some(s) && s.on == .Some(t.number) { v.appeared = .Some(now) }
+    let word = question_word(t.kind)
+    let seen: Option<u64> = if before is .Some(was) { .Some(was.revision) } else { o.seen }
+    if t.state == State.ForYou {
+        if before is .Some(was) && was.state != State.ForYou {
+            let changed = t.kind != Kind.Task && differs(was, t)
+            o.look_again(changed)
+            o.notify(if t.kind == Kind.Task {
+                "You've been asked to review this."
+            } else if changed {
+                "You've been asked again, and the question has changed. Look at it again before you answer."
+            } else {
+                "You've been asked again."
+            })
+        } else if seen is .Some(revision) && revision != t.revision {
+            o.look_again(true)
+            o.notify("This $word has changed. Look at it again before you answer.")
+        }
+    } else if before is .Some(was) && was.state == State.ForYou && own != .Some(.Answer) && own != .Some(.Drop) {
+        o.notify(if late.any(|s| s.change == Change.Answer) {
+            "Your earlier answer was saved after all. The answer below is the one that counts."
+        } else if t.answer.is_some() {
+            "This was already answered, in another window or on another device. The answer below is the one that counts."
+        } else if t.state == State.Dropped {
+            "This $word was dropped."
+        } else if t.kind == Kind.Task {
+            "This no longer waits for your review."
+        } else {
+            ""
+        })
+    }
+}
+
+priv fn One.notify(mut o: One, text: str) { o.notice = if text == "" { [] } else { [words(text)] } }
+
+/// Opens the next ticket for the person, or the list. Someone who has left the answered ticket
+/// meanwhile stays where they are.
+priv fn View.answered(mut v: View, mut d: page.dom.Tree, b: Board, number: u64, after: Option<Vec<El>>) {
+    let here = v.open is .Some(o) && o.number == number
+    if here && v.open is .Some(o) { v.keep_draft(o) }
+    // A comment they haven't sent is still there when they come back.
+    for x in mut v.drafts {
+        if x.number != number { continue }
+        x.note = ""
+        x.option = .None
+        x.approval = .None
+    }
+    v.drafts.retain { x => x.number != number || page.home.trimmed(x.comment) != "" }
+    v.picks.retain { p => p.number != number }
+    if !here { return }
+    let detail: Option<Ticket> = if v.open is .Some(o) { o.detail.clone() } else { .None }
+    let .Some(t) = detail else { return }
+    let next = next_for_you(b.list.tickets, filtered(b.list, v.at.route.filter), number, t.asked_at)
+    v.saved = .Some(Saved { number, after: after.clone(), changes: t.changes, delivery: t.delivery.clone(), on: next })
+    // The next ticket has nothing chosen, even from an earlier visit, so only a choice made now can
+    // be saved.
+    for x in mut v.drafts {
+        if next != .Some(x.number) { continue }
+        x.option = .None
+        x.approval = .None
+    }
+    if std.mem.replace(mut v.open, .None) is .Some(o) { v.drop_view(mut d, o.element) }
+    v.wants.push(.Instead(Route { file: "", filter: v.at.route.filter.clone(), list: .None, number: next }))
+}
+
+/// Keeps what the person would lose if this view went away.
+fn View.keep_draft(mut v: View, o: One) {
+    let .Some(t) = o.detail else { return }
+    let number = o.number
+    v.drafts.retain { x => x.number != number }
+    v.drafts.push(Draft { number, comment: o.comment.clone(), note: o.note.clone(), option: o.option.clone(), approval: o.approval, revision: t.revision })
+}
+
+// What the person does on the open ticket
+
+/// Clears the choice, because it was made before the question was asked again or changed. The note
+/// stays. A changed question also says so beside the choices and above the buttons, since the notice
+/// at the top can be off the screen.
+priv fn One.look_again(mut o: One, changed: bool) {
+    o.option = .None
+    o.approval = .None
+    o.changed = changed
+    o.touched()
+}
+
+/// Drops what was said about the answer, except that the question changed, which stays until the
+/// person chooses again.
+fn One.touched(mut o: One) { o.said = if o.changed && o.option.is_none() && o.approval.is_none() { .LookAgain } else { .Nothing } }
+
+fn One.chosen(o: One) -> Option<Chosen> {
+    let .Some(t) = o.detail else { return .None }
+    if t.kind == Kind.Decision {
+        let .Some(option) = o.option else { return .None }
+        return .Some(Chosen { kind: .Choice, option: option.clone(), note: o.note.clone() })
+    }
+    let .Some(kind) = o.approval else { return .None }
+    .Some(Chosen { kind, option: "", note: o.note.clone() })
+}
+
+priv fn One.write_note(mut o: One, mut d: page.dom.Tree, text: str) {
+    o.note = text.clone()
+    d.out.value(o.note_box, text)
+}
+
+/// A comment was added. Anything written since it was sent stays.
+priv fn One.commented(mut o: One, mut d: page.dom.Tree, text: str) {
+    if o.comment == text {
+        o.comment = ""
+        d.out.value(o.comment_box, "")
+    }
+    o.comment_said = "Comment added."
+}
+
+fn View.save_answer(mut v: View, mut d: page.dom.Tree, b: Board, mut o: One, send: bool, now: f64) {
+    let .Some(t) = o.detail.clone() else { return }
+    // The buttons just changed, so the tap, or a held key, was meant for what was there before.
+    if now - o.offered < DOUBLE_TAP {
+        o.offered = now
+        return
+    }
+    let .Some(chosen) = o.chosen() else {
+        if o.changed { o.touched() } else {
+            o.said = .Text(if t.kind == Kind.Decision { "Choose one first." } else { "Choose Approve or Ask for changes first." })
+        }
+        return
+    }
+    if chosen.kind == Verdict.Changes && page.home.trimmed(o.note) == "" {
+        o.said = .Text("Say what should change.")
+        d.focus(o.note_box)
+        d.out.bring_into_view(o.note_box)
+        return
+    }
+    let now_sends = sending(b, t, latest(b, t), .Some(chosen.clone()), v.marks)
+    let body = body_for(t.number)
+    body.answer = .Some(chosen.kind)
+    body.revision = .Some(t.revision)
+    body.text = .Some(o.note.clone())
+    if t.kind == Kind.Decision { body.option = .Some(chosen.option.clone()) }
+    if send {
+        let .Some(to) = now_sends.to else { return }
+        let .Some(text) = now_sends.text else { return }
+        body.send = .Some(Send { source: to.source.clone(), text: text.clone() })
+    } else {
+        body.send_offered = .Some(now_sends.to.is_some())
+    }
+    // Saving without Send wakes whom the page said, as it said it when tapped.
+    o.said = .Nothing
+    let _ = v.change(mut d, mut o, .Answer, body, if send { .None } else { now_sends.after.clone() }, now)
+}
+
+fn View.save_comment(mut v: View, mut d: page.dom.Tree, mut o: One, now: f64) {
+    if page.home.trimmed(o.comment) == "" {
+        o.comment_said = "Write a comment first."
+        d.focus(o.comment_box)
+        d.out.bring_into_view(o.comment_box)
+        return
+    }
+    let body = body_for(o.number)
+    body.text = .Some(o.comment.clone())
+    o.comment_said = ""
+    let _ = v.change(mut d, mut o, .Comment, body, .None, now)
+}
+
+fn View.finish(mut v: View, mut d: page.dom.Tree, mut o: One, now: f64) {
+    o.comment_said = ""
+    let _ = v.change(mut d, mut o, .Finish, body_for(o.number), .None, now)
+}

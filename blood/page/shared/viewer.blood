@@ -1,0 +1,336 @@
+/// The preview of one file over a page, with its picture, sound, video or text. A file's text is
+/// somebody else's: it shows as text or as Markdown, never as a page.
+namespace page.shared
+
+/// How much of a text shows.
+priv const VIEWED: u32 = 1 << 20
+/// A page with more elements than this takes seconds to lay out on a slow phone. Markdown that makes
+/// more opens Raw, and Rendered shows its start.
+priv const MOST_ELEMENTS: u64 = 30_000
+priv const NOT_SHOWN: str = "This file couldn't be shown. Download it to open it."
+
+/// The text of a file, as Markdown too if its name says so.
+priv struct Reading {
+    /// The question to the server that is under way, or 0.
+    key: u32
+    text: str, more: bool
+    raw: page.dom.Node
+    marked: Option<Marked>
+}
+
+priv struct Marked {
+    rendered: page.dom.Node, pick_rendered: page.dom.Node, pick_raw: page.dom.Node
+    /// The text was read, but Rendered isn't made yet. `asked` waits for the browser's reading of
+    /// its links.
+    asked: Vec<str>
+    /// How many elements all of it makes, if that is too many and its start isn't shown yet.
+    too_many: Option<u64>
+}
+
+priv struct Preview { id: str, backdrop: page.dom.Node, element: page.dom.Node, foot: page.dom.Node, player: page.dom.Node, opened: f64, reading: Option<Reading> }
+
+pub struct Viewer {
+    /// Where previews show. The page puts it over itself.
+    layer: page.dom.Node
+    /// What Back is called, for who can't see where it goes.
+    back: str
+    open: Option<Preview>
+    asks: u32
+    painter: page.tickets.Painter
+    known: page.markdown.Addresses
+}
+
+/// The numbers of questions to the server start after `first`.
+pub fn Viewer.new(mut d: page.dom.Tree, key: std.crypto.SipKey, first: u32) -> Viewer {
+    Viewer {
+        layer: d.make(.Div, "", ""), back: "", open: .None, asks: first
+        painter: page.tickets.Painter.new(key, OPEN_LINK), known: page.markdown.Addresses.new(key)
+    }
+}
+
+pub fn Viewer.file(v: Viewer) -> str { if v.open is .Some(p) { p.id.clone() } else { "" } }
+
+/// Opens a file, or updates its foot if it is open already.
+pub fn Viewer.show(mut v: Viewer, mut d: page.dom.Tree, f: page.tickets.File, move foot: Vec<page.tickets.El>, now: f64) {
+    if v.file() != f.id {
+        v.close(mut d)
+        v.build(mut d, f, now)
+    }
+    if v.open is .Some(p) { v.painter.paint(mut d, p.foot, foot) }
+}
+
+/// Gives whether one was open.
+pub fn Viewer.close(mut v: Viewer, mut d: page.dom.Tree) -> bool {
+    let .Some(p) = std.mem.replace(mut v.open, .None) else { return false }
+    d.lift(p.backdrop)
+    d.lift(p.element)
+    v.painter.forget()
+    true
+}
+
+/// A tap right after the preview opened was meant for what was there before.
+pub fn Viewer.is_new(v: Viewer, now: f64) -> bool { v.open is .Some(p) && now - p.opened < DOUBLE_TAP }
+
+priv fn Viewer.build(mut v: Viewer, mut d: page.dom.Tree, f: page.tickets.File, now: f64) {
+    let backdrop = d.make(.Div, "shared-backdrop", "")
+    d.on(backdrop, CLOSE_VIEWER, "", "")
+    let element = d.make(.Section, "viewer", "")
+    d.attr(element, .Role, "dialog")
+    d.attr(element, .AriaModal, "true")
+    d.attr(element, .AriaLabel, f.name)
+    let head = d.make(.Header, "terminal-header", "")
+    let back = d.button("terminal-home", "Back", CLOSE_VIEWER)
+    d.attr(back, .AriaLabel, v.back)
+    let title = d.make(.Div, "terminal-title", "")
+    d.add(title, [d.make(.H1, "shared-title viewer-name", f.name), d.make(.Span, "terminal-connection", "${f.tag} · ${size_text(f.size)}")])
+    d.add(head, [back, title])
+    let stage = d.make(.Div, "viewer-stage", "")
+    let foot = d.make(.Div, "viewer-foot", "")
+    d.add(element, [head, stage, foot])
+    let p = Preview { id: f.id.clone(), backdrop, element, foot, player: page.dom.NONE, opened: now, reading: .None }
+    match f.kind {
+        .Image => {
+            let image = d.make(.Img, "", "")
+            d.attr(image, .Alt, f.name)
+            d.out.show_file(image, f.id, false)
+            d.add(stage, [image])
+        }
+        .Video => {
+            let video = d.make(.Video, "", "")
+            for a in [page.dom.Attr.Controls, .Playsinline] { d.attr(video, a, "") }
+            d.attr(video, .Preload, "metadata")
+            d.out.show_file(video, f.id, false)
+            d.add(stage, [video])
+        }
+        .Text => {
+            v.asks += 1
+            p.reading = .Some(read_into(mut d, stage, f, v.asks))
+            d.out.read_file(v.asks, f.id, VIEWED)
+        }
+        .Audio | .Pdf | .Other => {
+            let card = d.make(.Div, "viewer-doc", "")
+            d.add(card, [d.make(.Div, "doc-glyph", f.tag), d.make(.H2, "", f.name)])
+            if f.kind == page.tickets.FileKind.Audio {
+                p.player = d.make(.Audio, "", "")
+                d.attr(p.player, .Controls, "")
+                d.attr(p.player, .Preload, "metadata")
+                d.attr(p.player, .AriaLabel, f.name)
+                d.out.show_file(p.player, f.id, false)
+                d.add(card, [p.player])
+            } else {
+                let why = if f.kind == page.tickets.FileKind.Pdf {
+                    "Download the PDF to open it in your phone's or computer's PDF viewer."
+                } else {
+                    "Shepherdr doesn't show this kind of file. Download it to open it."
+                }
+                d.add(card, [d.make(.P, "", why), download_button(mut d, f.id)])
+            }
+            d.add(stage, [card])
+        }
+    }
+    v.open = .Some(move p)
+    d.fill(v.layer, [backdrop, element])
+    d.focus(back)
+}
+
+priv fn download_button(mut d: page.dom.Tree, id: str) -> page.dom.Node {
+    let n = d.button("home-action-primary", "Download", DOWNLOAD)
+    d.on(n, DOWNLOAD, id, "")
+    n
+}
+
+priv fn is_markdown(name: str) -> bool {
+    let end = core.text.lower(name)
+    end.ends_with(".md") || end.ends_with(".markdown")
+}
+
+priv fn read_into(mut d: page.dom.Tree, stage: page.dom.Node, f: page.tickets.File, key: u32) -> Reading {
+    let raw = d.make(.Pre, "viewer-text", "Loading…")
+    d.attr(raw, .Tabindex, "0")
+    let r = Reading { key, text: "", more: f.size > VIEWED.to_u64(), raw, marked: .None }
+    if !is_markdown(f.name) {
+        d.add(stage, [raw])
+        return r
+    }
+    let box = d.make(.Div, "viewer-md", "")
+    let rendered = d.make(.Div, "viewer-rendered", "Loading…")
+    d.attr(rendered, .Tabindex, "0")
+    let views = d.make(.Div, "t-switch", "")
+    d.attr(views, .Role, "group")
+    let m = Marked { rendered, pick_rendered: d.button("", "Rendered", SHOW_RENDERED), pick_raw: d.button("", "Raw", SHOW_RAW), asked: [], too_many: .None }
+    d.add(views, [m.pick_rendered, m.pick_raw])
+    d.add(box, [rendered, raw, views])
+    d.add(stage, [box])
+    m.pick(mut d, raw, false)
+    r.marked = .Some(move m)
+    r
+}
+
+priv fn Marked.pick(m: Marked, mut d: page.dom.Tree, raw: page.dom.Node, shows_raw: bool) {
+    d.attr(m.pick_rendered, .AriaPressed, if shows_raw { "false" } else { "true" })
+    d.attr(m.pick_raw, .AriaPressed, if shows_raw { "true" } else { "false" })
+    d.flag(m.rendered, .Hidden, shows_raw)
+    d.flag(raw, .Hidden, !shows_raw)
+}
+
+/// Whether the question was the viewer's.
+pub fn Viewer.replied(mut v: Viewer, mut d: page.dom.Tree, key: u32, status: u32, body: str) -> bool {
+    let .Some(p) = std.mem.replace(mut v.open, .None) else { return false }
+    let mine = p.reading is .Some(r) && r.key == key && key != 0
+    if mine && std.mem.replace(mut p.reading, .None) is .Some(r) {
+        r.key = 0
+        v.take(mut d, mut r, if status >= 200 && status < 300 { .Some(body.clone()) } else { .None })
+        p.reading = .Some(move r)
+    }
+    v.open = .Some(move p)
+    mine
+}
+
+priv fn Viewer.take(mut v: Viewer, mut d: page.dom.Tree, mut r: Reading, text: Option<str>) {
+    let .Some(read) = text else {
+        d.text(r.raw, NOT_SHOWN)
+        if r.marked is .Some(m) { d.text(m.rendered, NOT_SHOWN) }
+        return
+    }
+    d.text(r.raw, read)
+    if r.more {
+        d.words(r.raw, "\n\n")
+        d.add(r.raw, [cut_note(mut d, "1 MB")])
+    }
+    let .Some(m) = std.mem.replace(mut r.marked, .None) else { return }
+    r.text = read.clone()
+    let _ = v.known.want(page.markdown.read(split_front(read).body))
+    m.asked = std.mem.take(mut v.known.wanted)
+    if m.asked.len() > 0 { d.out.read_links(m.asked) } else { v.render(mut d, r, mut m) }
+    r.marked = .Some(move m)
+}
+
+/// Whether the browser is reading addresses for it.
+pub fn Viewer.waits(v: Viewer) -> bool { v.open is .Some(p) && p.reading is .Some(r) && r.marked is .Some(m) && m.asked.len() > 0 }
+
+/// The browser's reading of the addresses that `replied` asked about.
+pub fn Viewer.links(mut v: Viewer, mut d: page.dom.Tree, answers: Vec<str>) {
+    let .Some(p) = std.mem.replace(mut v.open, .None) else { return }
+    if p.reading is .Some(r) && r.marked is .Some(waiting) && waiting.asked.len() > 0 {
+        let m = waiting.clone()
+        v.known.learn(std.mem.take(mut m.asked), answers)
+        v.render(mut d, r, mut m)
+        let done = r.clone()
+        done.marked = .Some(move m)
+        p.reading = .Some(move done)
+    }
+    v.open = .Some(move p)
+}
+
+priv fn Viewer.render(v: Viewer, mut d: page.dom.Tree, r: Reading, mut m: Marked) {
+    let count = v.count(r.text)
+    d.text(m.rendered, "")
+    if count > MOST_ELEMENTS {
+        m.too_many = .Some(count)
+        m.pick(mut d, r.raw, true)
+        return
+    }
+    let list: Vec<page.dom.Node> = [v.markdown(mut d, r.text)]
+    if r.more { list.push(cut_note(mut d, "1 MB")) }
+    d.fill(m.rendered, list)
+}
+
+/// Shows Rendered or Raw. Both come from what was read once.
+pub fn Viewer.pick(mut v: Viewer, mut d: page.dom.Tree, shows_raw: bool) {
+    let .Some(p) = v.open else { return }
+    let .Some(r) = p.reading else { return }
+    let .Some(m) = r.marked else { return }
+    m.pick(mut d, r.raw, shows_raw)
+    if shows_raw { return }
+    let .Some(count) = m.too_many else { return }
+    let start = v.start(mut d, r.text, count)
+    d.fill(m.rendered, start)
+    let after = p.clone()
+    let read = r.clone()
+    let marked = m.clone()
+    marked.too_many = .None
+    read.marked = .Some(move marked)
+    after.reading = .Some(move read)
+    v.open = .Some(move after)
+}
+
+/// As much of the start of a text, to a line's end, as stays within `MOST_ELEMENTS`.
+priv fn Viewer.start(v: Viewer, mut d: page.dom.Tree, text: str, all: u64) -> Vec<page.dom.Node> {
+    let (end, count) = (text.len(), all)
+    let whole = std.bytes.of_str(text)
+    for _ in 0..8 {
+        let cut = (end.to_f64() * MOST_ELEMENTS.to_f64() / count.to_f64() / 1.25).to_u64()
+        let line = cut
+        while line > 0 && !(line < text.len() && text.byte(line) == '\n') { line -= 1 }
+        end = line
+        // A single long line is cut between two characters.
+        if line == 0 {
+            end = cut
+            while end > 0 && end < text.len() && text.byte(end) & 0xC0 == 0x80 { end -= 1 }
+        }
+        let some = core.text.owned(whole.view_of()[0..end])
+        count = v.count(some)
+        if count <= MOST_ELEMENTS { return [v.markdown(mut d, some), cut_note(mut d, size_text(end))] }
+    }
+    [cut_note(mut d, size_text(0))]
+}
+
+/// How many elements a text makes. They are made apart from the page to count them.
+priv fn Viewer.count(v: Viewer, text: str) -> u64 {
+    let apart = page.dom.Tree.new()
+    let host = v.markdown(mut apart, text)
+    // Neither the page itself nor the element around it all counts.
+    if apart.knows(host) { apart.items.len() - 2 } else { 0 }
+}
+
+/// A text with the rules of ticket text. Front matter shows as it is written, like code.
+priv fn Viewer.markdown(v: Viewer, mut d: page.dom.Tree, text: str) -> page.dom.Node {
+    let parts = split_front(text)
+    let host = page.markdown.draw(mut d, page.markdown.read(parts.body), v.known, OPEN_LINK)
+    if parts.front is .Some(front) {
+        let pre = d.make(.Pre, "", "")
+        d.attr(pre, .Dir, "auto")
+        d.add(pre, [d.make(.Code, "", front)])
+        let kids = d.item(host).kids.clone()
+        d.put(pre, host, if kids.len() > 0 { kids[0] } else { page.dom.NONE })
+    }
+    host
+}
+
+priv struct Parts { front: Option<str>, body: str }
+
+/// Front matter is what is between a first line of `---` and the next one, or `...`.
+priv fn split_front(text: str) -> Parts {
+    let whole = Parts { front: .None, body: text.clone() }
+    if !text.starts_with("---") { return whole }
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for i in 3..lines[0].len() { if lines[0].byte(i) != ' ' && lines[0].byte(i) != '\t' { return whole } }
+    for i in 1..lines.len() {
+        let line = page.home.trimmed(lines[i])
+        if line != "---" && line != "..." { continue }
+        let front = [lines[k].clone() for k in 0..i + 1]
+        let body = [lines[k].clone() for k in i + 1..lines.len()]
+        return Parts { front: .Some(std.text.join(front, "\n")), body: std.text.join(body, "\n") }
+    }
+    whole
+}
+
+priv fn cut_note(mut d: page.dom.Tree, size: str) -> page.dom.Node {
+    d.make(.Em, "viewer-text-note", "Showing the first $size. Download the file to see the rest.")
+}
+
+/// The browser can't play a sound: the file can still be downloaded.
+pub fn Viewer.broken(mut v: Viewer, mut d: page.dom.Tree, n: page.dom.Node) {
+    let .Some(p) = v.open else { return }
+    if n != p.player || n == page.dom.NONE { return }
+    let note = d.make(.P, "", "This browser couldn't play this file. Download it to open it.")
+    d.attr(note, .Role, "status")
+    let card = d.parent(n)
+    let kids = [k for k in d.item(card).kids if k != n]
+    kids.push(note)
+    kids.push(download_button(mut d, p.id))
+    d.fill(card, kids)
+    let after = p.clone()
+    after.player = page.dom.NONE
+    v.open = .Some(move after)
+}

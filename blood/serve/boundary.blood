@@ -1,0 +1,160 @@
+/// Which addresses may be used, and from which pages. Checked before any route.
+namespace serve
+
+/// One address of this server, and the origin a browser sends for its pages.
+priv struct Place { host: str, origin: str }
+
+/// Which addresses are this server's own. Made only from checked ones.
+pub struct Boundary { priv places: Vec<Place>, priv sign_in: bool }
+
+priv const WRONG_ADDRESS: str = "This address cannot use Shepherdr."
+priv const WRONG_REQUEST: str = "This request cannot use Shepherdr."
+priv const NOT_FOUND: str = "Not found."
+priv const SIGN_IN: str = "Sign in again."
+
+/// Nothing is configured, so everything is refused.
+pub fn Boundary.shut() -> Boundary { Boundary { places: [], sign_in: false } }
+
+/// Sign-in is off: only this machine's own names with the listening port, and `named`, a private
+/// HTTPS address.
+pub fn Boundary.no_sign_in(port: u16, named: Option<core.Origin>) -> Boundary {
+    let b = Boundary.shut()
+    for name in ["127.0.0.1", "[::1]", "localhost"] {
+        let host = if port == 80 { name.clone() } else { "$name:$port" }
+        b.places.push(Place { origin: "http://$host", host })
+    }
+    if named is .Some(o) { b.places.push(Place { host: o.host(), origin: o.text() }) }
+    b
+}
+
+/// Sign-in is on, for exactly one origin.
+pub fn Boundary.protected(origin: core.Origin) -> Boundary {
+    Boundary { places: [Place { host: origin.host(), origin: origin.text() }], sign_in: true }
+}
+
+priv fn is_mutation(method: [u8]) -> bool {
+    equal(method, b"POST") || equal(method, b"PUT") || equal(method, b"PATCH") || equal(method, b"DELETE")
+}
+
+/// Whether the request asks for a WebSocket, compared as today's check does, which knows more
+/// spaces and letters than the upgrade itself.
+pub fn wants_socket(h: Head) -> bool { names(h, b"connection", "upgrade") && names(h, b"upgrade", "websocket") }
+
+priv fn names(h: Head, name: [u8], word: str) -> bool {
+    for i in 0..h.count(name) {
+        let list = h.nth(name, i) ?? b""
+        let from: u64 = 0
+        while from <= list.len() {
+            let to = find(list, from, 44) ?? list.len()
+            if core.text.same_fold(core.text.trim(list[from..to]), word) { return true }
+            from = to + 1
+        }
+    }
+    false
+}
+
+/// Exactly one header called `name`, exactly `value`.
+priv fn exactly(h: Head, name: [u8], value: [u8]) -> bool { h.count(name) == 1 && equal(h.get(name) ?? b"", value) }
+
+priv enum Verdict {
+    Refuse { status: u16, message: str },
+    /// Host and Origin are right. `known` is the route that this was judged by, with sign-in on.
+    Pass { known: Option<u64> },
+}
+
+priv fn refusal(status: u16, message: str) -> Verdict { .Refuse { status, message: message.clone() } }
+
+/// Judges Host, Origin and Content-Type, in today's order.
+priv fn judge<O: Copy, S: Copy>(b: Boundary, r: Routes<O, S>, h: Head) -> Verdict {
+    let place: Option<u64> = .None
+    for i in 0..b.places.len() { if equal(h.host(), b.places[i].host) { place = .Some(i) } }
+    let .Some(at) = place else { return refusal(421, WRONG_ADDRESS) }
+    let own_page = exactly(h, b"origin", b.places[at].origin)
+
+    if !b.sign_in {
+        if (is_mutation(h.method) || wants_socket(h)) && !own_page { return refusal(403, WRONG_REQUEST) }
+        return .Pass { known: .None }
+    }
+
+    let path = h.target.path.view_of()
+    let known = known_route(r, h.method, path)
+    let .Some(i) = known else {
+        return if equal(path, b"/api") || starts(path, b"/api/") { refusal(404, NOT_FOUND) } else { .Pass { known } }
+    }
+    if is_mutation(h.method) && (!own_page || !exactly(h, b"content-type", r.all[i].sends)) { return refusal(403, WRONG_REQUEST) }
+    if r.all[i].goal is .SignedIn { socket, .. } && socket && wants_socket(h) && !own_page { return refusal(403, WRONG_REQUEST) }
+    .Pass { known }
+}
+
+/// Lets this request become a WebSocket, once. Only `Routes.enter` makes one, and it can't be
+/// copied: it ends in `serve.socket.open` or in `release`.
+pub linear struct Permit { priv made_by_enter: bool }
+
+/// Gives it back unused, for a handler that refuses the request.
+pub fn Permit.release(move p: Permit) { let Permit { made_by_enter: _ } = move p }
+
+/// Where a request may go.
+pub enum Entry<O, S, Who> {
+    /// It has been answered: refused, not found, or sent elsewhere.
+    Answered,
+    Open { to: O },
+    /// `who` is what sign-in said.
+    SignedIn { to: S, who: Who },
+    /// An address that was registered as a WebSocket.
+    Socket { to: S, who: Who, permit: Permit },
+}
+
+/// Finds the number of the route. When there is none, this has answered already.
+priv fn find_route<O: Copy, S: Copy>(r: Routes<O, S>, mut x: Exchange) -> Option<u64> needs { Wire } {
+    if x.head.star {
+        if x.head.at_least(1, 1) { x.set("Connection", "close") }
+        x.start(400)
+        return .None
+    }
+    match look_up(r, x.head.method, x.head.target.escaped, x.head.target.query) {
+        .To { at, params } => { x.params = move params; return .Some(at) }
+        .Moved { to } => x.redirect(to)
+        .WrongMethod { allow } => { x.set("Allow", allow); x.error(405, "Method Not Allowed") }
+        .Nothing => x.error(404, "404 page not found")
+    }
+    .None
+}
+
+/// The only way from a request to an address. `sign_in` is asked for every address behind sign-in.
+/// When it answers `.None`, the request has been refused; if it hasn't said how, this does.
+pub fn Routes.enter<O: Copy, S: Copy, Who>(r: Routes<O, S>, mut x: Exchange, b: Boundary, sign_in: |mut Exchange, S| -> Option<Who>) -> Entry<O, S, Who> needs { Wire } {
+    let known = match judge(b, r, x.head) {
+        .Refuse { status, message } => { x.refuse(status, message); return .Answered }
+        .Pass { known } => known
+    }
+    let who: Option<Who> = .None
+    if known is .Some(i) && r.all[i].goal is .SignedIn { to, .. } {
+        who = ask(mut x, to, sign_in)
+        if who is .None { return .Answered }
+    }
+    let .Some(at) = find_route(r, mut x) else { return .Answered }
+    // With sign-in on, a path was judged as it is written. If it leads anywhere else than that,
+    // it may only lead to something that everyone may read.
+    let judged = !b.sign_in || known == .Some(at)
+    let goal = r.all[at].goal
+    match goal {
+        .Open { to } => {
+            if !judged && is_mutation(x.head.method) { x.refuse(404, NOT_FOUND); return .Answered }
+            .Open { to: to.clone() }
+        }
+        .SignedIn { to, socket } => {
+            if !judged { x.refuse(404, NOT_FOUND); return .Answered }
+            if !b.sign_in { who = ask(mut x, to, sign_in) }
+            match move who {
+                .Some(who) => if socket { .Socket { to: to.clone(), who, permit: Permit { made_by_enter: true } } } else { .SignedIn { to: to.clone(), who } }
+                .None => .Answered
+            }
+        }
+    }
+}
+
+priv fn ask<S: Copy, Who>(mut x: Exchange, to: S, sign_in: |mut Exchange, S| -> Option<Who>) -> Option<Who> needs { Wire } {
+    let who = sign_in(mut x, to)
+    if who is .None && !x.started() { x.refuse(401, SIGN_IN) }
+    who
+}

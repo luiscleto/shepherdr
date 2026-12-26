@@ -1,0 +1,96 @@
+/// The Tickets button in a terminal's header. Its menu has New ticket, and the tickets of the
+/// terminal and its space.
+namespace page.shell
+
+/// A project's `name` comes after Shepherdr's own words, so that it can't pass for another item.
+@derive(Eq)
+struct TicketsItem { own: str, name: str, filter: page.tickets.Filter }
+
+enum MenuChoice { NewTicket, Tickets(page.tickets.Filter) }
+
+struct TicketsMenu {
+    root: page.dom.Node, trigger: page.dom.Node, popover: page.dom.Node
+    /// Nothing for a terminal outside every space, which has no button.
+    items: Option<Vec<TicketsItem>>
+    /// It was opened from the strip, so the focus goes back to More.
+    from_more: bool
+    /// When it opened in the strip's place or got other items, so that they are where something else was.
+    changed: f64
+    chosen: Option<MenuChoice>
+}
+
+fn TicketsMenu.new(mut d: page.dom.Tree) -> TicketsMenu {
+    let root = d.make(.Div, "workspace-menu terminal-tickets", "")
+    d.flag(root, .Hidden, true)
+    let trigger = d.button("shared-files-action terminal-tickets-button", "", TICKETS_MENU)
+    d.attr(trigger, .Title, "Tickets")
+    d.attr(trigger, .AriaLabel, "Tickets")
+    d.attr(trigger, .AriaHaspopup, "menu")
+    d.attr(trigger, .AriaExpanded, "false")
+    d.put(page.home.tickets_icon(mut d), trigger, page.dom.NONE)
+    let popover = d.make(.Div, "workspace-menu-popover", "")
+    d.attr(popover, .Role, "menu")
+    d.flag(popover, .Hidden, true)
+    d.add(root, [trigger, popover])
+    TicketsMenu { root, trigger, popover, items: .None, from_more: false, changed: -1.0e15, chosen: .None }
+}
+
+fn TicketsMenu.is_open(m: TicketsMenu, d: page.dom.Tree) -> bool { !d.has(m.popover, .Hidden) }
+
+/// Closes it and gives whether it was open.
+fn TicketsMenu.close(m: TicketsMenu, mut d: page.dom.Tree, focus: bool, more: page.dom.Node) -> bool {
+    if !m.is_open(d) { return false }
+    d.flag(m.popover, .Hidden, true)
+    d.attr(m.trigger, .AriaExpanded, "false")
+    if focus { d.focus(if m.from_more { more } else { m.trigger }) }
+    true
+}
+
+fn TicketsMenu.set(mut m: TicketsMenu, mut d: page.dom.Tree, move items: Option<Vec<TicketsItem>>, clock: f64) {
+    if m.items == items { return }
+    d.flag(m.root, .Hidden, items.is_none())
+    if m.is_open(d) { m.changed = clock }
+    let had = d.active != page.dom.NONE && d.is_in(d.active, m.popover)
+    let list: Vec<page.dom.Node> = []
+    if items is .Some(all) {
+        list.push(d.button("", "New ticket", TICKETS_MENU))
+        for x in all {
+            let b = d.button("", if x.name == "" { x.own } else { "" }, TICKETS_MENU)
+            if x.name != "" {
+                d.words(b, "${x.own} ")
+                d.put(d.make(.Bdi, "menu-project", x.name), b, page.dom.NONE)
+            }
+            list.push(b)
+        }
+        for n in list { d.attr(n, .Role, "menuitem") }
+    }
+    d.fill(m.popover, list)
+    m.items = move items
+    if list.len() == 0 { let _ = m.close(mut d, false, page.dom.NONE) } else if had { d.focus(list[0]) }
+}
+
+/// `n` is one of its buttons.
+fn TicketsMenu.press(mut m: TicketsMenu, mut d: page.dom.Tree, mut a: Around, n: page.dom.Node, more: page.dom.Node) {
+    let rows = d.item(m.popover).kids.clone()
+    if d.is_in(n, m.trigger) {
+        if m.close(mut d, false, more) {
+            a.taps.changed = a.clock
+            return
+        }
+        m.from_more = d.active == more
+        if m.from_more { m.changed = a.clock }
+        d.flag(m.popover, .Hidden, false)
+        d.attr(m.trigger, .AriaExpanded, "true")
+        if rows.len() > 0 { d.focus(rows[0]) }
+        return
+    }
+    let .Some(items) = m.items else { return }
+    for i in 0..rows.len() {
+        if !d.is_in(n, rows[i]) { continue }
+        m.chosen = .Some(if i == 0 { .NewTicket } else { .Tickets(items[i - 1].filter.clone()) })
+        // New ticket gives the focus back to where this menu had it.
+        if m.close(mut d, i == 0, more) { a.taps.changed = a.clock }
+        if m.from_more { a.taps.ignore_rest(a.clock) }
+        return
+    }
+}

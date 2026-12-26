@@ -1,0 +1,18 @@
+/// A system that fails to wait, for the tests.
+namespace terminal.core.check
+
+/// As many waits as `breaks` says fail, from the one that is going on.
+pub layer Breaks(breaks: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Poll needs { std.sys.Poll } {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Poll.wait(mut p, mut out, timeout_ns)?
+        let left = breaks.with { b => b.load(.Acquire) }
+        if left > 0 { breaks.with { b => b.store(left - 1, .Release) } }
+        if left > 0 { fail std.sys.io(.Other { code: std.os.ENOMEM }, "") }
+        n
+    }
+    ..
+}
+
+pub layer WritesDown(told: std.sync.Shared<std.sync.Mutex<Vec<str>>>): herdr.core.Log {
+    fn write(level: herdr.core.Level, text: str, facts: [herdr.core.Fact]) { told.with_mutex { mut t => t.push(text.clone()) } }
+}

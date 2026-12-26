@@ -1,0 +1,19 @@
+/// Notifications: which browsers want which, and sending them. README.md is its interface.
+///
+/// `.Fs` is also for the system's certificates, which `tls` reads.
+Package {
+    name: "push"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "core", caps: [] }
+        Dep { name: "core.folder", caps: [.Fs] }
+        Dep { name: "core.owner", caps: [] }
+        Dep { name: "core.private", caps: [.Env, .Fs, .Random] }
+        Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "herdr.tui", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+        Dep { name: "trie", source: .Blood, caps: [] }
+    ]
+}

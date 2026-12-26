@@ -1,0 +1,34 @@
+namespace access.qr
+
+/// `samples/qr.tsv` has, for a text of each length, how the SHA-256 of the PNG and of the lines
+/// begin that the Go libraries of today's version make.
+priv fn compare() -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let all = std.sys.Fs.read_text("access/samples/qr.tsv") ?? ""
+    let text = "https://shepherdr.example/#trust="
+    while text.len() < 367 { text.push("Ab-_9z8Y7x6W5v4U3t2S1r0Qé") }
+    let length: u64 = 0
+    let wrong: u64 = 0
+    for line in all.lines() {
+        if line.starts_with("length") { continue }
+        length += 1
+        let part: [u8] = text
+        let c = Code.of(part[0..length]) ?? return false
+        let got = "$length\t${start_of(c.png())}\t${start_of(c.lines())}"
+        if got != line {
+            wrong += 1
+            std.sys.Stdio.eprintln("a text of $length bytes differs")
+        }
+    }
+    length == 367 && wrong == 0
+}
+
+priv fn start_of(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(data)[0..8]) }
+
+test "a text of any length gives the picture and the lines of today's version" {
+    provide { std.sys.Host } { assert compare() }
+}
+
+test "a longer text has no QR code" {
+    assert Code.of([65u8 for _ in 0..367]) is .Some(_)
+    assert Code.of([65u8 for _ in 0..368]) is .None
+}

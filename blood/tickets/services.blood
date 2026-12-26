@@ -1,0 +1,81 @@
+/// What the store asks its surroundings, and tells them.
+namespace tickets
+
+@derive(Copy, Eq, Show)
+pub enum Level { Info, Error }
+
+/// One line of the program's log. `facts` are names and values.
+pub shareable service Log {
+    fn write(level: Level, text: str, facts: [(str, str)]);
+}
+
+/// Hears what changed, in order, while the store is locked: it must return quickly and not use the
+/// store.
+pub shareable service Listener {
+    /// Something in the lists is another now: a ticket, a project, a space or a setting.
+    fn changed();
+    /// A ticket as it was just saved, and where in its trail the new lines start. Deleting one isn't
+    /// told here.
+    fn saved(t: Ticket, from: u64);
+    /// The text of this try, from `start_send` or `start_wake`, must not be typed any more.
+    fn stopped(id: u64);
+}
+
+/// Why no agent is in a terminal
+@derive(Copy, Eq, Show)
+pub enum NoAgent {
+    /// The terminal isn't there now.
+    NoTerminal
+    /// It is there without an agent.
+    Empty
+    /// Herdr couldn't be read, or isn't followed.
+    Unread
+}
+
+/// A space or workspace as one read of its Herdr shows it.
+pub struct Place {
+    herdr: str
+    id: str
+    name: str
+    /// Tells unbroken connections to this Herdr apart. Missing when the read wasn't within one: then
+    /// the ID of a Herdr TUI may have gone to another workspace since the last read.
+    connection: Option<u64> = .None
+    /// The terminal IDs in a workspace of the Herdr TUI
+    terminals: Vec<str> = []
+}
+
+/// A space, and for a worktree the workspace that Home groups it under
+pub struct Seen { place: Place, parent: Option<Place> = .None }
+
+/// A terminal with an agent in it
+pub struct Live {
+    terminal: Terminal
+    space: Option<Seen> = .None
+    /// In Herdr's own word
+    status: str
+    /// The terminal's own name in its Herdr. Only a list has it.
+    name: str = ""
+}
+
+/// The terminals of every Herdr that Shepherdr follows, and the processes in them.
+pub shareable service Herdrs {
+    /// The terminal with this ID that has an agent, read fresh. An ID that two Herdrs have names
+    /// none. This can take seconds, and is never called while the store is locked.
+    fn find(id: str) -> Live fails { NoAgent };
+    /// The same for one Herdr
+    fn terminal(herdr: str, id: str) -> Live fails { NoAgent };
+    /// The terminals with an agent as Home lists them now, without their processes, or none if no
+    /// Herdr can be reached
+    fn agents() -> Option<Vec<Live>>;
+    /// What each Herdr shows now
+    fn home() -> Home;
+    /// Whether this exact process runs, and whether it is known to have ended. A failure to look
+    /// is neither.
+    fn is_running(t: Terminal) -> bool;
+    fn has_ended(t: Terminal) -> bool;
+}
+
+/// The files that agents shared
+pub shareable service Files {
+    fn shared(id: str) -> Option<Shared>;
+}

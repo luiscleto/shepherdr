@@ -1,0 +1,106 @@
+/// What the sheets look like.
+namespace page.projects
+
+priv fn hidden_if(move e: page.tickets.El, yes: bool) -> page.tickets.El { if yes { (move e).with(.Hidden, "") } else { e } }
+
+priv fn off_if(move e: page.tickets.El, yes: bool) -> page.tickets.El { if yes { (move e).with(.Disabled, "") } else { e } }
+
+priv fn status(class: str, text: str) -> page.tickets.El { hidden_if(page.tickets.el(.P, class, text).with(.Role, "status"), text == "") }
+
+priv fn buttons(move list: Vec<page.tickets.El>) -> page.tickets.El { page.tickets.el(.Div, "home-action-buttons", "").holds(move list) }
+
+priv fn button(class: str, text: str, act: u32) -> page.tickets.El { page.tickets.press(class, text, act, "", "") }
+
+/// A project's spaces for a sentence, such as "lantern, engine (closed)".
+priv fn names(l: page.tickets.List, p: page.tickets.Project, word: str) -> str {
+    let list: Vec<str> = []
+    for key in p.spaces { if page.tickets.find_space(l, key) is .Some(s) { list.push(if s.closed { "${s.name} (closed)" } else { s.name.clone() }) } }
+    if list.len() > 0 { std.text.join(list, ", ") } else { "No ${word}s" }
+}
+
+fn list_els(b: page.tickets.Board) -> Vec<page.tickets.El> {
+    let l = b.list
+    let rows: Vec<page.tickets.El> = []
+    for p in l.projects {
+        let line: Vec<page.tickets.El> = [page.tickets.bold(p.name), page.tickets.el(.Small, "", names(l, p, b.word))]
+        if p.by.from is .Some(f) { line.push(page.tickets.el(.Small, "", "").holds([page.tickets.words("Created by "), page.tickets.bold(page.tickets.full_name(f))])) }
+        rows.push(page.tickets.press("", "", OPEN, p.id, p.id).keyed(p.id).holds([page.tickets.el(.Span, "", "").holds(move line)]))
+    }
+    let none = rows.len() == 0
+    [
+        page.tickets.el(.P, "home-action-copy", if l.projects_unreadable { "Shepherdr can't read its projects, so they can't be changed. Its log says why." } else {
+            "A project is a name and a list of ${b.word}s. It shows their tickets together."
+        })
+        hidden_if(page.tickets.el(.Div, "t-pick", "").holds(move rows), none)
+        buttons([button("", "Close", CLOSE), hidden_if(button("home-action-primary", "New project", CREATE), l.projects_unreadable)])
+    ]
+}
+
+/// Compares the form with how its project and the spaces are now.
+fn Form.learn(mut f: Form, l: page.tickets.List, word: str) {
+    if f.project is .Some(was) {
+        let now: Option<page.tickets.Project> = .None
+        for p in l.projects { if p.id == was.id { now = .Some(p.clone()) } }
+        if now is .Some(p) {
+            if f.asked == 0 && f.seen is .Some(s) && p.revision > s.revision {
+                f.seen = .Some(p.clone())
+                f.changed = .Some((p.name.clone(), names(l, p, word)))
+            }
+        } else {
+            f.deleted = true
+        }
+    }
+    let had = f.ticked.len()
+    f.ticked.retain { key => page.tickets.find_space(l, key).is_some() }
+    if f.ticked.len() < had { f.said = "A $word you ticked has closed, so it isn't listed any more." }
+}
+
+priv fn space_el(f: Form, l: page.tickets.List, s: page.tickets.Space) -> page.tickets.El {
+    let tick = page.tickets.el(.Input, "", "").with(.Type, "checkbox")
+    tick.act = TICK
+    tick.of = s.key.clone()
+    tick.checked = .Some(f.ticked.contains(s.key))
+    let hint = page.tickets.space_hint(l, s)
+    if s.parent is .Some(up) && f.ticked.contains(up) && page.tickets.find_space(l, up) is .Some(p) { hint = "Included with ${p.name}" }
+    let line: Vec<page.tickets.El> = [page.tickets.bold(s.name)]
+    if hint != "" { line.push(page.tickets.el(.Small, "", hint)) }
+    if s.closed { line.push(page.tickets.el(.Small, "", "Closed")) }
+    page.tickets.el(.Label, "", "").keyed(s.key).holds([move tick, page.tickets.el(.Span, "", "").holds(move line)])
+}
+
+fn form_el(f: Form, b: page.tickets.Board) -> page.tickets.El {
+    let news = status("home-action-warning", if f.deleted { "This project was deleted in another window or on another device." } else { "" })
+    if !f.deleted && f.changed is .Some(now) {
+        news = page.tickets.el(.P, "home-action-warning", "").with(.Role, "status").holds([
+            page.tickets.words("This project was changed in another window or on another device. It is now "), page.tickets.bold(now.0), page.tickets.words(", with ")
+            page.tickets.bold(now.1), page.tickets.words(". Your changes are still here. Save replaces what it is now; Cancel keeps it.")
+        ])
+    }
+    let input = page.tickets.el(.Input, "", "").with(.Type, "text").with(.Autocomplete, "off")
+    input.act = NAME
+    let spaces = [space_el(f, b.list, s) for s in b.list.spaces]
+    let list = if spaces.len() > 0 { page.tickets.el(.Div, "t-pick", "").holds(move spaces) } else { page.tickets.el(.P, "home-action-help", "No ${b.word}s are open.") }
+    let below: Vec<page.tickets.El> = if f.project.is_some() { [button("t-delete", "Delete project", ASK_DELETE)] } else { [] }
+    below.push(button("", "Cancel", CANCEL))
+    below.push(hidden_if(off_if(page.tickets.el(.Button, "home-action-primary", "Save").with(.Type, "submit"), f.asked != 0), f.deleted))
+    page.tickets.el(.Form, "home-action-form", "").holds([
+        (move news).keyed("news"), page.tickets.el(.Label, "home-action-field", "").holds([page.tickets.el(.Span, "", "Name"), move input])
+        page.tickets.el(.Fieldset, "t-ticks", "").holds([page.tickets.el(.Legend, "", if b.word == "space" { "Spaces" } else { "Workspaces" }), move list])
+        status("home-action-help", f.said), buttons(move below)
+    ])
+}
+
+/// What deleting a project does, as it was when the person asked for it.
+fn delete_copy(b: page.tickets.Board, p: page.tickets.Project) -> page.tickets.El {
+    let count = page.tickets.filtered(b.list, .Some(.Project(p.id.clone()))).len()
+    let says = match count {
+        0 => "It shows no tickets."
+        1 => "It shows 1 ticket, which stays. It follows its ${b.word} again, or has no project."
+        _ => "It shows $count tickets, and they all stay. They follow their ${b.word}s again, or have no project."
+    }
+    page.tickets.el(.P, "home-action-copy", "").holds([page.tickets.words("Delete "), page.tickets.bold(p.name), page.tickets.words("? $says")])
+}
+
+fn delete_els(x: Deletion) -> Vec<page.tickets.El> {
+    [x.copy.clone(), status("home-action-help", x.said), buttons([button("", "Cancel", CANCEL), off_if(button("home-action-primary", "Delete project", DELETE), x.asked != 0)])]
+}

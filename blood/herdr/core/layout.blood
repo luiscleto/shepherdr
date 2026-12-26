@@ -1,0 +1,107 @@
+/// The Herdr app's layout document: which spaces and tabs there are and where each terminal is.
+namespace herdr.core
+
+/// The id of Home's last group: terminals that no space places. The app's ids start with `sp`.
+pub const OTHER: str = "other"
+
+pub struct Space {
+    id: str
+    name: str
+    folder: str
+    /// Whether it is on another machine.
+    away: bool
+    /// Whether the document doesn't have it yet: the app adds it when its window next opens.
+    waiting: bool = false
+    tabs: Vec<Tab>
+}
+
+pub struct Tab {
+    id: str
+    name: str
+    terminals: Vec<str> = []
+    /// For each placed terminal the app's id of its pane. Only a split names it, to the app.
+    panes: std.BTreeMap<str, str> = std.BTreeMap.new()
+    /// Whether its first pane shows a mod and not a terminal.
+    mod_first: bool = false
+}
+
+@derive(core.json.Data)
+pub struct LayoutDocument { spaces: Option<Vec<core.json.Raw>> }
+
+/// `name`, `folder` and `machine` can be anything: what isn't text counts as none.
+@derive(core.json.Data)
+pub struct LayoutSpace { id: Option<str>, name: core.json.Raw, folder: core.json.Raw, machine: core.json.Raw, tabs: Option<Vec<core.json.Raw>> }
+
+@derive(core.json.Data)
+pub struct LayoutTab { id: Option<str>, name: core.json.Raw, root: core.json.Raw }
+
+@derive(core.json.Data)
+pub struct LayoutContent { terminal: core.json.Raw, @core.json.Data(name: "mod") shown_mod: core.json.Raw }
+
+@derive(core.json.Data)
+pub struct LayoutNode { @core.json.Data(name: "type") kind: str, id: core.json.Raw, children: Vec<core.json.Raw>, content: LayoutContent }
+
+/// The text in it, if it is one.
+priv fn text_of(raw: core.json.Raw) -> Option<str> {
+    if raw.doc.len() == 0 || raw.doc[0] != '"' { return .None }
+    let text: str = core.json.read(raw.doc, .Whole) ?? return .None
+    .Some(text)
+}
+
+priv fn is_nothing(raw: core.json.Raw) -> bool { raw.doc.len() == 0 || raw.doc[0] == 'n' }
+
+priv fn unreadable() -> Failure { .Unfit { text: "The Herdr app's layout could not be read." } }
+
+priv fn part<T: core.json.Data>(doc: [u8]) -> T fails { Failure } { core.json.read<T>(doc, .Whole) catch { _ => fail unreadable() } }
+
+/// The spaces of the document. It has none when there is no document yet.
+pub fn read_layout(document: core.json.Raw) -> Vec<Space> fails { Failure } {
+    if is_nothing(document) { return [] }
+    let whole: LayoutDocument = part(document.doc)?
+    let .Some(raw_spaces) = whole.spaces else { fail unreadable() }
+    let spaces: Vec<Space> = []
+    for raw_space in raw_spaces {
+        let s: LayoutSpace = part(raw_space.doc)?
+        let .Some(id) = s.id else { fail unreadable() }
+        let .Some(raw_tabs) = s.tabs else { fail unreadable() }
+        let space = Space { id: id.clone(), name: text_of(s.name) ?? "", folder: text_of(s.folder) ?? "", away: !is_nothing(s.machine), tabs: [] }
+        for raw_tab in raw_tabs {
+            let t: LayoutTab = part(raw_tab.doc)?
+            let .Some(id) = t.id else { fail unreadable() }
+            let tab = Tab { id: id.clone(), name: text_of(t.name) ?? "" }
+            place(mut tab, t.root.doc)
+            space.tabs.push(move tab)
+        }
+        spaces.push(move space)
+    }
+    spaces
+}
+
+/// Goes through the panes in the order they are seen. Unknown parts are left out: a terminal in
+/// one still appears under Other terminals. What is still to do is a list here, so a deep
+/// document costs no stack.
+priv fn place(mut tab: Tab, root: [u8]) {
+    let waiting: Vec<core.json.Raw> = [core.json.Raw { doc: root.to_vec() }]
+    while (try waiting.pop()) is .Ok(raw) {
+        let node: LayoutNode = core.json.read(raw.doc, .Whole) ?? continue
+        match node.kind {
+            "row" | "column" | "stack" => {
+                let i = node.children.len()
+                while i > 0 {
+                    i -= 1
+                    waiting.push(core.json.Raw { doc: node.children[i].doc.clone() })
+                }
+            }
+            "block" => {
+                if text_of(node.content.terminal) is .Some(address) {
+                    let pane = text_of(node.id) ?? ""
+                    if pane != "" { tab.panes.insert(address.clone(), pane) }
+                    tab.terminals.push(address)
+                } else if text_of(node.content.shown_mod) is .Some(_) && tab.terminals.len() == 0 {
+                    tab.mod_first = true
+                }
+            }
+            _ => {}
+        }
+    }
+}

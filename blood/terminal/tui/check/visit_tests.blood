@@ -1,0 +1,489 @@
+/// Whole terminals beside the small Herdr TUI of `fake_tests.blood`, with real processes.
+namespace terminal.tui.check
+
+const INPUT: str = "{\"type\":\"terminal.input\",\"request_id\":7,\"text\":\"ls\"}"
+const KEY: str = "{\"type\":\"terminal.send-key\",\"request_id\":8,\"key\":{\"base\":\"enter\"}}"
+/// Writes down its input and says nothing more.
+const QUIET: str = "exec $$CAT >> \"$$LOG\"\n"
+
+/// Opens the fake's terminal for one page, and leaves it after `body`. Answers how long it took to
+/// end.
+@inline
+fn visit(board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, b: terminal.tui.Bridge, door: std.sync.Shared<std.sync.Mutex<terminal.core.check.Door>>, mode: core.model.terminal.Mode, body: |Visit| -> ()) -> u64 needs { std.sys.Net, std.sys.Poll, terminal.tui.child.Children, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let found = terminal.tui.find(board, "p1", "term1")
+    assert found is .Some(_)
+    let .Some(target) = found else { return 0 }
+    let v = std.sync.Shared.new(Visit.new())
+    let left_at: u64 = 0
+    provide { Quiet(), terminal.core.check.SignedIn(door) } {
+        scope {
+            let stream = fork { v.with { v => terminal.tui.run(b, board, target, mode, terminal.core.Size { cols: 80, rows: 24 }, "person", v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
+            let page = fork { v.with { v => v.write(door) } }
+            v.with { v =>
+                body(v)
+                left_at = std.sync.wait_clock_ns()
+                v.leave()
+            }
+            stream.join_ok()
+            page.join_ok()
+        }
+    }
+    v.release_with { move v => v.release() }
+    std.sync.wait_clock_ns() - left_at
+}
+
+test "a terminal's output and the page's input and keys arrive, and its process ends with the page" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        beside_a_fake() { folder, fake, board =>
+            let program = herdr_with(folder, "herdr", QUIET)
+            let b = terminal.tui.Bridge.new(program.clone(), "$folder/h", herdr.core.REPLY_LIMIT)
+            let door = terminal.core.check.Door.new()
+            let took = visit(board, b, door, .Control) { v =>
+                assert v.gets("terminal.frame")
+                assert is_running(program)
+                v.say(INPUT)
+                assert v.gets("{\"request_id\":7,\"type\":\"terminal.input-forwarded\"}")
+                v.say(KEY)
+                assert v.gets("{\"request_id\":8,\"result\":\"accepted\",\"type\":\"terminal.key-result\"}")
+            }
+            assert fake.with({ f => f.pressed() }) == ["enter"]
+            assert log_of(program) == "{\"text\":\"ls\",\"type\":\"terminal.input\"}\n{\"type\":\"terminal.release\"}\n"
+            assert !is_running(program)
+            assert took < 900_000_000
+            b.release()
+            terminal.core.check.Door.release(move door)
+        }
+    } }
+}
+
+priv fn nothing() {}
+
+test "a herdr that doesn't end by itself is killed after a second" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        beside_a_fake() { folder, _, board =>
+            let program = herdr_with(folder, "herdr", "exec $$SLEEP 30\n")
+            let b = terminal.tui.Bridge.new(program.clone(), "$folder/h", herdr.core.REPLY_LIMIT)
+            let door = terminal.core.check.Door.new()
+            let took = visit(board, b, door, .Control) { v => assert v.gets("terminal.frame") }
+            assert took > 900_000_000 && took < 2_500_000_000
+            assert !is_running(program)
+            b.release()
+            terminal.core.check.Door.release(move door)
+        }
+    } }
+}
+
+test "a sign-out doesn't wait for a herdr that doesn't end by itself" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        beside_a_fake() { folder, _, board =>
+            let program = herdr_with(folder, "herdr", "exec $$SLEEP 30\n")
+            let b = terminal.tui.Bridge.new(program.clone(), "$folder/h", herdr.core.REPLY_LIMIT)
+            let door = terminal.core.check.Door.new()
+            let took: u64 = std.u64.MAX
+            let _ = visit(board, b, door, .Control) { v =>
+                assert v.gets("terminal.frame")
+                took = terminal.core.check.Door.sign_out(door, nothing)
+                assert !is_running(program)
+            }
+            assert took < 500_000_000
+            b.release()
+            terminal.core.check.Door.release(move door)
+        }
+    } }
+}
+
+test "the page hears that its terminal is another one now, but not that its size changed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        beside_a_fake() { folder, fake, board =>
+            let program = herdr_with(folder, "herdr", QUIET)
+            let b = terminal.tui.Bridge.new(program.clone(), "$folder/h", herdr.core.REPLY_LIMIT)
+            let door = terminal.core.check.Door.new()
+            let _ = visit(board, b, door, .Observe) { v =>
+                assert v.gets("terminal.frame")
+                fake.with { f => f.change(99, false) }
+                assert has_cols(board, 99)
+                assert !v.hung_up.load(.Acquire) && !v.has("terminal.status")
+                fake.with { f => f.change(99, true) }
+                assert v.gets("This terminal is no longer current")
+            }
+            b.release()
+            terminal.core.check.Door.release(move door)
+        }
+    } }
+}
+
+priv fn asked(fake: std.sync.Shared<Fake>) -> (u64, u64) { fake.with { f => (f.reads.load(.Acquire), f.follows.load(.Acquire)) } }
+
+test "Home is read twice at the start and once after each change" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        beside_a_fake() { _, fake, board =>
+            assert asked(fake) == (2, 1)
+            for i in 1..4u64 {
+                fake.with { f => f.change(100 + i, false) }
+                assert has_cols(board, 100 + i)
+                assert asked(fake) == (2 + i, 1)
+            }
+        }
+    } }
+}
+
+priv fn typed(text: str) -> str { "{\"text\":\"$text\",\"type\":\"terminal.input\"}\n" }
+
+test "a file goes through the page that controls, and only for the same sign-in" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        beside_a_fake() { folder, _, board =>
+            let program = herdr_with(folder, "herdr", QUIET)
+            let b = terminal.tui.Bridge.new(program.clone(), "$folder/h", herdr.core.REPLY_LIMIT)
+            let door = terminal.core.check.Door.new()
+            let chunks = ["one", "two"]
+            let _ = visit(board, b, door, .Control) { v =>
+                assert v.gets("terminal.frame")
+                let handle = v.handle()
+                provide { terminal.core.check.SignedIn(door) } {
+                    assert terminal.tui.send_through(b, board, handle, "p1", "term1", "somebody", chunks, { || .None }) is .NotSent { .. }
+                    assert terminal.tui.send_through(b, board, "x", "p1", "term1", "person", chunks, { || .None }) is .NotSent { .. }
+                    assert terminal.tui.send_through(b, board, handle, "p1", "term1", "person", chunks, { || .Some("no") }) is .NotSent { .. }
+                    assert log_of(program) == ""
+                    assert terminal.tui.send_through(b, board, handle, "p1", "term1", "person", chunks, { || .None }) is .Forwarded
+                }
+                v.say(INPUT)
+                assert v.gets("terminal.input-forwarded")
+            }
+            assert log_of(program) == "${typed("one")}${typed("two")}${typed("ls")}{\"type\":\"terminal.release\"}\n"
+            b.release()
+            terminal.core.check.Door.release(move door)
+        }
+    } }
+}
+
+test "a file goes out by itself, but not once the terminal isn't there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        beside_a_fake() { folder, _, board =>
+            let program = herdr_with(folder, "herdr", QUIET)
+            let b = terminal.tui.Bridge.new(program.clone(), "$folder/h", herdr.core.REPLY_LIMIT)
+            let door = terminal.core.check.Door.new()
+            provide { terminal.core.check.SignedIn(door) } {
+                assert terminal.tui.send(b, board, "p1", "term2", false, ["one"], { || .None }, { || false }) is .NotSent { .. }
+                assert log_of(program) == ""
+                assert terminal.tui.send(b, board, "p1", "term1", false, ["one"], { || .None }, { || false }) is .Forwarded
+            }
+            assert log_of(program) == "{\"text\":\"one\",\"type\":\"terminal.input\"}\n{\"type\":\"terminal.release\"}\n"
+            assert !is_running(program)
+            b.release()
+            terminal.core.check.Door.release(move door)
+        }
+    } }
+}
+
+test "a sign-out doesn't wait for a herdr that takes no more of a file" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        beside_a_fake() { folder, _, board =>
+            let program = herdr_with(folder, "herdr", "exec $$SLEEP 5\n")
+            let b = std.sync.Shared.new(terminal.tui.Bridge.new(program.clone(), "$folder/h", herdr.core.REPLY_LIMIT))
+            let door = terminal.core.check.Door.new()
+            provide { terminal.core.check.SignedIn(door) } {
+                scope {
+                    let file = fork { b.with { b => terminal.tui.send(b, board, "p1", "term1", false, ["x".repeat(500_000)], { || .None }, { || false }) } }
+                    // By then its input is full.
+                    std.tasks.sleep(std.time.millis(300)) ?? ()
+                    let took = terminal.core.check.Door.sign_out(door, { || () })
+                    assert !(file.join_ok() is .Forwarded) && took < 500_000_000
+                }
+            }
+            assert !is_running(program)
+            b.release_with { move b => b.release() }
+            terminal.core.check.Door.release(move door)
+        }
+    } }
+}
+
+priv fn since(start: u64) -> u64 { (std.sync.wait_clock_ns() - start) / 1_000_000 }
+
+/// What Reader gets, and after how many milliseconds.
+priv fn read_once(b: terminal.tui.Bridge, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>) -> (str, u64) needs { std.sys.Poll, terminal.tui.child.Children, std.tasks.Tasks } {
+    let .Some(target) = terminal.tui.find(board, "p1", "term1") else { return ("no terminal", 0) }
+    let start = std.sync.wait_clock_ns()
+    let got: Result<core.model.terminal.Output, terminal.core.Unread> = provide { Quiet(), access.session.Everybody() } { try terminal.tui.read(b, board, target, core.model.terminal.Reading { pane: "p1", lines: 20_000, source: "recent" }) }
+    (if got is .Err(.Failed { text }) { text.clone() } else { "something else" }, since(start))
+}
+
+/// What becomes of a text, and after how many milliseconds.
+priv fn send_once(b: terminal.tui.Bridge, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, text: str) -> (terminal.tui.Sent, u64) needs { std.sys.Poll, terminal.tui.child.Children, std.tasks.Tasks } {
+    let start = std.sync.wait_clock_ns()
+    let sent = provide { access.session.Everybody() } { terminal.tui.send(b, board, "p1", "term1", false, [text.clone()], { || .None }, { || false }) }
+    (sent, since(start))
+}
+
+test "a file that herdr takes no more of is given up when its sender leaves" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        beside_a_fake() { folder, _, board =>
+            let deaf = herdr_with(folder, "deaf", "exec $$SLEEP 30\n")
+            let b = terminal.tui.Bridge.new(deaf.clone(), "$folder/h", herdr.core.REPLY_LIMIT)
+            let start = std.sync.wait_clock_ns()
+            // The sender leaves after half a second.
+            let sent = provide { access.session.Everybody() } { terminal.tui.send(b, board, "p1", "term1", false, ["x".repeat(500_000)], { || .None }, { || since(start) >= 500 }) }
+            assert sent == terminal.tui.Sent.Unknown { why: "context canceled" }
+            // A second until it looks, and one for `herdr` to end by itself.
+            assert since(start) < 4_000 && !is_running(deaf)
+            b.release()
+        }
+    } }
+}
+
+test "a herdr that doesn't answer is given up after five seconds, but not once it has some of a file" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        beside_a_fake() { folder, _, board =>
+            // One says nothing at all, and one takes no input for six seconds.
+            let silent = script_at("$folder/silent", "#!/bin/sh\necho $$$$ > \"$$LOG.pid\"\nexec /bin/sleep 30\n")
+            let deaf = herdr_with(folder, "deaf", "$$SLEEP 6\nexec $$CAT >> \"$$LOG\"\n")
+            let b = std.sync.Shared.new(terminal.tui.Bridge.new(silent.clone(), "$folder/h", herdr.core.REPLY_LIMIT))
+            let c = std.sync.Shared.new(terminal.tui.Bridge.new(deaf.clone(), "$folder/h", herdr.core.REPLY_LIMIT))
+            scope {
+                let reads = fork { b.with { b => read_once(b, board) } }
+                let starts = fork { b.with { b => send_once(b, board, "one") } }
+                let long = "x".repeat(500_000)
+                let (all, third) = c.with { c => send_once(c, board, long) }
+                let ((said, first), (started, second)) = (reads.join_ok(), starts.join_ok())
+                assert said == "Could not read this Herdr terminal"
+                assert started == terminal.tui.Sent.NotSent { why: "Herdr gave no control in time" }
+                assert all is .Forwarded && third >= 5_900 && log_of(deaf) == "${typed(long)}{\"type\":\"terminal.release\"}\n"
+                for ms in [first, second] { assert ms >= 4_900 && ms < 8_000 }
+            }
+            assert !is_running(silent) && !is_running(deaf)
+            b.release_with { move b => b.release() }
+            c.release_with { move c => c.release() }
+        }
+    } }
+}
+
+/// What a sign-out may not let through. Nobody says this before.
+const LATE: str = "LATE"
+
+/// Somebody sends files, through the page or to a stream of their own. Answers what went wrong.
+priv fn send_files(b: terminal.tui.Bridge, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, v: std.sync.Shared<Visit>, alone: bool, over: std.sync.Shared<std.sync.Atomic<bool>>, done: std.sync.Shared<std.sync.Atomic<bool>>) -> str needs { access.session.SignIn, std.sys.Poll, terminal.tui.child.Children, std.tasks.Tasks } {
+    while !done.with({ d => d.load(.Acquire) }) {
+        let late = over.with { o => o.load(.Acquire) }
+        let text = if late { LATE.clone() } else { "file" }
+        let handle = v.with { v => v.handle() }
+        let sent = if alone { terminal.tui.send(b, board, "p1", "term1", false, [text], { || .None }, { || false }) } else { terminal.tui.send_through(b, board, handle, "p1", "term1", "person", [text, "end"], { || .None }) }
+        if late && !(sent is .NotSent { .. }) { return "a file went out: $sent" }
+        std.tasks.sleep(std.time.nanos(300_000)) ?? break
+    }
+    ""
+}
+
+/// Once nothing may go out any more: whatever is said from now on is too late. Answers how much the
+/// page has.
+priv fn say_late(v: Visit, over: std.sync.Shared<std.sync.Atomic<bool>>, wait: bool) -> u64 needs { std.tasks.Tasks } {
+    over.with { o => o.store(true, .Release) }
+    let messages = v.heard().len()
+    for _ in 0..3 {
+        v.say("{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"$LATE\"}")
+        v.say(KEY.replace("enter", "f12"))
+    }
+    // Somebody who doesn't ask has time to write it.
+    if wait { std.tasks.sleep(std.time.millis(5)) ?? () }
+    messages
+}
+
+/// One page that is signed out after `for_ns`, while it types, presses keys, prints and gets files.
+/// Answers what was wrong, and how long the sign-out took.
+priv fn sign_out_once(folder: str, n: u64, fake: std.sync.Shared<Fake>, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, mut d: terminal.core.check.fuzz.Dice, for_ns: u64) -> (str, u64) needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Poll, terminal.tui.child.Children, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let program = herdr_with(folder, "herdr$n", BUSY)
+    let .Some(target) = terminal.tui.find(board, "p1", "term1") else { return ("no terminal", 0) }
+    let b = std.sync.Shared.new(terminal.tui.Bridge.new(program.clone(), "$folder/h", herdr.core.REPLY_LIMIT))
+    let door = terminal.core.check.Door.new()
+    let v = std.sync.Shared.new(Visit.new())
+    let over = std.sync.Shared.new(std.sync.Atomic.new(false))
+    let done = std.sync.Shared.new(std.sync.Atomic.new(false))
+    let had = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+    let took: u64 = 0
+    let wrong = ""
+    let alone = n % 5 == 0
+    let wait = d.below(4) == 0
+    provide { Quiet(), terminal.core.check.SignedIn(door) } {
+        scope {
+            let stream = fork { b.with { b => v.with { v => terminal.tui.run(b, board, target, .Control, terminal.core.Size { cols: 80, rows: 24 }, "person", v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } } }
+            let page = fork { v.with { v => v.write(door) } }
+            let files = fork { b.with { b => send_files(b, board, v, alone, over, done) } }
+            // Mostly it types only once it controls the terminal. Input before that ends the stream.
+            let early = d.below(8) == 0
+            if !early && !v.with({ v => v.gets("terminal.frame") }) { wrong = "nothing came" }
+            let end = std.sync.wait_clock_ns() + for_ns
+            while std.sync.wait_clock_ns() < end {
+                let text = match d.below(4) {
+                    0 => "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"${"paste ".repeat(d.below(20_000))}\"}"
+                    1 => KEY.clone()
+                    2 => "{\"type\":\"terminal.input-batch\",\"request_id\":3,\"chunks\":[\"one\",\"two\",\"three\"]}"
+                    _ => INPUT.clone()
+                }
+                v.with { v => v.say(text) }
+                std.tasks.sleep(std.time.nanos(d.below(1_000_000))) ?? break
+            }
+            took = terminal.core.check.Door.sign_out(door, { || had.with { h => h.store(v.with { v => say_late(v, over, wait) }, .Release) } })
+            if v.with({ v => v.heard().len() }) != had.with({ h => h.load(.Acquire) }) { wrong = "the page got more messages" }
+            if !early && !v.with({ v => v.hung_up.load(.Acquire) }) { wrong = "the page's connection wasn't ended, its last message is ${v.with { v => v.last() }}" }
+            if !alone && is_running(program) { wrong = "herdr still runs" }
+            std.tasks.sleep(std.time.millis(2)) ?? ()
+            done.with { d => d.store(true, .Release) }
+            let sent = files.join_ok()
+            if sent != "" { wrong = sent }
+            stream.join_ok()
+            page.join_ok()
+        }
+    }
+    if log_of(program).contains(LATE) { wrong = "input went out" }
+    for k in fake.with({ f => f.pressed() }) { if k == "f12" { wrong = "a key went out" } }
+    v.release_with { move v => v.release() }
+    b.release_with { move b => b.release() }
+    over.release()
+    done.release()
+    had.release()
+    terminal.core.check.Door.release(move door)
+    for name in [program.path.clone(), "${program.path}.log", "${program.path}.log.pid"] { std.sys.Fs.remove(name) ?? () }
+    (wrong, took)
+}
+
+test "after a sign-out nothing reaches the Herdr TUI or the page, whenever it comes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        let rounds = (std.sys.Env.var("SIGN_OUTS") ?? "150").parse_u64() ?? 150
+        let seed = (std.sys.Env.var("SEED") ?? "1").parse_u64() ?? 1
+        let wrong: Vec<str> = []
+        let longest: u64 = 0
+        beside_a_fake() { folder, fake, board =>
+            let d = terminal.core.check.fuzz.Dice.of(seed)
+            for n in 0..rounds {
+                let for_ns = d.below(40_000_000)
+                let (what, took) = sign_out_once(folder, n, fake, board, mut d, for_ns)
+                if what != "" { wrong.push("$n: $what") }
+                longest = std.num.max<u64>(longest, took)
+            }
+            if fake.with({ f => f.pressed() }).len() == 0 { wrong.push("no key was ever pressed") }
+        }
+        std.sys.Stdio.eprintln("$rounds sign-outs, the longest took ${longest / 1_000_000} ms")
+        for w in wrong { std.sys.Stdio.eprintln(w) }
+        assert wrong.len() == 0
+        assert longest < 1_000_000_000
+    } }
+}
+
+/// A sign-in that ends by itself right after it said yes for the `yes`-th time. Then it notes what
+/// went out until then.
+struct Ending { yes: u64, asked: std.sync.Atomic<u64>, log: str, input: std.sync.Atomic<u64>, keys: std.sync.Atomic<u64> }
+
+priv fn written(log: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.read(log) ?? []).len() }
+
+/// Every third round also starts a `herdr` for each file.
+priv fn still(yes: u64) -> u64 { if yes % 3 == 0 { 60 } else { 10 } }
+
+/// How much input there is in the file, once no more of it comes. A script that only starts needs a
+/// moment before it copies what it already has.
+priv fn settled(log: str, still: u64) -> u64 needs { std.sys.Fs, std.tasks.Tasks } {
+    let (last, same): (u64, u64) = (written(log), 0)
+    for _ in 0..400 {
+        std.tasks.sleep(std.time.millis(1)) ?? break
+        let now = written(log)
+        same = if now == last { same + 1 } else { 0 }
+        last = now
+        if same == still { break }
+    }
+    last
+}
+
+layer SoonOver(e: std.sync.Shared<std.sync.Mutex<Ending>>, fake: std.sync.Shared<Fake>): access.session.SignIn needs { std.sys.Fs, std.tasks.Tasks } {
+    fn guard(step: || -> ()) -> bool {
+        e.with_mutex { mut e =>
+            let n = e.asked.fetch_add(1, .AcqRel) + 1
+            if n <= e.yes { step() }
+            if n == e.yes {
+                e.input.store(settled(e.log, still(e.yes)), .Release)
+                e.keys.store(fake.with { f => f.pressed().len() }, .Release)
+            }
+            n <= e.yes
+        }
+    }
+    fn join(move signal: std.sync.InboxSignal) -> u64 {
+        signal.release()
+        1
+    }
+    fn leave(id: u64) {}
+}
+
+/// What came after the first `n` bytes.
+priv fn late_text(path: str, n: u64) -> str needs { std.sys.Fs } {
+    let all = std.sys.Fs.read("$path.log") ?? []
+    let end = std.num.min<u64>(all.len(), n + 200)
+    if n >= end { "less" } else { core.text.owned(all[n..end]) }
+}
+
+/// Types, presses keys and sends files until the sign-in ends after so many answers. Answers what
+/// was wrong, and whether it ended at all.
+priv fn end_after(yes: u64, folder: str, fake: std.sync.Shared<Fake>, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>) -> (str, bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, terminal.tui.child.Children, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let .Some(target) = terminal.tui.find(board, "p1", "term1") else { return ("no terminal", false) }
+    let program = herdr_with(folder, "end$yes", "exec $$CAT >> \"$$LOG\"\n")
+    let b = std.sync.Shared.new(terminal.tui.Bridge.new(program.clone(), "$folder/h", herdr.core.REPLY_LIMIT))
+    let v = std.sync.Shared.new(Visit.new())
+    let e = std.sync.Shared.new_mutex(Ending { yes, asked: std.sync.Atomic.new(0), log: "${program.path}.log", input: std.sync.Atomic.new(0), keys: std.sync.Atomic.new(0) })
+    // The page itself gets everything.
+    let door = terminal.core.check.Door.new()
+    let done = std.sync.Shared.new(std.sync.Atomic.new(false))
+    provide { Quiet(), SoonOver(e, fake) } {
+        scope {
+            let stream = fork {
+                b.with { b => v.with { v => terminal.tui.run(b, board, target, .Control, terminal.core.Size { cols: 80, rows: 24 }, "person", v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
+                done.with { d => d.store(true, .Release) }
+            }
+            let page = fork { v.with { v => v.write(door) } }
+            let files = fork {
+                while !done.with({ d => d.load(.Acquire) }) {
+                    let handle = v.with { v => v.handle() }
+                    b.with { b => { let _ = terminal.tui.send_through(b, board, handle, "p1", "term1", "person", ["file", "end"], { || .None }) } }
+                    if yes % 3 == 0 { b.with { b => { let _ = terminal.tui.send(b, board, "p1", "term1", false, ["alone"], { || .None }, { || false }) } } }
+                    std.tasks.sleep(std.time.nanos(500_000)) ?? break
+                }
+            }
+            let _ = v.with { v => v.gets("terminal.frame") }
+            for i in 0..2000u64 {
+                if done.with({ d => d.load(.Acquire) }) { break }
+                let text = match (i + yes) % 3 { 0 => KEY.clone(), 1 => INPUT.clone(), _ => "{\"type\":\"terminal.input-batch\",\"request_id\":3,\"chunks\":[\"one\",\"${"two".repeat(30_000)}\"]}" }
+                v.with { v => v.say(text) }
+                std.tasks.sleep(std.time.millis(1)) ?? break
+            }
+            v.with { v => v.leave() }
+            stream.join_ok()
+            page.join_ok()
+            files.join_ok()
+        }
+    }
+    let input = settled("${program.path}.log", still(yes))
+    let keys = fake.with { f => f.pressed().len() }
+    let (wrong, ended) = e.with_mutex { mut e =>
+        let ended = e.asked.load(.Acquire) > yes
+        let (late, pressed) = (input != e.input.load(.Acquire), keys != e.keys.load(.Acquire))
+        (if !ended { "" } else if late { "input went out: ${late_text(program.path, e.input.load(.Acquire))}" } else if pressed { "a key went out" } else { "" }, ended)
+    }
+    v.release_with { move v => v.release() }
+    b.release_with { move b => b.release() }
+    e.release_mutex()
+    done.release()
+    terminal.core.check.Door.release(move door)
+    (wrong.clone(), ended)
+}
+
+test "nothing goes to herdr or its socket after the last yes of the sign-in" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys } { provide { terminal.tui.child.System } {
+        let wrong: Vec<str> = []
+        let ended: u64 = 0
+        beside_a_fake() { folder, fake, board =>
+            for yes in 1..61u64 {
+                let (what, over) = end_after(yes, folder, fake, board)
+                if what != "" { wrong.push("$yes: $what") }
+                if over { ended += 1 }
+            }
+            if fake.with({ f => f.pressed().len() }) == 0 { wrong.push("no key was ever pressed") }
+        }
+        for w in wrong { std.sys.Stdio.eprintln(w) }
+        assert wrong.len() == 0
+        assert ended == 60
+    } }
+}

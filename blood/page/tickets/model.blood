@@ -1,0 +1,354 @@
+/// Tickets and shared files as the server sends them. Every title, text, comment and name in them
+/// is somebody's own words. A message with anything wrong in it is refused whole.
+namespace page.tickets
+
+@derive(core.json.Data, Copy, Eq)
+pub enum Herdr { Tui, Core }
+
+/// The latest whole number that both sides can write.
+priv const MOST: u64 = 9_007_199_254_740_991
+
+@derive(core.json.Data, Eq)
+pub struct Target { pane_id: str, terminal_id: str, workspace_id: str }
+
+@derive(core.json.Data, Eq)
+pub struct From {
+    @core.json.Data(omit) agent: str
+    /// The terminal, while it is still the same one.
+    @core.json.Data(omit) current: Option<Target>
+    herdr: Herdr
+    place: str
+    /// Names the exact terminal, without saying which it is.
+    source: str
+    @core.json.Data(omit) tab: str
+}
+
+@derive(core.json.Data, Copy, Eq)
+pub enum Being { Terminal, Outside, Person, Shepherdr }
+
+/// Who did something. `from` is there for a terminal, and only then.
+@derive(core.json.Data, Eq)
+pub struct Who { @core.json.Data(omit) from: Option<From>, kind: Being }
+
+@derive(core.json.Data, Copy, Eq)
+pub enum FileKind { Image, Video, Audio, Text, Pdf, Other }
+
+/// A file in Shared files.
+@derive(core.json.Data, Eq)
+pub struct File {
+    @core.json.Data(omit) from: Option<From>
+    id: str, kind: FileKind, name: str, seen: bool, shared_at: i64, size: u64, tag: str
+}
+
+/// A file as a ticket has it. `round` counts the person's answers and comments before it.
+@derive(core.json.Data, Eq)
+pub struct Linked { by: Who, id: str, kind: FileKind, name: str, @core.json.Data(omit) round: u64, size: u64, tag: str }
+
+@derive(core.json.Data, Copy, Eq)
+pub enum Kind { Decision, Review, Task }
+
+@derive(core.json.Data, Copy, Eq)
+pub enum State { Open, Started, Paused, ForYou, Finished, Dropped }
+
+@derive(core.json.Data, Eq)
+pub struct Assignee { at: i64, by: Who, who: Who }
+
+@derive(core.json.Data, Copy, Eq)
+pub enum WhyWatching { Asked, Assigned, Itself, Person, Moved }
+
+/// `waiting`: a wake is on its way to it. `wakes`: a change would wake it now.
+@derive(core.json.Data, Eq)
+pub struct Watcher { from: From, since: i64, @core.json.Data(omit) waiting: bool, @core.json.Data(omit) wakes: bool, why: WhyWatching }
+
+@derive(core.json.Data, Copy, Eq)
+pub enum Verdict { Choice, Approved, Changes }
+
+@derive(core.json.Data, Eq)
+pub struct Answer { at: i64, kind: Verdict, @core.json.Data(omit) note: str, @core.json.Data(omit) option: str }
+
+/// A terminal asks the person to look at a task. After a move, `by` is another one than wrote it.
+@derive(core.json.Data, Eq)
+pub struct Review { at: i64, by: Who, @core.json.Data(omit) text: str, written_by: Who }
+
+@derive(core.json.Data, Copy, Eq)
+pub enum Form { Whole, Notice, Nothing }
+
+/// What may be typed now into the terminal that asked, or why nothing.
+@derive(core.json.Data, Eq)
+pub struct Reply { form: Form, @core.json.Data(omit) why: str }
+
+@derive(core.json.Data, Copy, Eq)
+pub enum Sent { Sending, Sent, NotSent, Unconfirmed }
+
+/// How sending an answer went. `to` is missing if the agent that was picked was gone already.
+@derive(core.json.Data, Eq)
+pub struct Delivery { result: Sent, @core.json.Data(omit) to: Option<From>, @core.json.Data(omit) why: str }
+
+@derive(core.json.Data, Copy, Eq)
+pub enum What {
+    Created, Asked, QuestionChanged, AskedAgain, Answered, Commented, FileLinked, Assigned, Started, Finished, Dropped,
+    Watched, Unwatched, WatcherRemoved, WatcherClosed, Moved, Sent, NotSent, Unconfirmed, Woke, NotWoken, WakeUnconfirmed,
+    ReviewAsked, ReviewWithdrawn, TaskChanged, Paused, TerminalMoved, WaitsOn, WaitsOnRemoved, Unblocked,
+}
+
+/// Something that happened to a ticket. `was` is the terminal that closed, for a move to `whom`.
+@derive(core.json.Data, Eq)
+pub struct Entry {
+    @core.json.Data(omit) answer: Option<Answer>
+    at: i64
+    @core.json.Data(omit) text: str
+    @core.json.Data(omit) ticket: Option<u64>
+    @core.json.Data(omit) was: Option<Who>
+    what: What
+    who: Who
+    @core.json.Data(omit) whom: Option<Who>
+}
+
+/// A ticket. The list has all but `body`, `full` and `trail`, which only the ticket's own page
+/// loads.
+@derive(core.json.Data, Eq)
+pub struct Ticket {
+    @core.json.Data(omit) answer: Option<Answer>
+    /// When it last became For you, or a task was created.
+    asked_at: i64
+    asked_by: Who
+    @core.json.Data(omit) assignee: Option<Assignee>
+    @core.json.Data(omit) body: Option<str>
+    changed_at: i64
+    /// Goes up with every change to the ticket.
+    changes: u64
+    @core.json.Data(omit) delivery: Option<Delivery>
+    files: Vec<Linked>
+    /// Agents may have no room left to ask on it again.
+    @core.json.Data(omit) full: Option<bool>
+    kind: Kind
+    number: u64
+    @core.json.Data(omit) options: Vec<str>
+    projects: Vec<str>
+    /// Who put it in its project, unless it follows its space.
+    @core.json.Data(omit) put_by: Option<Who>
+    @core.json.Data(omit) removed: Vec<From>
+    @core.json.Data(omit) reply: Option<Reply>
+    @core.json.Data(omit) review: Option<Review>
+    /// Goes up whenever the question, its options or files change.
+    revision: u64
+    @core.json.Data(omit) space: Option<str>
+    state: State
+    title: str
+    @core.json.Data(omit) trail: Option<Vec<Entry>>
+    @core.json.Data(omit) waits_on: Vec<u64>
+    @core.json.Data(omit) waking_stopped: bool
+    watchers: Vec<Watcher>
+    /// Who wrote its title and details. After a move, `asked_by` is another terminal.
+    written_by: Who
+}
+
+@derive(core.json.Data, Eq)
+pub struct Project { by: Who, id: str, name: str, revision: u64, spaces: Vec<str> }
+
+/// An open space, or a closed one that a ticket or a project uses, which has no `id`. `parent` is
+/// the key of the workspace that Home shows this worktree under.
+@derive(core.json.Data, Eq)
+pub struct Space {
+    @core.json.Data(omit) closed: bool
+    herdr: Herdr
+    @core.json.Data(omit) id: str
+    key: str, name: str
+    @core.json.Data(omit) parent: Option<str>
+}
+
+/// The latest active project of a terminal.
+@derive(core.json.Data, Eq)
+pub struct Latest { herdr: Herdr, pane_id: str, project: str, terminal_id: str }
+
+@derive(core.json.Data)
+pub struct List {
+    @core.json.Data(omit) assigning: bool
+    epoch: str
+    /// The terminals that closed for good and still hold unfinished tickets, by `From.source`.
+    gone: Vec<str>
+    latest: Vec<Latest>
+    /// Herdr Core is too old for Shepherdr to type into its terminals.
+    @core.json.Data(omit) old_core: bool
+    /// By name, and the spaces in Home's order, the closed ones last.
+    projects: Vec<Project>
+    @core.json.Data(omit) projects_unreadable: bool
+    spaces: Vec<Space>
+    tickets: Vec<Ticket>
+    @core.json.Data(name: "type") kind: str
+    @core.json.Data(omit) waking: bool
+}
+
+@derive(core.json.Data)
+priv struct Shared { epoch: str, files: Vec<File>, @core.json.Data(name: "type") kind: str }
+
+// The checks. Each also makes names safe to show on one line.
+
+/// Whether a text has at most this many of the browser's units.
+priv fn fits(s: str, most: u64) -> bool { s.len() <= most || page.markdown.units(s) <= most }
+
+priv const LINE: u64 = 512
+priv const NAME: u64 = 1024
+priv const PLACE: u64 = 2048
+priv const TEXT: u64 = 16384
+
+/// The characters that draw nothing but take room, enough of which push a name out of sight.
+priv fn is_gap(c: u32) -> bool {
+    core.text.is_control(c) || c == 0x2028 || c == 0x2029 || c == 0x115F || c == 0x1160 || c == 0x2800 || c == 0x3164 || c == 0xFFA0 || c == 0x1D159
+}
+
+/// What some emoji and spellings need between or after visible characters.
+priv fn is_joiner(c: u32) -> bool { c == 0x200C || c == 0x200D || (c >= 0xFE00 && c <= 0xFE0F) }
+
+/// Somebody's name on one line, without what could disturb the text around it.
+pub fn plain_line(s: str) -> str {
+    let line = core.text.map(s, |c| {
+        if is_gap(c) || page.markdown.is_space(c) { return .Some(32) }
+        if !is_joiner(c) && (core.text.is_format(c) || core.text.is_ignorable(c) || core.text.is_selector(c)) { return .None }
+        .Some(c)
+    })
+    let out = std.text.join([w.clone() for w in line.split(" ") if w != ""], " ")
+    let shows = false
+    let i: u64 = 0
+    while i < out.len() {
+        let c = core.text.char_at(out, i)
+        if c.cp != 32 && !is_joiner(c.cp) { shows = true }
+        i += c.width
+    }
+    if shows { out } else { "" }
+}
+
+fn or(s: str, other: str) -> str { if s == "" { other.clone() } else { s.clone() } }
+
+/// A name as it came, before `plain`.
+priv fn From.is_right(f: From) -> bool {
+    if f.current is .Some(t) && (!fits(t.pane_id, LINE) || !fits(t.terminal_id, LINE) || !fits(t.workspace_id, LINE) || t.pane_id == "" || t.terminal_id == "") {
+        return false
+    }
+    fits(f.place, PLACE) && fits(f.agent, PLACE) && fits(f.tab, PLACE) && core.model.is_hex(f.source, 24)
+}
+
+pub fn From.plain(mut f: From) {
+    f.place = or(plain_line(f.place), "Terminal")
+    f.tab = plain_line(f.tab)
+    f.agent = plain_line(f.agent)
+}
+
+priv fn From.check(mut f: From) -> bool {
+    let right = f.is_right()
+    f.plain()
+    right
+}
+
+/// Checks what is in `x`, if anything.
+priv fn within<T: std.Storable>(mut x: Option<T>, check: |mut T| -> bool) -> bool {
+    let .Some(inner) = std.mem.replace(mut x, .None) else { return true }
+    let right = check(mut inner)
+    x = .Some(move inner)
+    right
+}
+
+priv fn Who.check(mut w: Who) -> bool {
+    w.from.is_some() == (w.kind == Being.Terminal) && within(mut w.from, |f| f.check())
+}
+
+priv fn check_who(mut w: Option<Who>) -> bool { within(mut w, |x| x.check()) }
+
+priv fn is_whole(n: u64) -> bool { n <= MOST }
+
+/// Whether today's page takes it as a time of a ticket. That of a shared file may be before 1970.
+priv fn is_time(at: i64) -> bool { at >= 0 && is_whole(at.unsigned_abs()) }
+
+fn is_key(s: str) -> bool { core.model.is_hex(s, 16) }
+
+pub fn is_file_id(s: str) -> bool { core.model.is_hex(s, 32) }
+
+priv fn check_answer(a: Option<Answer>) -> bool {
+    match a { .Some(x) => is_time(x.at) && fits(x.note, TEXT) && fits(x.option, LINE), .None => true }
+}
+
+priv fn Linked.check(mut f: Linked) -> bool {
+    let right = is_file_id(f.id) && fits(f.name, NAME) && is_whole(f.size) && fits(f.tag, 8) && is_whole(f.round)
+    f.name = or(plain_line(f.name), "File")
+    right && f.by.check()
+}
+
+priv fn Entry.check(mut e: Entry) -> bool {
+    let about_another = e.what == What.WaitsOn || e.what == What.WaitsOnRemoved || e.what == What.Unblocked
+    let numbered = match e.ticket { .Some(n) => n > 0 && is_whole(n), .None => !about_another }
+    let right = is_time(e.at) && fits(e.text, TEXT) && numbered && check_answer(e.answer)
+    if e.what == What.FileLinked { e.text = or(plain_line(e.text), "File") }
+    if e.what == What.Moved { e.text = plain_line(e.text) }
+    right && e.who.check() && check_who(mut e.whom) && check_who(mut e.was)
+}
+
+priv fn Ticket.check(mut t: Ticket) -> bool {
+    let right = t.number > 0 && is_whole(t.number) && is_time(t.asked_at) && is_time(t.changed_at) && is_whole(t.changes) && is_whole(t.revision)
+        && fits(t.title, LINE) && check_answer(t.answer) && t.options.all(|o| fits(o, LINE)) && t.projects.all(|p| is_key(p))
+        && t.waits_on.all(|n| n > 0 && is_whole(n)) && (t.space is .None || t.space is .Some(s) && is_key(s))
+    if !right || !t.asked_by.check() || !t.written_by.check() || !check_who(mut t.put_by) { return false }
+    for f in mut t.files { if !f.check() { return false } }
+    for f in mut t.removed { if !f.check() { return false } }
+    for w in mut t.watchers { if !is_time(w.since) || !w.from.check() { return false } }
+    within(mut t.assignee, |a| is_time(a.at) && a.by.check() && a.who.check())
+        && within(mut t.delivery, |x| within(mut x.to, |to| to.check()))
+        && within(mut t.review, |r| is_time(r.at) && fits(r.text, TEXT) && r.by.check() && r.written_by.check())
+}
+
+priv fn Project.check(mut p: Project) -> bool {
+    let right = is_key(p.id) && fits(p.name, LINE) && is_whole(p.revision) && p.spaces.all(|s| is_key(s))
+    p.name = or(plain_line(p.name), "Project")
+    right && p.by.check()
+}
+
+priv fn Space.check(mut s: Space) -> bool {
+    let right = is_key(s.key) && fits(s.name, LINE) && fits(s.id, LINE) && (s.parent is .None || s.parent is .Some(p) && is_key(p))
+    s.name = or(plain_line(s.name), "Space")
+    right
+}
+
+/// The list the Home connection sends, or nothing for any other message.
+pub fn read_list(text: str) -> Option<List> {
+    let l: List = core.json.read(text, .Exact) ?? return .None
+    if l.kind != "tickets" || !core.model.is_hex(l.epoch, 32) || !l.gone.all(|s| core.model.is_hex(s, 24)) { return .None }
+    for t in mut l.tickets { if t.trail.is_some() || t.body.is_some() || t.full.is_some() || !t.check() { return .None } }
+    for p in mut l.projects { if !p.check() { return .None } }
+    for s in mut l.spaces { if !s.check() { return .None } }
+    if !l.latest.all(|x| fits(x.pane_id, LINE) && fits(x.terminal_id, LINE) && is_key(x.project)) { return .None }
+    .Some(move l)
+}
+
+pub fn no_list() -> List {
+    List { assigning: false, epoch: "", gone: [], latest: [], old_core: false, projects: [], projects_unreadable: false, spaces: [], tickets: [], kind: "", waking: false }
+}
+
+/// The shared files the Home connection sends, with every name as it came, or nothing for any other
+/// message.
+pub fn read_files(text: str) -> Option<Vec<File>> {
+    let l: Shared = core.json.read(text, .Exact) ?? return .None
+    if l.kind != "shared" || !core.model.is_hex(l.epoch, 32) { return .None }
+    for f in l.files {
+        if !is_file_id(f.id) || !fits(f.name, NAME) || f.name == "" || !is_whole(f.shared_at.unsigned_abs()) || !is_whole(f.size) || !fits(f.tag, 8) { return .None }
+        if f.from is .Some(from) && !from.is_right() { return .None }
+    }
+    .Some(l.files)
+}
+
+/// One ticket with its trail.
+pub fn read_ticket(text: [u8]) -> Option<Ticket> {
+    let t: Ticket = core.json.read(text, .Exact) ?? return .None
+    let right = t.trail.is_some() && (t.body is .None || t.body is .Some(b) && fits(b, TEXT)) && t.check() && within(mut t.trail, |trail| {
+        for e in mut trail { if !e.check() { return false } }
+        true
+    })
+    if right { .Some(move t) } else { .None }
+}
+
+/// A ticket as the server answers a request for it.
+@derive(core.json.Data)
+priv struct Answered { ticket: Option<core.json.Raw> }
+
+pub fn read_reply(text: str) -> Option<Ticket> {
+    let a: Answered = core.json.read(text, .Whole) ?? return .None
+    if a.ticket is .Some(raw) { read_ticket(raw.doc.view_of()) } else { .None }
+}

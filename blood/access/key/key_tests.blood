@@ -1,0 +1,88 @@
+/// Compares the arithmetic with what Go's own cryptography said, from samples/keys.tsv.
+namespace access.key
+
+priv fn p256() -> Option<Curve> {
+    curve(32,
+        "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+        "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+        "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
+        "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+        "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+}
+
+priv fn p384() -> Option<Curve> {
+    curve(48,
+        "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+        "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+        "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+        "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
+}
+
+pub fn unhex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at + 1 < text.len() {
+        let pair: [u8] = text
+        let from: u64 = 0
+        out.push((pair[at..at + 2].parse_u64(16, mut from) ?? 0).to_u8())
+        at += 2
+    }
+    out
+}
+
+priv fn by_tls(which: tls.Curve, x: [u8], y: [u8], digest: [u8], sig: [u8]) -> bool {
+    let point: Vec<u8> = [4]
+    for b in x { point.push(b) }
+    for b in y { point.push(b) }
+    try { tls.ecdsa_verify(which, point, digest, sig)?; true } catch { tls.BadSignature => false }
+}
+
+priv fn verdict(cells: Vec<str>) -> bool {
+    let kind = cells[0].clone()
+    let b: Vec<Vec<u8>> = [unhex(cells[i]) for i in 2..cells.len()]
+    if kind == "p256" { return (p256() ?? return false).verify(b[0], b[1], b[2], b[3]) }
+    if kind == "p384" { return (p384() ?? return false).verify(b[0], b[1], b[2], b[3]) }
+    if kind == "p521" { return (p521() ?? return false).verify(b[0], b[1], b[2], b[3]) }
+    if kind == "ed25519" { return verify_ed25519(b[0], b[1], b[2]) }
+    if kind == "prime" { return is_prime(from_bytes(b[0], (b[0].len() + 7) / 8) ?? return false) }
+    let e: u64 = 0
+    for part in b[1] { e = e * 256 + part.to_u64() }
+    let key = Rsa.new(b[0], e) ?? return false
+    let hash = match kind.byte(2) { '0' => Hash.Sha256, '1' => Hash.Sha384, _ => Hash.Sha512 }
+    if kind.starts_with("rs") { key.verify(hash, b[2], b[3]) } else { key.verify_pss(hash, b[2], b[3]) }
+}
+
+/// How many samples there are, and how many come out differently.
+priv fn compare() -> (u64, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let file = std.sys.Env.var("ACCESS_KEYS") ?? "access/samples/keys.tsv"
+    let count: u64 = 0
+    let wrong: u64 = 0
+    for line in std.sys.Fs.read_text(file)?.lines() {
+        let cells = line.split("\t")
+        count += 1
+        let right = if cells[0] == "jacobi" {
+            let n = unhex(cells[3])
+            jacobi(std.num.parse_u64(cells[2])?, from_bytes(n, (n.len() + 7) / 8) ?? []) == std.num.parse_i64(cells[1])?
+        } else {
+            verdict(cells) == (cells[1] == "true")
+        }
+        let agrees = if cells[0] == "p256" || cells[0] == "p384" {
+            let which: tls.Curve = if cells[0] == "p256" { .P256 } else { .P384 }
+            by_tls(which, unhex(cells[2]), unhex(cells[3]), unhex(cells[4]), unhex(cells[5])) == (cells[1] == "true")
+        } else {
+            true
+        }
+        if !right || !agrees {
+            wrong += 1
+            if wrong < 10 { std.sys.Stdio.eprintln("$agrees ${line[0..std.num.min(line.len(), 300)]}") }
+        }
+    }
+    (count, wrong)
+}
+
+test "keys and signatures are right or wrong as Go's cryptography has them" {
+    let (count, wrong) = provide { std.sys.Host } { compare()? }
+    assert count > 100
+    assert wrong == 0
+}

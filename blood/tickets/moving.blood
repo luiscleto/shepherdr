@@ -1,0 +1,143 @@
+/// The person gives the unfinished tickets of a terminal that closed for good to a live terminal that
+/// they pick. Only the roles that the closed terminal had move; everything else on a ticket stays.
+/// Nothing on the share socket reaches this.
+namespace tickets
+
+/// Why a ticket that the person was shown didn't move
+@derive(Copy, Eq, Show)
+pub enum Skip {
+    Finished
+    Dropped
+    Deleted
+    /// The closed terminal has no role in it any more.
+    Changed
+}
+
+pub fn Skip.word(s: Skip) -> str {
+    match s {
+        .Finished => "finished"
+        .Dropped => "dropped"
+        .Deleted => "deleted"
+        .Changed => "changed"
+    }
+}
+
+/// Which tickets moved and which didn't
+pub struct Moved {
+    moved: Vec<i64> = []
+    skipped: Vec<(i64, Skip)> = []
+    /// None moved because another move of these tickets came first.
+    is_already: bool = false
+    /// The disk refused one. Those before it stay moved.
+    problem: Option<Refusal> = .None
+}
+
+/// The terminals that have a role in it: who asked, who asked for the review and who has it
+priv fn Ticket.role_holders(t: Ticket) -> Vec<Terminal> {
+    let out: Vec<Terminal> = []
+    if t.asked_by.terminal is .Some(x) { out.push(x.clone()) }
+    if t.review is .Some(r) && r.by.terminal is .Some(x) { out.push(x.clone()) }
+    if t.assignee is .Some(a) && a.who.terminal is .Some(x) { out.push(x.clone()) }
+    out
+}
+
+/// The first record of the terminal with this handle among the roles of an unfinished ticket
+priv fn Ticket.holder(t: Ticket, handle: str) -> Option<Terminal> {
+    if is_over(t.state) { return .None }
+    for x in t.role_holders() { if x.handle() == handle { return .Some(x.clone()) } }
+    .None
+}
+
+/// The terminals that have a role in an unfinished ticket, each once
+fn Store.holders(s: Store) -> Vec<Terminal> {
+    let out: Vec<Terminal> = []
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for t in s.tickets {
+        if is_over(t.state) { continue }
+        for x in t.role_holders() {
+            let handle = x.handle()
+            if seen.contains(handle) { continue }
+            seen.insert(handle, true)
+            out.push(x.clone())
+        }
+    }
+    out
+}
+
+/// A record of the terminal with this handle in one of these tickets, while it has a role in one that
+/// is unfinished
+fn Store.holder(s: Store, handle: str, numbers: Vec<i64>) -> Option<Terminal> {
+    for n in numbers { if s.lookup(n) is .Some(t) && t.holder(handle) is .Some(x) { return .Some(x.clone()) } }
+    .None
+}
+
+/// Whether the person moved it from this terminal before.
+priv fn Ticket.is_moved_from(t: Ticket, handle: str) -> bool {
+    for e in t.trail {
+        if e.what != TERMINAL_MOVED { continue }
+        if e.was is .Some(was) && was.terminal is .Some(x) && x.handle() == handle { return true }
+    }
+    false
+}
+
+/// Gives the picked terminal every role that the closed one has in each listed ticket. The caller has
+/// checked that the closed one, `gone` by its handle, is gone, and read the picked one fresh; without
+/// that nothing moves. The picked terminal watches each ticket that it gets, also one that the person
+/// removed it from. The limit on watchers is for agents, not the person. Each ticket is saved by
+/// itself, so a stop halfway leaves the rest to move. The same key again moves nothing twice.
+fn Store.move_terminal(mut s: Store, gone: str, to: Option<Terminal>, numbers: Vec<i64>, key: str) -> Moved needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let out = Moved {}
+    let has_before = false
+    for n in numbers {
+        let .Some(t) = s.lookup(n) else {
+            out.skipped.push((n, .Deleted))
+            continue
+        }
+        if t.has_made(key) {
+            // The same tap again: it moved then.
+            out.moved.push(n)
+            continue
+        }
+        if is_over(t.state) {
+            out.skipped.push((n, if t.state == FINISHED { .Finished } else { .Dropped }))
+            continue
+        }
+        let next: Option<Ticket> = .None
+        if t.holder(gone) is .Some(_) && to is .Some(_) { next = .Some(t.to_owned()) }
+        match (move next, to) {
+            (.Some(changed), .Some(terminal)) => {
+                changed.take_roles(gone, terminal, key)
+                s.save(changed, false) catch {
+                    r => {
+                        out.problem = .Some(r)
+                        return out
+                    }
+                }
+                out.moved.push(n)
+            }
+            _ => {
+                has_before = has_before || t.is_moved_from(gone)
+                out.skipped.push((n, .Changed))
+            }
+        }
+    }
+    out.is_already = out.moved.len() == 0 && has_before
+    out
+}
+
+priv fn Who.has_handle(w: Who, handle: str) -> bool { if w.terminal is .Some(x) { x.handle() == handle } else { false } }
+
+priv fn Ticket.take_roles(mut t: Ticket, gone: str, to: Terminal, key: str) needs { std.sys.Clock } {
+    let was = t.holder(gone)
+    let new = terminal_who(to)
+    if t.asked_by.has_handle(gone) { t.asked_by = new.clone() }
+    if t.review is .Some(r) && r.by.has_handle(gone) { t.review = .Some(Asking { by: new.clone(), ..r.clone() }) }
+    if t.assignee is .Some(a) && a.who.has_handle(gone) { t.assignee = .Some(Assignee { who: new.clone(), ..a.clone() }) }
+    t.add(Entry { who: the_person(), what: TERMINAL_MOVED, whom: .Some(new.clone()), was: .Some(who_from(was)), key: key.clone() })
+    t.allow(to)
+    if !t.is_watched_by(to) {
+        // Not as an asker or creator: it has the roles, and wrote nothing.
+        t.watchers.push(Watcher { terminal: to.clone(), why: WHY_MOVED, since: now() })
+        t.add(Entry { who: shepherdr(), what: WATCHED, whom: .Some(new), text: WHY_MOVED })
+    }
+}

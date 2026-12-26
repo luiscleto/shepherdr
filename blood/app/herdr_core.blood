@@ -1,0 +1,65 @@
+/// Herdr Core in the program.
+namespace app
+
+/// One client, what is known of Herdr Core, and who holds which terminal's size.
+struct Core {
+    /// Without a socket there is nothing to follow, and no terminal is ever found.
+    followed: bool
+    client: std.sync.Shared<herdr.core.Client>
+    board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
+    sizes: std.sync.Shared<std.sync.Mutex<terminal.core.Sizes>>
+    controllers: std.sync.Shared<std.sync.Mutex<terminal.core.Controllers>>
+    app: Option<herdr.actions.App>
+    /// Has something in it when the app's window should be asked now.
+    asked: std.sync.Channel<()>
+}
+
+fn Core.new(socket: str, most: i64, move app: Option<herdr.actions.App>) -> Core {
+    Core { followed: socket != "", client: std.sync.Shared.new(herdr.core.Client.new(socket, most.to_u64())), board: herdr.core.Board.new(true), sizes: std.sync.Shared.new_mutex(terminal.core.Sizes.new()), controllers: std.sync.Shared.new_mutex(terminal.core.Controllers.new()), app, asked: std.sync.Channel.new<()>(1) }
+}
+
+fn Core.close(move c: Core) {
+    let Core { followed: _, client, board, sizes, controllers, app: _, asked } = move c
+    client.release()
+    herdr.core.Board.release(move board)
+    sizes.release_mutex()
+    controllers.release_mutex_with { move all => all.release() }
+    asked.release()
+}
+
+layer HerdrLog(): herdr.core.Log needs { std.Log } {
+    fn write(level: herdr.core.Level, text: str, facts: [herdr.core.Fact]) { log(level, text, facts) }
+}
+
+/// Every part's lines go this way to the program's log.
+fn log(level: herdr.core.Level, text: str, facts: [herdr.core.Fact]) needs { std.Log } {
+    let fields: Vec<std.log.Field> = []
+    for f in facts { fields.push(.Str(f.name, f.value)) }
+    match level {
+        .Debug => std.Log.debug(text, fields)
+        .Info => std.Log.info(text, fields)
+        .Warn => std.Log.warn(text, fields)
+        .Error => std.Log.error(text, fields)
+    }
+}
+
+/// What a change in Herdr Core sets off. Notifications, tickets and files hear of each read in
+/// `heard` and `published`.
+layer CoreListener(app: std.sync.Shared<App>): herdr.core.Listener needs { std.Log, tickets.Listener, tickets.Log, core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn heard(s: herdr.core.Snapshot, first: bool) { app.with { a => a.push.heard_core(s, first) } }
+    fn changed() { app.with { a => a.home_changed.ring() } }
+    fn published(s: herdr.core.Snapshot, first: bool) {
+        app.with { a =>
+            a.files.core_has(s, first)
+            if a.has_tickets() { tickets.wake.tell_spaces(a.agents.tickets[0], a.agents.herdrs, .Core) }
+        }
+    }
+    fn ask_window() { app.with { a => a.core.ask_window() } }
+}
+
+/// Follows Herdr Core until its task is cancelled.
+fn follow_core(app: std.sync.Shared<App>, person_folder: str) needs { Handler, std.sys.Fs, std.sys.Unix } {
+    provide { HerdrLog(), CoreListener(app) } {
+        app.with { a => if a.core.followed { a.core.client.with { c => herdr.core.follow(a.core.board, c, person_folder) } } }
+    }
+}

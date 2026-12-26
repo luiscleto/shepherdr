@@ -1,0 +1,6 @@
+/// `embed`: writes a folder's files as Blood byte constants.
+Package {
+    name: "embed"
+    entry: "embed.main"
+    caps: [.Env, .Fs, .Stdio]
+}

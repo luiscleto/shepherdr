@@ -1,0 +1,88 @@
+/// Every finish request that was recorded from today's Shepherdr, in `blood/oracle/passkeys`.
+namespace access
+
+priv const COOKIE: str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+
+/// The answer to one finish request, and the passkey that is stored then.
+priv fn answer(state: [u8], kind: [u8], invitation: str, body: [u8]) -> (str, str)
+    needs { core.owner.Owner, Pages, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Broken } {
+    let folder = new_folder(state)?
+    defer drop_folder(folder)
+    let opened = open_store(Settings { path: "$folder/access.json", public_origin: "", lifetime: .None }) catch { e => return ("open: ${e.text}", "") }
+    let Opened { store, origin: _, token: _ } = move opened
+    let m = manager_of(move store) catch { e => return ("manager: ${e.text}", "") }
+    defer end_manager(move m)
+    let made: Result<SignedIn, str> = provide { NoNotices(), NoPages() } { finish(m, state, kind, invitation, body) }
+    match move made {
+        .Ok(s) => {
+            for t in state_of(m).credentials {
+                if t.trust_id == s.trust_id { return ("accepted", core.text.owned((core.json.write(t.credential, .Compact) ?? std.bytes.Bytes.new()).view_of())) }
+            }
+            ("accepted", "nothing")
+        }
+        .Err(e) => (e, "")
+    }
+}
+
+priv fn finish(m: Manager, state: [u8], kind: [u8], invitation: str, body: [u8]) -> Result<SignedIn, str>
+    needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    if kind.eq("trust") {
+        let _ = begin_trust(m, COOKIE, invitation, "Sample") catch { e => return .Err("begin: ${text_of(e)}") }
+        return .Ok(finish_trust(m, COOKIE, body, .None) catch { _ => return .Err(text_of(No.Invitation)) })
+    }
+    let who: Option<Identity> = .None
+    if kind.eq("reauth") {
+        let had: State = core.json.read(state, .Whole) catch { _ => return .Err("no state") }
+        who = .Some(Identity { digest: had.sessions[0].digest.clone(), trust_id: had.sessions[0].trust_id.clone() })
+    }
+    let _ = begin_use(m, COOKIE, who) catch { e => return .Err(text_of(e)) }
+    .Ok(finish_use(m, COOKIE, body, who, who is .Some(_)) catch { _ => return .Err(text_of(No.SignIn)) })
+}
+
+priv fn names(file: str) -> Vec<str> needs { std.sys.Fs } fails { Broken } {
+    let text = std.sys.Fs.read_text(file) catch { _ => fail broken("$file is missing") }
+    [line.clone() for line in text.lines()]
+}
+
+/// Every third case, from `first` on: together they take long.
+priv fn compare_cases(first: u64) -> bool needs { core.owner.Owner, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Broken } {
+    let same = core.samples.Check { file: "passkeys/cases.tsv" }
+    // Today's stricter check of keys refuses these, and D2 some more.
+    let refused = names("access/samples/refused-now.tsv")?
+    let makers = names("access/samples/makers.tsv")?
+    let rows = core.samples.rows("passkeys/cases.tsv")
+    let at_row = first
+    while at_row < rows.len() {
+        let r: view Vec<Vec<u8>> = rows[at_row]
+        at_row += 3
+        let name = core.text.owned(r[0])
+        let state = core.samples.read("passkeys/states/${core.text.owned(r[2])}.json")
+        let at = core.text.parse_time(r[4]) ?? core.text.NO_TIME
+        let challenge = core.text.Base64.read(.RawUrl, r[5]) ?? []
+        let (got, stored) = provide { At(at.seconds, at.nanos.to_i64()), Given(challenge), NoPages() } { answer(state, r[1], core.text.owned(r[3]), r[6])? }
+        let want: str = core.text.owned(r[7])
+        let want_stored: str = core.text.owned(r[9])
+        let is_refused = false
+        for n in refused { if n == name { is_refused = true } }
+        for n in makers { if n == name { is_refused = true } }
+        if is_refused {
+            want = if core.text.owned(r[1]) == "trust" { text_of(No.Invitation) } else { text_of(No.SignIn) }
+            want_stored = ""
+        }
+        same.same("$name: the answer", got, want)
+        same.same("$name: what is stored", stored, want_stored)
+    }
+    same.done()
+}
+
+test "each recorded finish request has the answer and the stored passkey of today's version, 1 of 3" {
+    provide { std.sys.Host, Owners(true) } { assert compare_cases(0)? }
+}
+
+test "each recorded finish request has the answer and the stored passkey of today's version, 2 of 3" {
+    provide { std.sys.Host, Owners(true) } { assert compare_cases(1)? }
+}
+
+test "each recorded finish request has the answer and the stored passkey of today's version, 3 of 3" {
+    provide { std.sys.Host, Owners(true) } { assert compare_cases(2)? }
+}

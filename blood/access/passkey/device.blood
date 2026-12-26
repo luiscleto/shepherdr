@@ -1,0 +1,64 @@
+namespace access.passkey
+
+/// The most bytes that name a passkey.
+priv const LONGEST_ID: u64 = 1023
+
+/// What the device itself says about a use of a passkey.
+priv struct Said {
+    site: Vec<u8>
+    flags: u8
+    count: u32
+    made: Option<New>
+    extensions: Vec<access.cbor.Pair>
+}
+
+/// The passkey that was just made. The key is written in the one form CTAP2 allows.
+priv struct New { model: Vec<u8>, id: Vec<u8>, key: Vec<u8> }
+
+priv const PRESENT: u8 = 0x01
+priv const VERIFIED: u8 = 0x04
+priv const CAN_BACK_UP: u8 = 0x08
+priv const BACKED_UP: u8 = 0x10
+priv const HAS_KEY: u8 = 0x40
+priv const HAS_EXTENSIONS: u8 = 0x80
+
+priv fn has_flag(s: Said, flag: u8) -> bool { s.flags & flag != 0 }
+
+priv fn read_said(data: [u8]) -> Said fails { Refusal } {
+    if data.len < 37 { fail .Unreadable }
+    let count: u32 = 0
+    for b in data[33..37] { count = (count << 8) | b.to_u32() }
+    let s = Said { site: data[0..32].to_vec(), flags: data[32], count, made: .None, extensions: [] }
+    let at: u64 = 37
+    if has_flag(s, HAS_KEY) {
+        if data.len <= 55 { fail .Unreadable }
+        let len = data[53].to_u64() * 256 + data[54].to_u64()
+        if len > LONGEST_ID || data.len < 55 + len { fail .Unreadable }
+        let (key, size) = access.cbor.first(data[55 + len..data.len]) ?? fail .Unreadable
+        key.check() ?? fail .Unreadable
+        s.made = .Some(New { model: data[37..53].to_vec(), id: data[55..55 + len].to_vec(), key: key.written() })
+        at = 55 + len + size
+    }
+    if has_flag(s, HAS_EXTENSIONS) {
+        let all = access.cbor.whole(data[at..data.len]) ?? fail .Unreadable
+        s.extensions = all.names() ?? fail .Unreadable
+    } else if at != data.len {
+        fail .Unreadable
+    }
+    s
+}
+
+/// That it was made for this site, and a person was there.
+priv fn check_said(s: Said, site: str) fails { Refusal } {
+    if s.site != std.crypto.sha256(site).to_vec() { fail .Site }
+    if !has_flag(s, PRESENT) || !has_flag(s, VERIFIED) { fail .Person }
+}
+
+priv fn extension(s: Said, name: str) -> Option<access.cbor.Item> {
+    for p in s.extensions { if (p.key.text() ?? continue) == name { return .Some(p.value.clone()) } }
+    .None
+}
+
+priv fn own_flag(s: Said, name: str) -> Option<bool> {
+    match extension(s, name) { .Some(.Flag(yes)) => .Some(yes), _ => .None }
+}

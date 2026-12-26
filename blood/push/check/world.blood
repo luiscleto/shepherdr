@@ -1,0 +1,91 @@
+/// The network that a check shows to `push`: made-up answers of the name service, and one server on this
+/// machine in place of every push service. Nothing leaves the machine.
+namespace push.check
+
+/// What the check notes: lines of the log, and which addresses were called.
+priv struct Notes { log: std.sync.Mutex<Vec<str>>, called: std.sync.Mutex<Vec<str>> }
+
+/// Every name has these addresses. Without any, no name is found.
+priv layer Names(all: Vec<str>): std.sys.Dns {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        if all.len() == 0 { fail .NotFound { host: host.clone() } }
+        [each.clone() for each in all]
+    }
+}
+
+/// Leads every connection to `port` of this machine. 8.8.4.4 doesn't answer.
+priv layer Wires(notes: Notes, port: u16): std.sys.Net needs { std.sys.Net } {
+    fn connect_start(to: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        notes.called.with { mut all => all.push(to.text()) }
+        std.sys.Net.connect_start(std.sys.SocketAddr.localhost(if to.ip().text() == "8.8.4.4" { 1 } else { port }))?
+    }
+    ..
+}
+
+priv layer Authority(pem: str): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } { .Pem { bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(pem)) } }
+}
+
+priv layer Noted(notes: Notes): std.Log {
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let word = match level { .Trace | .Debug => "DEBUG", .Info => "INFO", .Warn => "WARN", .Error => "ERROR" }
+        let line = "$word $msg"
+        for f in fields { if f is .Str(name, value) { line = "$line $name=$value" } }
+        notes.log.with { mut all => all.push(line) }
+    }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+
+/// `send FOLDER CERTIFICATE ADDRESSES PORT EVENT…` answers the log and the calls. Each event is
+/// `shared`, `NUMBER WHAT TO` for a ticket, `wait`, `stop`, which ends everything at once, or what a
+/// browser sent, which is checked and saved as the page's requests do.
+priv fn send(words: Vec<str>) -> str
+    needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } {
+    let notes = Notes { log: std.sync.Mutex.new([]), called: std.sync.Mutex.new([]) }
+    let m = push.Manager.new(push.Store.open("${words[1]}/notifications.json", .None))
+    run(m, notes, words)
+    m.close()
+    let Notes { log, called } = move notes
+    let lines = std.sync.Mutex.into_inner(move log)
+    lines.sort()
+    "${std.text.join(lines, "\n")}\n\n${std.text.join(std.sync.Mutex.into_inner(move called), " ")}"
+}
+
+priv fn run(m: push.Manager, notes: Notes, words: Vec<str>)
+    needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } {
+    let names: Vec<str> = []
+    for each in words[3].split(" ") { if each.len() > 0 { names.push(core.text.owned(each)) } }
+    provide { Noted(notes), Names(names), Authority(words[2]), push.Everybody(), Wires(notes, (words[4].parse_u64() ?? 1).to_u16()) } {
+        scope {
+            let t = fork { m.run() }
+            for each in words[5..words.len()] { happen(m, notes, each) }
+            m.finish()
+            t.join_ok()
+        }
+    }
+}
+
+priv fn happen(m: push.Manager, notes: Notes, what: str) needs { core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    match what {
+        "shared" => m.shared(.None, "")
+        "wait" => std.sys.Clock.sleep(std.time.millis(300))
+        "stop" => m.stop()
+        _ => {
+            if what.starts_with("{") {
+                let text = save(m, what) catch { push.Broken { text } => "error: $text" }
+                notes.log.with { mut all => all.push(text) }
+                return
+            }
+            let parts = [core.text.owned(each) for each in what.split(" ")]
+            m.ticket_changed(parts[0].parse_i64() ?? 0, [push.Step { what: parts[1].clone(), to: parts[2].clone(), whom: "", who: "outside", terminal: .None }])
+        }
+    }
+}
+
+priv fn save(m: push.Manager, browser: str) -> str needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { push.Broken } {
+    let from: push.FromBrowser = core.json.read(browser, .Strict) catch { _ => fail push.Broken { text: "json" } }
+    m.save(m.check(from, push.Choices.none())?, .None)?
+    "saved"
+}

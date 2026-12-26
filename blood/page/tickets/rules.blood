@@ -1,0 +1,382 @@
+/// Which tickets show where, and in which order. Lists are places in the server's list.
+namespace page.tickets
+
+pub fn state_label(s: State) -> str {
+    match s { .Open => "Open", .Started => "Started", .Paused => "Paused", .ForYou => "For you", .Finished => "Finished", .Dropped => "Dropped" }
+}
+
+pub fn kind_label(k: Kind) -> str { match k { .Decision => "Decision", .Review => "Review", .Task => "Task" } }
+
+pub fn is_over(t: Ticket) -> bool { t.state == State.Finished || t.state == State.Dropped }
+
+priv fn holds(w: Option<Who>, source: str) -> bool { w is .Some(x) && x.from is .Some(f) && f.source == source }
+
+fn is_from(w: Who, source: str) -> bool { w.from is .Some(f) && f.source == source }
+
+pub fn is_yours(t: Ticket) -> bool { t.assignee is .Some(a) && a.who.kind == Being.Person }
+
+/// The terminal that gets the person's answer: the one that asked, or for a task the one that asked
+/// for its review. That is often not the one that created the task, which must never get it.
+pub fn answer_goes_to(t: Ticket) -> Option<From> {
+    if t.kind != Kind.Task { return t.asked_by.from.clone() }
+    if t.review is .Some(r) { r.by.from.clone() } else { .None }
+}
+
+/// Whether the terminal has a part in this ticket, which isn't over: it asked or created it, wants a
+/// review of it, or it is assigned to it.
+pub fn has_role(t: Ticket, source: str) -> bool {
+    !is_over(t) && (is_from(t.asked_by, source) || (t.review is .Some(r) && is_from(r.by, source)) || (t.assignee is .Some(a) && is_from(a.who, source)))
+}
+
+pub fn find(list: Vec<Ticket>, number: u64) -> Option<u64> {
+    for i in 0..list.len() { if list[i].number == number { return .Some(i) } }
+    .None
+}
+
+/// The tickets this one waits on, and those that wait on it by number. A deleted one holds nothing up.
+pub fn waits_on(list: Vec<Ticket>, t: Ticket) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for n in t.waits_on { if find(list, n) is .Some(i) { found.push(i) } }
+    found
+}
+
+pub fn unblocks(list: Vec<Ticket>, number: u64) -> Vec<u64> {
+    let found = [i for i in 0..list.len() if list[i].waits_on.contains(number)]
+    found.sort_by(|a, b| std.Ord.cmp(list[a].number, list[b].number))
+    found
+}
+
+/// What holds an unfinished ticket up, and what it holds up.
+pub fn links_text(list: Vec<Ticket>, t: Ticket) -> str {
+    if is_over(t) { return "" }
+    let parts: Vec<str> = []
+    let waiting = open_numbers(list, waits_on(list, t))
+    let held = open_numbers(list, unblocks(list, t.number))
+    if waiting != "" { parts.push("Waiting on $waiting") }
+    if held != "" { parts.push("Unblocks $held") }
+    std.text.join(parts, " · ")
+}
+
+priv const MOST_NUMBERS: u64 = 5
+
+priv fn open_numbers(list: Vec<Ticket>, found: Vec<u64>) -> str {
+    let numbers = ["#${list[i].number}" for i in found if !is_over(list[i])]
+    let more = numbers.len()
+    if more <= MOST_NUMBERS { return std.text.join(numbers, ", ") }
+    numbers.truncate(MOST_NUMBERS)
+    "${std.text.join(numbers, ", ")} and ${more - MOST_NUMBERS} more"
+}
+
+/// Numbers as `#3, #4 and #9`, or the first few and how many more there are.
+pub fn number_list(numbers: Vec<u64>) -> str {
+    let names: Vec<str> = []
+    for i in 0..std.num.min(numbers.len(), MOST_NUMBERS) { names.push("#${numbers[i]}") }
+    if numbers.len() > MOST_NUMBERS { names.push("${numbers.len() - MOST_NUMBERS} more") }
+    let last = names.try_pop() ?? return ""
+    if names.len() == 0 { last } else { "${std.text.join(names, ", ")} and $last" }
+}
+
+/// When a ticket started to need the person.
+fn waiting_since(t: Ticket) -> i64 { if t.state != State.ForYou && t.assignee is .Some(a) { a.at } else { t.asked_at } }
+
+/// The questions waiting for the person and the unfinished tickets assigned to them, the longest
+/// waiting first.
+pub fn for_you(list: Vec<Ticket>, among: Vec<u64>) -> Vec<u64> {
+    let found = [i for i in among if list[i].state == State.ForYou || (is_yours(list[i]) && !is_over(list[i]))]
+    found.sort_by(|a, b| {
+        let (x, y) = (waiting_since(list[a]), waiting_since(list[b]))
+        if x != y { std.Ord.cmp(x, y) } else { std.Ord.cmp(list[a].number, list[b].number) }
+    })
+    found
+}
+
+pub struct Group { state: State, tickets: Vec<u64> }
+
+/// All of them in groups, without the empty ones. For you has exactly `for_you`, and every other
+/// ticket is in its state, the newest change first.
+pub fn by_state(list: Vec<Ticket>, among: Vec<u64>) -> Vec<Group> {
+    let yours = for_you(list, among)
+    let rest = [i for i in among if !yours.contains(i)]
+    rest.sort_by(|a, b| {
+        let (x, y) = (list[a].changed_at, list[b].changed_at)
+        if x != y { std.Ord.cmp(y, x) } else { std.Ord.cmp(list[b].number, list[a].number) }
+    })
+    let groups: Vec<Group> = []
+    let states: [State; 6] = [.ForYou, .Open, .Started, .Paused, .Finished, .Dropped]
+    for state in states {
+        let tickets = if state == State.ForYou { yours.clone() } else { [i for i in rest if list[i].state == state] }
+        if tickets.len() > 0 { groups.push(Group { state, tickets: move tickets }) }
+    }
+    groups
+}
+
+/// The files of the newest round first, each round in the order its files came.
+pub fn newest_first(files: Vec<Linked>) -> Vec<Linked> {
+    let list = files.clone()
+    list.sort_by(|a, b| std.Ord.cmp(b.round, a.round))
+    list
+}
+
+pub fn find_file(files: Vec<File>, id: str) -> Option<u64> {
+    for i in 0..files.len() { if files[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The picture a ticket opens on: the first of the newest round that has one in Shared files.
+pub fn opening_picture(linked: Vec<Linked>, files: Vec<File>) -> Option<u64> {
+    let found: Option<(u64, u64)> = .None
+    for l in linked {
+        let .Some(i) = find_file(files, l.id) else { continue }
+        if files[i].kind == FileKind.Image && (found is .None || found is .Some(best) && l.round > best.1) { found = .Some((i, l.round)) }
+    }
+    if found is .Some(best) { .Some(best.0) } else { .None }
+}
+
+/// The server has a small picture of these. It may still have none for one it can't read.
+pub fn has_small(f: File) -> bool { f.kind == FileKind.Image && (f.tag == "PNG" || f.tag == "JPG" || f.tag == "GIF" || f.tag == "WEBP") }
+
+// Projects, spaces and filters
+
+/// Whose tickets are shown: one exact terminal's, by `source` once known, else by its IDs and, for
+/// an agent's, its kind. What isn't known is empty.
+@derive(Eq)
+pub struct Terminal { herdr: Herdr, source: str, pane: str, id: str, agent: str }
+
+/// The tickets that show. A project or space is its ID or key, or `none` for no project and
+/// `closed` for every closed space.
+@derive(Eq)
+pub enum Filter { Project(str), Space(str), You, Nobody, Terminal(Terminal) }
+
+/// Which list shows.
+@derive(Copy, Eq)
+pub enum Which { ForYou, All }
+
+/// The IDs of a terminal say nothing more once its source is known.
+pub fn same_filter(a: Option<Filter>, b: Option<Filter>) -> bool {
+    if a is .Some(.Terminal(x)) && b is .Some(.Terminal(y)) && (x.source != "" || y.source != "") { return x.source == y.source }
+    a == b
+}
+
+pub fn find_space(l: List, key: str) -> Option<view Space> from { l } {
+    if key == "" { return .None }
+    for i in 0..l.spaces.len() { if l.spaces[i].key == key { return .Some(l.spaces[i]) } }
+    .None
+}
+
+/// The filter while what it names is there. A deleted project filters nothing. A terminal that
+/// closed keeps its tickets.
+pub fn known_filter(l: List, f: Option<Filter>) -> Option<Filter> {
+    match f {
+        .Some(.Project(id)) => if id != "none" && !l.projects.any(|p| p.id == id) { return .None }
+        .Some(.Space(key)) => if key != "closed" && find_space(l, key).is_none() { return .None }
+        _ => {}
+    }
+    f.clone()
+}
+
+pub fn assigned_to(t: Ticket, to: Terminal) -> bool {
+    let .Some(a) = t.assignee else { return false }
+    let .Some(f) = a.who.from else { return false }
+    if to.source != "" { return f.source == to.source }
+    let .Some(c) = f.current else { return false }
+    // Another kind of agent in that terminal before isn't this one.
+    f.herdr == to.herdr && to.pane != "" && c.pane_id == to.pane && c.terminal_id == to.id && (to.agent == "" || f.agent == to.agent)
+}
+
+pub fn space_key(t: Ticket) -> str { if t.space is .Some(s) { s.clone() } else { "" } }
+
+pub fn filtered(l: List, f: Option<Filter>) -> Vec<u64> {
+    [i for i in 0..l.tickets.len() if shows(l, f, l.tickets[i])]
+}
+
+fn shows(l: List, f: Option<Filter>, t: Ticket) -> bool {
+    match f {
+        .None => true
+        .Some(.Project(id)) => if id == "none" { t.projects.len() == 0 } else { t.projects.contains(id) }
+        .Some(.Space(key)) => if key == "closed" { find_space(l, space_key(t)) is .Some(s) && s.closed } else { space_key(t) == key }
+        .Some(.You) => is_yours(t)
+        .Some(.Nobody) => t.assignee is .None
+        .Some(.Terminal(to)) => assigned_to(t, to)
+    }
+}
+
+/// The ticket that was last assigned to a terminal: it has the terminal's latest recorded name.
+priv fn last_assigned(l: List, to: Terminal) -> Option<From> {
+    let best: Option<(i64, u64, u64)> = .None
+    for i in 0..l.tickets.len() {
+        let t = l.tickets[i]
+        if !assigned_to(t, to) { continue }
+        let at = if t.assignee is .Some(a) { a.at } else { 0 }
+        if best is .Some(b) && (at < b.0 || (at == b.0 && t.number < b.1)) { continue }
+        best = .Some((at, t.number, i))
+    }
+    let .Some(b) = best else { return .None }
+    if l.tickets[b.2].assignee is .Some(a) { a.who.from.clone() } else { .None }
+}
+
+/// The filter with the terminal's source, once one of its tickets has it. It then keeps its tickets
+/// when the terminal closes, and a later terminal with the same IDs doesn't get them.
+pub fn with_source(l: List, f: Option<Filter>) -> Option<Filter> {
+    let .Some(.Terminal(to)) = f else { return f.clone() }
+    if to.source != "" { return f.clone() }
+    let .Some(from) = last_assigned(l, to) else { return f.clone() }
+    let known = to.clone()
+    known.source = from.source.clone()
+    .Some(.Terminal(move known))
+}
+
+/// A filter in words: Shepherdr's own, and after them somebody's name. `closed` says that the
+/// terminal has closed. A space that did says so in `own`.
+@derive(Eq)
+pub struct FilterName { own: str, name: str, closed: bool }
+
+priv fn plain(own: str) -> FilterName { FilterName { own: own.clone(), name: "", closed: false } }
+
+/// `word` is what a space is called: space, or workspace.
+pub fn filter_name(l: List, f: Option<Filter>, terminals: Vec<Live>, herdrs: Vec<Herdr>, word: str) -> FilterName {
+    match f {
+        .None => plain("All projects and ${word}s")
+        .Some(.You) => plain("Assigned to you")
+        .Some(.Nobody) => plain("Assigned to nobody")
+        .Some(.Terminal(to)) => {
+            if last_assigned(l, to) is .Some(from) {
+                let closed = from.current is .None && herdrs.contains(to.herdr)
+                return FilterName { own: "Assigned to", name: full_name(live_from(from, terminals).from), closed }
+            }
+            if to.pane != "" && find_live(terminals, to.herdr, to.pane, to.id) is .Some(i) {
+                return FilterName { own: "Assigned to", name: full_name(terminals[i].from), closed: false }
+            }
+            plain("Assigned to an unavailable terminal")
+        }
+        .Some(.Project(id)) => {
+            for p in l.projects { if p.id == id { return FilterName { own: "Project", name: p.name.clone(), closed: false } } }
+            plain("No project")
+        }
+        .Some(.Space(key)) => {
+            let .Some(s) = find_space(l, key) else { return plain("Closed ${word}s") }
+            FilterName { own: if s.closed { "Closed $word" } else { capital(word) }, name: s.name.clone(), closed: false }
+        }
+    }
+}
+
+/// The name of a ticket's space, or nothing. When projects can't be read, it is the name that the
+/// space of whoever wrote it had.
+pub fn space_name(l: List, t: Ticket) -> str {
+    if find_space(l, space_key(t)) is .Some(s) { return s.name.clone() }
+    if l.projects_unreadable && t.written_by.from is .Some(f) { f.place.clone() } else { "" }
+}
+
+pub fn project_names(l: List, t: Ticket) -> Vec<str> { [p.name.clone() for p in l.projects if t.projects.contains(p.id)] }
+
+/// What a ticket is and where it belongs: its projects, or its space if it is in none.
+pub fn about_text(l: List, t: Ticket) -> str {
+    let at = or(std.text.join(project_names(l, t), ", "), space_name(l, t))
+    if at == "" { kind_label(t.kind) } else { "${kind_label(t.kind)} · $at" }
+}
+
+// Addresses
+
+/// A place in Tickets: the list or one ticket, with one of its files open, and the filter. `list`
+/// is there if the place has its own, whatever this browser last chose.
+@derive(Eq)
+pub struct Route { file: str, filter: Option<Filter>, list: Option<Which>, number: Option<u64> }
+
+pub fn nowhere() -> Route { Route { file: "", filter: .None, list: .None, number: .None } }
+
+priv fn part(parts: Vec<(str, str)>, name: str) -> str {
+    for p in parts { if p.0 == name { return p.1.clone() } }
+    ""
+}
+
+/// `parts` are the names and values of an address that is one of Tickets.
+pub fn read_route(parts: Vec<(str, str)>) -> Route {
+    let (project, space, file) = (part(parts, "project"), part(parts, "space"), part(parts, "file"))
+    let filter: Option<Filter> = if project == "none" || is_key(project) {
+        .Some(.Project(project))
+    } else if space == "closed" || is_key(space) {
+        .Some(.Space(space))
+    } else {
+        read_assigned(parts)
+    }
+    let n = read_number(part(parts, "ticket"))
+    Route {
+        file: if n.is_some() && is_file_id(file) { file } else { "" }, filter: move filter
+        list: match part(parts, "list") { "all" => .Some(.All), "for_you" => .Some(.ForYou), _ => .None }, number: n
+    }
+}
+
+/// A number of up to nine digits that doesn't start with 0.
+priv fn read_number(s: str) -> Option<u64> {
+    if s == "" || s.len() > 9 || s.byte(0) == '0' { return .None }
+    let n = 0u64
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+priv fn read_assigned(parts: Vec<(str, str)>) -> Option<Filter> {
+    let (source, pane, id) = (part(parts, "source"), part(parts, "pane"), part(parts, "terminal_id"))
+    let herdr: Herdr = match part(parts, "assigned") {
+        "you" => return .Some(.You), "nobody" => return .Some(.Nobody)
+        "core" => .Core, "tui" => .Tui, _ => return .None,
+    }
+    let there = pane != "" && id != ""
+    let to = Terminal {
+        herdr, source: if core.model.is_hex(source, 24) { source } else { "" }, pane: if there { pane } else { "" }
+        id: if there { id } else { "" }, agent: if there { plain_line(part(parts, "agent")) } else { "" }
+    }
+    if to.source == "" && !there { .None } else { .Some(.Terminal(move to)) }
+}
+
+/// The address without its `#`. `escaped` writes a value.
+pub fn address(r: Route, escaped: |str| -> str) -> str {
+    let s = match r.number { .None => "tickets", .Some(n) => if r.file == "" { "ticket=$n" } else { "ticket=$n&file=${r.file}" } }
+    match r.filter {
+        .None => {}
+        .Some(.Project(id)) => s.push("&project=$id")
+        .Some(.Space(key)) => s.push("&space=$key")
+        .Some(.You) => s.push("&assigned=you")
+        .Some(.Nobody) => s.push("&assigned=nobody")
+        .Some(.Terminal(to)) => {
+            s.push(match to.herdr { .Core => "&assigned=core", .Tui => "&assigned=tui" })
+            if to.source != "" { s.push("&source=${to.source}") }
+            if to.pane != "" { s.push("&pane=${escaped(to.pane)}&terminal_id=${escaped(to.id)}") }
+            if to.pane != "" && to.agent != "" { s.push("&agent=${escaped(to.agent)}") }
+        }
+    }
+    match r.list { .Some(.All) => s.push("&list=all"), .Some(.ForYou) => s.push("&list=for_you"), .None => {} }
+    s
+}
+
+/// How many tickets wait for the person.
+pub fn for_you_count(l: List) -> u64 { for_you(l.tickets, [i for i in 0..l.tickets.len()]).len() }
+
+/// The projects that include a space. Linking a workspace covers its worktrees.
+pub fn projects_with(l: List, s: Space) -> Vec<u64> {
+    [i for i in 0..l.projects.len() if l.projects[i].spaces.contains(s.key) || s.parent is .Some(up) && l.projects[i].spaces.contains(up)]
+}
+
+/// The spaces that Home lists, for its menus.
+pub fn home_spaces(l: List) -> Vec<page.home.TicketSpace> {
+    let out: Vec<page.home.TicketSpace> = []
+    for s in l.spaces {
+        if s.id == "" { continue }
+        let projects: Option<Vec<page.home.ProjectName>> = if l.projects_unreadable { .None } else {
+            .Some([page.home.ProjectName { id: l.projects[i].id.clone(), name: l.projects[i].name.clone() } for i in projects_with(l, s)])
+        }
+        out.push(page.home.TicketSpace { herdr: home_herdr(s.herdr), id: s.id.clone(), key: s.key.clone(), projects: move projects })
+    }
+    out
+}
+
+/// The tickets of the terminal in a pane, or of its agent, which keeps them when it starts again.
+pub fn assigned_filter(s: core.model.home.State, h: page.home.Herdr, pane: str) -> Option<Filter> {
+    let home = page.home.side(s, h).home
+    let at = page.home.find_terminal(home, pane) ?? return .None
+    let .Some(t) = page.home.terminal(home, at) else { return .None }
+    let agent = if t.agent is .Some(a) { plain_line(a.name) } else { "" }
+    .Some(.Terminal(Terminal { herdr: match h { .Tui => .Tui, .Core => .Core }, source: "", pane: t.pane_id.clone(), id: t.terminal_id.clone(), agent }))
+}

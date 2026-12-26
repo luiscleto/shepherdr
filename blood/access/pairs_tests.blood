@@ -1,0 +1,153 @@
+/// Something ends a sign-in while something of it still goes on after another end. Whoever is
+/// second has to wait for that as well.
+namespace access
+
+@derive(Copy, Eq, Show)
+priv enum Ends { SignOut, Revoke, Reset, Expire, Replace, Stop }
+
+/// What still goes on of "a", and what was heard or answered too early.
+priv struct Going {
+    /// Lets the steps and the page end.
+    go: std.sync.WaitFlag
+    begun: std.sync.Atomic<u64>
+    /// Its step and its page
+    own: std.sync.Atomic<u64>
+    /// Of these only the step, which notifications wait for.
+    step: std.sync.Atomic<u64>
+    /// A step of its device
+    device: std.sync.Atomic<u64>
+    told_early: std.sync.Atomic<u64>
+    answered_early: std.sync.Atomic<u64>
+    answered: std.sync.Atomic<u64>
+}
+
+priv fn Going.new() -> Going {
+    Going {
+        go: std.sync.WaitFlag.new(), begun: std.sync.Atomic.new(0u64), own: std.sync.Atomic.new(2u64), step: std.sync.Atomic.new(1u64)
+        device: std.sync.Atomic.new(1u64), told_early: std.sync.Atomic.new(0u64), answered_early: std.sync.Atomic.new(0u64), answered: std.sync.Atomic.new(0u64)
+    }
+}
+
+priv fn Going.steps(g: Going) -> u64 { g.step.load(.SeqCst) + g.device.load(.SeqCst) }
+
+priv layer Telling(g: Going): Notices {
+    fn trusted(label: str) {}
+    fn revoked(trust_id: str, label: str) -> Option<str> {
+        if g.steps() > 0 { let _ = g.told_early.fetch_add(1, .SeqCst) }
+        .None
+    }
+    fn reset() -> Option<str> {
+        if g.steps() > 0 { let _ = g.told_early.fetch_add(1, .SeqCst) }
+        .None
+    }
+}
+
+priv fn ends_device(how: Ends) -> bool { how == .Revoke || how == .Reset || how == .Stop }
+
+/// Goes on until it may end, and a little longer.
+priv fn Going.last(g: Going) needs { std.sys.Clock } {
+    let _ = g.begun.fetch_add(1, .SeqCst)
+    g.go.wait_timeout(20_000_000_000)
+    std.sys.Clock.sleep(std.time.millis(3))
+}
+
+/// Ends the sign-in of "a", and notes if this answers while something of it goes on.
+priv fn end_and_look(m: Manager, doors: Doors<TestPage>, a: Identity, how: Ends, g: Going) needs { core.owner.Owner, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let is_done = true
+    provide { TestPages(doors) } {
+        match how {
+            .SignOut => end(m, .SignOut, a)
+            .Revoke => end(m, .Revoke, a)
+            .Reset => end(m, .Reset, a)
+            .Expire => end(m, .Expire, a)
+            .Stop => end(m, .Close, a)
+            // After a reset nobody can sign in, and then nothing is replaced.
+            .Replace => is_done = (try sign_in_as(m, id_of("b"), a.digest)) is .Ok(_)
+        }
+    }
+    // Expiry waits for nobody.
+    if how == .Expire || !is_done { return }
+    if g.own.load(.SeqCst) > 0 || ends_device(how) && g.device.load(.SeqCst) > 0 { let _ = g.answered_early.fetch_add(1, .SeqCst) }
+}
+
+/// `first` ends the sign-in and waits, and `second` comes meanwhile.
+priv fn one_after_another(m: Manager, doors: Doors<TestPage>, a: Identity, gone: std.sync.Shared<std.sync.WaitFlag>, first: Ends, second: Ends, g: Going)
+    needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    provide { Telling(g) } { scope {
+        let step = fork {
+            let _ = m.guard(a) {
+                g.last()
+                g.step.store(0, .SeqCst)
+                let _ = g.own.fetch_sub(1, .SeqCst)
+            }
+        }
+        let of_device = fork {
+            // Where the first end leaves the device alone, the second would wait for this step in
+            // any case, and that would hide whether it waits for the others.
+            if ends_device(first) {
+                let _ = m.guard_device(a.trust_id) {
+                    g.last()
+                    g.device.store(0, .SeqCst)
+                }
+            } else {
+                g.device.store(0, .SeqCst)
+                let _ = g.begun.fetch_add(1, .SeqCst)
+            }
+        }
+        let page = fork {
+            if doors.enter(m, a, TestPage { gone: gone.share() }) is .Some(seat) {
+                g.last()
+                // So that the step can't stand for the page.
+                std.sys.Clock.sleep(std.time.millis(10))
+                let _ = g.own.fetch_sub(1, .SeqCst)
+                doors.leave(m, move seat)
+            }
+        }
+        while g.begun.load(.SeqCst) < 3 { std.sys.Clock.sleep(std.time.millis(1)) }
+        let one = fork { end_and_look(m, doors, a, first, g) }
+        while is_valid(m, a) { std.sys.Clock.sleep(std.time.millis(1)) }
+        let two = fork {
+            end_and_look(m, doors, a, second, g)
+            g.answered.store(1, .SeqCst)
+        }
+        // Longer than writing the file takes, so that only waiting can keep the second.
+        for _ in 0..60 { if g.answered.load(.SeqCst) == 0 { std.sys.Clock.sleep(std.time.millis(1)) } }
+        g.go.notify_all()
+        one.join_ok()
+        two.join_ok()
+        step.join_ok()
+        of_device.join_ok()
+        page.join_ok()
+    } }
+}
+
+/// What was too early then.
+priv fn second_waits(m: Manager, doors: Doors<TestPage>, first: Ends, second: Ends) -> str
+    needs { core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    let a = m.authenticate(token_of("a")) ?? return "nobody is signed in"
+    let gone = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let g = Going.new()
+    one_after_another(m, doors, a, gone, first, second, g)
+    gone.release()
+    let Going { go, begun: _, own: _, step: _, device: _, told_early, answered_early, answered: _ } = move g
+    go.close()
+    let (told, early) = (std.sync.Atomic.into_inner(move told_early), std.sync.Atomic.into_inner(move answered_early))
+    if told + early == 0 { "" } else { "$first, then $second: $told told and $early answered too early\n" }
+}
+
+test "whatever ends a sign-in waits for what goes on after another end" {
+    let all = [Ends.SignOut, .Revoke, .Reset, .Expire, .Replace, .Stop]
+    let wrong = ""
+    provide { std.sys.Host, std.tasks.PoolTasks, Owners(true) } {
+        for first in all { for second in all {
+            let one = ""
+            assert with_pages(["a", "b", "c"]) { m, doors =>
+                one = second_waits(m, doors, first, second)
+                true
+            }?
+            wrong.push(one)
+        } }
+        if wrong != "" { std.sys.Stdio.eprintln(wrong) }
+    }
+    assert wrong == ""
+}

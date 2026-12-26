@@ -1,0 +1,180 @@
+/// The Herdr app's window, by the program `herdr-app`. Only `--version`, `commands`, `status` and
+/// `do` are ever run: without any of them the program opens the window. No shell is involved.
+namespace herdr.actions
+
+pub const OLDEST_APP: str = "0.1.10"
+pub const NEWEST_APP: str = "0.1.21"
+
+/// What each command that is used has to take.
+const COMMANDS: [(str, [str; 2]); 6] = [
+    ("space.new", ["name", "folder"]), ("pane.split", ["direction", "pane"]), ("space.rename", ["id", "name"])
+    ("tab.rename", ["id", "name"]), ("tab.new", ["space", "space"]), ("tab.move", ["id", "index"])
+]
+
+/// The code of the failure that nothing was sent because no window is open.
+const CLOSED: str = "window_closed"
+
+pub struct App {
+    path: str
+    /// All of this program's environment, so `HERDR_APP_HOME` picks the same app.
+    env: Vec<str>
+    /// The most bytes that an answer may have.
+    limit: u64
+}
+
+/// Looks for `herdr-app` on `PATH`. `check` has to follow.
+pub fn App.find(limit: u64) -> Option<App> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.which("herdr-app", .BinaryOnly)?
+    .Some(App { path, env: ["$name=$value" for (name, value) in std.sys.Env.vars() if name != core.SERVER_MARK], limit })
+}
+
+@derive(core.json.Data)
+priv struct Argument { name: str }
+@derive(core.json.Data)
+priv struct Command { name: str, args: Vec<Argument> }
+
+/// Whether this app can be used. The failure says why not, for the log.
+pub fn App.check(a: App) needs { herdr.core.Log, terminal.tui.child.Children, std.sys.Poll } fails { herdr.core.Failure } {
+    let said = a.ask(["--version"]) catch { f => fail f.during("herdr-app --version failed") }
+    let line = core.text.owned(core.text.trim(said))
+    let version = core.text.owned(core.text.trim(if line.starts_with("herdr-app") { line["herdr-app".len()..line.len()] } else { line }))
+    let tried = "the validated Herdr app $OLDEST_APP through $NEWEST_APP"
+    match herdr.core.Version.read(version) {
+        .None => herdr.core.Log.write(.Warn, "Herdr app reported version ${core.text.quote(version)}, which Shepherdr could not verify; Shepherdr validated Herdr app $OLDEST_APP through $NEWEST_APP; continuing best-effort", [])
+        .Some(v) => {
+            if v.is_before(OLDEST_APP) { fail .Unfit { text: "Herdr app $version is older than $tried" } }
+            if v.early != "" || !(v.is_before(NEWEST_APP) || v.is_same(NEWEST_APP)) { herdr.core.Log.write(.Warn, "Herdr app $version is newer than $tried; continuing best-effort", []) }
+        }
+    }
+    let list = a.ask(["commands"]) catch { f => fail f.during("herdr-app commands failed") }
+    let commands: Vec<Command> = core.json.read(list, .Whole) catch { _ => fail .Unfit { text: "herdr-app commands printed an unexpected list" } }
+    for (name, needed) in COMMANDS {
+        let takes: Option<Vec<str>> = .None
+        for c in commands { if c.name == name { takes = .Some([arg.name.clone() for arg in c.args]) } }
+        let .Some(takes) = takes else { fail .Unfit { text: "this Herdr app doesn't offer $name" } }
+        for argument in needed { if !takes.contains(argument) { fail .Unfit { text: "this Herdr app's $name doesn't take $argument" } } }
+    }
+}
+
+priv fn App.ask(a: App, arguments: [str]) -> Vec<u8> needs { terminal.tui.child.Children, std.sys.Poll } fails { herdr.core.Failure } {
+    let run = Run.new()
+    run.start(a, arguments)
+    let r = run.finish(a, COMMAND_NS) catch { e => fail e.why }
+    if r.exit is .Code { code: 0 } { r.output } else { fail .Wrong { text: "${r.exit}" } }
+}
+
+const COMMAND_NS: u64 = 10_000_000_000
+/// A window that doesn't answer by then counts as closed.
+const STATUS_NS: u64 = 2_000_000_000
+
+/// Whether the window answers. Its socket stays when it closes, so only an answer counts.
+pub fn App.window_open(a: App) -> bool needs { terminal.tui.child.Children, std.sys.Poll } {
+    let run = Run.new()
+    run.start(a, ["status"])
+    (try run.finish(a, STATUS_NS)) is .Ok(r) && r.exit is .Code { code: 0 }
+}
+
+@derive(core.json.Data)
+priv struct Trouble { error: Option<str> }
+
+/// Gives the window one command, once.
+fn App.order<P: core.json.Data, T: core.json.Data>(a: App, command: str, move args: P) -> T needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Poll } fails { herdr.core.NotDone } {
+    let json = core.json.write(args, .Compact) catch { core.json.Unwritable { text } => fail herdr.core.NotDone { why: .Wrong { text }, sent: false } }
+    let run = Run.new()
+    let _ = access.session.SignIn.guard({ || run.start(a, ["do", command.clone(), core.text.owned(json.view_of())]) })
+    let r = run.finish(a, COMMAND_NS)?
+    match r.exit {
+        .Code { code: 0 } => core.json.read<T>(r.output, .Whole) catch { _ => fail maybe(command, "it printed an unexpected reply") }
+        .Code { code: 1 } => {
+            let t: Trouble = core.json.read(r.output, .Whole) catch { _ => fail maybe(command, "it printed an unexpected error") }
+            let .Some(text) = t.error else { fail maybe(command, "it printed an unexpected error") }
+            if text == "the window did not answer" { fail maybe(command, text) }
+            fail herdr.core.NotDone { why: .Refused { code: "app_refused", text: text.clone() }, sent: false }
+        }
+        .Code { code: 2 } => {
+            // It says this before it sends anything.
+            let said = core.text.owned(core.text.trim(r.complaint))
+            if said.starts_with("herdr-app: ") { said = said["herdr-app: ".len()..said.len()].clone() }
+            if said.starts_with("no Herdr window at ") { fail herdr.core.NotDone { why: .Refused { code: CLOSED.clone(), text: said }, sent: false } }
+            fail maybe(command, said)
+        }
+        _ => fail maybe(command, "it ended early")
+    }
+}
+
+/// The window may have done it.
+priv fn maybe(command: str, text: str) -> herdr.core.NotDone { herdr.core.NotDone { why: .Wrong { text: "Herdr app $command: $text" }, sent: true } }
+
+/// What one run came to.
+priv struct Ran { output: Vec<u8>, complaint: Vec<u8>, exit: std.sys.Exit }
+
+/// How long something that it started may keep its pipes open.
+const LINGER_NS: u64 = 1_000_000_000
+/// How often to look whether it is gone. Nothing tells of that.
+const LOOK_NS: u64 = 10_000_000
+
+/// One run of the program.
+priv linear struct Run { child: Vec<terminal.tui.child.Child>, trouble: Option<std.sys.IoError> }
+
+priv fn Run.new() -> Run { Run { child: Vec.new_linear<terminal.tui.child.Child>(), trouble: .None } }
+
+/// This never waits.
+priv fn Run.start(mut r: Run, a: App, arguments: [str]) needs { terminal.tui.child.Children } {
+    match move (try terminal.tui.child.Children.start(a.path, arguments, a.env, false)) {
+        .Ok(c) => r.child.push_linear(move c)
+        .Err(e) => r.trouble = .Some(e.clone())
+    }
+}
+
+/// Waits until it is done, but not longer than `patience`. One that nobody started was barred.
+priv fn Run.finish(move r: Run, a: App, patience: u64) -> Ran needs { terminal.tui.child.Children, std.sys.Poll } fails { herdr.core.NotDone } {
+    let Run { child, trouble } = move r
+    let ran: Result<Ran, herdr.core.NotDone> = if trouble is .Some(e) {
+        .Err(herdr.core.NotDone { why: .Wrong { text: "run herdr-app: fork/exec ${a.path}: ${herdr.core.in_words(e.kind)}" }, sent: false })
+    } else if child.len() == 0 {
+        .Err(herdr.core.NotDone { why: .Barred, sent: false })
+    } else {
+        try a.listen(mut child[0], std.sync.wait_clock_ns() + patience)
+    }
+    child.drain_with { move c => terminal.tui.child.Children.end(move c) }
+    ran?
+}
+
+/// Whatever goes wrong here, the program was started, and may have done something.
+priv fn App.listen(a: App, mut c: terminal.tui.child.Child, until: u64) -> Ran needs { terminal.tui.child.Children, std.sys.Poll } fails { herdr.core.NotDone } {
+    let slot = std.sync.IoSlot.new()
+    let ran: Result<Ran, herdr.core.NotDone> = try {
+        let (output, complaint) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        let open: Vec<std.sync.WaitSource> = [slot.io(c.output(), std.sys.Interest.of(.Readable)) catch { e => fail lost(e.kind.message()) }, slot.io(c.errors(), std.sys.Interest.of(.Readable)) catch { e => fail lost(e.kind.message()) }]
+        let out = open[0]
+        let gone_at: Option<u64> = .None
+        loop {
+            let now = std.sync.wait_clock_ns()
+            if now >= until { fail lost("context deadline exceeded") }
+            if gone_at is .None && terminal.tui.child.Children.exit(mut c) is .Some(_) { gone_at = .Some(now) }
+            if gone_at is .Some(at) && (open.len() == 0 || now >= at + LINGER_NS) {
+                let exit = terminal.tui.child.Children.exit(mut c) ?? .Unknown
+                // As today, even if the window has already done it.
+                if open.len() > 0 && exit is .Code { code: 0 } { fail herdr.core.NotDone { why: .Wrong { text: "run herdr-app: exec: WaitDelay expired before I/O complete" }, sent: false } }
+                break Ran { output: output.view_of().to_vec(), complaint: complaint.view_of().to_vec(), exit }
+            }
+            let which = herdr.core.wait(mut slot, open, .Some(std.num.min<u64>(until, now + LOOK_NS))) catch { why => fail herdr.core.NotDone { why, sent: true } }
+            let .Some(i) = which else { continue }
+            let source = open[i.to_u64()]
+            let read = if source == out { try terminal.tui.child.Children.read_output(c, mut output) } else { try terminal.tui.child.Children.read_errors(c, mut complaint) }
+            if output.len() > a.limit || complaint.len() > a.limit { fail lost("Herdr sent a reply that is too large") }
+            let ended = match read {
+                .Ok(n) => n == 0
+                .Err(e) => !(e.kind is .WouldBlock)
+            }
+            if ended {
+                let _ = slot.remove(source) catch { e => fail lost(e.kind.message()) }
+                open = [s for s in open if s != source]
+            }
+        }
+    }
+    let _ = try std.sync.IoSlot.close(move slot)
+    ran?
+}
+
+priv fn lost(why: str) -> herdr.core.NotDone { herdr.core.NotDone { why: .Away { text: why.clone() }, sent: true } }

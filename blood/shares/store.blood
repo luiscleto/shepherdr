@@ -1,0 +1,518 @@
+/// The folder with the shared files.
+///
+///     shared.json        what there is, newest last
+///     .incoming/<id>     a file that is arriving, and then <id>.new/<name>
+///     <id>/<name>        a file, alone in a private folder
+///     <id>/.thumbnail    its small picture; empty if it can't have one
+///
+/// The folder is locked while Shepherdr runs, so a start can clear what a stop left behind. That is
+/// only ever in `.incoming`. So a file in a folder of its own was shared, also if the list has lost
+/// it, and is never deleted for that.
+/// `tickets/` in it belongs to the tickets and is left alone.
+namespace shares
+
+/// Hears of changes. Neither may wait or ask the store something: `changed` is called under its lock.
+pub shareable service Listener {
+    /// The list isn't what it was.
+    fn changed();
+    /// What one command shared, once it ended.
+    fn shared(files: [Record]);
+}
+
+priv const INDEX: [u8] = b"shared.json"
+priv const INDEX_NEW: str = ".shared-"
+priv const INCOMING: [u8] = b".incoming"
+const PICTURE: [u8] = b".thumbnail"
+/// The most bytes of `shared.json` that are read.
+priv const MOST_INDEX: u64 = 16 << 20
+
+@derive(core.json.Data)
+@core.json.Data(go: "shares.index")
+priv struct Index { files: Vec<Record>, version: i64 }
+
+@derive(Eq, Show)
+pub enum Unopened {
+    /// Another Shepherdr has the folder. Nothing in it was changed.
+    InUse { text: str }
+    Broken { text: str }
+}
+
+/// Why a file isn't taken.
+@derive(Eq, Show)
+pub enum Unkept {
+    TooLarge { limit: i64 }
+    Full { kept: i64, total: i64 }
+    Broken { text: str }
+}
+
+/// What happened to files that were to be deleted.
+@derive(Eq, Show)
+pub struct Deleted {
+    deleted: Vec<str>
+    /// Those that weren't there any more.
+    gone: Vec<str>
+    problem: Option<str>
+}
+
+priv struct Viewer { id: u64, view: View }
+
+linear struct Kept {
+    /// The folder's path, for the log.
+    path: str
+    folder: core.folder.Folder
+    incoming: core.folder.Folder
+    records: Vec<Record>
+    /// Bytes of all files, and of those that are arriving.
+    bytes: i64
+    reserved: i64
+    viewers: Vec<Viewer>
+    pictures: Pictures
+}
+
+/// The shared files, for every thread to borrow. `close` gives them back.
+pub struct Store {
+    limit: uploads.Limit
+    total: uploads.Limit
+    priv kept: std.sync.Mutex<Kept>
+    stopping: std.sync.Atomic<bool>
+    tickets_moved: std.sync.Atomic<bool>
+    /// Wakes the thread of `serve`, while it runs.
+    priv bell: std.sync.Mutex<Option<std.sync.InboxSignal>>
+    /// The ids of pictures to be made.
+    waiting: std.sync.Channel<str>
+    /// The program that makes them, with its arguments.
+    decoder: Vec<str>
+}
+
+fn broken(what: str) -> Unopened { .Broken { text: what.clone() } }
+
+/// Where today's Shepherdr keeps the files: `shepherdr/shared` in the folder for data.
+pub fn default_folder() -> str needs { std.sys.Env } fails { core.private.Refused } {
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if data.starts_with("/") { return std.path.normalize("$data/shepherdr/shared") }
+    if std.os.target() is .MacOs { return "${core.private.settings_folder()?}/shepherdr/shared" }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home == "" { fail core.private.refused("find the home folder for shared files: $$HOME is not defined") }
+    std.path.normalize("$home/.local/share/shepherdr/shared")
+}
+
+/// Opens the folder or makes it, and clears what a stop left behind. `decoder` is the program that
+/// makes the small pictures, with its arguments.
+pub fn Store.open(path: str, limit: uploads.Limit, total: uploads.Limit, decoder: [str]) -> Store needs { core.owner.Owner, core.folder.Folders, uploads.Log, std.sys.Fs, std.sys.Random } fails { Unopened } {
+    let found = core.private.open_locked(path, "the shared files folder") catch { core.private.Refused { text } => fail broken(text) }
+    let .Some(folder) = move found else {
+        fail .InUse { text: "another Shepherdr is already using the folder $path; give this one a different -share-dir" }
+    }
+    match try load(folder, path) {
+        .Ok((records, incoming)) => {
+            let bytes: i64 = 0
+            for r in records { bytes = bytes.saturating_add(r.size) }
+            Store {
+                limit, total
+                kept: std.sync.Mutex.new(Kept { path: path.clone(), folder, incoming, records, bytes, reserved: 0, viewers: [], pictures: Pictures.new() })
+                stopping: std.sync.Atomic.new(false)
+                tickets_moved: std.sync.Atomic.new(false)
+                bell: std.sync.Mutex.new(Option<std.sync.InboxSignal>.None)
+                waiting: std.sync.Channel.unbounded<str>()
+                decoder: [each.clone() for each in decoder]
+            }
+        }
+        .Err(e) => {
+            core.folder.Folders.close(move folder)
+            fail broken(e.text)
+        }
+    }
+}
+
+/// Reads what `shared.json` says, and refuses anything that Shepherdr wouldn't write. What follows
+/// its value is ignored, as it always was.
+fn read_index(data: [u8]) -> Vec<Record> needs { std.sys.Random } fails { core.private.Refused } {
+    let index: Index = core.json.read(data, .Strict) catch {
+        f => {
+            let why = f.text(data, .Strict, "shares.index")
+            // Go's name for this field's type, which `core.json` doesn't know.
+            fail core.private.refused("decode the shared files index: $why${if why.ends_with(".size of type int") { "64" } else { "" }}")
+        }
+    }
+    if index.version != 1 { fail core.private.refused("shared files index version ${index.version} is not supported") }
+    let seen = std.SecureMap.new<str, bool>() catch { e => fail core.private.refused(core.folder.words(e)) }
+    for r in index.files {
+        if !is_id(r.id) || seen.contains(r.id) || r.name != safe_name(r.name) || r.size < 0 { fail core.private.refused("the shared files index has an invalid entry") }
+        seen.insert(r.id.clone(), true)
+    }
+    index.files
+}
+
+priv fn load_index(folder: core.folder.Folder) -> Vec<Record> needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.sys.Random } fails { core.private.Refused } {
+    let fd = core.private.open_index(folder, INDEX, "the shared files index") catch {
+        core.private.Refused { text } => fail core.private.Refused { text }
+        std.sys.IoError { kind, path } => {
+            if kind is .NotFound { return [] }
+            fail core.private.refused(core.folder.words(std.sys.io(kind, path)))
+        }
+    }
+    defer std.sys.close_quiet(move fd)
+    let data = (core.private.read_file(fd, MOST_INDEX) ?? .None) ?? fail core.private.refused("the shared files index can't be read within its size bound")
+    read_index(data.view_of())?
+}
+
+/// Opens the file of a record, if it is as it was shared: whole and private.
+fn open_whole(folder: core.folder.Folder, r: Record) -> std.os.Fd needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { core.private.Refused, std.sys.IoError } {
+    let fd = open_kept(folder, r.id, std.bytes.of_str(r.name))?
+    let found = try std.sys.Fs.stat_fd(fd)
+    if found is .Ok(s) && s.len.to_i64() == r.size { return fd }
+    std.sys.close_quiet(move fd)
+    if found is .Err(e) { fail std.sys.io(e.kind, e.path) }
+    fail core.private.refused("shared file has another size than when it was shared")
+}
+
+/// Why a listed file can't be given out, or nothing. `gone` is only for one that doesn't exist.
+priv fn trouble(folder: core.folder.Folder, r: Record) -> Option<Trouble> needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } {
+    let fd = open_whole(folder, r) catch {
+        core.private.Refused { text } => return .Some(Trouble { gone: false, why: text })
+        std.sys.IoError { kind, path } => return .Some(Trouble { gone: kind is .NotFound, why: core.folder.words(std.sys.io(kind, path)) })
+    }
+    std.sys.close_quiet(move fd)
+    .None
+}
+
+priv struct Trouble { gone: bool, why: str }
+
+/// Opens a file in a shared file's own folder.
+fn open_kept(folder: core.folder.Folder, id: str, name: [u8]) -> std.os.Fd needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { core.private.Refused, std.sys.IoError } {
+    let wrong = "shared file folder must be an owner-only 0700 folder"
+    // Looked at first, so that a closed one is named, and not only what it keeps from working.
+    let found = core.folder.Folders.stat(folder, std.bytes.of_str(id))?
+    if !(found.kind is .Dir) || found.mode & 0o777 != 0o700 { fail core.private.refused(wrong) }
+    let own = core.folder.Folders.inner(folder, std.bytes.of_str(id))?
+    defer core.folder.Folders.close(move own)
+    if !core.private.is_private(own) { fail core.private.refused(wrong) }
+    core.private.open_file(own, name, "shared file")?
+}
+
+priv fn load(folder: core.folder.Folder, path: str) -> (Vec<Record>, core.folder.Folder) needs { core.owner.Owner, core.folder.Folders, uploads.Log, std.sys.Fs, std.sys.Random } fails { core.private.Refused } {
+    let listed = load_index(folder)?
+    core.private.remove_all(folder, INCOMING) catch { e => fail core.private.refused("clear unfinished shares: ${core.folder.words(e)}") }
+    core.folder.Folders.make(folder, INCOMING) catch { e => fail core.private.refused("create the folder for incoming shares: ${core.folder.words(e)}") }
+    let count = listed.len()
+    let records: Vec<Record> = []
+    let known = std.SecureMap.new<str, bool>() catch { e => fail core.private.refused(core.folder.words(e)) }
+    let (ids, size, why): (Vec<str>, i64, str) = ([], 0, "")
+    for r in listed {
+        if trouble(folder, r) is .Some(t) {
+            if t.gone {
+                uploads.Log.write(.Warn, "A shared file is missing, so it was removed from the list", [("id", r.id.clone())])
+                // The folder goes with the other empty ones.
+                remove_picture(folder, r.id) catch { _ => {} }
+                continue
+            }
+            if ids.len() == 0 { why = t.why.clone() }
+            ids.push(r.id.clone())
+            size = size.saturating_add(r.size)
+        }
+        known.insert(r.id.clone(), true)
+        records.push(r.clone())
+    }
+    warn_kept(TROUBLED, path, ids, size, [("error", why)])
+    look_for_unlisted(folder, path, known) catch { e => fail core.private.refused(core.folder.words(e)) }
+    if records.len() != count { save_index(folder, path, records)? }
+    (records, core.folder.Folders.inner(folder, INCOMING) catch { e => fail core.private.refused(core.folder.words(e)) })
+}
+
+/// Removes indexes that were being written when Shepherdr stopped, and says which files are there
+/// that the list doesn't name. Everything else in the folder is somebody else's.
+priv fn look_for_unlisted(folder: core.folder.Folder, path: str, known: std.SecureMap<str, bool>) needs { core.folder.Folders, uploads.Log, std.sys.Fs } fails { std.sys.IoError } {
+    let ids: Vec<str> = []
+    let size: i64 = 0
+    for entry in core.folder.Folders.list(folder)? {
+        if entry.name.view_of().starts_with(std.bytes.of_str(INDEX_NEW)) {
+            core.folder.Folders.remove(folder, entry.name)?
+            continue
+        }
+        let name = core.text.owned(entry.name)
+        if !entry.is_folder || !is_id(name) || known.contains(name) { continue }
+        // This takes only an empty folder, which holds no file.
+        if (try core.folder.Folders.remove(folder, entry.name)) is .Ok(_) { continue }
+        size = size.saturating_add(size_of(folder, entry.name) ?? 0)
+        ids.push(name)
+    }
+    ids.sort()
+    warn_kept(UNLISTED, path, ids, size, [])
+}
+
+/// Says once for all of these files that they are kept, if there are any.
+priv fn warn_kept(text: str, path: str, ids: [str], size: i64, more: [(str, str)]) needs { uploads.Log } {
+    if ids.len() == 0 { return }
+    let first = ids[..std.num.min(ids.len(), 10)].to_vec()
+    let facts: Vec<(str, str)> = [("count", "${ids.len()}"), ("size", core.text.size(size)), ("folder", path.clone()), ("ids", std.text.join(first, " "))]
+    for one in more { facts.push(one.clone()) }
+    uploads.Log.write(.Warn, text, facts)
+}
+
+/// These are given out again as soon as they can be opened, without another start.
+priv const TROUBLED: str = "Shared files are kept that can't be opened as they were shared, so they aren't given out. They stay in the list, and open again once Shepherdr can read them unchanged"
+priv const UNLISTED: str = "Shared files are kept that the list doesn't name, so they aren't shown. To show them again, stop Shepherdr and put the old shared.json back. If you don't need them, delete their folders"
+
+/// How much the files in a folder take, as far as that can be told.
+priv fn size_of(folder: core.folder.Folder, name: [u8]) -> i64 needs { core.folder.Folders } fails { std.sys.IoError } {
+    let own = core.folder.Folders.inner(folder, name)?
+    defer core.folder.Folders.close(move own)
+    let all: i64 = 0
+    for e in core.folder.Folders.list(own)? {
+        let s = core.folder.Folders.stat(own, e.name) ?? continue
+        if s.kind is .File { all = all.saturating_add(s.len.to_i64()) }
+    }
+    all
+}
+
+priv fn save_index(folder: core.folder.Folder, path: str, records: [Record]) needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.sys.Random } fails { core.private.Refused } {
+    let index = Index { files: [r.clone() for r in records], version: 1 }
+    let data = core.json.write(index, .File) catch { core.json.Unwritable { text } => fail core.private.refused("write the shared files index: $text") }
+    core.folder.replace(folder, INDEX, INDEX_NEW, data.view_of()) catch { e => fail core.private.refused("write the shared files index: ${e.text(path)}") }
+}
+
+fn Kept.save(k: Kept) needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.sys.Random } fails { core.private.Refused } { save_index(k.folder, k.path, k.records)? }
+
+/// Where a file is in the list.
+fn Kept.find(k: Kept, id: str) -> Option<u64> {
+    for i in 0..k.records.len() { if k.records[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Store.close(move s: Store) needs { core.folder.Folders, std.sys.Fs } {
+    let Store { limit: _, total: _, kept, stopping: _, tickets_moved: _, bell, waiting, decoder: _ } = move s
+    match std.sync.Mutex.into_inner(move bell) { .Some(signal) => signal.release(), .None => {} }
+    let Kept { path: _, folder, incoming, records: _, bytes: _, reserved: _, viewers: _, pictures } = std.sync.Mutex.into_inner(move kept)
+    pictures.close()
+    waiting.release()
+    core.folder.Folders.close(move incoming)
+    core.folder.Folders.close(move folder)
+}
+
+/// Something about the tickets changed, so a command that waits may have its answer now. This only
+/// rings a bell, and may be called while the tickets are locked.
+pub fn Store.tickets_changed(s: Store) {
+    s.tickets_moved.store(true, .Release)
+    s.ring()
+}
+
+fn Store.ring(s: Store) { s.bell.with { mut b => if b is .Some(signal) { let _ = signal.signal() } } }
+
+/// Hangs up the bell that `ring` rings, or takes it down.
+fn Store.hang(s: Store, move bell: Option<std.sync.InboxSignal>) {
+    s.bell.with { mut b => std.mem.swap(mut b, mut bell) }
+    match move bell { .Some(old) => old.release(), .None => {} }
+}
+
+/// All files, newest last.
+pub fn Store.list(s: Store) -> Vec<Record> { s.kept.with { mut k => k.records.clone() } }
+
+/// A file's record, if it is still kept.
+pub fn Store.get(s: Store, id: str) -> Option<Record> {
+    s.kept.with { mut k => match k.find(id) { .Some(i) => .Some(k.records[i].clone()), .None => .None } }
+}
+
+/// A handle of its own to the folder, so that nobody waits for a disk under the lock.
+fn Store.folder(s: Store) -> Option<core.folder.Folder> needs { core.folder.Folders, std.sys.Fs } {
+    s.kept.with { mut k => match try core.folder.Folders.again(k.folder) { .Ok(f) => .Some(f), .Err(_) => .None } }
+}
+
+/// A file's bytes, for reading, unless it isn't as it was shared. They stay readable until this is closed, also if the file is deleted.
+pub fn Store.open_file(s: Store, id: str) -> Option<(std.os.Fd, Record)> needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } {
+    let record = s.get(id) ?? return .None
+    let .Some(folder) = s.folder() else { return .None }
+    defer core.folder.Folders.close(move folder)
+    let fd = open_whole(folder, record) ?? return .None
+    .Some((fd, record))
+}
+
+/// Notes that a list is in view on some device. What it has counts as seen, and so does what comes
+/// into it until `hide`. `viewer` is any number that the caller has for the device's connection.
+pub fn Store.show(s: Store, viewer: u64, view: View) needs { core.owner.Owner, core.folder.Folders, Herdrs, Listener, uploads.Log, std.sys.Fs, std.sys.Random } {
+    s.kept.with { mut k =>
+        k.viewers.retain(|v| v.id != viewer)
+        k.viewers.push(Viewer { id: viewer, view: view.clone() })
+        let changed = false
+        for i in 0..k.records.len() {
+            if !k.records[i].seen && view.has(k.records[i], |source| Herdrs.is_current(source)) {
+                k.records[i].seen = true
+                changed = true
+            }
+        }
+        if !changed { return }
+        k.save() catch { core.private.Refused { text } => uploads.Log.write(.Error, "Couldn't save which shared files were seen", [("error", text)]) }
+        Listener.changed()
+    }
+}
+
+pub fn Store.hide(s: Store, viewer: u64) { s.kept.with { mut k => k.viewers.retain(|v| v.id != viewer) } }
+
+priv fn View.has(v: View, r: Record, is_current: |Source| -> bool) -> bool {
+    match v {
+        .All => true
+        .Of { handle, herdr, pane_id, terminal_id } => {
+            let .Some(source) = r.source else { return false }
+            if handle != "" && source.handle() == handle { return true }
+            pane_id != "" && source.herdr == herdr && source.pane_id == pane_id && source.terminal_id == terminal_id && is_current(source)
+        }
+    }
+}
+
+/// Deletes exactly these files.
+pub fn Store.delete(s: Store, ids: [str]) -> Deleted needs { core.owner.Owner, core.folder.Folders, Listener, std.sys.Fs, std.sys.Random } {
+    s.kept.with { mut k =>
+        let done = Deleted { deleted: [], gone: [], problem: .None }
+        for id in ids {
+            let at = k.find(id) ?? { done.gone.push(id.clone()); continue }
+            core.private.remove_all(k.folder, std.bytes.of_str(id)) catch {
+                e => {
+                    if done.problem is .None { done.problem = .Some(core.folder.words(e)) }
+                    continue
+                }
+            }
+            k.pictures.forget(id)
+            let gone = k.records.remove(at) catch { _ => continue }
+            k.bytes -= gone.size
+            done.deleted.push(id.clone())
+        }
+        if done.deleted.len() > 0 {
+            k.save() catch { core.private.Refused { text } => { if done.problem is .None { done.problem = .Some(text) } } }
+            Listener.changed()
+        }
+        done
+    }
+}
+
+/// A file that is arriving. Its bytes are in `.incoming` until all of them are there.
+pub linear struct Incoming {
+    priv folder: core.folder.Folder
+    priv incoming: core.folder.Folder
+    priv file: Vec<std.os.Fd>
+    priv id: str
+    priv name: str
+    size: i64
+    /// How many bytes are still to come.
+    left: u64
+}
+
+/// Makes room for a file. One that would go beyond a limit is refused before any of it is stored.
+pub fn Store.begin(s: Store, name: str, size: i64) -> Incoming needs { core.owner.Owner, core.folder.Folders, std.sys.Fs, std.sys.Random } fails { Unkept } {
+    if size < 0 { fail .Broken { text: "the file size is invalid" } }
+    let id = core.private.random_hex(16) catch { core.private.Refused { text } => fail .Broken { text } }
+    if !s.limit.allows(size) { fail .TooLarge { limit: s.limit.bytes ?? 0 } }
+    let folders: Result<(core.folder.Folder, core.folder.Folder), std.sys.IoError> = s.kept.with { mut k =>
+        if s.total.bytes is .Some(total) {
+            if size > total || k.bytes.saturating_add(k.reserved) > total - size { fail Unkept.Full { kept: k.bytes, total } }
+        }
+        let opened: Result<(core.folder.Folder, core.folder.Folder), std.sys.IoError> = try { two_handles(k)? }
+        if opened is .Ok(_) { k.reserved = k.reserved.saturating_add(size) }
+        opened
+    }
+    let (folder, incoming) = match move folders { .Ok((a, b)) => (move a, move b), .Err(e) => fail .Broken { text: "store the shared file: ${core.folder.words(e)}" } }
+    let file: Result<std.os.Fd, core.private.Refused> = try { core.private.create_file(incoming, std.bytes.of_str(id)) catch { core.private.Refused { text } => fail core.private.Refused { text }, std.sys.IoError { kind, path } => fail core.private.refused(core.folder.words(std.sys.io(kind, path))) } }
+    let files = Vec.new_linear<std.os.Fd>()
+    let problem: Option<str> = .None
+    match move file { .Ok(fd) => files.push_linear(move fd), .Err(e) => problem = .Some(e.text.clone()) }
+    let new = Incoming { folder, incoming, file: move files, id, name: safe_name(name), size, left: size.to_u64() }
+    if problem is .Some(text) {
+        s.abort(move new)
+        fail .Broken { text: "store the shared file: $text" }
+    }
+    new
+}
+
+priv fn two_handles(k: Kept) -> (core.folder.Folder, core.folder.Folder) needs { core.folder.Folders, std.sys.Fs } fails { std.sys.IoError } {
+    let folder = core.folder.Folders.again(k.folder)?
+    errdefer core.folder.Folders.close(move folder)
+    (folder, core.folder.Folders.again(k.incoming)?)
+}
+
+/// Stores the next bytes. More than were announced are refused.
+pub fn Incoming.write(mut i: Incoming, data: [u8]) needs { std.sys.Fs } fails { core.private.Refused } {
+    if data.len() > i.left || i.file.len() == 0 { fail core.private.refused("more bytes than announced") }
+    std.sys.Fs.write_all(i.file[0], data) catch { e => fail core.private.refused(core.folder.words(e)) }
+    i.left -= data.len()
+}
+
+/// Lists a file once all of it is there and on the disk. It is seen at once if a list that has it is
+/// in view.
+pub fn Store.commit(s: Store, move i: Incoming, source: Option<Source>) -> Record needs { core.owner.Owner, core.folder.Folders, Listener, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { core.private.Refused } {
+    let placed: Result<(), core.private.Refused> = try { i.place()? }
+    if placed is .Err(e) {
+        s.abort(move i)
+        fail core.private.refused(e.text)
+    }
+    let record = Record { id: i.id.clone(), name: i.name.clone(), size: i.size, shared_at: now(), seen: false, source: source.clone() }
+    let listed: Result<(), core.private.Refused> = s.kept.with { mut k =>
+        for v in k.viewers {
+            // It was looked at just now where the file comes from.
+            if v.view.has(record, |_source| true) { record.seen = true }
+        }
+        k.records.push(record.clone())
+        let done: Result<(), core.private.Refused> = try {
+            k.save()?
+            i.move_out() catch { e => fail core.private.refused("move the shared file into place: ${core.folder.words(e)}") }
+        }
+        if done is .Err(_) {
+            core.private.remove_all(i.folder, std.bytes.of_str(i.id)) catch { _ => {} }
+            let _ = k.records.pop() catch { _ => return done }
+            // The list may name it already. If this fails too, the next start drops it, as its file is gone.
+            k.save() catch { _ => {} }
+            return done
+        }
+        k.reserved = k.reserved.saturating_sub(record.size)
+        k.bytes += record.size
+        i.size = 0
+        Listener.changed()
+        .Ok(())
+    }
+    if listed is .Err(e) {
+        s.abort(move i)
+        fail core.private.refused("list the shared file: ${e.text}")
+    }
+    s.abort(move i)
+    if has_picture(record.name) {
+        match s.start_picture(record.id) { .Some(job) => job.release(), .None => {} }
+    }
+    record
+}
+
+/// Moves the whole file into a folder of its own, still in `.incoming`. It moves out only when the
+/// list names it, so whatever stops a share leaves nothing beside the others.
+priv fn Incoming.place(mut i: Incoming) needs { core.folder.Folders, std.sys.Fs } fails { core.private.Refused } {
+    if i.left != 0 { fail core.private.refused("unexpected EOF") }
+    let fd = i.file.pop_linear() catch { _ => fail core.private.refused("the file isn't open") }
+    try {
+        core.private.write_file(move fd, [])?
+        core.folder.Folders.make(i.incoming, i.new_folder())?
+        let to = core.folder.Folders.inner(i.incoming, i.new_folder())?
+        defer core.folder.Folders.close(move to)
+        core.folder.Folders.rename(i.incoming, std.bytes.of_str(i.id), to, std.bytes.of_str(i.name))?
+    } catch { e => fail core.private.refused(core.folder.words(e)) }
+}
+
+priv fn Incoming.new_folder(i: Incoming) -> Vec<u8> { std.bytes.of_str("${i.id}.new") }
+
+/// Puts the file's folder beside the others, and makes sure that a power cut can't undo it.
+priv fn Incoming.move_out(i: Incoming) needs { core.folder.Folders, std.sys.Fs } fails { std.sys.IoError } {
+    core.folder.Folders.rename(i.incoming, i.new_folder(), i.folder, std.bytes.of_str(i.id))?
+    std.sys.Fs.sync(i.folder.fd, .Stable)?
+}
+
+/// Drops a file that didn't arrive. Nothing of it stays. After `commit` only its handles go.
+pub fn Store.abort(s: Store, move i: Incoming) needs { core.folder.Folders, std.sys.Fs } {
+    core.private.remove_all(i.incoming, i.new_folder()) catch { _ => {} }
+    let Incoming { folder, incoming, file, id, name: _, size, left: _ } = move i
+    file.drain_with { move fd => std.sys.close_quiet(move fd) }
+    core.folder.Folders.remove(incoming, std.bytes.of_str(id)) catch { _ => {} }
+    core.folder.Folders.close(move incoming)
+    core.folder.Folders.close(move folder)
+    if size > 0 { s.kept.with { mut k => k.reserved = k.reserved.saturating_sub(size) } }
+}
+
+/// Now, as a record has it.
+fn now() -> core.text.Time needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    let part = ((ns % 1_000_000_000) + 1_000_000_000) % 1_000_000_000
+    (core.text.Time { seconds: (ns - part) / 1_000_000_000, nanos: part.to_u32(), offset: 0 }).stored()
+}

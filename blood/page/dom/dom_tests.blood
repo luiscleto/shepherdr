@@ -1,0 +1,43 @@
+namespace page.dom
+
+priv fn px(x: f64) -> str {
+    let b = std.bytes.Bytes.new()
+    push_px(mut b, x)
+    b.to_str() ?? ""
+}
+
+test "lengths are written to a millionth" {
+    assert px(0.0) == "0px"
+    assert px(18.0) == "18px"
+    assert px(8.390625) == "8.390625px"
+    assert px(-0.002841) == "-0.002841px"
+    assert px(0.0000001) == "0px"
+    assert px(1.0 / 0.0) == "0px"
+    assert px(1.0e300) == "1000000000px"
+}
+
+test "numbers that are too far away come closer" {
+    let r = Reader.new()
+    let b = std.bytes.Bytes.new()
+    for x in [1.0e308f64, -1.0e308, 0.0 / 0.0, 1.0 / 0.0, 5.5] { b.push_u64_le(std.f64.to_bits(x)) }
+    assert r.f64(b.view_of()) == 1.0e12 && r.f64(b.view_of()) == -1.0e12 && r.f64(b.view_of()) == 0.0 && r.f64(b.view_of()) == 0.0 && r.f64(b.view_of()) == 5.5
+}
+
+test "styles are written as a number, a length and a value" {
+    let b = std.bytes.Bytes.new()
+    push_style(mut b, .Color, "#aabbcc")
+    assert b.to_str()? == "\x03\x07#aabbcc"
+}
+
+test "what is too long for its length is left out, and what follows stays in step" {
+    let styles = std.bytes.Bytes.new()
+    push_style(mut styles, .Color, "x".repeat(256))
+    push_style(mut styles, .Top, "y")
+    assert styles.to_str()? == "\x03\x00\x00\x01y"
+    push_style(mut styles, .Color, "x".repeat(255))
+    assert styles.len() == 5 + 257
+    let span = std.bytes.Bytes.new()
+    push_span(mut span, "a".repeat(65536), "", "text")
+    push_block(mut span, "", "b".repeat(65536), 0)
+    assert span.to_str()? == "\x00\x00\x00\x00\x04\x00\x00\x00text\x00\x00\x00\x00\x00\x00\x00\x00"
+}

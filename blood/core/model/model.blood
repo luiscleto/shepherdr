@@ -1,0 +1,12 @@
+/// The messages between the server and the page. Both use these types, so they can't disagree.
+namespace core.model
+
+/// Whether a text is `length` digits of 0 to 9 and a to f, like the random names Shepherdr makes.
+pub fn is_hex(text: str, length: u64) -> bool {
+    if text.len() != length { return false }
+    for b in std.bytes.of_str(text) { if !std.text.is_ascii_digit(b) && (b < 'a' || b > 'f') { return false } }
+    true
+}
+
+/// The largest whole number a page can count to: 2^53 - 1.
+pub const MOST_SAFE: u64 = 9_007_199_254_740_991

@@ -1,0 +1,143 @@
+namespace core.folder
+
+/// A new folder below `TMPDIR`. It stays.
+priv fn new_place() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let hex = std.enc.hex_str(std.sys.Random.bytes(6) ?? [])
+    let place = "${std.sys.Env.var("TMPDIR") ?? "."}/folder-$hex"
+    std.sys.Fs.make_dir_all(place) ?? {}
+    place
+}
+
+priv fn why<T>(r: Result<T, std.sys.IoError>) -> Option<std.sys.IoKind> { match r { .Ok(_) => .None, .Err(e) => .Some(e.kind) } }
+
+priv fn fill(f: Folder, name: [u8], data: [u8]) needs { Folders, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = Folders.create_file(f, name)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data)?
+}
+
+test "an open folder stays the same one, whatever its path leads to" {
+    provide { std.sys.Host } { provide { std.os.Libc } { provide { System } {
+        let place = new_place()
+        std.sys.Fs.create_dir("$place/a")?
+        let f = Folders.open("$place/a")?
+        defer Folders.close(move f)
+        std.sys.Fs.rename("$place/a", "$place/moved")?
+        std.sys.Fs.create_dir("$place/a")?
+        fill(f, b"one", b"1")?
+        fill(f, [255, 'x'], b"2")?
+        Folders.make(f, b"in")?
+        assert std.sys.Fs.read("$place/moved/one")?.view_of().eq(b"1")
+        assert std.sys.Fs.list("$place/a")?.len() == 0
+        let names = Folders.list(f)?
+        names.sort_by(|a, b| a.name.cmp(b.name))
+        assert names == [Entry { name: std.bytes.of_str("in"), is_folder: true }, Entry { name: std.bytes.of_str("one"), is_folder: false }, Entry { name: [255, 'x'], is_folder: false }]
+        let s = Folders.stat(f, b"one")?
+        assert s.kind is .File && s.len == 1 && s.mode & 0o777 == 0o600
+        assert Folders.stat(f, b"in")?.mode & 0o777 == 0o700
+        let inner = Folders.inner(f, b"in")?
+        defer Folders.close(move inner)
+        Folders.rename(f, b"one", inner, [255, 'x'])?
+        assert why(try Folders.stat(f, b"one")) == .Some(.NotFound)
+        assert why(try Folders.remove(f, b"in")) == .Some(.NotEmpty)
+        Folders.remove(inner, [255, 'x'])?
+        Folders.remove(f, b"in")?
+        assert why(try Folders.remove(f, b"in")) == .Some(.NotFound)
+    } } }
+}
+
+test "nothing leads out of a folder" {
+    provide { std.sys.Host } { provide { std.os.Libc } { provide { System } {
+        let place = new_place()
+        std.sys.Fs.create_dir("$place/out")?
+        std.sys.Fs.write("$place/out/file", [7])?
+        std.sys.Fs.create_dir("$place/a")?
+        std.sys.Fs.symlink("$place/out", "$place/a/folder")?
+        std.sys.Fs.symlink("$place/out/file", "$place/a/file")?
+        std.sys.Fs.symlink("$place/a", "$place/link")?
+        let f = Folders.open("$place/a")?
+        defer Folders.close(move f)
+        for name in ["", ".", "..", "a/b", "/etc", "../out", "a\0b"] {
+            let n = std.bytes.of_str(name)
+            assert why(try Folders.stat(f, n)) == .Some(.Invalid)
+            assert why(try Folders.make(f, n)) == .Some(.Invalid)
+            assert why(try Folders.remove(f, n)) == .Some(.Invalid)
+            assert why(try Folders.rename(f, b"file", f, n)) == .Some(.Invalid)
+        }
+        assert Folders.stat(f, b"file")?.kind is .Symlink
+        assert Folders.read_link(f, "file")? == std.bytes.of_str("$place/out/file")
+        let read = try { let fd = Folders.open_file(f, b"file")?; std.sys.close_quiet(move fd); 0 } catch { std.sys.IoError { kind, .. } => if kind is .Other { code } { code } else { -1 } }
+        assert read == std.os.ELOOP
+        let made = try { fill(f, b"file", b"new")?; false } catch { std.sys.IoError { kind, .. } => kind is .Exists }
+        assert made
+        let entered = try { let inner = Folders.inner(f, b"folder")?; Folders.close(move inner); true } catch { std.sys.IoError { .. } => false }
+        assert !entered
+        let opened = try { let l = Folders.open("$place/link")?; Folders.close(move l); true } catch { std.sys.IoError { .. } => false }
+        assert !opened
+        let linked = Folders.open_linked("$place/link")?
+        defer Folders.close(move linked)
+        assert std.sys.Fs.stat_fd(linked.fd)?.file_id() == std.sys.Fs.stat_fd(f.fd)?.file_id()
+        // Only the link goes.
+        Folders.remove(f, b"folder")?
+        Folders.remove(f, b"file")?
+        assert std.sys.Fs.read("$place/out/file")?.view_of().eq([7])
+    } } }
+}
+
+test "only one has the lock, until the folder is closed" {
+    provide { std.sys.Host } { provide { std.os.Libc } { provide { System } {
+        let place = new_place()
+        let second = Folders.open(place)?
+        defer Folders.close(move second)
+        {
+            let first = Folders.again(second)?
+            defer Folders.close(move first)
+            std.sys.Fs.lock(first.fd, .ExclusiveNonBlocking)?
+            assert why(try std.sys.Fs.lock(second.fd, .ExclusiveNonBlocking)) == .Some(.WouldBlock)
+        }
+        std.sys.Fs.lock(second.fd, .ExclusiveNonBlocking)?
+    } } }
+}
+
+test "a file in the way of a new folder is the one that is named" {
+    provide { std.sys.Host } {
+        let place = new_place()
+        std.sys.write_text("$place/file", "")?
+        let made = try make_folders("$place/file/x/y")
+        assert made is .Err(e) && e.path == "$place/file" && e.kind is .NotDir
+        make_folders("$place/new/x")?
+        assert std.sys.Fs.list("$place/new")?.len() == 1
+    }
+}
+
+priv fn whole_name(name: [u8]) -> str { core.text.owned(name) }
+
+test "a file is replaced whole, by the folder and by its path" {
+    provide { std.sys.Host } { provide { std.os.Libc } { provide { System } {
+        let place = new_place()
+        let f = Folders.open(place)?
+        defer Folders.close(move f)
+        // A name that a write left behind is in nobody's way.
+        std.sys.write_text("$place/.new-1", "half")?
+        for text in ["one", "two"] {
+            replace(f, b"a", ".new-", std.bytes.of_str(text)) catch { e => { assert e.text(".") == "" } }
+            replace_at("$place/b", ".new-", std.bytes.of_str(text)) catch { e => { assert e.text(".") == "" } }
+            for name in ["a", "b"] {
+                assert std.sys.Fs.read_text("$place/$name")? == text
+                assert Folders.stat(f, std.bytes.of_str(name))?.mode & 0o777 == 0o600
+            }
+        }
+        // A failure leaves what was there, and nothing beside it.
+        std.sys.Fs.create_dir("$place/in")?
+        let first = try replace(f, b"in", ".new-", b"x")
+        let second = try replace_at("$place/in", ".new-", b"x")
+        for r in [move first, move second] {
+            assert r is .Err(e) && e.step == .Rename && e.text("/f").starts_with("rename /f/.new-") && e.text("/f").ends_with(" /f/in: file exists")
+            assert r is .Err(e) && e.about("a state", "/f") == "replace a state: ${e.text("/f")}"
+        }
+        let names = [whole_name(e.name) for e in Folders.list(f)?]
+        names.sort()
+        assert names == [".new-1", "a", "b", "in"]
+        assert (try replace_at("$place/none/a", ".new-", b"x")) is .Err(e) && e.step == .Create && e.about("a state", "/f").starts_with("create a state: open /f/.new-")
+    } } }
+}

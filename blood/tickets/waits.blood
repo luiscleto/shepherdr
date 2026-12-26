@@ -1,0 +1,101 @@
+/// A task can wait on other tickets. Only the task keeps the link, and it is information: nothing is
+/// locked, and no state changes by itself.
+namespace tickets
+
+/// Why a caller from outside Herdr can't change what a task waits on
+const CANT_LINK: str = "it can't change what a task waits on"
+
+/// The tickets that `t` waits on, also those that are over. A deleted one isn't there.
+pub fn Store.waits_of(s: Store, t: Ticket) -> Vec<i64> { [n for n in t.waits_on if s.lookup(n) is .Some(_)] }
+
+/// The tasks that wait on this ticket, lowest number first
+fn Store.unblocked_by(s: Store, number: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    // A file that was edited may name one twice.
+    for t in s.tickets { for n in t.waits_on { if n == number { out.push(t.number) } } }
+    out
+}
+
+/// Whether it waits on a ticket that isn't over.
+priv fn Store.is_held(s: Store, t: Ticket) -> bool {
+    for n in t.waits_on { if s.lookup(n) is .Some(other) && !is_over(other.state) { return true } }
+    false
+}
+
+/// Whether it is Open and waits on nothing unfinished.
+pub fn Store.is_ready(s: Store, t: Ticket) -> bool { t.state == OPEN && !s.is_held(t) }
+
+priv fn Ticket.check_can_wait(t: Ticket) fails { Refusal } {
+    if t.kind != TASK { fail refused(.WrongState, "#${t.number} is a question; only a task can wait on other tickets") }
+    t.check_unfinished()?
+}
+
+/// Has the task wait on more tickets. Those deleted since make room.
+fn Store.add_waits(s: Store, mut t: Ticket, on: Vec<i64>, by: Who) needs { std.sys.Clock } fails { Refusal } {
+    if on.len() == 0 { return }
+    t.check_can_wait()?
+    let all = [n for n in t.waits_on if s.lookup(n) is .Some(_) || s.unreadable.contains(n)]
+    for n in on {
+        if all.contains(n) { continue }
+        if n == t.number { fail refused(.Invalid, "#$n can't wait on itself") }
+        let _ = s.get(n)?
+        if s.leads_to(n, t.number) {
+            fail refused(.Invalid, "#${t.number} can't wait on #$n, because #$n already waits on #${t.number}, directly or through other tickets")
+        }
+        if all.len() >= MOST_WAITS { fail refused(.Full, "a task can wait on at most $MOST_WAITS tickets") }
+        all.push(n)
+        t.add(Entry { who: by.clone(), what: WAITS_ON, ticket: n })
+    }
+    all.sort()
+    t.waits_on = all
+}
+
+/// Whether one ticket waits on another, directly or through others.
+priv fn Store.leads_to(s: Store, from: i64, to: i64) -> bool {
+    let seen: std.BTreeMap<i64, bool> = std.BTreeMap.new()
+    let next: Vec<i64> = [from]
+    while next.len() > 0 {
+        let n = next.pop() ?? break
+        if seen.contains(n) { continue }
+        seen.insert(n, true)
+        let .Some(t) = s.lookup(n) else { continue }
+        for m in t.waits_on {
+            if m == to { return true }
+            next.push(m)
+        }
+    }
+    false
+}
+
+fn Ticket.remove_waits(mut t: Ticket, on: Vec<i64>, by: Who) needs { std.sys.Clock } fails { Refusal } {
+    t.check_can_wait()?
+    for n in on {
+        let at = t.waits_on.find_index({ m => m == n })
+        let .Some(i) = at else { continue }
+        let _ = try t.waits_on.remove(i)
+        t.add(Entry { who: by.clone(), what: WAITS_ON_REMOVED, ticket: n })
+    }
+}
+
+/// Tells the tasks that waited only on this ticket any more, and through the trail wakes their
+/// assignees. The lines from `from` on ended it. If Shepherdr stops before this, only the line and
+/// the wake are lost.
+fn Store.unblock(mut s: Store, number: i64, from: u64) needs { Listener, Log, std.sys.Clock, core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let line: Option<Entry> = .None
+    if s.lookup(number) is .Some(t) {
+        for i in from..t.trail.len() {
+            if line is .None && t.trail[i].to == t.state {
+                line = .Some(Entry { who: t.trail[i].who.clone(), what: UNBLOCKED, ticket: number, text: t.state.clone() })
+            }
+        }
+    }
+    let .Some(entry) = line else { return }
+    for n in s.numbers() {
+        let .Some(t) = s.lookup(n) else { continue }
+        if !t.waits_on.contains(number) || is_over(t.state) || s.is_held(t) { continue }
+        let next = t.to_owned()
+        next.add(entry.clone())
+        // A failed save is logged, and the list is right without the line.
+        s.save_quietly(next)
+    }
+}

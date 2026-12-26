@@ -1,0 +1,504 @@
+/// The sheet in which a person makes, renames and closes things in a Herdr.
+namespace page.home
+
+/// What the answers to `Want.Send` come back with.
+pub const ACTION_KEY: u32 = 1
+pub const PIN_KEY: u32 = 2
+
+const DO: u32 = 17
+const DO_BELOW: u32 = 18
+const FOLDER: u32 = 19
+const CANCEL: u32 = 40
+
+enum Job { Check(core.model.actions.Question), Run(core.model.actions.Action) }
+
+struct Field { input: page.dom.Node, text: str }
+
+struct Asking {
+    layer: page.dom.Node, panel: page.dom.Node
+    open: bool
+    /// Where the focus goes afterwards.
+    back: page.dom.Node
+    herdr: Herdr
+    /// What the main button does. What is typed is filled in then.
+    plan: Option<core.model.actions.Action>
+    fields: Vec<Field>
+    folders: page.dom.Node
+    /// What Herdr is doing. Nothing else can start, and the sheet can't close.
+    job: Option<Job>
+    /// An agent that is being pinned (or unpinned) without a sheet, and in which Herdr.
+    pin: Option<(bool, Herdr)>
+}
+
+fn Asking.new(mut d: page.dom.Tree) -> Asking {
+    let layer = d.make(.Div, "home-action-layer", "")
+    d.flag(layer, .Hidden, true)
+    let panel = d.make(.Section, "home-action-panel", "")
+    d.attr(panel, .Role, "dialog")
+    d.attr(panel, .AriaModal, "true")
+    d.attr(panel, .Tabindex, "-1")
+    d.add(layer, [panel])
+    Asking { layer, panel, open: false, back: NONE, herdr: .Tui, plan: .None, fields: [], folders: NONE, job: .None, pin: .None }
+}
+
+/// Whether Home's menus are there: what it shows is current, and no action is running.
+fn View.managed(v: View) -> bool { v.usable() && v.asking.job.is_none() }
+
+priv fn wire(h: Herdr) -> core.model.actions.Herdr { match h { .Tui => .Tui, .Core => .Core } }
+
+/// While the Herdr app's window is closed, what is new starts in Herdr Core.
+priv fn window_closed(h: core.model.home.Home, herdr: Herdr) -> bool { herdr == Herdr.Core && h.app_window.is_some() }
+
+priv fn target_of(h: core.model.home.Home, s: Spot) -> Option<core.model.actions.Target> {
+    let w = space(h, s.space)?
+    let t = tab(h, s)?
+    let one = terminal(h, s)?
+    .Some(core.model.actions.Target { workspace_id: w.id.clone(), tab_id: t.id.clone(), pane_id: one.pane_id.clone(), terminal_id: one.terminal_id.clone() })
+}
+
+/// A press on a menu's item, or on New space. What it is for may have gone or changed meanwhile.
+fn View.choose(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, item: Item, of: Of) {
+    if v.asking.job.is_some() { return }
+    let h = side.home
+    let menu = v.menus.get_cloned_str(of.name())
+    v.asking.herdr = v.herdr()
+    v.close_menu(mut d, item is .Terminal(.PinAgent) | .Terminal(.UnpinAgent))
+    let back = if menu is .Some(m) { m.trigger } else { v.new_space }
+    let spot: Option<Spot> = if of is .Terminal(pane) { find_terminal(h, pane) } else { .None }
+    match item {
+        .NewTicket | .NewProject | .Assigned | .Tickets | .ProjectTickets => {}
+        .NewSpace => {
+            v.asking.back = back
+            v.new_space_sheet(mut d, window_closed(h, v.herdr()))
+        }
+        .Terminal(a) => {
+            let .Some(s) = spot else { return }
+            let .Some(t) = terminal(h, s) else { return }
+            let .Some(target) = target_of(h, s) else { return }
+            if t.actions.contains(a) { v.terminal_sheet(mut d, side, a, t, move target, back) }
+        }
+        .Space(a) => {
+            let at: Option<Space> = if of is .Space(id) { find_space(h, id) } else if spot is .Some(s) { .Some(s.space) } else if of is .Tab(key) { space_of_tab(h, key) } else { .None }
+            let .Some(w) = space(h, at ?? return) else { return }
+            if !w.actions.contains(a) { return }
+            let own = if spot is .Some(s) { s.tab } else if of is .Tab(key) { tab_at(w, key) } else { w.tabs.len() }
+            v.space_sheet(mut d, side, a, w, own, back)
+        }
+    }
+}
+
+priv fn space_of_tab(h: core.model.home.Home, key: str) -> Option<Space> {
+    for at in spaces(h) { if space(h, at) is .Some(w) && tab_at(w, key) < w.tabs.len() { return .Some(at) } }
+    .None
+}
+
+/// The tab's place, or the number of tabs if it isn't there.
+priv fn tab_at(w: core.model.home.Workspace, key: str) -> u64 {
+    for i in 0..w.tabs.len() { if tab_key(w.id, w.tabs[i].id) == key { return i } }
+    w.tabs.len()
+}
+
+priv fn View.new_space_sheet(mut v: View, mut d: page.dom.Tree, in_core: bool) {
+    let content: Vec<page.dom.Node> = [d.make(.P, "home-action-copy", "Add a ${space_word(v.asking.herdr)} for an existing folder.")]
+    if in_core {
+        content.push(d.make(.P, "home-action-warning", "The Herdr app is closed. Shepherdr will start this space in Herdr Core, and the app will add it when it next opens. Its name and place in the list may change then."))
+    }
+    let (field, input) = field_of(mut d, "Working directory", "working_directory", true)
+    d.flag(input, .Required, true)
+    d.out.value(input, "~")
+    let folders = d.make(.Div, "checkout-suggestions", "")
+    let parts: Vec<page.dom.Node> = [field, folders]
+    let fields: Vec<Field> = [Field { input, text: "~" }]
+    // The app names a space that it adds from Herdr Core after its folder.
+    if !in_core {
+        let (label, other) = field_of(mut d, "Label (optional)", "label", false)
+        fields.push(Field { input: other, text: "" })
+        parts.push(label)
+    }
+    content.push(form_of(mut d, parts, "Create space"))
+    v.show(mut d, "New space", content, input, .Some(.CreateSpace { folder: "", label: .None, in_core }))
+    v.asking.fields = move fields
+    v.asking.folders = folders
+    v.suggest(mut d)
+}
+
+/// The folders that contain what is typed. `~` is what the field starts with, so it is all of them.
+priv fn View.suggest(mut v: View, mut d: page.dom.Tree) {
+    let .Some(f) = v.asking.fields.get_view(0) else { return }
+    let part = if f.text == "~" { "" } else { core.text.lower(f.text) }
+    let list: Vec<page.dom.Node> = []
+    for path in v.folders {
+        if !core.text.lower(path).contains(part) { continue }
+        let b = d.button("checkout-suggestion", path, FOLDER)
+        d.on(b, FOLDER, path, "")
+        list.push(b)
+    }
+    d.fill(v.asking.folders, list.view_of())
+    d.flag(v.asking.folders, .Hidden, list.len() == 0)
+}
+
+priv fn View.space_sheet(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, a: core.model.home.WorkspaceAction, w: core.model.home.Workspace, own: u64, back: page.dom.Node) {
+    let id = w.id.clone()
+    v.asking.back = back
+    let how: core.model.actions.Closing = match a {
+        .CreateWorktree => {
+            let copy = d.make(.P, "home-action-copy", "This adds a workspace in a new folder.")
+            let (field, input) = field_of(mut d, "Branch (optional)", "branch", true)
+            let help = d.make(.P, "home-action-help", "Branch is optional. Leave it blank to let Herdr choose.")
+            let form = form_of(mut d, [field, help], "New worktree")
+            v.show(mut d, "New worktree for ${w.label}", [copy, form], input, .Some(.CreateWorktree { space: id, branch: .None }))
+            v.asking.fields = [Field { input, text: "" }]
+            return
+        }
+        .RenameSpace => {
+            v.rename_sheet(mut d, w.label, "space", w.manual_name.clone() ?? "", .RenameSpace { space: id, name: "" })
+            return
+        }
+        .RenameTab => {
+            let .Some(t) = w.tabs.get_view(own) else { return }
+            v.rename_sheet(mut d, t.label, "tab", t.manual_name.clone() ?? "", .RenameTab { space: id, tab: t.id.clone(), name: "" })
+            return
+        }
+        .NewTab => {
+            let in_core = window_closed(side.home, v.asking.herdr)
+            let content: Vec<page.dom.Node> = [d.make(.P, "home-action-copy", "This adds a tab at the end of ${w.label} and opens it.")]
+            if in_core {
+                content.push(d.make(.P, "home-action-warning", "The Herdr app is closed. Shepherdr will start this tab in Herdr Core, and the app will add it when it next opens. Its place among the space's tabs may change then."))
+            }
+            let start = d.button("home-action-primary", "New tab", DO)
+            content.push(buttons_of(mut d, "", [start]))
+            v.show(mut d, "New tab", content, start, .Some(.NewTab { space: id, in_core }))
+            return
+        }
+        .CloseWorkspace => .CloseWorkspace
+        .CloseGroup => .CloseGroup
+        .DeleteCheckout => .DeleteCheckout
+    }
+    v.start(mut d, side, .Check(.CloseSpace { how, space: id }))
+}
+
+priv fn View.terminal_sheet(
+    mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, a: core.model.home.TerminalAction, t: core.model.home.Terminal
+    move target: core.model.actions.Target, back: page.dom.Node
+) {
+    if a is .PinAgent | .UnpinAgent {
+        // No sheet unless it fails: the pin shows with the next Home.
+        if v.asking.pin.is_some() { return }
+        let pinned = a is .PinAgent
+        v.asking.pin = .Some((pinned, v.asking.herdr))
+        let action: core.model.actions.Action = .Pin { target, pinned }
+        v.wants.push(.Send { key: PIN_KEY, path: action.address(), body: action.write(wire(v.asking.herdr)) })
+        return
+    }
+    v.asking.back = back
+    match a {
+        .SplitTerminal => if window_closed(side.home, v.asking.herdr) {
+            let copy = d.make(.P, "home-action-copy", "This starts a terminal next to ${t.title} and opens it.")
+            let warning = d.make(.P, "home-action-warning", "The Herdr app is closed. Shepherdr will start this terminal in Herdr Core, and the app will add it at the end of this tab when it next opens.")
+            let start = d.button("home-action-primary", "New terminal", DO)
+            let choices = buttons_of(mut d, "", [start])
+            v.show(mut d, "New terminal", [copy, warning, choices], start, .Some(.Split { target, direction: .None }))
+        } else {
+            let copy = d.make(.P, "home-action-copy", "This splits ${t.title} and opens the new terminal.")
+            let beside = d.button("home-action-primary", "Beside", DO)
+            let below = d.button("home-action-primary", "Below", DO_BELOW)
+            let choices = buttons_of(mut d, " terminal-split-actions", [beside, below])
+            v.show(mut d, "Split terminal", [copy, choices], beside, .Some(.Split { target, direction: .Some(.Right) }))
+        }
+        .RenameTerminal => {
+            v.rename_sheet(mut d, t.title, "terminal", t.manual_name.clone() ?? "", .RenameTerminal { target, name: "" })
+        }
+        _ => v.start(mut d, side, .Check(.CloseTerminal { target }))
+    }
+}
+
+/// Starts from the name that a person gave.
+priv fn View.rename_sheet(mut v: View, mut d: page.dom.Tree, label: str, word: str, name: str, move plan: core.model.actions.Action) {
+    let (field, input) = field_of(mut d, "Name", "${word}_name", false)
+    d.attr(input, .Autocomplete, "off")
+    if name != "" { d.out.value(input, name) }
+    let help = d.make(.P, "home-action-help", "Leave the name blank to use the automatic name.")
+    let form = form_of(mut d, [field, help], "Rename $word")
+    v.show(mut d, "Rename $label", [form], input, .Some(move plan))
+    // Two lines at most, so that the field stays in view.
+    let title = first_of(d, v.asking.panel, "home-action-title")
+    if word != "terminal" && title != NONE { d.class(title, "home-action-title home-action-title-name") }
+    v.asking.fields = [Field { input, text: name.clone() }]
+}
+
+priv fn field_of(mut d: page.dom.Tree, label: str, name: str, plain: bool) -> (page.dom.Node, page.dom.Node) {
+    let field = d.make(.Label, "home-action-field", "")
+    let text = d.make(.Span, "", label)
+    let input = d.make(.Input, "", "")
+    d.attr(input, .Name, name)
+    if plain {
+        d.attr(input, .Autocomplete, "off")
+        d.attr(input, .Spellcheck, "false")
+    }
+    d.add(field, [text, input])
+    (field, input)
+}
+
+priv fn form_of(mut d: page.dom.Tree, parts: [page.dom.Node], label: str) -> page.dom.Node {
+    let form = d.make(.Form, "home-action-form", "")
+    d.add(form, parts)
+    // The browser sends the form for it, also for Enter in a field.
+    let main = d.button("home-action-primary", label, 0)
+    d.attr(main, .Type, "submit")
+    d.put(buttons_of(mut d, "", [main]), form, NONE)
+    form
+}
+
+/// The buttons with Cancel after them.
+priv fn buttons_of(mut d: page.dom.Tree, also: str, list: [page.dom.Node]) -> page.dom.Node {
+    let n = d.make(.Div, "home-action-buttons$also", "")
+    d.add(n, list)
+    d.put(d.button("", "Cancel", CANCEL), n, NONE)
+    n
+}
+
+priv fn View.show(mut v: View, mut d: page.dom.Tree, heading: str, content: [page.dom.Node], first: page.dom.Node, move plan: Option<core.model.actions.Action>) {
+    let title = d.make(.H2, "home-action-title", heading)
+    d.attr(title, .Id, "home-action-title")
+    d.attr(v.asking.panel, .AriaLabelledby, "home-action-title")
+    let all: Vec<page.dom.Node> = [title]
+    for n in content { all.push(n) }
+    d.fill(v.asking.panel, all.view_of())
+    d.flag(v.asking.layer, .Hidden, false)
+    v.asking.open = true
+    v.asking.plan = move plan
+    v.asking.fields = []
+    v.asking.folders = NONE
+    v.focus(mut d, first)
+}
+
+fn View.close_asking(mut v: View, mut d: page.dom.Tree) {
+    if v.asking.job.is_some() || !v.asking.open { return }
+    let back = v.asking.back
+    d.flag(v.asking.layer, .Hidden, true)
+    d.fill(v.asking.panel, [])
+    v.asking.open = false
+    v.asking.plan = .None
+    v.asking.fields = []
+    v.asking.folders = NONE
+    v.asking.back = NONE
+    let to = if v.picking.is_none() {
+        v.behind(d, back, NONE)
+    } else if d.connected(back) && d.is_in(back, v.picker.panel) {
+        back
+    } else {
+        v.picker.close
+    }
+    v.focus(mut d, to)
+}
+
+/// Whether `act` was one of the sheet's.
+fn View.asking_press(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, act: u32, of: str) -> bool {
+    match act {
+        DO => v.run(mut d, side)
+        DO_BELOW => {
+            if v.asking.plan is .Some(.Split { target, .. }) { v.asking.plan = .Some(.Split { target: target.clone(), direction: .Some(.Down) }) }
+            v.run(mut d, side)
+        }
+        FOLDER => if v.asking.fields.len() > 0 {
+            let input = v.asking.fields[0].input
+            v.asking.fields[0].text = of.clone()
+            d.out.value(input, of)
+            v.suggest(mut d)
+            v.focus(mut d, input)
+        }
+        CANCEL => v.close_asking(mut d)
+        _ => return false
+    }
+    true
+}
+
+/// The person typed in one of the sheet's fields.
+pub fn View.filled(mut v: View, mut d: page.dom.Tree, input: page.dom.Node, text: str) {
+    for i in 0..v.asking.fields.len() {
+        if v.asking.fields[i].input != input { continue }
+        v.asking.fields[i].text = text.clone()
+        if i == 0 && v.asking.folders != NONE { v.suggest(mut d) }
+    }
+}
+
+/// The browser sends a form.
+pub fn View.submit(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, form: page.dom.Node) {
+    if !d.is_in(form, v.asking.layer) { return }
+    d.out.prevent()
+    v.run(mut d, side)
+}
+
+priv fn View.run(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side) {
+    if v.asking.job.is_some() { return }
+    let .Some(plan) = std.mem.replace(mut v.asking.plan, .None) else { return }
+    let typed = if v.asking.fields.get_view(0) is .Some(f) { f.text.clone() } else { "" }
+    let action: core.model.actions.Action = match move plan {
+        .CreateSpace { in_core, .. } => {
+            let label: Option<str> = if v.asking.fields.get_view(1) is .Some(f) { unless_blank(f.text) } else { .None }
+            .CreateSpace { folder: typed, label, in_core }
+        }
+        .CreateWorktree { space, .. } => .CreateWorktree { space, branch: unless_blank(typed) }
+        .RenameSpace { space, .. } => .RenameSpace { space, name: typed }
+        .RenameTab { space, tab, .. } => .RenameTab { space, tab, name: typed }
+        .RenameTerminal { target, .. } => .RenameTerminal { target, name: typed }
+        other => other
+    }
+    v.start(mut d, side, .Run(move action))
+}
+
+priv fn unless_blank(s: str) -> Option<str> { if trimmed(s) == "" { .None } else { .Some(s.clone()) } }
+
+/// Asks the server, once. Until it answers there is nothing to press.
+priv fn View.start(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, move job: Job) {
+    let h = v.asking.herdr
+    let (heading, path, body) = match job {
+        .Check(q) => (if q is .CloseTerminal { .. } { "Checking terminal" } else { "Checking ${space_word(h)}" }, q.address(), q.write(wire(h)))
+        .Run(a) => (doing(a, h), a.address(), a.write(wire(h)))
+    }
+    v.asking.job = .Some(move job)
+    v.wants.push(.Send { key: ACTION_KEY, path, body })
+    let status = d.make(.P, "home-action-copy", "Wait for Herdr to finish.")
+    d.attr(status, .Role, "status")
+    v.show(mut d, heading, [status], v.asking.panel, .None)
+    v.refresh(mut d, side)
+}
+
+/// Menus come and go with an action, but only where Home is shown.
+priv fn View.refresh(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side) {
+    if d.connected(v.header) { v.again(mut d, side) }
+}
+
+/// The server's answer to `Want.Send`. Anything but a right answer means that Herdr may have done it.
+pub fn View.answered(mut v: View, mut d: page.dom.Tree, side: core.model.home.Side, key: u32, status: u32, text: str) {
+    let answer = core.model.actions.read_answer(status, text)
+    if key == PIN_KEY {
+        let .Some((pinned, herdr)) = std.mem.replace(mut v.asking.pin, .None) else { return }
+        let nobody = "This agent is no longer here."
+        match answer {
+            .Some(.Done { .. }) => {}
+            .Some(.Refused { reason, detail }) => v.refused(mut d, herdr, reason, detail, nobody, APP_CLOSED)
+            _ => v.result(mut d, "Result unknown", "Check Home before ${if pinned { "pinning" } else { "unpinning" }} this agent again.", "")
+        }
+        return
+    }
+    let .Some(job) = std.mem.replace(mut v.asking.job, .None) else { return }
+    v.refresh(mut d, side)
+    match job {
+        .Check(q) => v.checked(mut d, q, answer)
+        .Run(a) => v.finished(mut d, a, answer)
+    }
+}
+
+priv fn View.checked(mut v: View, mut d: page.dom.Tree, q: core.model.actions.Question, answer: Option<core.model.actions.Answer>) {
+    let h = v.asking.herdr
+    let gone = "This ${if q is .CloseTerminal { .. } && h == Herdr.Core { "terminal" } else { space_word(h) }} is no longer here."
+    match answer {
+        .Some(.Refused { reason, detail }) => {
+            v.refused(mut d, h, reason, detail, gone, APP_CLOSED)
+            return
+        }
+        .Some(.SpaceFacts { how, space, facts }) => if q is .CloseSpace { how: asked, space: of } && asked == how && of == space {
+            v.confirm_space(mut d, how, space, facts)
+            return
+        }
+        .Some(.TerminalFacts { facts }) => if q is .CloseTerminal { .. } {
+            v.confirm_terminal(mut d, facts)
+            return
+        }
+        _ => {}
+    }
+    let word = if q is .CloseTerminal { .. } { "terminal" } else { space_word(h) }
+    v.result(mut d, "Could not check this $word", "Home has not changed. Check the connection, then open the action again.", "")
+}
+
+priv fn View.confirm_space(mut v: View, mut d: page.dom.Tree, how: core.model.actions.Closing, space: str, facts: core.model.actions.SpaceFacts) {
+    let h = v.asking.herdr
+    let content: Vec<page.dom.Node> = []
+    let (heading, label) = if how == core.model.actions.Closing.DeleteCheckout {
+        let agents = if facts.agent_total > 0 { " and ${agents_of(facts.agent_total)}" } else { "" }
+        content.push(d.make(.P, "home-action-copy", "This deletes the checkout and closes this workspace$agents. Its terminals will end, and unsaved work can be lost. The Git branch remains."))
+        let line = d.make(.P, "checkout-path-line", "")
+        d.add(line, [d.make(.Span, "", "Checkout: "), d.make(.Code, "checkout-path", facts.checkout_path ?? "")])
+        content.push(line)
+        ("Delete checkout for ${facts.workspace_label}?", "Delete checkout")
+    } else {
+        content.push(d.make(.P, "home-action-copy", closing_space(facts, h)))
+        ("Close ${facts.workspace_label}?", if how == core.model.actions.Closing.CloseGroup { "Close workspace" } else { "Close ${space_word(h)}" })
+    }
+    if interrupts(facts) is .Some(text) { content.push(d.make(.P, "home-action-warning", text)) }
+    v.confirm(mut d, heading, content, label, .CloseSpace { how, space: space.clone(), expected: facts.clone() })
+}
+
+priv fn View.confirm_terminal(mut v: View, mut d: page.dom.Tree, facts: core.model.actions.TerminalFacts) {
+    let h = v.asking.herdr
+    let plan: core.model.actions.Action = .CloseTerminal { expected: facts.clone() }
+    if facts.workspace_expected is .Some(space) {
+        let content: Vec<page.dom.Node> = [d.make(.P, "home-action-copy", closing_space(space, h))]
+        if interrupts(space) is .Some(text) { content.push(d.make(.P, "home-action-warning", text)) }
+        v.confirm(mut d, "Close ${facts.workspace_label}?", content, "Close ${space_word(h)}", move plan)
+        return
+    }
+    let copy = d.make(.P, "home-action-copy", closing_terminal(facts))
+    v.confirm(mut d, "Close ${facts.terminal_title}?", [copy], "Close terminal", move plan)
+}
+
+priv fn View.confirm(mut v: View, mut d: page.dom.Tree, heading: str, move content: Vec<page.dom.Node>, label: str, move plan: core.model.actions.Action) {
+    let main = d.button("home-action-primary", label, DO)
+    d.attr(main, .Type, "submit")
+    content.push(buttons_of(mut d, "", [main]))
+    v.show(mut d, heading, content, main, .Some(move plan))
+}
+
+priv fn View.finished(mut v: View, mut d: page.dom.Tree, a: core.model.actions.Action, answer: Option<core.model.actions.Answer>) {
+    let h = v.asking.herdr
+    match answer {
+        .Some(.Refused { reason, detail }) => {
+            let closed = if a is .CreateSpace { .. } | .NewTab { .. } | .Split { .. } { APP_CLOSED_CREATE } else { APP_CLOSED }
+            v.refused(mut d, h, reason, detail, gone(a, h), closed)
+        }
+        .Some(.Done { terminal }) => if a is .NewTab { .. } | .Split { .. } {
+            if terminal is .Some(t) {
+                v.close_asking(mut d)
+                v.wants.push(.OpenNew { herdr: h, pane: t.pane_id.clone(), id: t.terminal_id.clone() })
+            } else {
+                v.result(mut d, "Result unknown", unsure(a), "")
+            }
+        } else {
+            let (heading, text) = done(a, h)
+            v.result(mut d, heading, text, "")
+        }
+        _ => v.result(mut d, "Result unknown", unsure(a), "")
+    }
+}
+
+priv fn View.refused(mut v: View, mut d: page.dom.Tree, h: Herdr, reason: core.model.actions.Reason, detail: str, gone: str, app_closed: str) {
+    let word = space_word(h)
+    let text = match reason {
+        .CheckoutHasChanges => {
+            v.result(mut d, "Checkout not deleted", "This folder has changes. It was not removed. Resolve the changes in the terminal, then try again.", "")
+            return
+        }
+        .InvalidRequest => "Shepherdr could not use this request."
+        .NotFound => gone.clone()
+        .NotApplicable => "This action is no longer available."
+        .Busy => "Another $word action is running. Try again when it finishes."
+        .Stale => "This $word changed. Open the action again to check the latest details."
+        .HerdrUnavailable => "Herdr is not available. Try again when it is running."
+        .HerdrRefused => "Herdr refused this action."
+        .AppClosed => app_closed.clone()
+        .FolderMissing => "This folder doesn't exist."
+    }
+    v.result(mut d, "Action not completed", text, detail)
+}
+
+/// `detail` is Herdr's own words, shown as they are.
+priv fn View.result(mut v: View, mut d: page.dom.Tree, heading: str, text: str, detail: str) {
+    let content: Vec<page.dom.Node> = [d.make(.P, "home-action-copy", text)]
+    if detail != "" { content.push(d.make(.Pre, "home-action-detail", detail)) }
+    let ok = d.button("", "Done", CANCEL)
+    let row = d.make(.Div, "home-action-buttons", "")
+    d.add(row, [ok])
+    content.push(row)
+    v.show(mut d, heading, content, ok, .None)
+}

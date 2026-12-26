@@ -1,0 +1,318 @@
+/// The agents Shepherdr knows by the server's short name for them, and the row of keys and commands
+/// that shows while one runs.
+namespace page.reader
+
+/// Each agent's row with the version it was checked against and where it comes from. `does` is the
+/// grey word under a key. An agent with only a name has no row of its own, but people can add to it.
+///
+/// No row makes a new line with Shift+Enter: it can arrive as plain Enter, which sends the message.
+/// oh-my-pi can take Ctrl+J for Enter too, while it suggests something, so it has Alt+Enter.
+priv const AGENTS: str = r##"{
+  "claude": {
+    "name": "Claude Code",
+    "accent": "var(--agent-claude)",
+    "version": "2.1.353",
+    "sources": [
+      "https://code.claude.com/docs/en/interactive-mode",
+      "https://code.claude.com/docs/en/commands"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "mode"},
+      {"base": "enter", "ctrl": true, "does": "send now"},
+      {"base": "left", "does": "tab"},
+      {"base": "right", "does": "tab"},
+      {"base": "tab", "does": "accept"},
+      {"base": "o", "ctrl": true, "does": "transcript"},
+      {"base": "b", "ctrl": true, "does": "background"},
+      {"base": "p", "alt": true, "does": "model"},
+      {"command": "/compact"},
+      {"command": "/context"},
+      {"command": "/usage"},
+      {"command": "/rewind"},
+      {"command": "/resume"},
+      {"command": "/clear"}
+    ]
+  },
+  "codex": {
+    "name": "Codex",
+    "accent": "var(--agent-codex)",
+    "version": "0.179.0",
+    "sources": [
+      "https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/keymap.rs",
+      "https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/slash_command.rs"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "left", "shift": true, "does": "question"},
+      {"base": "right", "shift": true, "does": "back"},
+      {"base": "]", "ctrl": true, "does": "skip"},
+      {"base": "tab", "does": "queue"},
+      {"base": "tab", "shift": true, "does": "plan"},
+      {"base": "t", "ctrl": true, "does": "transcript"},
+      {"command": "/compact"},
+      {"command": "/model"},
+      {"command": "/plan"},
+      {"command": "/review"},
+      {"command": "/diff"},
+      {"command": "/status"}
+    ]
+  },
+  "gemini": {
+    "name": "Gemini",
+    "accent": "var(--agent-gemini)",
+    "version": "0.74.1",
+    "sources": [
+      "https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/reference/keyboard-shortcuts.md",
+      "https://github.com/google-gemini/gemini-cli/blob/v0.74.1/docs/reference/commands.md"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "mode"},
+      {"base": "tab", "does": "queue"},
+      {"base": "o", "ctrl": true, "does": "expand"},
+      {"base": "t", "ctrl": true, "does": "todos"},
+      {"base": "m", "alt": true, "does": "markdown"},
+      {"base": "b", "ctrl": true, "does": "shell"},
+      {"command": "/compress"},
+      {"command": "/model"},
+      {"command": "/stats"},
+      {"command": "/rewind"},
+      {"command": "/resume"}
+    ]
+  },
+  "antigravity": {
+    "name": "Antigravity",
+    "accent": "var(--agent-antigravity)",
+    "version": "1.6.1",
+    "sources": [
+      "https://antigravity.google/docs/cli/reference",
+      "https://github.com/google-antigravity/antigravity-cli/blob/1.6.1/CHANGELOG.md"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "mode"},
+      {"base": "m", "alt": true, "does": "queue / now"},
+      {"base": "o", "ctrl": true, "does": "details"},
+      {"base": "r", "ctrl": true, "does": "review"},
+      {"base": "j", "alt": true, "does": "waiting"},
+      {"command": "/compact"},
+      {"command": "/model"},
+      {"command": "/context"},
+      {"command": "/usage"},
+      {"command": "/rewind"},
+      {"command": "/diff"}
+    ]
+  },
+  "grok": {
+    "name": "Grok",
+    "accent": "var(--agent-grok)",
+    "version": "1.0.45",
+    "sources": [
+      "https://docs.grok.com/build/keyboard-shortcuts",
+      "https://github.com/xai-org/grok-build/blob/2bdd1d6/crates/codegen/xai-grok-pager/docs/user-guide/03-keyboard-shortcuts.md",
+      "https://github.com/xai-org/grok-build/blob/2bdd1d6/crates/codegen/xai-grok-pager/src/views/prompt_widget/tests.rs",
+      "https://docs.grok.com/build/modes-and-commands"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "mode"},
+      {"base": "left", "does": "question"},
+      {"base": "right", "does": "question"},
+      {"base": "tab", "does": "focus"},
+      {"base": "t", "ctrl": true, "does": "todos"},
+      {"base": "b", "ctrl": true, "does": "background"},
+      {"base": "p", "ctrl": true, "does": "palette"},
+      {"command": "/compact"},
+      {"command": "/context"},
+      {"command": "/model"},
+      {"command": "/rewind"},
+      {"command": "/resume"},
+      {"command": "/usage"}
+    ]
+  },
+  "omp": {
+    "name": "oh-my-pi",
+    "accent": "var(--agent-omp)",
+    "version": "19.8.2",
+    "sources": [
+      "https://github.com/can1357/oh-my-pi/blob/v19.8.2/docs/keybindings.md",
+      "https://github.com/can1357/oh-my-pi/blob/v19.8.2/packages/coding-agent/src/ui/composer/composer.tsx",
+      "https://github.com/can1357/oh-my-pi/tree/v19.8.2/packages/coding-agent/src/slash-commands"
+    ],
+    "row": [
+      {"base": "enter", "alt": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "thinking"},
+      {"base": "m", "alt": true, "does": "models"},
+      {"base": "p", "alt": true, "does": "model once"},
+      {"base": "o", "ctrl": true, "does": "tools"},
+      {"base": "up", "alt": true, "does": "unqueue"},
+      {"base": "a", "alt": true, "does": "agents"},
+      {"base": "r", "alt": true, "does": "retry"},
+      {"command": "/compact"},
+      {"command": "/plan"},
+      {"command": "/context"},
+      {"command": "/usage"},
+      {"command": "/tree"},
+      {"command": "/resume"}
+    ]
+  },
+  "opencode": {
+    "name": "OpenCode",
+    "accent": "var(--agent-opencode)",
+    "version": "2.6.4",
+    "sources": [
+      "https://github.com/anomalyco/opencode/blob/v2.6.4/packages/tui/src/config/keybind.ts",
+      "https://github.com/anomalyco/opencode/blob/v2.6.4/packages/tui/src/app.tsx",
+      "https://github.com/anomalyco/opencode/blob/v2.6.4/packages/tui/src/routes/session/index.tsx"
+    ],
+    "row": [
+      {"base": "j", "ctrl": true, "does": "new line"},
+      {"base": "tab", "shift": true, "does": "agent"},
+      {"base": "p", "ctrl": true, "does": "palette"},
+      {"base": "t", "ctrl": true, "does": "variant"},
+      {"base": "f2", "does": "model"},
+      {"base": "b", "ctrl": true, "does": "background"},
+      {"base": "o", "ctrl": true, "does": "sessions"},
+      {"command": "/compact"},
+      {"command": "/models"},
+      {"command": "/sessions"},
+      {"command": "/undo"},
+      {"command": "/new"}
+    ]
+  },
+  "amp": { "name": "Amp" },
+  "cline": { "name": "Cline" },
+  "copilot": { "name": "Copilot" },
+  "crush": { "name": "Crush" },
+  "cursor": { "name": "Cursor" },
+  "devin": { "name": "Devin" },
+  "droid": { "name": "Droid" },
+  "goose": { "name": "goose" },
+  "hermes": { "name": "Hermes" },
+  "kilo": { "name": "Kilo" },
+  "kimi": { "name": "Kimi" },
+  "kiro": { "name": "Kiro" },
+  "letta": { "name": "Letta" },
+  "maki": { "name": "Maki" },
+  "mastracode": { "name": "Mastra Code" },
+  "muse": { "name": "Muse" },
+  "pi": { "name": "Pi" },
+  "qoder": { "name": "Qoder" },
+  "qwen": { "name": "Qwen" }
+}
+"##
+
+/// A command is only ever filled in, for the person to send.
+@derive(Eq)
+pub enum Item { Key(core.model.keys.Key), Command(str) }
+
+@derive(core.json.Data)
+priv struct Shipped {
+    name: str
+    @core.json.Data(omit) accent: str
+    @core.json.Data(omit) row: Vec<ShippedItem>
+}
+
+@derive(core.json.Data)
+priv struct ShippedItem {
+    @core.json.Data(omit) base: str
+    @core.json.Data(omit) ctrl: bool
+    @core.json.Data(omit) alt: bool
+    @core.json.Data(omit) shift: bool
+    @core.json.Data(omit) super: bool
+    @core.json.Data(omit) does: str
+    @core.json.Data(omit) command: str
+}
+
+pub struct Agent {
+    key: str, name: str
+    /// The name of its colour in the styles, or empty.
+    accent: str
+    /// The shipped row, and what each of its keys does.
+    row: Vec<Item>, does: Vec<str>
+}
+
+priv fn shipped() -> core.json.Object<Shipped> { core.json.read(AGENTS, .Whole) ?? core.json.Data.blank() }
+
+fn known_agent(key: str) -> Option<Agent> {
+    if key == "" { return .None }
+    let all = shipped()
+    let .Some(x) = all.entries.get_view(key) else { return .None }
+    let a = Agent { key: key.clone(), name: x.name.clone(), accent: x.accent.clone(), row: [], does: [] }
+    for i in x.row {
+        a.row.push(if i.command != "" {
+            .Command(i.command.clone())
+        } else {
+            .Key(core.model.keys.Key { base: i.base.clone(), ctrl: i.ctrl, alt: i.alt, shift: i.shift, super: i.super })
+        })
+        a.does.push(i.does.clone())
+    }
+    .Some(move a)
+}
+
+/// The grey word for a key, also in a row that the person changed.
+fn Agent.purpose(a: Agent, k: core.model.keys.Key) -> str {
+    for i in 0..a.row.len() { if a.row[i] is .Key(x) && x == k { return a.does[i].clone() } }
+    ""
+}
+
+/// One line that starts with `/`.
+fn is_command(text: str) -> bool {
+    if !text.starts_with("/") || core.text.count(text) > 200 { return false }
+    for cp in text.chars() {
+        if !core.text.is_print(cp) && (!core.text.is_space(cp) || core.text.is_control(cp) || cp == 0x2028 || cp == 0x2029) { return false }
+    }
+    true
+}
+
+@derive(core.json.Data)
+priv struct StoredCommand { command: str }
+
+priv fn read_item(text: [u8]) -> Option<Item> {
+    let all: core.json.Object<core.json.Raw> = core.json.read(text, .Whole) ?? return .None
+    let .Some(raw) = all.entries.get_view("command") else {
+        return if read_key(text) is .Some(k) { .Some(.Key(k)) } else { .None }
+    }
+    if all.entries.len() != 1 || raw.doc.len() == 0 || raw.doc[0] != '"' { return .None }
+    let command: str = core.json.read(raw.doc, .Whole) ?? return .None
+    if is_command(command) { .Some(.Command(command)) } else { .None }
+}
+
+/// The rows that the person changed, as they were stored, for the agents that are known.
+fn read_rows(text: [u8]) -> Option<Vec<(str, Vec<Item>)>> {
+    if !core.json.ends(text, core.json.scan(text, 0) ?? return .None) { return .None }
+    let rows: Vec<(str, Vec<Item>)> = []
+    let all: core.json.Object<core.json.Raw> = core.json.read(text, .Whole) ?? return .Some(rows)
+    let known = shipped()
+    all.entries.for_each(|key, raw| {
+        if known.entries.get_view(key).is_none() { return }
+        let .Some(list) = read_list(raw.doc) else { return }
+        let items: Vec<Item> = []
+        for x in list { if read_item(x.doc) is .Some(item) { items.push(item) } }
+        rows.push((key.clone(), move items))
+    })
+    .Some(move rows)
+}
+
+priv fn plain_json<T: core.json.Data>(x: T) -> str { core.text.owned(core.text.trim((core.json.write(x, .PlainLine) ?? std.bytes.Bytes.new()).view_of())) }
+
+fn write_items(items: Vec<Item>) -> str {
+    let out = "["
+    for i in items {
+        if out.len() > 1 { out.push(",") }
+        out.push(match i { .Key(k) => plain_json(k), .Command(command) => plain_json(StoredCommand { command: command.clone() }) })
+    }
+    out.push("]")
+    out
+}
+
+fn write_rows(rows: Vec<(str, Vec<Item>)>) -> str {
+    let out = "{"
+    for (key, items) in rows {
+        if out.len() > 1 { out.push(",") }
+        out.push("${plain_json(key)}:${write_items(items)}")
+    }
+    out.push("}")
+    out
+}

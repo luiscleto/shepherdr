@@ -1,0 +1,43 @@
+/// By hand:
+///
+///     tickets.check replay RECORDING FOLDER HOW_MANY     runs a history on a folder that isn't there yet
+///     tickets.check commands RECORDING HOW_MANY          compares what the command prints
+///     tickets.check churn FOLDER SEED                    changes tickets until it is killed
+///     tickets.check state FOLDER                         says what is in the folder
+///     tickets.check fuzz HISTORY COMMANDS GOOD FOLDER SEED SECONDS   GOOD is a folder that a replay left
+namespace tickets.check
+
+pub fn main() -> u8 {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System } {
+        let words = std.os.args()
+        if words.len() == 4 && words[0] == "replay" { return replay(words[1], words[2], std.num.parse_u64(words[3]) ?? 8) }
+        if words.len() == 3 && words[0] == "commands" { return commands(words[1], std.num.parse_u64(words[2]) ?? 8) }
+        if words.len() == 3 && words[0] == "churn" { return churn(words[1], std.num.parse_u64(words[2]) ?? 1) }
+        if words.len() == 2 && words[0] == "state" { return state(words[1]) }
+        if words.len() == 7 && words[0] == "fuzz" {
+            let seeds = Seeds.read(words[1], words[2], words[3]) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("can't read the recordings"); return 2 } }
+            let n = fuzz(seeds, words[4], std.num.parse_u64(words[5]) ?? 1, std.num.parse_u64(words[6]) ?? 1)
+            std.sys.Stdio.eprintln("${n.files} files gave ${n.read} tickets, ${n.done} of ${n.requests} requests were done, ${n.printed} of ${n.answers} answers printed, ${n.not_opened} folders not opened")
+            return 0
+        }
+        std.sys.Stdio.eprintln("tickets.check: see main.blood for what it does")
+        2
+    } }
+}
+
+/// Runs a history and shows the first differences.
+fn replay(file: str, folder: str, most: u64) -> u8 needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Stdio } {
+    let h = read_history(file) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("can't read $file"); return 2 } }
+    run(mut h, folder)
+    for i in 0..std.num.min(h.wrong.len(), most) { std.sys.Stdio.eprintln(h.wrong[i]) }
+    std.sys.Stdio.eprintln("$file: ${h.wrong.len()} of ${h.checked} steps differ")
+    if h.wrong.is_empty() && h.checked > 0 { 0 } else { 1 }
+}
+
+fn commands(file: str, most: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let h = read_history(file) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("can't read $file"); return 2 } }
+    let (wrong, count) = run_commands(h)
+    for i in 0..std.num.min(wrong.len(), most) { std.sys.Stdio.eprintln(wrong[i]) }
+    std.sys.Stdio.eprintln("$file: ${wrong.len()} of $count commands differ")
+    if wrong.is_empty() && count > 0 { 0 } else { 1 }
+}

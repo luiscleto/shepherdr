@@ -1,0 +1,477 @@
+namespace terminal.core
+
+/// One page of the recording with its connection to Herdr Core.
+priv struct Played {
+    page: str
+    core: str
+    /// Whether Herdr Core was told that this ends.
+    left: bool
+    /// The page is gone, which is noticed once it is attached.
+    page_left: bool
+    /// It left before the first paint. Whether that is still credited is a matter of luck today:
+    /// the recording has it both ways.
+    left_early: bool
+    session: Session
+    /// What each side got, and what it got in the recording. Each kind of frame is a list of its
+    /// own, because today's threads send the kinds in an order that differs from run to run.
+    page_got: Vec<str>
+    page_want: Vec<str>
+    core_got: std.BTreeMap<str, Vec<str>>
+    core_want: std.BTreeMap<str, Vec<str>>
+}
+
+const NAMES: [str; 4] = ["data", "credit", "close", "resize"]
+
+priv fn note(mut all: std.BTreeMap<str, Vec<str>>, key: str, what: str) {
+    let list = all.remove(key) ?? []
+    list.push(what.clone())
+    all.insert(key.clone(), list)
+}
+
+/// Lets a session do all it can, with sides that take everything at once.
+priv fn play(mut p: Played, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, now: u64) fails { herdr.core.Failure } {
+    for _ in 0..100 {
+        if p.page_left && p.session.is_open() { p.session.page_left() }
+        p.session.turn(sizes, Facts { now, current: true, signed_in: true })
+        if p.session.over && p.session.broken is .None && !p.left {
+            p.left = true
+            p.session.stream.end()
+        }
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(p.session.stream.out.view_of())
+        p.session.core_took(out.len())
+        if out.len() > 0 && out.view_of()[0] == '{' {
+            // The hello, the only thing outside of frames.
+            note(mut p.core_got, "line", core.text.owned(out.view_of()))
+            out.clear()
+        }
+        while herdr.core.take_frame(mut out)? is .Some(f) { note(mut p.core_got, "${f.channel} ${NAMES[f.kind.to_u64()]}", core.text.quote(core.text.owned(f.payload))) }
+        if p.session.next_for_page() is .Some(m) {
+            p.page_got.push(m.text)
+            p.session.page_wrote()
+        }
+    }
+}
+
+priv fn value_of(query: str, name: str) -> str { core.text.owned(core.text.query_get(query, name) ?? []) }
+
+/// The recording has a long message only by its length and its start.
+priv fn is_message(got: str, want: str) -> bool {
+    if !want.starts_with("(") { return got == want }
+    let at = want.find(" bytes) ") ?? return false
+    let start = want[at + 8..want.len()].clone().replace("…", "")
+    want[1..at] == "${got.len()}" && got.starts_with(start)
+}
+
+test "each side gets what it got in the recording" {
+    provide { std.sys.Host } {
+        let sizes = std.sync.Shared.new_mutex(Sizes.new())
+        defer sizes.release_mutex()
+        let all: Vec<Played> = []
+        for row in core.samples.messages("terminal.tsv") {
+            if row.between == "page" && row.form == "open" {
+                let query = core.text.owned(row.payload)
+                query = query[(query.find("?")? + 1)..query.len()].clone()
+                let o = core.model.terminal.read_opening(query)?
+                // What isn't there is refused before there is a session.
+                if row.step == "28" { continue }
+                let control = o.mode is .Control
+                let size = Size { cols: o.cols, rows: o.rows }
+                let place: u64 = if control { sizes.with_mutex { mut s => s.join(o.pane, size) } } else { 0 }
+                let p = Played { page: row.connection.clone(), core: "", left: false, page_left: false, left_early: false, session: Session.new(o.pane, control, size, place, "HANDLE", 0)?, page_got: [], page_want: [], core_got: std.BTreeMap.new(), core_want: std.BTreeMap.new() }
+                play(mut p, sizes, 0)?
+                all.push(p)
+                continue
+            }
+            if row.between == "core" && row.form == "line" && row.from == "shepherdr" && core.text.owned(row.payload).contains("\"framed\":true") {
+                // Reader's have no page here.
+                if row.step != "23" { all[all.len() - 1].core = row.connection.clone() }
+            }
+            for i in 0..all.len() {
+                if row.between == "page" && all[i].page == row.connection {
+                    let text = core.text.owned(row.payload)
+                    if row.form == "end" {
+                            all[i].page_left = true
+                            all[i].left_early = !all[i].session.is_open()
+                        }
+                    if row.form != "message" || row.kind == "binary" || row.kind == "ping" || row.kind == "pong" { continue }
+                    if row.from == "shepherdr" {
+                        if !text.contains("terminal.heartbeat") { all[i].page_want.push(text.replace("<handle>", "HANDLE")) }
+                    } else if !text.starts_with("(") {
+                        all[i].session.page_said(row.payload.clone())
+                    }
+                } else if row.between == "core" && all[i].core == row.connection {
+                    if row.from == "core" {
+                        if row.form == "end" { all[i].session.core_left("EOF") }
+                        if row.form == "line" { all[i].session.core_said(row.payload) }
+                        if row.form == "frame" {
+                            let b = std.bytes.Bytes.new()
+                            let kind = if row.kind == "close" { herdr.core.CLOSE } else { herdr.core.DATA }
+                            herdr.core.put_frame(mut b, row.channel.parse_u64()?.to_u32(), kind, row.payload)
+                            // In two pieces, because sockets do that.
+                            all[i].session.core_said(b.view_of()[0..5])
+                            play(mut all[i], sizes, 0)?
+                            all[i].session.core_said(b.view_of()[5..b.len()])
+                        }
+                    } else if row.form == "line" {
+                        note(mut all[i].core_want, "line", core.text.owned(row.payload))
+                    } else if row.form == "frame" {
+                        note(mut all[i].core_want, "${row.channel} ${row.kind}", core.text.quote(core.text.owned(row.payload)))
+                    }
+                }
+                play(mut all[i], sizes, 0)?
+            }
+        }
+        for i in 0..all.len() {
+            if all[i].left_early {
+                let _ = all[i].core_got.remove("2 credit")
+                let _ = all[i].core_want.remove("2 credit")
+            }
+            let p: view Played = all[i]
+            let differs = p.page_got.len() != p.page_want.len()
+            for j in 0..std.num.min<u64>(p.page_got.len(), p.page_want.len()) { if !is_message(p.page_got[j], p.page_want[j]) { differs = true } }
+            if differs {
+                std.sys.Stdio.eprintln("page ${p.page} got ${p.page_got.len()}, wants ${p.page_want.len()}:")
+                for m in p.page_got { std.sys.Stdio.eprintln("  got  ${core.text.owned(core.text.first(m, 150))}") }
+                for m in p.page_want { std.sys.Stdio.eprintln("  want ${core.text.owned(core.text.first(m, 150))}") }
+            }
+            if p.core_got != p.core_want {
+                std.sys.Stdio.eprintln("page ${p.page}: Herdr Core got\n  ${p.core_got}\nwants\n  ${p.core_want}")
+                differs = true
+            }
+            assert !differs
+        }
+        assert all.len() == 0 || all.len() == 8
+    }
+}
+
+priv fn data(channel: u32, payload: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    herdr.core.put_frame(mut b, channel, herdr.core.DATA, std.bytes.of_str(payload))
+    b
+}
+
+priv fn opened(control: bool, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>) -> Session fails { herdr.core.Failure } {
+    let size = Size { cols: 80, rows: 24 }
+    let place: u64 = if control { sizes.with_mutex { mut s => s.join("t1", size) } } else { 0 }
+    let s = Session.new("t1", control, size, place, "HANDLE", 0)?
+    let about = "{\"address\":\"t1\",\"argv\":[],\"cols\":80,\"rows\":24,\"labels\":{},\"state\":\"live\"}"
+    s.core_said(std.bytes.of_str("{\"id\":0,\"result\":{\"core\":{\"id\":\"c\"},\"generation\":1,\"version\":\"0.1.23\",\"features\":[\"events\",\"framed\",\"attach\"],\"methods\":[\"hello\",\"events.subscribe\",\"terminal.list\",\"doc.get\",\"terminal.attach\",\"terminal.keys\",\"terminal.kill\",\"terminal.run\"]}}\n"))
+    s.turn(sizes, WELL)
+    s.core_took(s.stream.out.len())
+    s.core_said(data(0, "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"channel\":1,\"seq\":1,\"terminals\":[$about]}}").view_of())
+    s.turn(sizes, WELL)
+    s.core_took(s.stream.out.len())
+    s.core_said(data(0, "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"channel\":2,\"terminal\":$about}}").view_of())
+    s.turn(sizes, WELL)
+    if s.broken_by() is .Some(error) { fail herdr.core.Failure.Wrong { text: error } }
+    assert s.is_open()
+    s
+}
+
+/// Takes all that is there for the page, as a page that reads.
+priv fn read_all(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, facts: Facts) -> Vec<str> {
+    let all: Vec<str> = []
+    loop {
+        s.turn(sizes, facts)
+        s.core_took(s.stream.out.len())
+        s.turn(sizes, facts)
+        let m = s.next_for_page() ?? break
+        all.push(m.text.trim().clone())
+        s.page_wrote()
+    }
+    all
+}
+
+priv fn say(mut s: Session, message: str) { s.page_said(std.bytes.of_str(message)) }
+
+const WELL: Facts = Facts { now: 1, current: true, signed_in: true }
+
+priv fn at(now: u64) -> Facts { Facts { now, current: true, signed_in: true } }
+
+const PAINT: str = "\x1b[?9001lhello"
+
+test "a page gets its handle, the output, and a sign that all is well every two seconds" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = opened(true, sizes)?
+    let _ = read_all(mut s, sizes, WELL)
+    s.core_said(data(2, PAINT).view_of())
+    let got = read_all(mut s, sizes, WELL)
+    assert got[0] == "{\"handle\":\"HANDLE\",\"type\":\"terminal.controller\"}"
+    assert got.len() == 2 && got[1].contains("terminal.frame")
+    assert read_all(mut s, sizes, at(HEARTBEAT_NS)) == []
+    assert read_all(mut s, sizes, at(HEARTBEAT_NS + 1)) == ["{\"type\":\"terminal.heartbeat\"}"]
+    assert read_all(mut s, sizes, at(HEARTBEAT_NS + 2)) == []
+}
+
+test "a slow page holds Herdr Core back" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = opened(false, sizes)?
+    s.core_said(data(2, PAINT).view_of())
+    let _ = read_all(mut s, sizes, WELL)
+    // The page takes one message and doesn't say that it wrote it.
+    for i in 0..100 { s.core_said(data(2, "line $i").view_of()) }
+    s.turn(sizes, WELL)
+    assert s.next_for_page() is .Some(_)
+    s.turn(sizes, at(HEARTBEAT_NS * 10))
+    assert s.next_for_page() is .None
+    assert s.stream.out.len() == 0
+    assert !s.hears_core()
+    s.page_wrote()
+    assert s.stream.out.len() > 0
+    // Then it gets everything, in order, and first the sign that all is well.
+    let got = read_all(mut s, sizes, at(HEARTBEAT_NS * 10))
+    assert got.len() == 100
+    assert got[0].contains("heartbeat")
+    assert got[99].contains("terminal.frame")
+    assert s.hears_core()
+}
+
+test "the way a stream ends is told once" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let moved = opened(false, sizes)?
+    let gone = Facts { now: 1, current: false, signed_in: true }
+    assert read_all(mut moved, sizes, gone) == ["{\"message\":\"This terminal is no longer current\",\"type\":\"terminal.status\"}"]
+    assert moved.is_done()
+    let broken = opened(false, sizes)?
+    let _ = read_all(mut broken, sizes, WELL)
+    broken.core_left("EOF")
+    assert read_all(mut broken, sizes, WELL) == ["{\"message\":\"Herdr terminal stream exited\",\"type\":\"terminal.status\"}"]
+    assert broken.is_done()
+    let silent = Session.new("t1", false, Size { cols: 80, rows: 24 }, 0, "HANDLE", 0)?
+    assert read_all(mut silent, sizes, at(PATIENCE_NS - 1)) == []
+    assert read_all(mut silent, sizes, at(PATIENCE_NS)) == ["{\"message\":\"Could not open this Herdr terminal\",\"type\":\"terminal.status\"}"]
+    assert silent.is_done()
+    // A page that doesn't take the last message keeps nothing busy.
+    let stuck = Session.new("t1", false, Size { cols: 80, rows: 24 }, 0, "HANDLE", 0)?
+    stuck.turn(sizes, at(PATIENCE_NS))
+    assert stuck.next_for_page() is .Some(_)
+    assert !stuck.is_done() && stuck.wakes_at() == std.u64.MAX
+    // Without a word, as today.
+    let out = opened(false, sizes)?
+    let _ = read_all(mut out, sizes, WELL)
+    assert read_all(mut out, sizes, Facts { now: HEARTBEAT_NS + 1, current: true, signed_in: false }) == []
+    assert out.is_done()
+}
+
+test "a key's answer tells what became of it" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = opened(true, sizes)?
+    let _ = read_all(mut s, sizes, WELL)
+    say(mut s, key_message(4))
+    assert read_all(mut s, sizes, WELL) == []
+    // What the page says meanwhile waits.
+    say(mut s, "{\"type\":\"terminal.input\",\"request_id\":5,\"text\":\"x\"}")
+    assert read_all(mut s, sizes, WELL) == []
+    s.core_said(data(0, "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{}}").view_of())
+    assert read_all(mut s, sizes, WELL) == [
+        "{\"request_id\":4,\"result\":\"accepted\",\"type\":\"terminal.key-result\"}"
+        "{\"request_id\":5,\"type\":\"terminal.input-forwarded\"}"
+    ]
+    say(mut s, key_message(6))
+    let _ = read_all(mut s, sizes, WELL)
+    s.core_said(data(0, "{\"id\":4,\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32602,\"data\":{\"kind\":\"invalid_params\"},\"message\":\"unknown key\"}}").view_of())
+    assert read_all(mut s, sizes, WELL)[0].contains("refused")
+    say(mut s, key_message(7))
+    let _ = read_all(mut s, sizes, WELL)
+    assert read_all(mut s, sizes, at(HEARTBEAT_NS)) == []
+    let late = read_all(mut s, sizes, at(PATIENCE_NS + 1))
+    assert late[0].contains("\"unknown\"")
+}
+
+priv fn key_message(id: u64) -> str { "{\"type\":\"terminal.send-key\",\"request_id\":$id,\"key\":{\"base\":\"enter\",\"ctrl\":false,\"alt\":false,\"shift\":false,\"super\":false}}" }
+
+priv fn held(sizes: std.sync.Shared<std.sync.Mutex<Sizes>>) -> Option<Size> { sizes.with_mutex { mut all => all.wanted(1) } }
+
+test "a page has its size only while it is in view" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = opened(true, sizes)?
+    let _ = read_all(mut s, sizes, WELL)
+    let size = Size { cols: 80, rows: 24 }
+    say(mut s, "{\"type\":\"terminal.resize\",\"cols\":80,\"rows\":24}")
+    s.turn(sizes, WELL)
+    // The terminal has that size.
+    assert s.stream.out.len() == 0
+    assert held(sizes) == .None
+    say(mut s, "{\"type\":\"terminal.resize\",\"cols\":80,\"rows\":24,\"keep\":true}")
+    s.turn(sizes, WELL)
+    assert held(sizes) == .Some(size)
+    say(mut s, "{\"type\":\"terminal.resize\",\"cols\":80,\"rows\":24,\"keep\":false}")
+    s.turn(sizes, WELL)
+    assert held(sizes) == .None
+    say(mut s, "{\"type\":\"terminal.resize\",\"cols\":81,\"rows\":24}")
+    s.turn(sizes, WELL)
+    assert s.stream.out.len() > 0
+}
+
+test "output without end and a slow page keep neither the sign that all is well nor a command waiting" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = opened(true, sizes)?
+    s.core_said(data(2, PAINT).view_of())
+    let _ = read_all(mut s, sizes, WELL)
+    let (now, beats, inputs) = (1u64, 0u64, 0u64)
+    // For a minute, the page takes 15 ms for each message, and there is always more output.
+    for _ in 0..4000 {
+        now += 15_000_000
+        if s.hears_core() { for _ in 0..4 { s.core_said(data(2, "more").view_of()) } }
+        if s.hears_page() { say(mut s, "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"x\"}") }
+        s.turn(sizes, at(now))
+        s.core_took(s.stream.out.len())
+        s.turn(sizes, at(now))
+        let m = s.next_for_page() ?? break
+        if m.ping { beats += 1 }
+        if m.text.contains("input-forwarded") { inputs += 1 }
+        s.page_wrote()
+    }
+    assert beats == 29 || beats == 30
+    assert inputs > 1000
+}
+
+test "a page's next command is taken only when its last answer has gone" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = opened(true, sizes)?
+    let _ = read_all(mut s, sizes, WELL)
+    let input = "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"x\"}"
+    assert s.hears_page()
+    say(mut s, input)
+    assert !s.hears_page()
+    s.turn(sizes, WELL)
+    // Herdr Core has no room for it yet.
+    assert !s.hears_page()
+    s.core_took(s.stream.out.len())
+    s.turn(sizes, WELL)
+    // The answer is there, then on its way, then written.
+    assert !s.hears_page()
+    assert s.next_for_page() is .Some(m) && m.text.contains("input-forwarded")
+    s.turn(sizes, WELL)
+    assert !s.hears_page()
+    s.page_wrote()
+    s.turn(sizes, WELL)
+    assert s.hears_page()
+}
+
+test "a page that never reads makes nothing pile up" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = opened(true, sizes)?
+    let _ = read_all(mut s, sizes, WELL)
+    let (taken, size) = (0u64, 0u64)
+    let much = data(2, "x".repeat(1 << 20))
+    for i in 0..500 {
+        if s.hears_page() {
+            taken += 1
+            say(mut s, "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"x\"}")
+        }
+        if s.hears_core() {
+            size += much.len()
+            s.core_said(much.view_of())
+        }
+        s.turn(sizes, at(i * HEARTBEAT_NS))
+        s.core_took(s.stream.out.len())
+        let _ = s.next_for_page()
+        assert s.for_page.len() < 3 && s.said.len() < 2
+    }
+    assert taken < 3
+    assert size < 2 * MOST_HELD
+}
+
+test "a sign-out drops what is on its way" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = opened(true, sizes)?
+    s.core_said(data(2, PAINT).view_of())
+    s.turn(sizes, WELL)
+    say(mut s, "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"${"x".repeat(1000)}\"}")
+    s.turn(sizes, WELL)
+    // Herdr Core got a part of the input.
+    s.core_took(100)
+    assert s.has_more()
+    s.signed_out()
+    s.core_said(data(2, "later").view_of())
+    s.turn(sizes, WELL)
+    assert s.is_done() && !s.has_more() && s.next_for_page() is .None
+    // It isn't told of the end either, because that would be the rest of the input.
+    assert !s.is_whole()
+}
+
+test "a sign-out waits for a key that Herdr Core has, and only for that" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    for (which, waits) in [("has it", true), ("has a part of it", false), ("never answers", true)] {
+        let s = opened(true, sizes)?
+        let _ = read_all(mut s, sizes, WELL)
+        say(mut s, key_message(4))
+        s.turn(sizes, WELL)
+        s.core_took(s.stream.out.len() - if waits { 0u64 } else { 1u64 })
+        s.signed_out()
+        s.core_said(data(2, "output").view_of())
+        s.turn(sizes, at(PATIENCE_NS - 1))
+        assert s.is_done() != waits
+        assert !s.has_more() && s.next_for_page() is .None && !s.hears_page()
+        if !waits { continue }
+        if which == "has it" { s.core_said(data(0, "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{}}").view_of()) }
+        s.turn(sizes, at(if which == "has it" { PATIENCE_NS - 1 } else { PATIENCE_NS + 1 }))
+        assert s.is_done() && s.next_for_page() is .None && s.is_whole()
+    }
+}
+
+test "a page whose session runs out while it pastes has to sign in again" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = opened(true, sizes)?
+    let _ = read_all(mut s, sizes, WELL)
+    say(mut s, "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"${"x".repeat(1000)}\"}")
+    s.turn(sizes, WELL)
+    s.core_took(100)
+    s.refused(WELL)
+    assert !s.has_more() && !s.is_whole()
+    assert read_all(mut s, sizes, WELL) == ["{\"message\":\"Sign in again\",\"type\":\"terminal.status\"}"]
+    assert s.is_done()
+}
+
+test "a session that has run out changes nothing in a terminal" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let out = Facts { now: 1, current: true, signed_in: false }
+    for message in ["{\"type\":\"terminal.resize\",\"cols\":70,\"rows\":20,\"keep\":true}", key_message(1), "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"x\"}"] {
+        let s = opened(true, sizes)?
+        let _ = read_all(mut s, sizes, WELL)
+        say(mut s, message)
+        s.turn(sizes, out)
+        assert s.stream.out.len() == 0
+    }
+}
+
+test "a Herdr Core that takes nothing for five seconds is given up" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    // Only a size waits, which nobody expects an answer to.
+    let s = opened(true, sizes)?
+    let _ = read_all(mut s, sizes, WELL)
+    say(mut s, "{\"type\":\"terminal.resize\",\"cols\":70,\"rows\":20}")
+    s.turn(sizes, WELL)
+    s.turn(sizes, WELL)
+    assert s.has_more() && s.wakes_at() <= PATIENCE_NS + 1
+    // It takes a little, so it has longer.
+    s.core_took(3)
+    s.turn(sizes, at(PATIENCE_NS))
+    s.turn(sizes, at(PATIENCE_NS + 5))
+    assert s.broken_by() is .None
+    s.turn(sizes, at(2 * PATIENCE_NS))
+    assert s.broken_by() == .Some("i/o timeout")
+    // The page takes what it had first.
+    let last = ""
+    while s.next_for_page() is .Some(m) {
+        last = m.text
+        s.page_wrote()
+        s.turn(sizes, at(2 * PATIENCE_NS + 1))
+    }
+    assert last.contains("Herdr terminal stream exited") && s.is_done()
+}

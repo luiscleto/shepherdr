@@ -1,0 +1,281 @@
+/// Notifications in the running program: the store, what the Herdrs showed last, and the queue.
+namespace push
+
+/// Whether a trusted device still is one. The program gives this, with `access.Manager.guard_device`
+/// or `Everybody`.
+pub shareable service Devices {
+    /// Runs `step` if the device is trusted, and says whether it did. Until it is done, the device can't
+    /// be revoked.
+    fn guard(trust_id: str, step: || -> ()) -> bool;
+}
+
+/// For Shepherdr without sign-in.
+pub layer Everybody(): Devices {
+    fn guard(_trust_id: str, step: || -> ()) -> bool {
+        step()
+        true
+    }
+}
+
+/// How many events wait to be sent. More are dropped.
+priv const MOST_WAITING: u64 = 32
+/// For how long a browser hears nothing more about a ticket's comments and states.
+priv const HOLD: u64 = 60 * SECOND
+/// How long looking up a push service may take when somebody saves.
+priv const LOOKUP: u64 = 4 * SECOND
+
+priv struct Turn { endpoint: str, ticket: i64, since: u64 }
+
+/// Everything about notifications, for every thread to borrow.
+pub struct Manager {
+    priv store: Store
+    priv core: std.sync.Mutex<Watched>
+    priv tui: std.sync.Mutex<Watched>
+    priv waiting: std.sync.Channel<Event>
+    priv held: std.sync.Mutex<Vec<Turn>>
+    priv resolver: Resolver
+    /// `run` has nothing more to do.
+    priv over: std.sync.WaitFlag
+    priv stopping: std.sync.Atomic<bool>
+    /// How many threads still send.
+    priv senders: std.sync.Atomic<u64>
+}
+
+pub fn Manager.new(move store: Store) -> Manager {
+    Manager {
+        store, core: std.sync.Mutex.new(new_watched(CORE)), tui: std.sync.Mutex.new(new_watched(TUI))
+        waiting: std.sync.Channel.new<Event>(MOST_WAITING), held: std.sync.Mutex.new([]), resolver: new_resolver()
+        over: std.sync.WaitFlag.new(), stopping: std.sync.Atomic.new(false), senders: std.sync.Atomic.new(SENDERS)
+    }
+}
+
+priv fn new_watched(herdr: str) -> Watched { Watched { herdr: herdr.clone(), look: .None, open: [] } }
+
+/// Once `run` has ended.
+pub fn Manager.close(move m: Manager) {
+    let Manager { store, core, tui, waiting, held, resolver, over, stopping: _, senders: _ } = move m
+    store.close()
+    let _ = std.sync.Mutex.into_inner(move core)
+    let _ = std.sync.Mutex.into_inner(move tui)
+    waiting.release()
+    let _ = std.sync.Mutex.into_inner(move held)
+    close_resolver(move resolver)
+    over.close()
+}
+
+// Sending
+
+priv const SENDERS: u64 = 2
+priv const RESOLVERS: u64 = 3
+
+/// Sends what is waiting, until `stop` or `finish`. It needs a thread of its own, and makes
+/// `THREADS` more.
+pub const THREADS: u64 = SENDERS + RESOLVERS
+
+pub fn Manager.run(m: Manager)
+    needs { Devices, core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } {
+    // Without them no certificate is good, and nothing is sent.
+    let roots = std.sync.Shared.new(tls.TrustStore.system() ?? tls.TrustStore.new())
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..RESOLVERS { tasks.push_linear(fork { m.answer_all() }) }
+        for _ in 0..SENDERS { tasks.push_linear(fork { m.send_all(roots) }) }
+        let _ = m.over.wait_cancel(.None)
+        m.waiting.close()
+        m.resolver.questions.close()
+        if m.stopping.load(.Acquire) { std.tasks.scope_token().cancel() }
+        tasks.drain_with { move t => t.join_ok() }
+    }
+    roots.release()
+}
+
+/// Ends `run` now: what is being sent breaks off, and what waits is forgotten.
+pub fn Manager.stop(m: Manager) {
+    m.stopping.store(true, .Release)
+    m.waiting.close()
+    m.over.notify_all()
+}
+
+/// Ends `run` once everything that waits is sent. Later events are dropped.
+pub fn Manager.finish(m: Manager) { m.waiting.close() }
+
+priv fn Manager.send_all(m: Manager, roots: std.sync.Shared<tls.TrustStore>)
+    needs { Devices, core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    loop {
+        if m.stopping.load(.Acquire) { break }
+        let e = m.waiting.recv() catch { _ => break }
+        m.deliver(e, roots)
+    }
+    if m.senders.fetch_sub(1, .AcqRel) == 1 { m.over.notify_all() }
+}
+
+priv fn Manager.add(m: Manager, e: Event) needs { std.Log } {
+    match m.waiting.try_send(e.clone()) {
+        .Ok(_) => log(.Debug, "Notification candidate enqueued", e)
+        .Err(_) => log(.Info, "Notification candidate dropped", e)
+    }
+}
+
+/// Tells every browser that chose this.
+priv fn Manager.deliver(m: Manager, changed: Event, roots: std.sync.Shared<tls.TrustStore>)
+    needs { Devices, core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    let .Some((sender, browsers)) = to_send(m.store) else { return }
+    for to in browsers {
+        if m.stopping.load(.Acquire) { return }
+        let .Some(e) = narrowed(changed, to.events) else { continue }
+        if !take_turn(m, e, to.endpoint) { continue }
+        let outcome = Outcome.Failed
+        // Asked right before it goes out, so that a device that was just revoked gets nothing.
+        let trusted = Devices.guard(to.trust_id, { => outcome = send(sender, to, e, m.resolver, roots) })
+        if !trusted || outcome != .Accepted { give_back(m, e, to.endpoint) }
+        if !trusted { continue }
+        match outcome {
+            .Accepted => log(.Debug, "Push service accepted notification", e)
+            .Failed => log(.Info, "Notification push failed", e)
+            .Gone => {
+                log(.Info, "Push service reports subscription gone", e)
+                if (try m.store.remove(to.endpoint, .None)) is .Err(_) { log(.Warn, "Could not remove an expired notification subscription", e) }
+            }
+        }
+    }
+}
+
+/// Whether only one in a minute goes to each browser for a ticket.
+priv fn is_held(e: Event) -> bool { e.ticket != 0 && !(e.about[0] is .TicketForYou | .TicketAssigned | .TicketCreated | .TicketStopped) }
+
+priv fn take_turn(m: Manager, e: Event, endpoint: str) -> bool needs { std.sys.Clock } {
+    if !is_held(e) { return true }
+    let now = std.sys.Clock.now()
+    m.held.with { mut all =>
+        all.retain(|h| now.saturating_sub(h.since) < HOLD)
+        for h in all { if h.ticket == e.ticket && h.endpoint == endpoint { return false } }
+        all.push(Turn { endpoint: endpoint.clone(), ticket: e.ticket, since: now })
+        true
+    }
+}
+
+/// It wasn't sent, so the next one may be.
+priv fn give_back(m: Manager, e: Event, endpoint: str) {
+    if is_held(e) { m.held.with { mut all => all.retain(|h| h.ticket != e.ticket || h.endpoint != endpoint) } }
+}
+
+// What happens
+
+/// A complete read of Herdr Core, from its `Listener.heard`.
+pub fn Manager.heard_core(m: Manager, s: herdr.core.Snapshot, first: bool) needs { std.Log } { m.heard(m.core, look_at_core(s), first) }
+
+/// The same for the Herdr TUI.
+pub fn Manager.heard_tui(m: Manager, s: herdr.tui.Snapshot, first: bool) needs { std.Log } { m.heard(m.tui, look_at_tui(s), first) }
+
+priv fn Manager.heard(m: Manager, watched: std.sync.Mutex<Watched>, move look: Look, first: bool) needs { std.Log } {
+    let events = watched.with { mut w => hear(mut w, move look, first) }
+    for e in events {
+        log(.Debug, "Notification candidate observed", e)
+        m.add(e)
+    }
+}
+
+/// Names the terminal as its Herdr showed it last.
+priv fn Manager.name_terminal(m: Manager, mut e: Event) {
+    let look = if e.herdr == CORE { m.core.with { w => w.look.clone() } } else { m.tui.with { w => w.look.clone() } }
+    if look is .Some(look) { name_terminal(mut e, look) }
+}
+
+/// One command shared files. `from` is `.None` for one outside Herdr, and `handle` is what the page
+/// filters shared files by.
+pub fn Manager.shared(m: Manager, from: Option<Terminal>, handle: str) needs { std.Log } {
+    let e = shared_event(from, handle)
+    if e.herdr != "" { m.name_terminal(mut e) }
+    log(.Info, "Files shared", e)
+    m.add(e)
+}
+
+/// A ticket was saved with these new lines.
+pub fn Manager.ticket_changed(m: Manager, number: i64, added: [Step]) needs { std.Log } {
+    if ticket_event(number, added) is .Some((e, from)) { m.add_ticket(e, from) }
+}
+
+/// A ticket stopped waking agents. `trail` is all of it: the last terminal in it is the reason.
+pub fn Manager.ticket_stopped(m: Manager, number: i64, trail: [Step]) needs { std.Log } {
+    let last: Option<Terminal> = .None
+    for s in trail { if s.terminal is .Some(_) { last = s.terminal.clone() } }
+    m.add_ticket(Event { about: [.TicketStopped], ticket: number, destination: "/#ticket=$number" }, last)
+}
+
+priv fn Manager.add_ticket(m: Manager, e: Event, from: Option<Terminal>) needs { std.Log } {
+    let e = e.clone()
+    if from is .Some(t) {
+        e.herdr = t.herdr.clone()
+        e.pane = t.pane_id.clone()
+        e.terminal = t.terminal_id.clone()
+        m.name_terminal(mut e)
+        if e.space == "" { e.space = space_name(t.place) }
+    }
+    log(.Debug, "Ticket changed", e)
+    m.add(e)
+}
+
+// Sign-in: `access.Notices`
+
+/// A device was trusted.
+pub fn Manager.trusted(m: Manager, label: str) needs { std.Log } {
+    let e = Event { about: [.TrustedSignInAdded], destination: "/", device: space_name(label) }
+    log(.Info, "Trusted sign-in added", e)
+    m.add(e)
+}
+
+/// A device was revoked. Answers what went wrong, if its browsers couldn't be forgotten.
+pub fn Manager.revoked(m: Manager, trust_id: str, label: str) -> Option<str> needs { core.folder.Folders, core.owner.Owner, std.Log, std.sys.Fs, std.sys.Random } {
+    let e = Event { about: [.TrustedSignInRemoved], destination: "/", device: space_name(label) }
+    m.store.remove_device(trust_id) catch {
+        Broken { text } => {
+            log(.Error, "Trusted sign-in removed, but notification cleanup failed", e)
+            return .Some(text)
+        }
+    }
+    log(.Info, "Trusted sign-in removed", e)
+    m.add(e)
+    .None
+}
+
+/// Nobody is trusted any more.
+pub fn Manager.reset(m: Manager) -> Option<str> needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } {
+    m.store.remove_all() catch { Broken { text } => return .Some(text) }
+    .None
+}
+
+// Requests of the page
+
+/// Nothing if notifications aren't set up.
+pub fn Manager.setup(m: Manager) -> Option<Setup> fails { Broken } { m.store.setup()? }
+
+/// What a browser asked for, if it gets notifications. `owner` is the trusted device that asks, or
+/// nothing without sign-in.
+pub fn Manager.look(m: Manager, endpoint: str, owner: Option<str>) -> Option<Choices> fails { Broken } {
+    read_endpoint(endpoint)?
+    m.store.look(endpoint, owner)?
+}
+
+/// A subscription whose address was looked up.
+pub struct Checked { priv subscription: Subscription }
+
+/// Checks what a browser sent. It may take four seconds, so it doesn't belong inside a guard.
+pub fn Manager.check(m: Manager, from: FromBrowser, choices: Choices) -> Checked needs { std.sys.Clock } fails { Broken } {
+    if m.store.setup()? is .None { fail broken("notifications are not configured") }
+    let s = Subscription.new(from, choices)?
+    let (name, _) = place_of(read_endpoint(s.endpoint)?)?
+    let _ = addresses_of(m.resolver, name, std.sys.Clock.now() + LOOKUP)?
+    Checked { subscription: s }
+}
+
+pub fn Manager.save(m: Manager, c: Checked, owner: Option<str>) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    m.store.save(c.subscription, owner)?
+}
+
+/// Forgets one browser. It may be gone already.
+pub fn Manager.remove(m: Manager, endpoint: str, owner: Option<str>) needs { core.folder.Folders, core.owner.Owner, std.sys.Fs, std.sys.Random } fails { Broken } {
+    read_endpoint(endpoint)?
+    let _ = m.store.remove(endpoint, owner)?
+}
+
+priv fn Manager.answer_all(m: Manager) needs { std.sys.Dns } { run_resolver(m.resolver) }

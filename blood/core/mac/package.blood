@@ -1,0 +1,8 @@
+/// `core.mac`: what only a Mac has to be asked with calls that Blood's library lacks. These two
+/// calls are the only ones here, and other systems never make them.
+Package {
+    name: "core.mac"
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
+    ffi: .Some { value: Ffi { symbols: ["getsockopt", "sysctl"] } }
+}

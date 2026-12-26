@@ -1,0 +1,9 @@
+/// `core.folder`: what may be done in an open folder. Like `core.owner`, it is one of the few places
+/// that ask for `std.os.Libc`, the right to call the system directly.
+Package {
+    name: "core.folder"
+    caps: [.Fs]
+    test_caps: [.Env, .Fs, .Random]
+    deps: [Dep { name: "core", caps: [] }]
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

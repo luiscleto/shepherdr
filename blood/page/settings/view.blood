@@ -1,0 +1,343 @@
+/// Settings: a dialog over the page with sections that fold. All are closed each time it opens,
+/// and only an open one has content.
+///
+/// Like today, whatever changes makes the sections anew and gives the dialog the focus.
+namespace page.settings
+
+// What a press does.
+const LAYER: u32 = 120
+const CLOSE: u32 = 121
+const TOGGLE: u32 = 122
+const INVITE: u32 = 123
+const REVOKE: u32 = 124
+const SIGN_OUT: u32 = 125
+const COPY_LINK: u32 = 126
+const COPY_NOTE: u32 = 127
+
+/// The keys of what the browser is asked, for `View.answered`.
+pub const ASK_REVOKE: u32 = 20
+pub const COPIED: u32 = 21
+priv const COPIED_LINK: u32 = 22
+
+/// The looks to choose from: what the browser keeps, and the name to show. The first is today's.
+priv const THEMES: [(str, str); 2] = [("", "Shepherdr"), ("bloodhound", "Bloodhound")]
+
+priv const PANEL_SCROLL: u32 = 4
+/// A tap this long after a section opened or closed may be meant for what was there before.
+priv const DOUBLE_TAP: f64 = 600.0
+
+@derive(Copy, Eq)
+pub enum Section { Notifications, Tickets, Theme, Devices, Agents }
+
+/// Its name in the page, and the words on its button.
+priv fn names_of(s: Section) -> (str, str) {
+    match s {
+        .Notifications => ("notifications", "Notifications"), .Tickets => ("tickets", "Tickets"), .Theme => ("theme", "Theme")
+        .Devices => ("devices", "Devices"), .Agents => ("agents", "For your agents")
+    }
+}
+
+/// What Settings needs from the page around it.
+pub enum Want {
+    /// The trusted devices. The answer goes to `View.loaded` with this key.
+    Load { key: u32 },
+    /// Send it, asking for the passkey first if the server wants that. The answer goes to `View.sent`.
+    Send(Errand),
+    /// This browser is no longer signed in.
+    SignedOut,
+    /// Settings went away under the finger.
+    Closed,
+    /// Show the theme with this name.
+    Theme(str),
+}
+
+pub struct View {
+    /// The person has it open. It stays so while a lost session hides it, and shows again after.
+    pub open: bool
+    away: bool
+    layer: page.dom.Node, panel: page.dom.Node, header: page.dom.Node
+    sections: Vec<Section>
+    /// The place for Devices, while that section is open.
+    host: page.dom.Node
+    /// The look that shows, and the buttons for all of them while that section is open.
+    theme: str, theme_boxes: Vec<page.dom.Node>
+    /// When a section last opened or closed.
+    moved: f64
+    /// What to give the focus to after closing.
+    back: page.dom.Node
+    /// What came of copying the note.
+    copied: str
+    /// Sign-in is on, so there are devices.
+    protected: bool
+    devices: Devices
+    notices: Notices
+    /// `waking` and `assigning`.
+    switches: Vec<Switch>
+    pub wants: Vec<Want>
+}
+
+pub fn View.new() -> View {
+    View {
+        open: false, away: false, layer: page.dom.NONE, panel: page.dom.NONE, header: page.dom.NONE, sections: [], host: page.dom.NONE, theme: "", theme_boxes: []
+        moved: 0.0, back: page.dom.NONE, copied: "", protected: false, devices: Devices.new(), notices: Notices.new(), switches: [no_switch(), no_switch()], wants: []
+    }
+}
+
+/// The elements to keep although they may not be in the page.
+pub fn View.nodes(v: View) -> Vec<page.dom.Node> { [v.layer, v.back, v.switches[0].root, v.switches[1].root] }
+
+/// Whether it shows now.
+pub fn View.shows(v: View, d: page.dom.Tree) -> bool { v.open && d.parent(v.layer) == page.dom.SHEETS }
+
+pub fn View.show(mut v: View, mut d: page.dom.Tree) {
+    v.open = false
+    v.back = d.active
+    v.sections.clear()
+    v.copied = ""
+    v.away = false
+    v.raise(mut d)
+    v.draw(mut d, .None)
+    v.load_choices(mut d)
+}
+
+/// Opens it if it isn't, for `draw` to show.
+fn View.raise(mut v: View, mut d: page.dom.Tree) {
+    if v.open { return }
+    v.open = true
+    let layer = d.make(.Div, "notification-layer", "")
+    d.on(layer, LAYER, "", "")
+    let panel = d.make(.Section, "notification-panel", "")
+    d.attr(panel, .Role, "dialog")
+    d.attr(panel, .AriaModal, "true")
+    d.attr(panel, .AriaLabelledby, "settings-title")
+    d.attr(panel, .Tabindex, "-1")
+    let header = d.make(.Header, "notification-panel-header", "")
+    let heading = d.make(.H2, "", "Settings")
+    d.attr(heading, .Id, "settings-title")
+    let close = d.button("notification-close", "Close", CLOSE)
+    d.add(header, [heading, close])
+    d.put(panel, layer, page.dom.NONE)
+    v.layer = layer
+    v.panel = panel
+    v.header = header
+}
+
+pub fn View.close(mut v: View, mut d: page.dom.Tree) {
+    v.open = false
+    v.devices.forget()
+    v.sections.clear()
+    v.clear(mut d)
+    v.draw(mut d, .None)
+    v.wants.push(.Closed)
+    if d.knows(v.back) { d.focus(v.back) }
+    v.back = page.dom.NONE
+    v.layer = page.dom.NONE
+}
+
+/// Takes it off the page without closing it, until `protect`.
+pub fn View.hide(mut v: View, mut d: page.dom.Tree) {
+    v.away = true
+    v.clear(mut d)
+}
+
+priv fn View.clear(mut v: View, mut d: page.dom.Tree) {
+    d.fill(page.dom.SHEETS, [])
+    d.flag(page.dom.ROOT, .Inert, false)
+    v.host = page.dom.NONE
+    v.theme_boxes.clear()
+}
+
+/// Says whether sign-in is on, and draws again what is open.
+pub fn View.protect(mut v: View, mut d: page.dom.Tree, on: bool) {
+    if !on && v.has(.Devices) { v.fold(.Devices) }
+    v.protected = on
+    v.away = false
+    if v.open { v.draw(mut d, .None) }
+}
+
+fn View.has(v: View, s: Section) -> bool {
+    for x in v.sections { if x == s { return true } }
+    false
+}
+
+priv fn View.fold(mut v: View, s: Section) {
+    v.sections.retain { x => x != s }
+    if s == Section.Devices { v.devices.forget() }
+}
+
+/// `focus` is the section whose button gets the focus; without one the dialog does. While it is
+/// closed the invitation to notifications may show.
+fn View.draw(mut v: View, mut d: page.dom.Tree, focus: Option<Section>) {
+    if v.away { return }
+    if !v.open {
+        v.draw_invitation(mut d)
+        return
+    }
+    d.fill(page.dom.SHEETS, [v.layer])
+    d.flag(page.dom.ROOT, .Inert, true)
+    d.out.keep_scroll(PANEL_SCROLL, v.panel)
+    v.host = page.dom.NONE
+    v.theme_boxes.clear()
+    v.notices.boxes.clear()
+    v.notices.ticked = v.notices.events
+    let list: Vec<page.dom.Node> = [v.header]
+    let target = v.panel
+    let shown: Vec<Section> = [.Notifications]
+    if v.has_tickets() { shown.push(.Tickets) }
+    shown.push(.Theme)
+    if v.protected { shown.push(.Devices) }
+    shown.push(.Agents)
+    for s in shown {
+        let (section, button, content) = v.section(mut d, s)
+        if focus == .Some(s) { target = button }
+        list.push(section)
+        if content == page.dom.NONE { continue }
+        match s {
+            .Notifications => v.fill_notifications(mut d, content)
+            .Tickets => v.fill_tickets(mut d, content)
+            .Theme => v.fill_theme(mut d, content)
+            .Devices => v.host = content
+            .Agents => v.fill_agents(mut d, content)
+        }
+    }
+    v.notices.message = ""
+    d.fill(v.panel, list.view_of())
+    d.out.scroll_back(PANEL_SCROLL, v.panel)
+    if v.host != page.dom.NONE {
+        v.draw_devices(mut d)
+        if v.devices.start() is .Some(key) {
+            v.wants.push(.Load { key })
+            v.draw_devices(mut d)
+        }
+    }
+    d.focus(target)
+}
+
+/// One section, its button, and the place for its content while it is open.
+priv fn View.section(v: View, mut d: page.dom.Tree, s: Section) -> (page.dom.Node, page.dom.Node, page.dom.Node) {
+    let (name, words) = names_of(s)
+    let open = v.has(s)
+    let section = d.make(.Section, "settings-section settings-$name", "")
+    let button = d.button("settings-section-toggle", words, TOGGLE)
+    d.on(button, TOGGLE, name, "")
+    d.attr(button, .AriaExpanded, if open { "true" } else { "false" })
+    d.attr(button, .AriaControls, "settings-$name-content")
+    d.attr(button, .SettingsSection, name)
+    let heading = d.make(.H3, "", "")
+    d.put(button, heading, page.dom.NONE)
+    d.put(heading, section, page.dom.NONE)
+    if !open { return (section, button, page.dom.NONE) }
+    let content = d.make(.Div, "settings-section-content", "")
+    d.attr(content, .Id, "settings-$name-content")
+    d.put(content, section, page.dom.NONE)
+    (section, button, content)
+}
+
+priv fn View.fill_theme(mut v: View, mut d: page.dom.Tree, content: page.dom.Node) {
+    d.attr(content, .Role, "radiogroup")
+    d.attr(content, .AriaLabel, "Theme")
+    d.attr(content, .AriaDescribedby, "settings-theme-hint")
+    for (_, name) in THEMES {
+        let field = d.make(.Label, "settings-choice", "")
+        let input = d.make(.Input, "", "")
+        d.attr(input, .Type, "radio")
+        d.attr(input, .Name, "theme")
+        d.add(field, [input, d.make(.Span, "", name)])
+        d.put(field, content, page.dom.NONE)
+        v.theme_boxes.push(input)
+    }
+    let hint = d.make(.P, "notification-scope settings-choice-hint", "Applies only to this browser.")
+    d.attr(hint, .Id, "settings-theme-hint")
+    d.put(hint, content, page.dom.NONE)
+    v.check_theme(mut d)
+}
+
+/// A name that isn't known shows as today's look, and so does the page.
+priv fn View.check_theme(v: View, mut d: page.dom.Tree) {
+    let at: u64 = 0
+    for i in 0..THEMES.len() { if THEMES[i].0 == v.theme { at = i } }
+    for i in 0..v.theme_boxes.len() { d.out.check(v.theme_boxes[i], i == at) }
+}
+
+/// Says which theme shows.
+pub fn View.show_theme(mut v: View, mut d: page.dom.Tree, name: str) {
+    v.theme = name.clone()
+    v.check_theme(mut d)
+}
+
+priv fn View.fill_agents(v: View, mut d: page.dom.Tree, content: page.dom.Node) {
+    let help = d.make(.P, "", "")
+    for (tag, text) in [
+        (page.dom.Tag.Text, "So agents can share files with you and ask you things with tickets, paste this into their global instructions, such as ")
+        (page.dom.Tag.Code, "~/.claude/CLAUDE.md"), (page.dom.Tag.Text, " or "), (page.dom.Tag.Code, "~/.codex/AGENTS.md")
+        (page.dom.Tag.Text, ". Shepherdr doesn't edit those files.")
+    ] { d.put(d.make(tag, "", text), help, page.dom.NONE) }
+    let note = d.make(.Pre, "agent-note", core.agent_note())
+    d.attr(note, .Tabindex, "0")
+    let copy = d.button("notification-primary agent-note-copy", "Copy", COPY_NOTE)
+    d.add(content, [help, note, copy])
+    if v.copied != "" {
+        let feedback = d.make(.P, "notification-feedback", v.copied)
+        d.attr(feedback, .Role, "status")
+        d.put(feedback, content, page.dom.NONE)
+    }
+}
+
+/// Whether to drop this tap, or the start of it. It may be the rest of a double tap.
+pub fn View.drops_tap(mut v: View, d: page.dom.Tree, target: page.dom.Node, clock: f64) -> bool {
+    if !v.shows(d) || !d.is_in(target, v.layer) || clock - v.moved >= DOUBLE_TAP { return false }
+    v.moved = clock
+    true
+}
+
+/// A tap or click on `target`. `busy` is while something else is under way with the server.
+pub fn View.press(mut v: View, mut d: page.dom.Tree, target: page.dom.Node, clock: f64, busy: bool) {
+    if v.is_saving(target) {
+        d.out.prevent()
+        return
+    }
+    let n = d.actor(target)
+    if n == page.dom.NONE { return }
+    let of = d.item(n).of.clone()
+    match d.item(n).act {
+        // Around the dialog, not in it.
+        LAYER => if target == v.layer { v.close(mut d) }
+        CLOSE => v.close(mut d)
+        TOGGLE => {
+            let s: Section = match of { "notifications" => .Notifications, "tickets" => .Tickets, "theme" => .Theme, "devices" => .Devices, _ => .Agents }
+            if v.has(s) { v.fold(s) } else { v.sections.push(s) }
+            if s == Section.Agents { v.copied = "" }
+            v.draw(mut d, .Some(s))
+            v.moved = clock
+        }
+        COPY_NOTE => d.out.write_clipboard(COPIED, core.agent_note())
+        COPY_LINK => if v.devices.invitation is .Some(i) { d.out.write_clipboard(COPIED_LINK, i.link) }
+        INVITE => if !busy { v.invite(mut d) }
+        REVOKE => if !busy { v.ask_revoke(mut d, of) }
+        SIGN_OUT => if !busy { v.wants.push(.Send(.SignOut)) }
+        x => v.press_notices(mut d, x)
+    }
+}
+
+/// Gives whether the key was for Settings.
+pub fn View.key(mut v: View, mut d: page.dom.Tree, e: page.dom.Heard) -> bool {
+    if !v.shows(d) || !d.is_in(e.target, v.layer) { return false }
+    if e.key == "Escape" && !e.again { v.close(mut d) }
+    true
+}
+
+/// A box was ticked or not.
+pub fn View.ticked(mut v: View, mut d: page.dom.Tree, target: page.dom.Node, value: str) {
+    for i in 0..v.theme_boxes.len() { if v.theme_boxes[i] == target && value != "" { v.wants.push(.Theme(THEMES[i].0.clone())) } }
+    if !v.notices.tick(target, value == "on") { v.turn_switch(mut d, target, value == "on") }
+}
+
+/// The browser's answer to `ASK_REVOKE` or `COPIED`.
+pub fn View.answered(mut v: View, mut d: page.dom.Tree, key: u32, yes: bool, busy: bool) {
+    if key == ASK_REVOKE {
+        v.revoke(mut d, yes && !busy)
+    } else if key == COPIED {
+        v.copied = if yes { "Copied." } else { "Couldn't copy. Select the text and copy it." }
+        v.draw(mut d, .Some(.Agents))
+    }
+}

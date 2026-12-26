@@ -1,0 +1,304 @@
+/// Files that a person sends to an agent: `POST /api/terminal/files`.
+///
+/// The body is one JSON object, a line break, and the bytes of each file in turn. They go to a
+/// private folder of the space, and then the agent's terminal gets the paths.
+namespace app
+
+/// The upload folders of each Herdr's spaces.
+struct Files {
+    limit: uploads.Limit
+    /// The fewest bytes a second that a send may bring on average, or none.
+    slowest: Option<u64>
+    tui: uploads.Manager
+    /// One, or none if Herdr Core isn't followed.
+    core: Vec<uploads.Manager>
+    /// Sends that are under way.
+    busy: std.sync.Atomic<u64>
+}
+
+fn open_files(s: Settings) -> Files needs { Machine } fails { Stop } {
+    let path = uploads.default_path() catch { e => fail Stop { text: e.text } }
+    let tui = uploads.Manager.open(s.upload_parent, path) catch { e => fail Stop { text: "open terminal file uploads: ${e.text}" } }
+    let core = Vec.new_linear<uploads.Manager>()
+    if s.core_socket != "" {
+        let opened: Result<uploads.Manager, core.private.Refused> = try uploads.Manager.open(s.upload_parent, "${path[0..path.len() - "uploads.json".len()]}uploads-core.json")
+        match move opened {
+            .Ok(m) => core.push_linear(move m)
+            .Err(e) => {
+                tui.close()
+                core.drain_with { move m => m.close() }
+                fail Stop { text: "open Herdr Core terminal file uploads: ${e.text}" }
+            }
+        }
+    }
+    let slowest: Option<u64> = if s.upload_slowest > 0 { .Some(s.upload_slowest.to_u64()) } else { .None }
+    Files { limit: uploads.Limit.read(s.upload_limit) ?? uploads.DEFAULT_LIMIT, slowest, tui, core, busy: std.sync.Atomic.new(0) }
+}
+
+fn Files.close(move f: Files) needs { core.folder.Folders, std.sys.Fs } {
+    let Files { limit: _, slowest: _, tui, core, busy: _ } = move f
+    tui.close()
+    core.drain_with { move m => m.close() }
+}
+
+/// Ends every send that is under way, and gives their files two seconds to go.
+fn Files.stop(f: Files) needs { std.sys.Clock, std.tasks.Tasks } {
+    f.tui.stop()
+    if f.core.len() > 0 { f.core[0].stop() }
+    let end = std.sys.Clock.now() + 2 * SECOND
+    while f.busy.load(.Acquire) > 0 && std.sys.Clock.now() < end { std.tasks.sleep(std.time.millis(10)) ?? return }
+}
+
+/// Core's Other terminals counts as a space for files while Home lists it.
+fn Files.core_has(f: Files, s: herdr.core.Snapshot, first: bool) {
+    if f.core.len() == 0 { return }
+    let ids = [space.id.clone() for space in s.spaces]
+    for p in s.panes { if p.space == uploads.OTHER { ids.push(uploads.OTHER.clone()); break } }
+    f.core[0].observe(ids, s.no_layout, first)
+}
+
+fn Files.tui_has(f: Files, s: herdr.tui.Snapshot, first: bool) { f.tui.observe([w.workspace_id.clone() for w in s.workspaces], false, first) }
+
+/// Removes the folders of spaces that closed, until the program stops.
+fn clean_uploads(app: std.sync.Shared<App>, of_core: bool) needs { Handler } {
+    app.with { a => provide { FileLog() } { if !of_core { a.files.tui.run() } else if a.files.core.len() > 0 { a.files.core[0].run() } } }
+}
+
+@derive(core.json.Data)
+priv struct FileName { name: str, size: i64 }
+
+@derive(core.json.Data)
+priv struct FileSend { controller: str, intent: str, files: Vec<FileName>, pane_id: str, takeover: bool, terminal_id: str, text: str, workspace_id: str }
+
+@derive(core.json.Data)
+priv struct SendAnswer { message: str, result: str }
+
+/// Why a send is refused before anything of it is kept.
+priv struct No { status: u16, text: str }
+
+priv fn no(text: str) -> No { No { status: 400, text: text.clone() } }
+
+const UNREAD: str = "files were not sent because the request body could not be read"
+const INVALID: str = "files were not sent because the request is invalid"
+const WRONG_TARGET: str = "files were not sent because the exact target or file list is invalid"
+
+/// How long a body may take to begin.
+const BODY_GRACE: u64 = 30_000_000_000
+const SECOND: u64 = 1_000_000_000
+
+/// The body of a send, which has to keep arriving at the slowest pace on average. It is given up
+/// when the sign-in is over.
+priv struct Incoming {
+    /// What came with the JSON and is of the files.
+    early: std.bytes.Bytes
+    began: u64
+    read: u64
+    slowest: Option<u64>
+}
+
+priv fn Incoming.more(mut i: Incoming, a: App, visit: Visit, mut x: serve.Exchange, mut into: std.bytes.Bytes, most: u64) -> u64 needs { Handler } fails { No } {
+    if i.early.len() > 0 {
+        let n = std.num.min<u64>(most, i.early.len())
+        into.push_bytes(i.early.view_range(0, n))
+        i.early.consume(n)
+        return n
+    }
+    let ends: u64 = match i.slowest { .Some(rate) => (i.began + BODY_GRACE).saturating_add((i.read / rate).saturating_mul(SECOND)), .None => std.u64.MAX }
+    x.body_until(ends)
+    // A sign-out waits for nobody here: nothing is typed after it, and the files go.
+    while !x.body_waits(SECOND) { if !a.guard(visit, { || () }) { fail no(UNREAD) } }
+    let n = x.read(mut into, most) catch { _ => fail no(UNREAD) }
+    i.read += n
+    n
+}
+
+/// Reads up to the end of the first JSON object or `null`, however its bytes are split.
+priv struct ObjectEnd { at: u64 = 0, depth: u64 = 0, in_text: bool = false, escaped: bool = false }
+
+priv fn ObjectEnd.find(mut o: ObjectEnd, doc: [u8]) -> Option<u64> fails { No } {
+    while o.at < doc.len() {
+        let c = doc[o.at]
+        if o.depth == 0 && c == 'n' {
+            if doc.len() - o.at < 4 { return .None }
+            o.at += 4
+            return .Some(o.at)
+        }
+        o.at += 1
+        if o.in_text {
+            if o.escaped { o.escaped = false } else if c == '\\' { o.escaped = true } else if c == '"' { o.in_text = false }
+            continue
+        }
+        match c {
+            '{' | '[' => o.depth += 1
+            '}' | ']' => {
+                if o.depth <= 1 { return .Some(o.at) }
+                o.depth -= 1
+            }
+            '"' => o.in_text = true
+            _ => {}
+        }
+        // Nothing else can be right.
+        if o.depth == 0 && c != ' ' && c != '\t' && c != '\r' && c != '\n' { fail no(INVALID) }
+    }
+    .None
+}
+
+priv fn App.read_send(a: App, visit: Visit, mut x: serve.Exchange, mut i: Incoming) -> FileSend needs { Handler } fails { No } {
+    let too_large = No { status: 413, text: "The selected files exceed the send limit. Remove files or choose smaller ones." }
+    let most = if a.files.limit.bytes is .None { std.u64.MAX } else { uploads.NAMES_LIMIT }
+    let got = std.bytes.Bytes.new()
+    let end = ObjectEnd {}
+    let size: u64 = loop {
+        if end.find(got.view_of())? is .Some(at) { break at }
+        if got.len() >= most { fail too_large }
+        if i.more(a, visit, mut x, mut got, std.num.min<u64>(most - got.len(), 64 << 10))? == 0 { fail no(INVALID) }
+    }
+    let .Some(send) = core.model.sign_in.read_body<FileSend>(got.view_of()[0..size]) else { fail no(INVALID) }
+    if got.len() == size && i.more(a, visit, mut x, mut got, 1)? == 0 { fail no(INVALID) }
+    if got.byte(size) != '\n' { fail no(INVALID) }
+    got.consume(size + 1)
+    // What is here of the files counts as read already.
+    i.early = got
+
+    if !core.model.terminal.is_name(send.workspace_id) || !core.model.terminal.is_name(send.pane_id) || !core.model.terminal.is_name(send.terminal_id) || send.files.len() == 0 { fail no(WRONG_TARGET) }
+    let fits = if send.controller == "" { send.intent == "" } else {
+        send.controller.len() == 64 && !send.takeover && (send.intent == "submit" || send.intent == "insert")
+    }
+    if !fits { fail no("files were not sent because the controlling connection or intent is invalid") }
+    let total: i64 = 0
+    for f in send.files {
+        if f.size < 0 { fail no(WRONG_TARGET) }
+        if total > std.i64.MAX - f.size { fail too_large }
+        total += f.size
+    }
+    if !a.files.limit.allows(total) { fail too_large }
+    send
+}
+
+/// Where a send goes: the space's name, and the tab that the terminal is in.
+@derive(Eq)
+priv struct Agent { label: str, tab: str }
+
+/// The agent that a send is for, if Home has it now. In Herdr Core an agent is a terminal with a
+/// status, whatever the word.
+priv fn App.agent(a: App, of_core: bool, s: FileSend) -> Option<Agent> {
+    let side = if of_core { herdr.core.Board.side(a.core.board) } else { herdr.tui.Board.side(a.tui.board) }
+    if !(side.connection is .Live) || side.last_known { return .None }
+    if of_core {
+        let now = herdr.core.Board.snapshot(a.core.board)
+        let label: Option<str> = if s.workspace_id == uploads.OTHER { .Some("Other terminals") } else { .None }
+        for w in now.spaces { if w.id == s.workspace_id { label = .Some(w.label.clone()) } }
+        for g in now.agents {
+            if g.space != s.workspace_id || g.address != s.pane_id || g.terminal_id != s.terminal_id { continue }
+            for p in now.panes { if p.space == g.space && p.address == g.address && p.terminal_id == g.terminal_id && p.tab == g.tab { return .Some(Agent { label: label?, tab: g.tab.clone() }) } }
+        }
+        return .None
+    }
+    let now = herdr.tui.Board.snapshot(a.tui.board)
+    let label: Option<str> = .None
+    for w in now.workspaces { if w.workspace_id == s.workspace_id { label = .Some(w.label.clone()); break } }
+    for p in now.panes {
+        if p.workspace_id != s.workspace_id || p.pane_id != s.pane_id || p.terminal_id != s.terminal_id { continue }
+        if p.tab_id == "" { return .None }
+        for g in now.agents {
+            let same = g.workspace_id == p.workspace_id && g.tab_id == p.tab_id && g.pane_id == p.pane_id && g.terminal_id == p.terminal_id
+            if same && herdr.tui.read_status(g.agent_status.text) is .Some(_) { return .Some(Agent { label: label?, tab: p.tab_id.clone() }) }
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn App.is_there(a: App, of_core: bool, s: FileSend, agent: Agent) -> Result<(), core.private.Refused> {
+    if a.agent(of_core, s) is .Some(now) && now.tab == agent.tab { .Ok(()) } else { .Err(core.private.refused("this terminal no longer has a recognized agent")) }
+}
+
+/// What speaks against typing the paths now, asked right before the first byte.
+priv fn App.speaks_against(a: App, of_core: bool, s: FileSend, agent: Agent, batch: uploads.Batch) -> Option<str> needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } {
+    let fine: Result<(), core.private.Refused> = try {
+        batch.check()?
+        a.is_there(of_core, s, agent)?
+    }
+    if fine is .Err(e) { .Some(e.text.clone()) } else { .None }
+}
+
+fn App.send_files(a: App, mut x: serve.Exchange, move who: access.Caller) needs { Handler } {
+    let visit = Visit { who, seat: .None }
+    defer a.leave(move visit)
+    let herdr_name = core.text.owned(x.query("herdr") ?? [])
+    let of_core = herdr_name == "core"
+    if !(if of_core { a.files.core.len() > 0 } else { herdr_name == "tui" && a.tui.opens_terminals() }) {
+        return say_sent(mut x, 400, .NotSent, "Files were not sent because the exact target or file list is invalid")
+    }
+    if x.header_count("Content-Type") != 1 || core.text.owned(x.header("Content-Type") ?? []) != "application/octet-stream" {
+        return say_sent(mut x, 415, .NotSent, "Files were not sent. Use application/octet-stream.")
+    }
+    // Both closures below read on, so they share it.
+    let incoming = std.sync.Mutex.new(Incoming { early: std.bytes.Bytes.new(), began: std.sys.Clock.now(), read: 0, slowest: a.files.slowest })
+    defer { let _ = incoming.into_inner() }
+    let send = incoming.with({ mut i => try a.read_send(visit, mut x, mut i) }) catch { No { status, text } => return say_sent(mut x, status, .NotSent, text) }
+    let .Some(agent) = a.agent(of_core, send) else {
+        return say_sent(mut x, 409, .NotSent, "Files were not sent because this terminal no longer has a recognized agent.")
+    }
+    let files = [uploads.File { name: f.name.clone(), size: f.size } for f in send.files]
+    let _ = a.files.busy.fetch_add(1, .AcqRel)
+    let sent = provide { FileLog(), Session(a, visit), std.sys.Unix.Live } {
+        if of_core { a.keep_and_type(a.files.core[0], true, send, agent, files, mut x, visit, incoming) } else { a.keep_and_type(a.files.tui, false, send, agent, files, mut x, visit, incoming) }
+    }
+    let _ = a.files.busy.fetch_sub(1, .AcqRel)
+    let (status, text): (u16, str) = match sent.outcome {
+        .Forwarded => (200, "Terminal input was sent.")
+        .Occupied => (409, "Someone else is controlling this terminal, so the files were not sent.")
+        .Unknown => (502, "The input was handed to the connection, but forwarding could not be confirmed. Check the terminal before sending it again.")
+        .NotSent => if sent.problem is .Some(p) && p.unread { (400, "Files were not sent because the request body could not be read.") } else { (409, "Files were not sent. Try again.") }
+    }
+    if sent.problem is .Some(p) { std.Log.error("terminal file send stopped", [.Str("workspace", send.workspace_id), .Str("result", sent.outcome.word()), .Str("error", p.text)]) }
+    say_sent(mut x, status, sent.outcome, text)
+}
+
+/// Reads the files into the space's folder, and then types their paths.
+priv fn App.keep_and_type(a: App, manager: uploads.Manager, of_core: bool, send: FileSend, agent: Agent, files: [uploads.File], mut x: serve.Exchange, visit: Visit, incoming: std.sync.Mutex<Incoming>) -> uploads.Sent
+    needs { Handler, uploads.Log, access.session.SignIn } {
+    manager.send(send.workspace_id, agent.label, files, mut x, { || a.is_there(of_core, send, agent) }
+        { mut x, mut into, most => match incoming.with({ mut i => try i.more(a, visit, mut x, mut into, most) }) { .Ok(n) => .Ok(n), .Err(e) => .Err(core.private.refused(e.text)) } }
+        { mut x, batch =>
+            // Bytes after the last file would be of a send that isn't what it says.
+            let extra = std.bytes.Bytes.new()
+            match incoming.with({ mut i => try i.more(a, visit, mut x, mut extra, 1) }) {
+                .Ok(0) => a.type_paths(of_core, send, agent, visit, batch, mut x)
+                .Ok(_) => uploads.not_sent("files were not sent because the request body is longer than its files")
+                .Err(e) => uploads.Sent { outcome: .NotSent, problem: .Some(uploads.Problem { text: e.text, unread: true }) }
+            }
+        })
+}
+
+/// Types the paths into the terminal: through the page that controls it, or for the Herdr TUI also
+/// without one.
+priv fn App.type_paths(a: App, of_core: bool, send: FileSend, agent: Agent, visit: Visit, batch: uploads.Batch, mut x: serve.Exchange) -> uploads.Sent
+    needs { Handler, access.session.SignIn } {
+    let pieces = try { if send.intent == "insert" { uploads.insertion(batch.paths, send.text)? } else { uploads.submission(batch.paths, send.text)? } } catch { core.private.Refused { text } => return uploads.not_sent(text) }
+    let who = visit.who.name()
+    if of_core {
+        if send.controller == "" { return uploads.not_sent("Herdr Core files need the controlling connection") }
+        return match terminal.core.send_through(a.core.controllers, send.controller, send.pane_id, send.terminal_id, who, pieces, { || a.speaks_against(of_core, send, agent, batch) }) {
+            .Forwarded => uploads.Sent { outcome: .Forwarded, problem: .None }
+            .NotSent { why } => uploads.not_sent(why)
+            .Unknown { why } => uploads.Sent { outcome: .Unknown, problem: .Some(uploads.Problem { text: why, unread: false }) }
+        }
+    }
+    let typed = if send.controller == "" {
+        terminal.tui.send(a.tui.bridge[0], a.tui.board, send.pane_id, send.terminal_id, send.takeover, pieces, { || a.speaks_against(of_core, send, agent, batch) }, { || x.has_left() })
+    } else {
+        terminal.tui.send_through(a.tui.bridge[0], a.tui.board, send.controller, send.pane_id, send.terminal_id, who, pieces, { || a.speaks_against(of_core, send, agent, batch) })
+    }
+    match typed {
+        .Forwarded => uploads.Sent { outcome: .Forwarded, problem: .None }
+        .NotSent { why } => uploads.not_sent(why)
+        .Occupied { why } => uploads.Sent { outcome: .Occupied, problem: .Some(uploads.Problem { text: why, unread: false }) }
+        .Unknown { why } => uploads.Sent { outcome: .Unknown, problem: .Some(uploads.Problem { text: why, unread: false }) }
+    }
+}
+
+priv fn say_sent(mut x: serve.Exchange, status: u16, result: uploads.Outcome, text: str) needs { Handler } {
+    x.reply_json(status, message(SendAnswer { message: text.clone(), result: result.word() }))
+}

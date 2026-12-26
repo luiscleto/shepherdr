@@ -1,0 +1,173 @@
+/// A space's folder, and how it is told from any other.
+namespace uploads
+
+/// Which folder belongs to which space, as `uploads.json` has it.
+@derive(core.json.Data, Eq, Show)
+@core.json.Data(go: "uploads.association")
+struct Record { directory: str, ownership: str, workspace_id: str }
+
+/// What the file in each folder says.
+@derive(core.json.Data)
+@core.json.Data(go: "uploads.marker")
+struct Marker { ownership: str, workspace_id: str }
+
+/// The most bytes of that file.
+priv const MOST_MARKER: u64 = 4096
+
+/// Whether a space may be called this.
+fn is_identity(id: str) -> bool {
+    id != "" && id.len() <= 512 && (try { core.text.check_path(std.bytes.of_str(id))?; true } catch { core.text.Refused { .. } => false })
+}
+
+fn is_clean_path(path: str) -> bool { path.starts_with("/") && std.path.normalize(path) == path }
+
+fn Record.check(r: Record) fails { core.private.Refused } {
+    if !is_identity(r.workspace_id) || r.ownership.len() != 32 { fail core.private.refused("upload association fields are invalid") }
+    if !core.model.is_hex(r.ownership, 32) { fail core.private.refused("upload ownership value is invalid") }
+    if !is_clean_path(r.directory) || !core.folder.name_of(r.directory).ends_with("-${r.ownership}") {
+        fail core.private.refused("upload association path does not match its ownership")
+    }
+}
+
+/// A space's folder and the one it is in, both open.
+linear struct Owned { parent: core.folder.Folder, folder: core.folder.Folder, record: Record }
+
+fn Owned.close(move o: Owned) needs { core.folder.Folders, std.sys.Fs } {
+    let Owned { parent, folder, record: _ } = move o
+    core.folder.Folders.close(move folder)
+    core.folder.Folders.close(move parent)
+}
+
+/// A second handle to the same folder, not to whatever is at its path now.
+fn Owned.again(o: Owned) -> Owned needs { core.folder.Folders, std.sys.Fs } fails { core.private.Refused } {
+    let parent = core.folder.Folders.again(o.parent) catch { e => fail core.private.refused(core.folder.words(e)) }
+    let folder = core.folder.Folders.again(o.folder) catch {
+        e => {
+            core.folder.Folders.close(move parent)
+            fail core.private.refused(core.folder.words(e))
+        }
+    }
+    Owned { parent, folder, record: o.record.clone() }
+}
+
+priv fn Owned.name(o: Owned) -> Vec<u8> { std.bytes.of_str(core.folder.name_of(o.record.directory)) }
+
+/// Opens the folder of a record, or answers `.None` if there is nothing at its path.
+fn Owned.open(record: Record) -> Option<Owned> needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { core.private.Refused } {
+    record.check()?
+    let parent = core.folder.Folders.open_linked(core.folder.folder_of(record.directory)) catch {
+        e => if e.kind is .NotFound { return .None } else { fail core.private.refused(core.folder.words(e)) }
+    }
+    let folder = core.folder.Folders.inner(parent, std.bytes.of_str(core.folder.name_of(record.directory))) catch {
+        e => {
+            core.folder.Folders.close(move parent)
+            if e.kind is .NotFound { return .None }
+            if e.path == "." { fail core.private.refused("upload directory changed while it was opened") }
+            fail core.private.refused("${if e.kind is .NotDir { "open ${record.directory}" } else { "openat ${e.path}" }}: ${core.folder.words(e)}")
+        }
+    }
+    let o = Owned { parent, folder, record: record.clone() }
+    match try o.verify() {
+        .Ok(true) => .Some(o)
+        .Ok(false) => {
+            o.close()
+            .None
+        }
+        .Err(e) => {
+            o.close()
+            fail core.private.refused(e.text)
+        }
+    }
+}
+
+/// Makes sure that the folder is still in its place, ours alone, and marked as this space's.
+/// `false` if nothing is in its place.
+fn Owned.verify(o: Owned) -> bool needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { core.private.Refused } {
+    o.record.check()?
+    let same = core.private.leads_to(o.parent, o.name(), o.folder) catch { e => if e.kind is .NotFound { return false } else { fail core.private.refused(core.folder.words(e)) } }
+    if !same { fail core.private.refused("upload directory no longer matches its open handle") }
+    let s = std.sys.Fs.stat_fd(o.folder.fd) catch { e => fail core.private.refused(core.folder.words(e)) }
+    if s.mode.to_u32() & 0o100 == 0 { fail core.private.refused("statat .: permission denied") }
+    if !core.private.is_private(o.folder) { fail core.private.refused("upload directory is not an owner-only 0700 directory") }
+    let fd = core.private.open_file(o.folder, std.bytes.of_str(core.text.MARKER), "upload marker") catch {
+        core.private.Refused { text } => fail core.private.Refused { text }
+        std.sys.IoError { kind, path } => fail core.private.refused("${if kind is .NotFound { "statat" } else { "openat" }} $path: ${core.folder.words(std.sys.IoError { kind, path })}")
+    }
+    defer std.sys.close_quiet(move fd)
+    let data = (core.private.read_file(fd, MOST_MARKER) ?? .None) ?? fail core.private.refused("upload marker cannot be read within its size bound")
+    let marker: Marker = core.json.Data.blank()
+    let end = core.json.fill(mut marker, data.view_of(), .Strict) catch { _ => fail core.private.refused("upload marker is invalid") }
+    if !core.json.ends(data.view_of(), end) { fail core.private.refused("upload state contains extra JSON") }
+    if marker.workspace_id != o.record.workspace_id || marker.ownership != o.record.ownership { fail core.private.refused("upload marker does not match its association") }
+    true
+}
+
+/// Makes sure that its path, which the agent will read, leads to this folder too.
+fn Owned.check_path(o: Owned) needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { core.private.Refused } {
+    let .Some(there) = Owned.open(o.record)? else { fail core.private.refused("upload directory path no longer reaches its verified directory") }
+    defer there.close()
+    if !(core.private.is_same(there.folder, o.folder) ?? false) { fail core.private.refused("upload directory path was redirected") }
+}
+
+/// Makes a folder for a space, with its marker.
+fn Owned.make(root: core.folder.Folder, root_path: str, space: str, label: str) -> Owned needs { core.owner.Owner, core.folder.Folders, Log, std.sys.Fs, std.sys.Random } fails { core.private.Refused } {
+    let ownership = ""
+    let name = ""
+    loop {
+        ownership = core.private.random_hex(16)?
+        name = "shepherdr-${core.text.folder_label(std.bytes.of_str(label))}-$ownership"
+        match try core.folder.Folders.make(root, std.bytes.of_str(name)) {
+            .Ok(_) => break
+            .Err(e) => if !(e.kind is .Exists) { fail core.private.refused("create workspace upload directory: ${core.folder.words(e)}") }
+        }
+    }
+    let record = Record { directory: std.path.join(root_path, name), ownership, workspace_id: space.clone() }
+    let opened: Result<Owned, std.sys.IoError> = try {
+        let parent = core.folder.Folders.again(root)?
+        errdefer core.folder.Folders.close(move parent)
+        let folder = core.folder.Folders.inner(parent, std.bytes.of_str(name))?
+        Owned { parent, folder, record: record.clone() }
+    }
+    let o = match move opened {
+        .Ok(o) => move o
+        .Err(e) => {
+            let _ = try core.folder.Folders.remove(root, std.bytes.of_str(name))
+            fail core.private.refused(core.folder.words(e))
+        }
+    }
+    let marked: Result<(), core.private.Refused> = try {
+        if !(core.private.leads_to(o.parent, std.bytes.of_str(name), o.folder) ?? false) || !core.private.is_private(o.folder) {
+            fail core.private.refused("created upload directory is not the owner-only directory that was opened")
+        }
+        o.mark()?
+    }
+    if marked is .Err(e) {
+        o.remove(false) catch { why => Log.write(.Error, "upload association rollback was incomplete", [("workspace", space.clone()), ("error", why.text)]) }
+        o.close()
+        fail core.private.refused(e.text)
+    }
+    o
+}
+
+priv fn Owned.mark(o: Owned) needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { core.private.Refused } {
+    let marker = Marker { ownership: o.record.ownership.clone(), workspace_id: o.record.workspace_id.clone() }
+    let data = core.json.write(marker, .Line) catch { core.json.Unwritable { text } => fail core.private.Refused { text } }
+    let fd = core.private.create_file(o.folder, std.bytes.of_str(core.text.MARKER)) catch {
+        core.private.Refused { text } => fail core.private.refused("create upload marker: $text")
+        std.sys.IoError { kind, path } => fail core.private.refused("create upload marker: ${core.folder.words(std.sys.IoError { kind, path })}")
+    }
+    core.private.write_file(move fd, data.view_of()) catch { e => fail core.private.refused("write upload marker: write ${o.record.directory}/${core.text.MARKER}: ${core.folder.words(e)}") }
+    std.sys.Fs.sync(o.folder.fd, .Stable) catch { e => fail core.private.refused("sync upload marker: ${core.folder.words(e)}") }
+}
+
+/// Removes the folder and all in it, if it is still what it has to be.
+fn Owned.remove(o: Owned, marked: bool) needs { core.owner.Owner, core.folder.Folders, std.sys.Fs } fails { core.private.Refused } {
+    if marked {
+        if !o.verify()? { fail core.private.refused("owned upload directory disappeared") }
+    } else if !(core.private.leads_to(o.parent, o.name(), o.folder) ?? false) || !core.private.is_private(o.folder) {
+        fail core.private.refused("created upload directory no longer matches its open handle")
+    }
+    core.private.clear(o.folder) catch { e => fail core.private.refused(core.folder.words(e)) }
+    if !(core.private.leads_to(o.parent, o.name(), o.folder) ?? false) { fail core.private.refused("owned upload directory changed before removal") }
+    core.folder.Folders.remove(o.parent, o.name()) catch { e => fail core.private.refused(core.folder.words(e)) }
+}

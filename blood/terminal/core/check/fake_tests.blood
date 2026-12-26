@@ -1,0 +1,259 @@
+/// A small Herdr Core for `sign_out_tests.blood`, with one terminal. It notes everything that
+/// comes after a sign-out. Home has a socket of its own, so only pages are looked at.
+namespace terminal.core.check
+
+/// What the test and the fake tell each other.
+struct Wires {
+    /// It has to read all that is there, and then say so. Whatever comes later is too late.
+    line: std.sync.Atomic<u64>
+    drawn: std.sync.Atomic<u64>
+    /// It reads nothing else for now.
+    slow: std.sync.Atomic<bool>
+    /// Its terminal prints nothing and no turn ends.
+    quiet: std.sync.Atomic<bool>
+    /// It answers no key.
+    mute: std.sync.Atomic<bool>
+    stop: std.sync.Atomic<bool>
+    /// Connections of pages that are open, and questions of pages that have no answer yet.
+    open: std.sync.Atomic<u64>
+    owed: std.sync.Atomic<u64>
+    /// What it got from pages.
+    inputs: std.sync.Atomic<u64>
+    sizes: std.sync.Atomic<u64>
+    keys: std.sync.Atomic<u64>
+    marks: std.sync.Atomic<u64>
+    late: std.sync.Mutex<Vec<str>>
+}
+
+fn Wires.new() -> Wires {
+    Wires {
+        line: std.sync.Atomic.new(0), drawn: std.sync.Atomic.new(0), slow: std.sync.Atomic.new(false), quiet: std.sync.Atomic.new(false), mute: std.sync.Atomic.new(false), stop: std.sync.Atomic.new(false)
+        open: std.sync.Atomic.new(0), owed: std.sync.Atomic.new(0), inputs: std.sync.Atomic.new(0), sizes: std.sync.Atomic.new(0), keys: std.sync.Atomic.new(0), marks: std.sync.Atomic.new(0), late: std.sync.Mutex.new([])
+    }
+}
+
+fn Wires.release(move w: Wires) {
+    let Wires { line: _, drawn: _, slow: _, quiet: _, mute: _, stop: _, open: _, owed: _, inputs: _, sizes: _, keys: _, marks: _, late } = move w
+    let _ = late.into_inner()
+}
+
+/// Everything that was sent until now is no reproach. Returns once the fake has it.
+fn Wires.draw_line(w: Wires) needs { std.tasks.Tasks } {
+    let n = w.line.fetch_add(1, .AcqRel) + 1
+    while w.drawn.load(.Acquire) < n { std.tasks.sleep(std.time.nanos(100_000)) ?? break }
+}
+
+priv linear struct Caller {
+    fd: std.os.Fd
+    page: bool
+    got: std.bytes.Bytes
+    out: std.bytes.Bytes
+    greeted: bool
+    framed: bool
+    attached: bool
+    /// It follows the terminal, and when its next turn ends.
+    follows: bool
+    turn_at: u64
+    /// When an answer is due, and the answer.
+    due: Vec<(u64, str)>
+    /// Whether the line is drawn, and whether a piece of a frame was here then.
+    late: bool
+    cut: bool
+    ended: bool
+}
+
+@derive(core.json.Data)
+struct Asked { id: u64, method: str, params: AskedParams }
+@derive(core.json.Data)
+struct AskedParams { framed: bool, terminal: str }
+
+const ABOUT: str = "\"address\":\"t1\",\"argv\":[\"/bin/agent\"],\"cols\":80,\"rows\":24,\"cwd\":\"/\",\"labels\":{},\"state\":\"live\""
+const FAKE_HELLO: str = "{\"core\":{\"id\":\"c\"},\"generation\":1,\"version\":\"0.1.23\",\"features\":[\"events\",\"framed\",\"attach\"],\"methods\":[\"hello\",\"events.subscribe\",\"terminal.list\",\"doc.get\",\"terminal.attach\",\"terminal.keys\",\"terminal.kill\",\"terminal.run\",\"terminal.label\"]}"
+
+/// One question. Answers what it is answered with, and after how long.
+priv fn Caller.answer(mut c: Caller, w: Wires, a: Asked, mut d: terminal.core.check.fuzz.Dice) -> (u64, str) {
+    let soon = d.below(3_000_000)
+    match a.method {
+        "hello" => {
+            c.framed = a.params.framed
+            (0, FAKE_HELLO)
+        }
+        "terminal.list" => (0, "{\"terminals\":[{$ABOUT}]}")
+        "doc.get" => (0, "{\"value\":null,\"version\":0}")
+        "terminal.attach" => {
+            c.attached = true
+            (0, "{\"channel\":2,\"terminal\":{$ABOUT}}")
+        }
+        "events.subscribe" => {
+            if a.params.terminal != "" && !c.framed { c.follows = true }
+            let channel = if c.framed { "1" } else { "null" }
+            (0, "{\"channel\":$channel,\"seq\":1,\"terminals\":[{$ABOUT,\"status\":{\"state\":\"working\"},\"turn\":0}]}")
+        }
+        "terminal.keys" => {
+            let _ = w.keys.fetch_add(1, .Relaxed)
+            (if w.mute.load(.Acquire) { std.u64.MAX / 2 } else { soon * 10 }, "{}")
+        }
+        "terminal.label" => {
+            let _ = w.marks.fetch_add(1, .Relaxed)
+            (soon * 5, "{$ABOUT}")
+        }
+        _ => (0, "{}")
+    }
+}
+
+priv fn Caller.say(mut c: Caller, text: str) {
+    if c.framed && c.greeted { herdr.core.put_frame(mut c.out, 0, herdr.core.DATA, std.bytes.of_str(text)) } else {
+        c.out.push_str(text)
+        c.out.push_str("\n")
+        c.greeted = true
+    }
+}
+
+/// Takes what came.
+priv fn Caller.take(mut c: Caller, w: Wires, now: u64, mut d: terminal.core.check.fuzz.Dice) {
+    if c.late && c.page && !c.framed && c.got.len() > 0 { w.reproach("a question", c.got.view_of()) }
+    if c.late && c.cut && c.got.len() > 0 { w.reproach("the rest of a frame", c.got.view_of()) }
+    loop {
+        let question: Vec<u8> = []
+        if c.framed && c.greeted {
+            let taken: Option<herdr.core.Frame> = herdr.core.take_frame(mut c.got) ?? .None
+            let .Some(f) = taken else { break }
+            if c.late && f.kind != herdr.core.CLOSE { w.reproach("a frame of kind ${f.kind}", f.payload) }
+            if f.channel == 2 && f.kind == herdr.core.DATA { let _ = w.inputs.fetch_add(1, .Relaxed) }
+            if f.channel == 2 && f.kind == herdr.core.RESIZE { let _ = w.sizes.fetch_add(1, .Relaxed) }
+            if f.channel != 0 || f.kind != herdr.core.DATA { continue }
+            question = f.payload
+        } else {
+            let .Some(end) = std.bytes.find_byte_opt(c.got.view_of(), '\n') else { break }
+            question = c.got.view_of()[0..end].to_vec()
+            c.got.consume(end + 1)
+        }
+        let a: Asked = core.json.read(question, .Whole) ?? continue
+        let (wait, result) = c.answer(w, a, mut d)
+        let text = "{\"id\":${a.id},\"jsonrpc\":\"2.0\",\"result\":$result}"
+        if wait == 0 { c.say(text) } else {
+            if c.page { let _ = w.owed.fetch_add(1, .AcqRel) }
+            c.due.push((now + wait, text))
+        }
+    }
+}
+
+fn Wires.reproach(w: Wires, what: str, bytes: [u8]) { w.late.with { mut all => { if all.len() < 20 { all.push("$what: ${core.text.quote(core.text.first(bytes, 80))}") } } } }
+
+/// Answers what is due and tells what happens in the terminal.
+priv fn Caller.go_on(mut c: Caller, w: Wires, now: u64) needs { std.sys.Net } {
+    while c.due.len() > 0 && c.due[0].0 <= now {
+        let (_, text) = c.due.remove(0) ?? break
+        c.say(text)
+        if c.page { let _ = w.owed.fetch_sub(1, .AcqRel) }
+    }
+    let quiet = w.quiet.load(.Acquire)
+    if c.follows && !quiet && now >= c.turn_at && !c.late {
+        let turn = now / 1_000
+        c.say("{\"jsonrpc\":\"2.0\",\"method\":\"event\",\"params\":{\"terminal\":\"t1\",\"type\":\"turn\",\"data\":{\"turn\":$turn}}}")
+        c.turn_at = now + 3_000_000
+    }
+    if c.attached && !quiet && c.out.len() == 0 {
+        herdr.core.put_frame(mut c.out, 2, herdr.core.DATA, std.bytes.of_str("\x1b[?9001l${"some output ".repeat(300)}"))
+    }
+    if c.out.len() > 0 {
+        match try std.sys.Net.send_from(c.fd, c.out, 0) {
+            .Ok(n) => c.out.consume(n)
+            .Err(e) => if !(e.kind is .WouldBlock) { c.out.clear() }
+        }
+    }
+}
+
+/// Reads all that is there. Answers whether there was anything.
+priv fn Caller.read(mut c: Caller, w: Wires, now: u64, mut d: terminal.core.check.fuzz.Dice) -> bool needs { std.sys.Net } {
+    let any = false
+    while !c.ended {
+        match try std.sys.Net.recv_upto(c.fd, mut c.got, 64 << 10) {
+            .Ok(0) => {
+                any = true
+                c.ended = true
+            }
+            .Ok(_) => {
+                any = true
+                c.take(w, now, mut d)
+            }
+            .Err(e) => {
+                if e.kind is .WouldBlock { break }
+                any = true
+                c.ended = true
+            }
+        }
+    }
+    any
+}
+
+/// Serves until `stop`.
+fn Wires.serve(w: Wires, home: str, pages: str, seed: u64) needs { std.sys.Net, std.sys.Unix, std.tasks.Tasks } {
+    let d = terminal.core.check.fuzz.Dice.of(seed)
+    let listeners = Vec.new_linear<std.os.Fd>()
+    for path in [home.clone(), pages.clone()] {
+        let made: Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.listen(path, 64)
+        match move made {
+            .Ok(fd) => {
+                std.sys.Net.set_nonblocking(fd, true) ?? ()
+                listeners.push_linear(move fd)
+            }
+            .Err(e) => w.reproach("no socket", std.bytes.of_str("$e"))
+        }
+    }
+    let callers = Vec.new_linear<Caller>()
+    while !w.stop.load(.Acquire) {
+        let now = std.sync.wait_clock_ns()
+        let line = w.line.load(.Acquire)
+        let drawing = line > w.drawn.load(.Acquire)
+        let any = false
+        for i in 0..listeners.len() {
+            loop {
+                let came: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept_nonblocking(listeners[i])
+                match move came {
+                    .Ok(fd) => {
+                        any = true
+                        std.sys.Net.set_nonblocking(fd, true) ?? ()
+                        if i == 1 { let _ = w.open.fetch_add(1, .AcqRel) }
+                        callers.push_linear(Caller {
+                            fd, page: i == 1, got: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), greeted: false, framed: false, attached: false, follows: false, turn_at: 0, due: [], late: false, cut: false, ended: false
+                        })
+                    }
+                    .Err(_) => break
+                }
+            }
+        }
+        for i in 0..callers.len() {
+            if drawing || !callers[i].page || !w.slow.load(.Acquire) { if callers[i].read(w, now, mut d) { any = true } }
+        }
+        if drawing && !any {
+            for i in 0..callers.len() {
+                if !callers[i].page { continue }
+                callers[i].late = true
+                callers[i].cut = callers[i].got.len() > 0
+            }
+            w.drawn.store(line, .Release)
+        }
+        for i in 0..callers.len() { callers[i].go_on(w, now) }
+        let i: u64 = 0
+        while i < callers.len() {
+            if !callers[i].ended {
+                i += 1
+                continue
+            }
+            if callers.try_remove(i) is .Some(c) { hang_up(w, move c) }
+        }
+        std.tasks.sleep(std.time.nanos(100_000)) ?? break
+    }
+    callers.drain_with { move c => hang_up(w, move c) }
+    listeners.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn hang_up(w: Wires, move c: Caller) needs { std.sys.Net } {
+    let Caller { fd, page, got: _, out: _, greeted: _, framed: _, attached: _, follows: _, turn_at: _, due, late: _, cut: _, ended: _ } = move c
+    std.sys.Net.close_quiet(move fd)
+    if page {
+        let _ = w.open.fetch_sub(1, .AcqRel)
+        if due.len() > 0 { let _ = w.owed.fetch_sub(due.len(), .AcqRel) }
+    }
+}

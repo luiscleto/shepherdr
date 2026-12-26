@@ -1,0 +1,7 @@
+/// `page.markdown`: a small part of Markdown, from text nobody has checked, as elements of the page.
+Package {
+    name: "page.markdown"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [Dep { name: "core" }, Dep { name: "page.dom" }]
+}

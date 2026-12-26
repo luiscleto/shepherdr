@@ -1,0 +1,105 @@
+/// The pages' own connections, Home's too. A page has no signal to wait for, so whatever ends its
+/// sign-in ends its connection from here.
+namespace access
+
+/// A handle of a page's connection, such as one around the server's own.
+pub trait Page {
+    /// Ends the connection at once, and doesn't wait for it.
+    fn hang_up(p: Self);
+    /// Gives the handle back.
+    fn release(move p: Self);
+}
+
+priv linear struct Door<P> { id: u64, page: P }
+
+/// Every open page. The program has one, for as long as its `Manager`.
+pub struct Doors<P> { priv all: std.sync.Mutex<Vec<Door<P>>> }
+
+/// A page that is noted. It has to `leave`: the gate in it is a value that nobody can drop.
+pub struct Seat { priv id: u64, priv gate: std.sync.Shared<Gate> }
+
+/// Says that pages were ended. Only `Doors.hang_up` makes one, so no `Pages` can forget it.
+pub struct HungUp { priv ended: u64 }
+
+/// Where the `Manager` finds the program's `Doors`. The only thing to write in it is
+/// `doors.hang_up(pages)`.
+pub shareable service Pages { fn hang_up(pages: Vec<u64>) -> HungUp; }
+
+/// For what runs without pages: the commands, and the start.
+priv layer NoPages(): Pages { fn hang_up(pages: Vec<u64>) -> HungUp { HungUp { ended: 0 } } }
+
+pub fn Doors.new<P: Page + ?Discard + std.Portable + std.Storable>() -> Doors<P> { Doors<P> { all: std.sync.Mutex.new(Vec.new_linear<Door<P>>()) } }
+
+/// Notes a page that is open for `who`. `.None` if the sign-in is over already: then the page has
+/// to end by itself.
+pub fn Doors.enter<P: Page + ?Discard + std.Portable + std.Storable>(d: Doors<P>, m: Manager, who: Identity, move page: P) -> Option<Seat> needs { std.sys.Clock } {
+    let id = new_page(m)
+    let door = Door<P> { id, page }
+    // It is here before the manager knows of it, so that nothing can miss it.
+    d.all.with { mut all => all.push_linear(move door) }
+    match move enroll(m, who, id) {
+        .Some(gate) => .Some(Seat { id, gate })
+        .None => {
+            d.drop(id)
+            .None
+        }
+    }
+}
+
+/// Runs `step` only while the page's sign-in counts, and answers whether it did. It takes no lock,
+/// so it can stand in every turn of a loop. What `Manager.guard` says of a step goes here, too.
+pub fn Seat.guard(s: Seat, step: || -> ()) -> bool needs { std.sys.Clock } { s.gate.with { g => pass_gate(g, now(), step) } }
+
+/// Sends something to the page with `send`, which says whether it could. On `false` the page has
+/// to end: the sign-in is over, or the browser is gone.
+pub fn Seat.send(s: Seat, send: || -> bool) -> bool needs { std.sys.Clock } {
+    let sent = false
+    s.guard({ => sent = send() })
+    sent
+}
+
+/// The page has ended. Whatever ended its sign-in answers only after that.
+pub fn Doors.leave<P: Page + ?Discard + std.Portable + std.Storable>(d: Doors<P>, m: Manager, move seat: Seat) {
+    let Seat { id, gate } = move seat
+    gate.release()
+    d.drop(id)
+    m.leave(id)
+}
+
+/// Ends the connections of these pages, without a lock.
+pub fn Doors.hang_up<P: Page + ?Discard + std.Portable + std.Storable>(d: Doors<P>, pages: Vec<u64>) -> HungUp {
+    let ended: u64 = 0
+    for id in pages {
+        if d.take(id) is .Some(p) {
+            Page.hang_up<P>(p)
+            Page.release<P>(move p)
+            ended += 1
+        }
+    }
+    HungUp { ended }
+}
+
+pub fn Doors.close<P: Page + ?Discard + std.Portable + std.Storable>(move d: Doors<P>) {
+    let Doors { all } = move d
+    std.sync.Mutex.into_inner(move all).drain_with { move door =>
+        let Door { id: _, page } = move door
+        Page.release<P>(move page)
+    }
+}
+
+priv fn Doors.take<P: Page + ?Discard + std.Portable + std.Storable>(d: Doors<P>, id: u64) -> Option<P> {
+    let found: Option<Door<P>> = d.all.with { mut all =>
+        let at: Option<u64> = .None
+        for i in 0..all.len() { if all[i].id == id { at = .Some(i) } }
+        if at is .Some(i) { all.try_remove(i) } else { .None }
+    }
+    match move found {
+        .Some(door) => {
+            let Door { id: _, page } = move door
+            .Some(move page)
+        }
+        .None => .None
+    }
+}
+
+priv fn Doors.drop<P: Page + ?Discard + std.Portable + std.Storable>(d: Doors<P>, id: u64) { if d.take(id) is .Some(p) { Page.release<P>(move p) } }

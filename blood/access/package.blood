@@ -1,0 +1,17 @@
+/// Sign-in: the passkeys, devices, sessions and invitations of Shepherdr, and its access.json.
+/// Knows nothing about HTTP or Herdr. README.md is its interface.
+///
+/// `tls` is here for its check of P-256 and P-384 signatures only. It asks for `.Fs` to read the
+/// system's certificates, which nothing here does.
+Package {
+    name: "access"
+    caps: [.Clock, .Env, .Fs, .Random]
+    test_caps: [.Clock, .Env, .Fs, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "core", caps: [] }
+        Dep { name: "core.folder", caps: [.Fs] }
+        Dep { name: "core.owner", caps: [] }
+        Dep { name: "core.private", caps: [.Env, .Fs, .Random] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

@@ -1,0 +1,14 @@
+/// What a person has done in a Herdr from Home: new, named, split and closed.
+Package {
+    name: "herdr.actions"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "access.session", caps: [] }
+        Dep { name: "core", caps: [] }
+        Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "herdr.tui", caps: [.Clock, .Fs, .Net, .Scheduler] }
+        Dep { name: "terminal.core", caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "terminal.tui.child", caps: [.Process], allow_ffi: true }
+    ]
+}

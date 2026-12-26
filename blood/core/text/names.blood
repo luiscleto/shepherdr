@@ -1,0 +1,105 @@
+/// The rules for names of files and folders.
+namespace core.text
+
+/// The file that marks an upload folder as Shepherdr's. No sent file can have its name.
+pub const MARKER: str = ".shepherdr-upload"
+
+/// Whether a character has no place in a path that is typed into a terminal.
+priv fn unsafe_in_path(cp: u32) -> bool {
+    is_control(cp) || breaks_line(cp) || (cp != 0x200C && cp != 0x200D && is_format(cp))
+}
+
+/// Whether a shell could act on it: quoting, expansion, history, command separators, subshells
+/// and redirection.
+priv fn acts_in_shell(cp: u32) -> bool {
+    match cp { 33 | 34 | 36 | 38 | 39 | 40 | 41 | 59 | 60 | 62 | 96 | 124 => true, _ => false }
+}
+
+/// The name a sent file gets: the last part of its path, without characters that could do harm
+/// where the path is pasted. So a pasted path runs nothing even if a shell reads it.
+pub fn file_name(name: [u8]) -> str {
+    let start: u64 = 0
+    for i in 0..name.len() { if name[i] == '/' || name[i] == '\\' { start = i + 1 } }
+    let kept = map(name[start..name.len()], |c| if unsafe_in_path(c) || acts_in_shell(c) { .None } else { .Some(c) })
+    let plain = owned(trim(kept))
+    if plain == "" || plain == "." || plain == ".." || plain == MARKER { "file" } else { plain }
+}
+
+/// The part of a folder's name that comes from its workspace's label.
+pub fn folder_label(label: [u8]) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < label.len() && out.len() < 32 {
+        let c = char_at(label, at)
+        at += c.width
+        if is_letter(c.cp) || is_digit(c.cp) {
+            if out.len() + c.width <= 32 { out.push_scalar(c.cp) }
+        } else if c.cp == 45 || c.cp == 95 {
+            out.push_scalar(c.cp)
+        } else if is_space(c.cp) && out.len() > 0 {
+            out.push("-")
+        }
+    }
+    let shown = owned(trim_by(out, |c| c == 45 || c == 95))
+    if shown == "" { "workspace" } else { shown }
+}
+
+/// Refuses a path that could act on the terminal it is typed into.
+pub fn check_path(path: [u8]) fails { Refused } {
+    let text = std.bytes.to_str(path) catch { _ => fail Refused { text: "path is not valid UTF-8" } }
+    for c in text.chars() { if unsafe_in_path(c) { fail Refused { text: "path contains an unsafe terminal character" } } }
+}
+
+/// The kinds of file the page can show.
+@derive(Copy, Eq, Show)
+pub enum Kind { Image, Video, Audio, Text, Pdf, Other }
+
+/// How a file is served and shown, by its name alone: what is in it is never guessed from.
+@derive(Eq, Show)
+pub struct FileType { content: str, kind: Kind }
+
+/// What follows the last point of the last part of a path, in lower case.
+priv fn extension(name: [u8]) -> str {
+    let i = name.len()
+    while i > 0 && name[i - 1] != '/' {
+        i -= 1
+        if name[i] == '.' { return lower(name[i + 1..name.len()]) }
+    }
+    ""
+}
+
+/// Everything that isn't listed here, HTML included, is only for downloading.
+pub fn file_type(name: [u8]) -> FileType {
+    let (content, kind): (str, Kind) = match extension(name) {
+        "png" => ("image/png", .Image)
+        "jpg" | "jpeg" => ("image/jpeg", .Image)
+        "gif" => ("image/gif", .Image)
+        "webp" => ("image/webp", .Image)
+        "avif" => ("image/avif", .Image)
+        "svg" => ("image/svg+xml", .Image)
+        "mp4" | "m4v" => ("video/mp4", .Video)
+        "webm" => ("video/webm", .Video)
+        "mov" => ("video/quicktime", .Video)
+        "mp3" => ("audio/mpeg", .Audio)
+        "m4a" => ("audio/mp4", .Audio)
+        "aac" => ("audio/aac", .Audio)
+        "wav" => ("audio/wav", .Audio)
+        "ogg" | "oga" | "opus" => ("audio/ogg", .Audio)
+        "flac" => ("audio/flac", .Audio)
+        "pdf" => ("application/pdf", .Pdf)
+        "txt" | "md" | "markdown" | "log" | "json" | "jsonl" | "csv" | "tsv" => ("text/plain; charset=utf-8", .Text)
+        "yaml" | "yml" | "toml" | "ini" | "diff" | "patch" => ("text/plain; charset=utf-8", .Text)
+        _ => ("application/octet-stream", .Other)
+    }
+    FileType { content, kind }
+}
+
+/// The short label shown in place of a picture, such as PDF.
+pub fn file_tag(name: [u8]) -> str {
+    let tag = upper(extension(name))
+    if tag == "JPEG" { return "JPG" }
+    for b in std.bytes.of_str(tag) {
+        if !std.text.is_ascii_upper(b) && !std.text.is_ascii_digit(b) { return "FILE" }
+    }
+    if tag == "" || tag.len() > 4 { "FILE" } else { tag }
+}

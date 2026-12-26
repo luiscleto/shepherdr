@@ -1,0 +1,288 @@
+/// The program that makes one small picture and ends. It is given a stranger's file, so it may fail
+/// in any way: whoever started it only sees how it ended.
+namespace shares
+
+/// The argument that makes Shepherdr this program.
+pub const DECODER: str = "decode-picture"
+
+/// The widest a small picture is. The list shows it 52 wide, at up to three pixels each.
+const SIDE: u64 = 160
+priv const QUALITY: u32 = 80
+/// The largest picture that is decoded.
+priv const MOST_PIXELS: u64 = 40_000_000
+priv const MOST_SIDE: u64 = 16384
+/// The most memory that decoding one may take.
+priv const MOST_MEMORY: u64 = 352 << 20
+
+/// The picture can't have a small one, or shouldn't.
+@derive(Eq, Show)
+struct NoPicture { why: str }
+
+priv fn no(why: str) -> NoPicture { NoPicture { why: why.clone() } }
+
+/// Reads a picture from the standard input and writes the small one to the standard output. The last
+/// argument is its size. The answer is what the program ends with.
+pub fn decode_picture() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    scope {
+        let watch = fork { watch_memory() }
+        let code = decode_input()
+        watch.cancel()
+        code
+    }
+}
+
+/// Ends this program when it holds too much. Whoever started it looks too, but a Mac shows nobody
+/// else's memory.
+priv fn watch_memory() needs { std.sys.Process, std.tasks.Tasks } {
+    while (try std.tasks.sleep(std.time.Duration { ns: 20_000_000 })) is .Ok(_) {
+        if (std.perf.rss_bytes() ?? 0) > MOST_HELD { std.sys.Process.exit(NEVER) }
+    }
+}
+
+priv fn decode_input() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let words = std.os.args()
+    if words.len() == 0 { return NEVER }
+    let size = words[words.len() - 1].parse_u64() ?? return NEVER
+    // Its bytes are held whole, beside the picture.
+    if size > MOST_MEMORY { return NEVER }
+    let data = std.bytes.Bytes.new()
+    while data.len() < size {
+        if (std.sys.Stdio.read_in(mut data) ?? 0) == 0 { return NEVER }
+    }
+    let small = small_picture(data.view_of()[0..size]) catch { _ => return NEVER }
+    try { std.sys.Stdio.write_out(small)?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
+/// The square of a picture that the list shows: a JPEG, or a PNG if parts of it can be seen through.
+/// A GIF gives its first picture.
+fn small_picture(data: [u8]) -> Vec<u8> fails { NoPicture } {
+    let caps = image.Caps { max_pixels: MOST_PIXELS, max_chunks: 1 << 20 }
+    let plan = plan_picture(data, caps)?
+    if plan.memory > MOST_MEMORY { fail no("decoding it could take ${plan.memory >> 20} MiB") }
+    let whole = image.decode(data, caps) catch { _ => fail no("it can't be decoded") }
+    if whole.w.to_u64() != plan.w || whole.h.to_u64() != plan.h { fail no("its header doesn't fit") }
+    let small = scale_square(whole.pixels, plan.w, shown_square(plan.w, plan.h, plan.orientation))
+    let square = upright(small, plan.orientation)
+    let is_opaque = true
+    for i in 0..square.side * square.side { if square.pixels[i * 4 + 3] != 255 { is_opaque = false } }
+    let side = square.side.to_u32()
+    let picture = image.Image { w: side, h: side, pixels: square.pixels }
+    if is_opaque {
+        image.jpeg_encode_420(picture, QUALITY) catch { _ => fail no("it can't be written") }
+    } else {
+        image.png_encode(picture) catch { _ => fail no("it can't be written") }
+    }
+}
+
+struct Plan { w: u64, h: u64, orientation: u8, memory: u64 }
+
+/// Looks at a picture's first bytes: how large it is, which way up, and what decoding it takes.
+fn plan_picture(data: [u8], caps: image.Caps) -> Plan fails { NoPicture } {
+    let head = image.inspect(data, caps) catch { _ => fail no("it isn't a picture") }
+    let (w, h) = (head.w.to_u64(), head.h.to_u64())
+    if w == 0 || h == 0 || w > MOST_SIDE || h > MOST_SIDE || w * h > MOST_PIXELS { fail no("it is $w by $h pixels") }
+    let plan = Plan { w, h, orientation: 1, memory: 0 }
+    // What today's decoders take for each pixel, so that the same pictures are refused.
+    let each: u64 = 0
+    let fixed: u64 = 0
+    // What is held here beside the file and four bytes for each pixel.
+    let more: u64 = 0
+    match head.format {
+        .Jpeg => {
+            let jpeg = read_jpeg_head(data)?
+            plan.orientation = jpeg.orientation
+            let parts: u64 = if head.channels == 4 { 4 } else { 3 }
+            each = parts + 4
+            // Every number of it is kept until the last pass over the picture.
+            if jpeg.is_progressive { each += parts * 4 }
+        }
+        .Png => {
+            if data.len() < 29 || !data[12..16].eq(b"IHDR") { fail no("its PNG header is malformed") }
+            let depth = data[24].to_u64()
+            each = if depth == 16 { 8 } else { 4 }
+            if data[28] != 0 { each *= 2 }
+            let samples: u64 = match data[25] { 0 | 3 => 1, 2 => 3, 4 => 2, _ => 4 }
+            more = (w * samples * depth / 8 + 2) * h
+        }
+        .Gif => {
+            each = 6
+            more = w * h
+        }
+        .Webp => {
+            if data.len() < 16 || little(data, 4) + 8 > data.len() { fail no("its WebP header is malformed") }
+            // Today's decoder knows none that move.
+            if data[12..16].eq(b"VP8X") && data.len() > 20 && data[20] & 2 != 0 { fail no("it moves") }
+            fixed = data.len()
+            if data[12..16].eq(b"VP8 ") {
+                each = 3
+            } else {
+                each = 12
+                fixed += 210 << 20
+            }
+        }
+        _ => fail no("it is another kind of picture")
+    }
+    let today = (w + 32) * (h + 32) * each + fixed + std.num.min<u64>(w, h) * SIDE * 32 + (1 << 20)
+    let here = w * h * 4 + data.len() + more
+    plan.memory = std.num.max<u64>(today, here)
+    plan
+}
+
+priv fn little(data: [u8], at: u64) -> u64 { std.bytes.load_u32_le(data, at).to_u64() }
+
+/// Two bytes as a number, the first one first if `big`.
+priv fn pair(data: [u8], at: u64, big: bool) -> u64 {
+    let (a, b) = (data[at].to_u64(), data[at + 1].to_u64())
+    if big { a << 8 | b } else { b << 8 | a }
+}
+
+struct JpegHead { orientation: u8, is_progressive: bool }
+
+/// Reads what stands before a JPEG's picture. Anything but plain segments is refused, so nothing
+/// here is read in another way than by the decoder.
+fn read_jpeg_head(data: [u8]) -> JpegHead fails { NoPicture } {
+    let head = JpegHead { orientation: 1, is_progressive: false }
+    let at: u64 = 2
+    if data.len() < 2 || data[0] != 0xFF || data[1] != 0xD8 { fail no("its JPEG header is malformed") }
+    loop {
+        if data.len() - at < 4 || data[at] != 0xFF { fail no("its JPEG header is malformed") }
+        let marker = data[at + 1]
+        let length = pair(data, at + 2, true)
+        if length < 2 { fail no("its JPEG header is malformed") }
+        if marker >= 0xC0 && marker <= 0xC2 {
+            head.is_progressive = marker == 0xC2
+            return head
+        }
+        let is_plain = marker == 0xC4 || marker == 0xDB || marker == 0xDD || marker >= 0xE0 && marker <= 0xEF || marker == 0xFE
+        if !is_plain || data.len() - at - 2 < length { fail no("its JPEG header is malformed") }
+        if marker == 0xE1 && exif_orientation(data[at + 4..at + 2 + length]) is .Some(o) { head.orientation = o }
+        at += 2 + length
+    }
+}
+
+/// Which way up the picture is, 1 to 8, from the first list in an EXIF segment. Nothing else in it is
+/// read.
+fn exif_orientation(segment: [u8]) -> Option<u8> {
+    if segment.len() < 14 || !segment[0..6].eq(b"Exif\0\0") { return .None }
+    let tiff = segment[6..segment.len()]
+    let big = tiff[0] != 'I'
+    let start = if big { pair(tiff, 4, true) << 16 | pair(tiff, 6, true) } else { little(tiff, 4) }
+    if start + 2 > tiff.len() { return .None }
+    let at = start + 2
+    for _ in 0..pair(tiff, start, big) {
+        if tiff.len() - at < 12 { return .None }
+        if pair(tiff, at, big) == 0x0112 && pair(tiff, at + 2, big) == 3 {
+            let value = pair(tiff, at + 8, big)
+            return if value >= 1 && value <= 8 { .Some(value.to_u8()) } else { .None }
+        }
+        at += 12
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+struct Square { x: u64, y: u64, side: u64 }
+
+/// The part that the list shows, as the browser does for the whole picture: the middle of a wide one
+/// and the top of a tall one, once it is upright.
+fn shown_square(w: u64, h: u64, orientation: u8) -> Square {
+    let side = std.num.min<u64>(w, h)
+    let (x, y) = (w - side, h - side)
+    let is_wide = if orientation >= 5 { x == 0 } else { x > 0 }
+    if is_wide { return Square { x: x / 2, y: y / 2, side } }
+    match orientation { 1 | 2 | 5 | 6 => Square { x: 0, y: 0, side }, _ => Square { x, y, side } }
+}
+
+struct Pixels { side: u64, pixels: Vec<u8> }
+
+/// The parts of the source that one pixel of the result is made of.
+priv struct Share { from: u64, weights: Vec<f64> }
+
+priv fn shares_of(side: u64, small: u64) -> Vec<Share> {
+    let scale = side.to_f64() / small.to_f64()
+    let all: Vec<Share> = []
+    for i in 0..small {
+        let center = (i.to_f64() + 0.5) * scale - 0.5
+        let first = center - scale
+        let share = Share { from: if first > 0.0 { first.ceil().to_u64() } else { 0 }, weights: [] }
+        let sum: f64 = 0.0
+        let at = share.from
+        while at < side && at.to_f64() < center + scale {
+            let away = at.to_f64() - center
+            let weight = 1.0 - (if away < 0.0 { -away } else { away }) / scale
+            share.weights.push(weight)
+            sum += weight
+            at += 1
+        }
+        for k in 0..share.weights.len() { share.weights[k] = share.weights[k] / sum }
+        all.push(share)
+    }
+    all
+}
+
+/// Makes a square of a picture at most `SIDE` wide, by weighing all its pixels as Go's `BiLinear`
+/// does. Colors count by how much of them can be seen.
+fn scale_square(pixels: [u8], width: u64, from: Square) -> Pixels {
+    let small = std.num.min<u64>(from.side, SIDE)
+    let parts = shares_of(from.side, small)
+    let sums: Vec<f64> = Vec.filled(small * small * 4, 0.0)
+    let row: Vec<f64> = Vec.filled(small * 4, 0.0)
+    // The first result row that a source row can still belong to.
+    let top: u64 = 0
+    for y in 0..from.side {
+        let base = ((from.y + y) * width + from.x) * 4
+        for x in 0..small {
+            let (r, g, b, a): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+            let at = base + parts[x].from * 4
+            for weight in parts[x].weights {
+                let alpha = pixels[at + 3].to_f64() * weight
+                let seen = alpha / 255.0
+                r += pixels[at].to_f64() * seen
+                g += pixels[at + 1].to_f64() * seen
+                b += pixels[at + 2].to_f64() * seen
+                a += alpha
+                at += 4
+            }
+            row[x * 4] = r
+            row[x * 4 + 1] = g
+            row[x * 4 + 2] = b
+            row[x * 4 + 3] = a
+        }
+        while top < small && parts[top].from + parts[top].weights.len() <= y { top += 1 }
+        let into = top
+        while into < small && parts[into].from <= y {
+            let weight = parts[into].weights[y - parts[into].from]
+            for k in 0..small * 4 { sums[into * small * 4 + k] += row[k] * weight }
+            into += 1
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity(small * small * 4)
+    for i in 0..small * small {
+        let alpha = whole(sums[i * 4 + 3])
+        for k in 0..3 { out.push(if alpha == 0 { 0 } else { whole(sums[i * 4 + k] * 255.0 / alpha.to_f64()) }) }
+        out.push(alpha)
+    }
+    Pixels { side: small, pixels: out }
+}
+
+priv fn whole(v: f64) -> u8 {
+    // Weights add up to one only almost.
+    let near = v + 0.002
+    if near >= 255.0 { 255 } else if near > 0.0 { near.to_u8() } else { 0 }
+}
+
+/// Turns a square the way its EXIF orientation says.
+fn upright(p: Pixels, orientation: u8) -> Pixels {
+    let last = p.side - 1
+    let out: Vec<u8> = Vec.with_capacity(p.pixels.len())
+    for y in 0..p.side {
+        for x in 0..p.side {
+            let (from_x, from_y) = if orientation >= 5 { (y, x) } else { (x, y) }
+            match orientation { 2 | 3 | 7 | 8 => from_x = last - from_x, _ => {} }
+            match orientation { 3 | 4 | 6 | 7 => from_y = last - from_y, _ => {} }
+            let at = (from_y * p.side + from_x) * 4
+            for k in 0..4 { out.push(p.pixels[at + k]) }
+        }
+    }
+    Pixels { side: p.side, pixels: out }
+}

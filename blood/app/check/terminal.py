@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""What page/bloodterm/view.js promises, on the whole page with a real Herdr Core: a double tap on a
+link opens and copies nothing unread, every way to paste is marked, a key held since before types
+nothing, watching sends nothing, a terminal waits for its styles, and nothing keeps watching a page
+that was left. The fingers are Chromium's own touch events.
+
+    terminal.py ANY BLOOD_PROGRAM HERDR_CORE NEW_FOLDER PORT CHROMIUM
+
+Uses two ports. NEW_FOLDER's path must be short. About a minute.
+"""
+import os, sys, traceback
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tools import *
+from browser import Browser
+from stand_in import Agent
+
+PAGE = """(() => {
+  window.sizes = []; window.sent = []; window.opened = []; window.copied = []; window.watching = new Set();
+  const send = WebSocket.prototype.send; WebSocket.prototype.send = function (m) { const x = JSON.parse(m); if (x.type === "terminal.resize") sizes.push([x.cols, x.rows]); else if (/input|scroll/.test(x.type)) sent.push(x); send.call(this, m); };
+  window.open = (to) => { opened.push(to); return null; };
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t) => { copied.push(t); }, readText: async () => "one\\ntwo" } });
+  for (const name of ["ResizeObserver", "MutationObserver", "IntersectionObserver"]) window[name] = class extends window[name] {
+    observe(...a) { watching.add(this); super.observe(...a); } disconnect() { watching.delete(this); super.disconnect(); } };
+})()"""
+CARD, TYPING, LINK = "document.querySelector('.bt-card')", "document.querySelector('.bt-typing')", "https://evil.example/login"
+SHOWS = "document.body.innerText.includes('Controlling') && !!document.querySelector('.bt-content')"
+
+
+class Visit:
+    def __init__(self, phone):
+        self.tab = chromium.tab(phone); self.name = "phone" if phone else "computer"; self.tab.size(411, 796) if phone else None
+        self.tab.call("Page.addScriptToEvaluateOnNewDocument", source=PAGE); self.home()
+        if phone: self.tab.js("localStorage.setItem('shepherdr.terminal.view', 'terminal')")
+
+    def so(self, what, good, more=""): check(f"{self.name}: {what}", good, repr(more)[:500])
+    def home(self): self.tab.open("about:blank"); self.tab.open(f"{program.origin}/"); assert self.tab.until("document.body.innerText.includes('Engine')"), self.tab.text()
+    def to(self, hash): self.tab.js(f"location.hash = '{hash}'")
+    def show(self): self.to(PLACE); assert self.tab.until(SHOWS), self.tab.text(); time.sleep(0.8)
+    def touch(self, kind, *at): self.tab.call("Input.dispatchTouchEvent", type=kind, touchPoints=[{"x": at[0], "y": at[1]}] if at else [])
+    def tap(self, x, y): self.touch("touchStart", x, y); self.touch("touchEnd")
+    def middle(self, find): return self.tab.js(f"(r => [r.x + r.width / 2, r.y + r.height / 2])({find}.getBoundingClientRect())")
+    def button(self, words): return self.middle(f"[...document.querySelectorAll('.bt-panel button')].find(e => e.offsetParent && e.textContent === '{words}')")
+    def went(self): return self.tab.js("[opened.splice(0), copied.splice(0)]")
+    def asks(self): return self.tab.js(f"!{CARD}.hidden")
+
+    def got(self, do):
+        """What reaches the program."""
+        at = agent.at + ".typed"; before = os.path.getsize(at); do(); time.sleep(0.6)
+        with open(at, "rb") as f: f.seek(before); return f.read().decode()
+
+    def link(self, up):
+        """A link over the whole row, `up` rows above the last. Gives where the row is."""
+        if self.asks(): self.tap(200, 200)
+        cols, rows = self.tab.js("sizes.at(-1)"); words = ("double tap " * 20)[:cols]
+        agent.shell(f"printf '\\033[2J\\033[{rows - up};1H\\033]8;;{LINK}\\033\\\\{words}\\033]8;;\\033\\\\' >/dev/tty"); time.sleep(0.5)
+        left, top, width, height = self.tab.js("(r => [r.x, r.y, r.width, r.height])(document.querySelector('.bt-pane').getBoundingClientRect())")
+        rect = self.tab.js("(r => [r.y, r.height])([...document.querySelectorAll('.bt-content *')].filter(e => e.textContent.includes('double tap') && !e.children.length).pop().getBoundingClientRect())")
+        return left + width, rect[0] + rect[1] / 2
+
+    def links(self):
+        wrong, asked = [], 0
+        for up in range(4):
+            right, y = self.link(up)
+            for from_right in (9, 39, 69, 99, 129):
+                for apart in (0.06, 0.18, 0.35):
+                    if self.asks(): self.tap(200, 200); time.sleep(0.1)
+                    self.tap(right - from_right, y); asked += self.asks(); time.sleep(apart); self.tap(right - from_right, y); time.sleep(0.05)
+                    if (went := self.went()) != [[], []]: wrong.append((up, from_right, apart, went))
+        self.so("the first tap asks", asked == 60, asked); self.so("a double tap opens and copies nothing", not wrong, wrong)
+        # The finger came down too early, however late it leaves.
+        right, y = self.link(0); self.tap(right - 90, y); time.sleep(0.15); self.touch("touchStart", right - 90, y); time.sleep(0.9); self.touch("touchEnd"); time.sleep(0.1); self.so("nor does a finger that came down at once and stays", self.went() == [[], []] and self.asks())
+        for words, want in (("Open", [[LINK], []]), ("Copy", [[], [LINK]])):
+            right, y = self.link(0); self.tap(100, y); time.sleep(0.8); self.so(f"the address shows before {words}", LINK in self.tab.js(f"{CARD}.innerText.replace(/\\n/g, '')"))
+            self.tap(*self.button(words)); time.sleep(0.2); went = self.went(); self.so(f"one tap on {words} is enough", went == want and not self.asks(), went)
+
+    def pastes(self):
+        agent.shell("printf '\\033[2J\\033[Hsome words to hold\\033[?2004l' >/dev/tty"); time.sleep(0.4); want = "\x1b[200~one\rtwo\x1b[201~"
+        data = "const d = new DataTransfer(); d.setData('text/plain', 'one\\ntwo');"; typed = lambda kind: f"{TYPING}.dispatchEvent(new InputEvent('beforeinput', {{ inputType: '{kind}', dataTransfer: d, bubbles: true, cancelable: true }}))"
+        for what, act in (("a paste", f"{TYPING}.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: d, bubbles: true, cancelable: true }}))"), ("a paste by the keyboard", typed("insertFromPaste")), ("a drop", typed("insertFromDrop"))):
+            came = self.got(lambda: self.tab.js(f"(() => {{ {data} {act}; }})()")); self.so(f"{what} is marked, though the program didn't ask", came == want, came)
+        if not self.tab.phone: return
+        x, y = self.middle("document.querySelector('.bt-content')"); top = self.tab.js("document.querySelector('.bt-pane').getBoundingClientRect().top"); self.touch("touchStart", 60, top + 14); time.sleep(0.7); self.touch("touchEnd"); time.sleep(0.3)
+        came = self.got(lambda: self.tap(*self.button("Paste"))); self.so("the bar's Paste is marked", came == want, came)
+
+    def slants(self):
+        """Only where the page draws the letters itself, as here without a graphics card."""
+        agent.shell("printf '\\033[2J\\033[H\\033[3mslanted\\033[0m' >/dev/tty"); time.sleep(0.4)
+        came = self.tab.js("(() => { const e = [...document.querySelectorAll('.bt-content span')].find(x => x.textContent === 'slanted'), of = (x) => x && [getComputedStyle(x).fontStyle, getComputedStyle(x).fontSynthesisStyle]; return [of(e), of(document.body)]; })()")
+        self.so("slanted letters are slanted, and only here", came == [["italic", "auto"], ["normal", "none"]], came)
+
+    def keys(self):
+        key = lambda kind, **more: self.tab.call("Input.dispatchKeyEvent", type=kind, key="a", code="KeyA", windowsVirtualKeyCode=65, **more); self.tab.js(f"{TYPING}.focus()")
+        came = self.got(lambda: [key("keyDown", text="a", autoRepeat=True) for _ in range(3)]); self.so("a key held since before types nothing", came == "", came); key("keyUp")
+        came = self.got(lambda: (key("keyDown", text="a"), key("keyDown", text="a", autoRepeat=True), key("keyUp"))); self.so("a key pressed here repeats", came == "aa", came)
+
+    def watches(self):
+        self.tab.press("Release"); assert self.tab.until("document.body.innerText.includes('Observing')"), self.tab.text(); time.sleep(0.5); self.tab.js("sent.length = 0")
+        agent.shell("printf '\\033[?1000h\\033[?1006h\\033[6n' >/dev/tty"); self.tab.js(f"{TYPING}.focus()"); self.tab.type("a\r"); self.tab.js(f"(() => {{ const d = new DataTransfer(); d.setData('text/plain', 'x'); {TYPING}.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: d, bubbles: true, cancelable: true }})); }})()")
+        x, y = self.middle("document.querySelector('.bt-pane')")
+        if self.tab.phone: self.tap(x, y); self.touch("touchStart", x, y); [self.touch("touchMove", x, y - 20 * i) for i in range(1, 8)]; self.touch("touchEnd")
+        else: self.tab.call("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=0, deltaY=-200); [self.tab.call("Input.dispatchMouseEvent", type=k, x=x, y=y, button="left", clickCount=1) for k in ("mousePressed", "mouseReleased")]
+        time.sleep(0.5); sent = self.tab.js("sent"); self.so("watching sends nothing", sent == [], sent); agent.shell("printf '\\033[?1000l\\033[?1006l' >/dev/tty")
+
+    def leaves(self):
+        counts = []
+        for _ in range(3): self.show(); self.to(""); assert self.tab.until("document.body.innerText.includes('Engine')"); time.sleep(0.6); counts.append(self.tab.js("watching.size"))
+        self.so("nothing goes on watching a page that was left", len(set(counts)) == 1, counts)
+
+    def styles(self):
+        """Another terminal opens while the first one's styles are still on their way."""
+        self.home(); usual = self.sizes_of(); self.home(); tab = self.tab; tab.call("Fetch.enable", patterns=[{"urlPattern": "*terminal.css"}]); tab.call("Network.setCacheDisabled", cacheDisabled=True); tab.events.clear()
+        held = lambda: [e["params"]["requestId"] for e in tab.events if e["method"] == "Fetch.requestPaused"]; self.to(PLACE); end = time.monotonic() + 8
+        while not held() and time.monotonic() < end: tab.js("1"); time.sleep(0.05)
+        self.to(""); time.sleep(0.3); self.to(PLACE); time.sleep(1); self.so("a terminal waits for its styles", held() and tab.js("sizes.length === 0 && !document.querySelector('.bt-content')"), (held(), tab.js("sizes")))
+        for request in held(): tab.call("Fetch.continueRequest", requestId=request)
+        assert tab.until(SHOWS), tab.text(); time.sleep(0.8); sizes = tab.js("sizes"); tab.call("Fetch.disable"); self.so("and then has its usual size", {tuple(s) for s in sizes} == usual, (sizes, usual))
+
+    def sizes_of(self): self.tab.js("sizes.length = 0"); self.show(); return {tuple(s) for s in self.tab.js("sizes")}
+
+    def go(self):
+        try:
+            self.show()
+            if self.tab.phone: self.links()
+            self.pastes(); self.slants(); self.keys(); self.watches(); self.to(""); time.sleep(0.5); self.leaves(); self.styles()
+        except Exception: self.so("the way goes to its end", False, traceback.format_exc()[-1500:])
+        self.so("no errors", not self.tab.thrown(), self.tab.thrown()[:1])
+
+
+hc("server", "start"); chromium = None
+try:
+    agent = Agent("blood", BLOOD, "one", False); layout(space("one", "Engine", HERDR["HOME"], agent.address)); program = Program(BLOOD, "blood", PORT); time.sleep(1); PLACE = f"#terminal={agent.address}&herdr=core"
+    chromium = Browser(sys.argv[6], f"{FOLDER}/chromium", PORT + 1)
+    for phone in (True, False): Visit(phone).go()
+finally:
+    if chromium: chromium.stop()
+    for p in Program.every: p.stop()
+    hc("server", "stop")
+print("failed:", failed or "nothing")
+sys.exit(bool(failed))

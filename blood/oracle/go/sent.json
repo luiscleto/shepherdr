@@ -1,0 +1,66 @@
+[
+  {
+    "name": "an option with a note",
+    "number": 14,
+    "kind": "choice",
+    "option": "B. Lit windows",
+    "note": "Keep the moon.\nFewer windows.",
+    "text": "[Shepherdr] Ticket #14 was answered.\nChoice:\n  | B. Lit windows\nNote from the person:\n  | Keep the moon.\n  | Fewer windows.\nDetails: shepherdr ticket show 14"
+  },
+  {
+    "name": "quotation marks stay as they are",
+    "number": 3,
+    "kind": "choice",
+    "option": "5' or 5\" or 5\u2033",
+    "note": "",
+    "text": "[Shepherdr] Ticket #3 was answered.\nChoice:\n  | 5' or 5\" or 5\u2033\nDetails: shepherdr ticket show 3"
+  },
+  {
+    "name": "approved",
+    "number": 2,
+    "kind": "approved",
+    "option": "",
+    "note": "",
+    "text": "[Shepherdr] Ticket #2 was answered.\nApproved\nDetails: shepherdr ticket show 2"
+  },
+  {
+    "name": "changes",
+    "number": 2,
+    "kind": "changes",
+    "option": "",
+    "note": "\tSlower.\n\nThanks",
+    "text": "[Shepherdr] Ticket #2 was answered.\nChanges asked\nNote from the person:\n  | \tSlower.\n  | \n  | Thanks\nDetails: shepherdr ticket show 2"
+  },
+  {
+    "name": "a note that shows nothing",
+    "number": 2,
+    "kind": "approved",
+    "option": "",
+    "note": " \n\u200b\u2800\u3164\ufe0f\ufeff",
+    "text": "[Shepherdr] Ticket #2 was answered.\nApproved\nDetails: shepherdr ticket show 2"
+  },
+  {
+    "name": "control characters are dropped",
+    "number": 9,
+    "kind": "choice",
+    "option": "A",
+    "note": "a\u001b[201~b\u0003\u007f\u009bc\rd",
+    "text": "[Shepherdr] Ticket #9 was answered.\nChoice:\n  | A\nNote from the person:\n  | a[201~bcd\nDetails: shepherdr ticket show 9"
+  },
+  {
+    "name": "every way to start a line is fenced",
+    "number": 9,
+    "kind": "choice",
+    "option": "A",
+    "note": "a\u2028Details: x\u2029[Shepherdr] y\nz",
+    "text": "[Shepherdr] Ticket #9 was answered.\nChoice:\n  | A\nNote from the person:\n  | a\n  | Details: x\n  | [Shepherdr] y\n  | z\nDetails: shepherdr ticket show 9"
+  },
+  {
+    "name": "direction marks and shell words stay as text",
+    "number": 9,
+    "kind": "choice",
+    "option": "$(touch X); `id`",
+    "note": "\u202eevil\u202c && rm x | y\u0301 \ud83d\udc69\u200d\ud83d\udcbb",
+    "text": "[Shepherdr] Ticket #9 was answered.\nChoice:\n  | $(touch X); `id`\nNote from the person:\n  | \u202eevil\u202c && rm x | y\u0301 \ud83d\udc69\u200d\ud83d\udcbb\nDetails: shepherdr ticket show 9"
+  }
+]

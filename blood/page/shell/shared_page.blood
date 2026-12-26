@@ -1,0 +1,154 @@
+/// The Shared files page among the others: its address, its messages and what it asks for.
+namespace page.shell
+
+const SORT_NAME: str = "shepherdr.shared.sort"
+
+/// Shared files, wherever they show.
+struct SharedFiles {
+    view: page.shared.View
+    links: LinkSheet
+    sort: page.shared.Sort
+    /// What the server was last told about the list in view, once the connection is open.
+    told: Option<str>
+    /// Its preview shows over a ticket.
+    over: bool
+}
+
+fn SharedFiles.new(mut d: page.dom.Tree, key: std.crypto.SipKey) -> SharedFiles {
+    let view = page.shared.View.new(mut d, key)
+    let links = LinkSheet.new(mut d, view.links, "the file")
+    SharedFiles { view: move view, links: move links, sort: .Newest, told: .None, over: false }
+}
+
+fn shared_route(hash: str) -> page.shared.Route { page.shared.read_route(parts(hash.strip_prefix("#") ?? "")) }
+
+fn shared_address(r: page.shared.Route) -> str { page.shared.address(r, |s| form_escaped(s)) }
+
+fn Page.on_shared(p: Page) -> bool { p.may_enter() && page.shared.is_shared(p.hash) }
+
+fn Page.draw_shared(mut p: Page) {
+    p.put_terminal_away()
+    p.d.class(page.dom.ROOT, "shared-screen")
+    p.d.fill(page.dom.ROOT, [p.shared.view.page, p.shared.view.layer])
+    let route = shared_route(p.hash)
+    let label: Option<page.tickets.From> = if route.filter is .Some(f) && f.terminal is .Some(t) { page.shared.live_name(p.sides, t) } else { .None }
+    let can_ask = label.is_some() && route.filter is .Some(f) && p.usable(page.tickets.home_herdr(f.herdr))
+    let both = page.home.is_present(p.sides.tui) && page.home.is_present(p.sides.core)
+    let mark: Option<page.tickets.Herdr> = match p.side { .Some(.Tui) if both => .Some(.Core), .Some(.Core) if both => .Some(.Tui), _ => .None }
+    let at = page.shared.At { route: move route, sort: p.shared.sort, label, can_ask, mark }
+    p.shared.view.update(mut p.d, p.sides, p.board.list.tickets, move at, p.a.clock)
+}
+
+/// Draws the files again, if they show.
+fn Page.redraw_shared(mut p: Page) { if p.on_shared() { p.shared.view.draw(mut p.d, p.board.list.tickets, p.a.clock) } }
+
+fn Page.hide_shared(mut p: Page) {
+    if !p.shared.view.shown { return }
+    p.close_shared_link()
+    p.shared.view.hide(mut p.d)
+}
+
+fn Page.close_shared_link(mut p: Page) { if p.shared.links.href != "" { p.d.out.close_dialog(p.shared.links.dialog) } }
+
+/// Forgets the files, for whoever signs in next.
+fn Page.forget_shared(mut p: Page) {
+    p.hide_shared()
+    p.shared.view.forget(mut p.d)
+    p.home.pages.shared = .None
+}
+
+fn Page.take_files(mut p: Page, files: Vec<page.tickets.File>) {
+    p.home.pages.shared = .Some(page.shared.unseen(files, .None))
+    p.with_term { t, d, _ => t.take_files(mut d, files) }
+    p.shared.view.files = .Some(files.clone())
+}
+
+/// Tells the server which list is in view, if that changed, so that it marks the files as seen.
+fn Page.tell_view(mut p: Page) {
+    let .Some(told) = p.shared.told else { return }
+    let shows = p.on_shared() && p.a.visible
+    if told == "" && !shows { return }
+    let route: Option<page.shared.Route> = if shows { .Some(shared_route(p.hash)) } else { .None }
+    let message = page.shared.view_message(p.shared.view.files ?? [], route)
+    if message == told { return }
+    p.d.out.send(p.live.socket, message)
+    p.shared.told = .Some(message)
+}
+
+/// Drops a tap that was meant for a choice which has changed.
+fn Page.shared_drops(p: Page, e: page.dom.Heard) -> bool { p.on_shared() && p.shared.view.drops(p.d, e.target, p.a.clock, p.a.taps.ignored(p.a.clock)) }
+
+fn Page.shared_key(mut p: Page, e: page.dom.Heard) {
+    if e.again || p.shared.links.href != "" { return }
+    if e.key == "Escape" {
+        let _ = p.shared.view.escape(mut p.d, p.board.list.tickets, p.a.clock)
+    } else if e.key == "Enter" && p.d.value_of(e.target, .Role) == "link" {
+        p.d.out.prevent()
+        p.press(e.target)
+    }
+}
+
+fn Page.want_shared(mut p: Page, want: page.shared.Want) {
+    match want {
+        .Back => {
+            let to = if shared_route(p.hash).back is .Some(t) { terminal_address(page.tickets.home_herdr(t.herdr), t.pane, .Some(t.id.clone())) } else { "" }
+            p.ask(.Open { hash: to, pane: .None }, page.dom.NONE)
+        }
+        .Go(_) if p.shared.over => p.close_ticket_file()
+        .Go(route) => p.ask(.Open { hash: shared_address(route), pane: .None }, page.dom.NONE)
+        .Terminal { herdr, pane, id } => p.ask(.Open { hash: terminal_address(herdr, pane, .Some(id.clone())), pane: .None }, page.dom.NONE)
+        .Sort(sort) => {
+            p.shared.sort = sort
+            p.d.out.save(SORT_NAME, sort.word())
+            p.draw_shared()
+        }
+        .Link(address) => p.d.out.read_link(address)
+        .SheetClosed => p.a.taps.sheet_closed(p.a.clock)
+        .AskForFile => {
+            let .Some(filter) = shared_route(p.hash).filter else { return }
+            let .Some(t) = filter.terminal else { return }
+            p.asking = .Some(t.clone())
+            p.ask(.Open { hash: terminal_address(page.tickets.home_herdr(t.herdr), t.pane, .Some(t.id.clone())), pane: .None }, page.dom.NONE)
+        }
+    }
+}
+
+// A preview over a ticket
+
+/// Whether files show, or one of them over a ticket.
+fn Page.on_file(p: Page) -> bool { p.on_shared() || p.shared.over }
+
+/// Shows the file in a ticket's address, if the ticket has it and it is still shared.
+fn Page.draw_ticket_file(mut p: Page) {
+    let id = tickets_route(p.hash).file
+    if id == "" {
+        p.close_over()
+        return
+    }
+    // The browser is asked about the times first, and then all this draws again.
+    if !p.board.files_known || p.tickets.zones.asked().len() > 0 { return }
+    let .Some(has) = p.tickets.has_file(id) else { return }
+    if has && page.tickets.find_file(p.board.files, id) is .Some(i) {
+        let f = p.board.files[i].clone()
+        p.shared.over = true
+        p.shared.view.show_over(mut p.d, f, page.tickets.sharer(f.from, p.board.terminals), p.tickets.zones.ago(f.shared_at, p.a.clock.to_i64()), p.a.clock)
+    } else {
+        p.close_ticket_file()
+    }
+}
+
+fn Page.close_over(mut p: Page) {
+    if !p.shared.over { return }
+    p.shared.over = false
+    p.close_shared_link()
+    let _ = p.shared.view.viewer.close(mut p.d)
+}
+
+/// Back to the ticket. The preview's address isn't one to come back to.
+fn Page.close_ticket_file(mut p: Page) {
+    p.close_over()
+    let route = tickets_route(p.hash)
+    if route.file == "" { return }
+    route.file = ""
+    p.replace_page("#${tickets_address(route)}")
+}

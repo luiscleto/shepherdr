@@ -1,0 +1,8 @@
+/// `page.shell`: the page. Addresses and Back, the live connection, what the browser stores, and
+/// which screen shows.
+Package {
+    name: "page.shell"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [Dep { name: "core" }, Dep { name: "page.dom" }, Dep { name: "page.home" }, Dep { name: "page.reader" }, Dep { name: "page.settings" }, Dep { name: "page.shared" }, Dep { name: "page.tickets" }, Dep { name: "page.sheets" }, Dep { name: "page.projects" }]
+}

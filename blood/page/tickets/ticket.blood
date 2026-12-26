@@ -1,0 +1,493 @@
+/// The parts of one ticket, as elements. `t` is the ticket as it was loaded, and `l` the same one
+/// from the live list if it is as new: that also knows what changes without the ticket changing.
+namespace page.tickets
+
+priv const CROSS: [str; 1] = ["M18 6 6 18M6 6l12 12"]
+priv const TERMINAL: [str; 2] = ["M4 4h16v16H4z", "M7 8l4 4-4 4m6 0h4"]
+
+/// Opens a terminal while that exact one is there.
+priv fn open_terminal(seen: Seen, keep: str) -> Vec<El> {
+    let .Some(live) = seen.live else { return [] }
+    let label = "Open terminal ${full_name(seen.from)}${if live.hint == "" { "" } else { ", ${live.hint}" }}"
+    [press("t-icon t-terminal", "", OPEN_TERMINAL, live_key(live), "terminal $keep").with(.Title, "Open terminal").with(.AriaLabel, label).holds([icon(TERMINAL)])]
+}
+
+/// Takes away what is in a row, once, while that is under way.
+priv fn remove(act: u32, of: str, keep: str, label: str, going: bool) -> El {
+    press("t-icon", "", act, of, keep).with(.Title, "Remove").with(.AriaLabel, label).waits(going).holds([icon(CROSS)])
+}
+
+/// A terminal's line in a list: its name and its agent's status.
+fn terminal_line(seen: Seen) -> El {
+    let kids: Vec<El> = [el(.Span, "", "").holds(place_and_agent(seen.from))]
+    if seen.live is .Some(l) && l.status is .Some(s) { kids.push(status_el(s)) }
+    el(.Span, "who", "").holds(kids)
+}
+
+/// Whether this terminal closed for good and still has a part in the ticket.
+priv fn is_gone(b: Board, l: Ticket, w: Who) -> bool { w.from is .Some(f) && b.list.gone.contains(f.source) && has_role(l, f.source) }
+
+priv fn closed_text(w: Who) -> str { "Closed in ${if w.from is .Some(f) { herdr_name(f.herdr) } else { "" }}." }
+
+/// Who has it now, for a terminal that closed after the ticket was moved to it.
+priv fn moved_to(b: Board, now: Who, first: Who) -> Vec<El> {
+    if now.from is .Some(f) && !is_from(first, f.source) {
+        return [words("Moved to "), name_el(who_name(now, b.terminals)), words(", which was closed in ${herdr_name(f.herdr)}.")]
+    }
+    []
+}
+
+fn head_els(b: Board, t: Ticket, l: Ticket, z: Zones, now: i64) -> Vec<El> {
+    let first = match t.trail { .Some(trail) => if trail.len() > 0 { trail[0].at } else { t.asked_at }, .None => t.asked_at }
+    // A task's own time is when it was created, not when a review was asked for.
+    let when = z.ago(if t.kind == Kind.Task { first } else { t.asked_at }, now)
+    let by: Vec<El> = [el(.Span, "", "").holds([words("From "), name_el(who_after(l.written_by, b.terminals)), words(" · $when")])]
+    if l.written_by.from is .Some(f) { by.append_move(open_terminal(live_from(f, b.terminals), "asker")) }
+    let list: Vec<El> = [
+        el(.Div, "t-by", "").holds([state_tag(t.state), el(.Bdi, "", about_text(b.list, l))])
+        el(.H2, "", t.title).auto()
+        el(.Div, "t-by", "").holds(by)
+    ]
+    if is_gone(b, l, l.asked_by) {
+        let moved = moved_to(b, l.asked_by, l.written_by)
+        list.push(el(.P, "t-closed", "").holds(if moved.len() > 0 { moved } else { [words(closed_text(l.asked_by))] }))
+        list.append_move(move_els(b, l, l.asked_by, "head"))
+    }
+    list
+}
+
+fn body_text(t: Ticket) -> str { if t.body is .Some(s) { s.clone() } else { "" } }
+
+fn details_els(t: Ticket) -> Vec<El> {
+    let text = body_text(t)
+    let list: Vec<El> = if text == "" { [] } else { [markdown(text)] }
+    if t.full == .Some(true) && !is_over(t) {
+        list.push(el(.P, "t-hint", "This ticket is nearly full. Agents may not be able to add to it or ask on it again. If more is needed, they can open a new ticket."))
+    }
+    list
+}
+
+/// Who wants the person to review a task.
+fn review_by_els(b: Board, t: Ticket, l: Ticket, z: Zones, now: i64) -> Vec<El> {
+    let .Some(r) = l.review else { return [] }
+    if t.kind != Kind.Task || t.state != State.ForYou { return [] }
+    let line: Vec<El> = [name_el(who_name(r.written_by, b.terminals)), words(" asked you to review this · ${uncapital(z.ago(r.at, now))}")]
+    let below: Vec<El> = []
+    if is_gone(b, l, r.by) {
+        let moved = moved_to(b, r.by, r.written_by)
+        line.push(words(" · "))
+        if moved.len() > 0 { line.append_move(move moved) } else { line.push(words(closed_text(r.by))) }
+        below = move_els(b, l, r.by, "review")
+    }
+    let list: Vec<El> = [el(.Span, "", "").holds(line)]
+    list.append_move(move below)
+    list
+}
+
+/// Who linked a file and, while it is kept, who first shared it.
+priv fn linked_by(b: Board, f: Linked, file: Option<File>) -> Vec<El> {
+    let by = name_el(who_name(f.by, b.terminals))
+    let .Some(kept) = file else { return [words("Linked by "), move by] }
+    if kept.from is .Some(from) && is_from(f.by, from.source) { return [words("Linked and shared by "), move by] }
+    [words("Linked by "), move by, words(", shared by "), name_el(sharer(kept.from, b.terminals))]
+}
+
+/// One picture large, and the others in a strip. `picked` is the one the person chose.
+/// The newest round with a picture that is still in Shared files.
+fn newest_picture(l: Ticket, files: Vec<File>) -> Option<u64> {
+    let rounds = [f.round for f in l.files if find_file(files, f.id) is .Some(i) && files[i].kind == FileKind.Image]
+    let newest: Option<u64> = .None
+    for r in rounds { if newest is .None || newest is .Some(n) && r > n { newest = .Some(r) } }
+    newest
+}
+
+fn pictures_els(b: Board, l: Ticket, picked: str) -> Vec<El> {
+    let found: Vec<u64> = []
+    for f in l.files { if find_file(b.files, f.id) is .Some(i) && b.files[i].kind == FileKind.Image { found.push(i) } }
+    if found.len() == 0 { return [] }
+    let shown = opening_picture(l.files, b.files) ?? found[0]
+    for i in found { if b.files[i].id == picked { shown = i } }
+    let file = b.files[shown].clone()
+    let caption = el(.P, "t-hint", "")
+    for f in l.files { if f.id == file.id { caption.kids = linked_by(b, f, .Some(file.clone())) } }
+    let list: Vec<El> = [
+        press("t-open-shot", "", OPEN_FILE, file.id, "image").with(.AriaLabel, "Open ${file.name}").holds([picture("t-shot", file.name, file.id, false)]), move caption
+    ]
+    if found.len() == 1 { return list }
+    let strip: Vec<El> = []
+    for i in found {
+        let f = b.files[i].clone()
+        let on = i == shown
+        // The small pictures of the list are cut to a square, which can hide what differs between
+        // two. Only a large picture uses its own.
+        let small = picture("", "", f.id, f.size > 4 << 20 && has_small(f)).with(.Decoding, "async").with(.Loading, "lazy")
+        strip.push(press(if on { "on" } else { "" }, "", PICK_PICTURE, f.id, f.id).with(.AriaPressed, if on { "true" } else { "false" })
+            .keyed(f.id).holds([move small, el(.Span, "", f.name).auto()]))
+    }
+    list.push(el(.Div, "t-strip", "").holds(strip))
+    list
+}
+
+/// The start of a text file, once it was read.
+pub struct Excerpt { id: str, key: u32, text: str }
+
+/// The files that aren't pictures, and pictures deleted from Shared files, the newest round first.
+/// `broken` are the sounds this browser can't play.
+fn files_els(b: Board, l: Ticket, excerpts: Vec<Excerpt>, broken: Vec<str>, z: Zones, now: i64) -> Vec<El> {
+    // Until the shared files come, whether a file is still kept isn't known.
+    if !b.files_known { return [] }
+    let list: Vec<El> = []
+    for f in newest_first(l.files) {
+        let kept: Option<File> = if find_file(b.files, f.id) is .Some(i) { .Some(b.files[i].clone()) } else { .None }
+        if kept.is_some() && f.kind == FileKind.Image { continue }
+        let when = if kept is .Some(k) {
+            "${z.ago(k.shared_at, now)} · ${core.text.size(k.size.to_i64())}"
+        } else {
+            "${f.tag} · ${core.text.size(f.size.to_i64())} · Deleted from Shared files"
+        }
+        let card: Vec<El> = [
+            el(.Span, "shared-thumb", "").holds([el(.Span, "file-kind", f.tag)])
+            el(.Span, "shared-main", "").holds([
+                el(.Span, "shared-name", f.name).auto(), el(.Span, "shared-from", "").holds(linked_by(b, f, kept)), el(.Span, "shared-when", when)
+            ])
+        ]
+        if kept is .Some(k) {
+            if k.kind == FileKind.Audio && broken.contains(k.id) {
+                card.push(el(.P, "", "This browser couldn't play this file. Download it to open it.").with(.Role, "status"))
+                card.push(press("home-action-primary", "Download", DOWNLOAD, k.id, k.id))
+            } else if k.kind == FileKind.Audio {
+                let sound = el(.Audio, "", "").with(.Controls, "").with(.Preload, "metadata").with(.AriaLabel, k.name)
+                sound.file = k.id.clone()
+                card.push(sound)
+            } else {
+                card.push(press("", "Open", OPEN_FILE, k.id, k.id).with(.AriaLabel, "Open ${f.name}"))
+            }
+            for e in excerpts { if e.id == k.id && e.text != "" { card.push(el(.Pre, "t-excerpt", e.text)) } }
+        }
+        list.push(el(.Div, if kept.is_some() { "t-file" } else { "t-file gone" }, "").keyed("${f.id} ${if kept.is_some() { "kept" } else { "gone" }}").holds(card))
+    }
+    if list.len() == 0 { return [] }
+    let all: Vec<El> = [el(.H3, "", "Files").keyed("head")]
+    all.append_move(move list)
+    all
+}
+
+/// The first lines of a text file. Its last character may have been cut in half.
+fn excerpt_of(body: str) -> str {
+    let text = body.clone()
+    loop { text = text.strip_suffix("\u{fffd}") ?? break }
+    let lines = text.split("\n")
+    lines.truncate(8)
+    core.text.owned(trim_end(std.text.join([s.clone() for s in lines], "\n")))
+}
+
+priv fn trim_end(s: str) -> str {
+    let n = s.len()
+    while n > 0 {
+        let start = n - 1
+        while start > 0 && s.byte(start) & 0xC0 == 0x80 { start -= 1 }
+        if !page.markdown.is_space(core.text.char_at(s, start).cp) { break }
+        n = start
+    }
+    let out = ""
+    out.push(s[0..n])
+    out
+}
+
+fn decided_els(t: Ticket, z: Zones, now: i64) -> Vec<El> {
+    let .Some(a) = t.answer else { return [] }
+    let said = match a.kind { .Choice => a.option.clone(), .Approved => "Approved", .Changes => "Asked for changes" }
+    let decided: Vec<El> = [el(.Strong, "", said).auto()]
+    if a.note != "" { decided.push(el(.Q, "", a.note).auto()) }
+    decided.push(el(.Span, "", z.clock_time(a.at, now)))
+    [el(.H3, "", if a.kind == Verdict.Changes { "Your answer" } else { "Decided by you" }), el(.Div, "t-decided", "").holds(decided)]
+}
+
+fn delivery_els(b: Board, l: Ticket) -> Vec<El> { if l.delivery is .Some(x) { delivery_text(x, b.terminals) } else { [] } }
+
+/// When the person last moved the ticket to its assignee, unless it was assigned again since.
+priv fn moved_here(t: Ticket, w: Who) -> Option<i64> {
+    let .Some(trail) = t.trail else { return .None }
+    let .Some(to) = w.from else { return .None }
+    for i in 0..trail.len() {
+        let e = trail[trail.len() - 1 - i]
+        if e.what == What.Assigned { return .None }
+        if e.what == What.TerminalMoved && holds(e.whom, to.source) { return .Some(e.at) }
+    }
+    .None
+}
+
+fn assigned_els(b: Board, t: Ticket, l: Ticket, z: Zones, now: i64) -> Vec<El> {
+    if is_over(t) && l.assignee is .None { return [] }
+    // Sentences, each without its period.
+    let why: Vec<Vec<El>> = []
+    let name = el(.Span, "who", "").holds([name_el(own("Nobody yet"))])
+    let acts: Vec<El> = []
+    if l.assignee is .Some(a) {
+        name.kids = [name_el(who_name(a.who, b.terminals))]
+        if is_gone(b, l, a.who) { why.push([words(closed_text(a.who).strip_suffix(".") ?? "")]) }
+        if a.who.from is .Some(f) {
+            let seen = live_from(f, b.terminals)
+            if seen.live is .Some(live) && live.hint != "" { why.push([words(live.hint)]) }
+            if seen.other { why.push([words("A different agent is there now")]) }
+            name = terminal_line(seen)
+            acts = open_terminal(seen, "assignee")
+        }
+        let moved = moved_here(t, a.who)
+        if moved is .Some(at) { why.push([words("Moved here by you at ${z.clock_time(at, now)}")]) }
+        // A ticket moved here was given by whoever assigned it, also if that is the terminal that
+        // has it now.
+        let at = z.clock_time(a.at, now)
+        if moved is .None && a.who.from is .Some(f) && is_from(a.by, f.source) {
+            why.push([words("Took it at $at")])
+        } else {
+            why.push([words("Assigned by "), name_el(who_after(a.by, b.terminals)), words(" at $at")])
+        }
+        if a.who.kind == Being.Terminal && t.state == State.ForYou {
+            why.push([words(match t.kind {
+                .Decision => "Gets the ticket once you choose", .Review => "Gets the ticket once you approve", .Task => "Approving it finishes this ticket"
+            })])
+        }
+    } else if t.state == State.ForYou {
+        why.push([words(if t.kind == Kind.Decision { "Your answer finishes this ticket" } else { "Approving it finishes this ticket" })])
+    }
+    if !is_over(t) {
+        let change = press("", if l.assignee.is_some() { "Change" } else { "Assign" }, OPEN_ASSIGN, "", "assign")
+        if l.assignee.is_some() { change.attrs.push((.AriaLabel, "Change who this is assigned to")) }
+        acts.push(move change)
+    }
+    let said: Vec<El> = [move name]
+    if why.len() > 0 {
+        let line: Vec<El> = []
+        for sentence in move why {
+            if line.len() > 0 { line.push(words(" ")) }
+            line.append_move(move sentence)
+            line.push(words("."))
+        }
+        said.push(el(.Span, "why", "").holds(line))
+    }
+    let list: Vec<El> = [el(.H3, "", "Assigned to"), el(.Ul, "t-people", "").holds([el(.Li, "", "").holds([el(.Span, "", "").holds(said), el(.Span, "t-acts", "").holds(acts)])])]
+    if l.assignee is .Some(a) && is_gone(b, l, a.who) { list.append_move(move_els(b, l, a.who, "assigned")) }
+    list
+}
+
+/// `going` are the changes under way, if the rows can be taken away.
+priv fn link_card(b: Board, heading: str, found: Vec<u64>, number: u64, going: Option<Vec<Going>>) -> Vec<El> {
+    let list: Vec<El> = [el(.H3, "", heading)]
+    if found.len() == 0 { return list }
+    let rows: Vec<El> = []
+    for i in found {
+        let o = b.list.tickets[i].clone()
+        let row: Vec<El> = [press("t-link", "", OPEN_LINKED, "${o.number}", "$heading ${o.number}").holds([
+            state_tag(o.state), el(.Span, "t-number", "#${o.number}"), el(.Span, "t-title", o.title).auto()
+        ])]
+        if going is .Some(list) {
+            let busy = list.any(|g| g.sent.body.number == number && g.sent.change == Change.StopWaiting && g.sent.body.ticket == .Some(o.number))
+            row.push(remove(STOP_WAITING, "${o.number}", "stop ${o.number}", "Stop waiting on #${o.number}", busy))
+        }
+        rows.push(el(.Li, "", "").keyed("${o.number}").holds(row))
+    }
+    list.push(el(.Ul, "t-people t-links", "").holds(rows))
+    list
+}
+
+fn waits_els(b: Board, t: Ticket, l: Ticket, going: Vec<Going>) -> Vec<El> {
+    let waiting = waits_on(b.list.tickets, l)
+    if t.kind != Kind.Task || (is_over(t) && waiting.len() == 0) { return [] }
+    let list = link_card(b, "Waiting on", waiting, t.number, if is_over(t) { .None } else { .Some(going.clone()) })
+    if waiting.len() == 0 { list.push(el(.P, "t-hint", "This waits on no other ticket.")) }
+    if !is_over(t) { list.push(press("t-add", "Add", OPEN_WAIT_ON, "", "wait on").with(.AriaLabel, "Add a ticket this waits on")) }
+    list
+}
+
+fn unblocks_els(b: Board, t: Ticket) -> Vec<El> {
+    let held = unblocks(b.list.tickets, t.number)
+    if held.len() == 0 { [] } else { link_card(b, "Unblocks", held, t.number, .None) }
+}
+
+/// Which projects the ticket is in, and why.
+fn project_els(b: Board, l: Ticket) -> Vec<El> {
+    let projects = project_names(b.list, l)
+    let place = space_name(b.list, l)
+    let closed = find_space(b.list, space_key(l)) is .Some(s) && s.closed
+    let why: Vec<El> = []
+    if projects.len() > 0 && l.put_by is .Some(w) {
+        why = [words("Put here by "), name_el(who_after(w, b.terminals)), words(".")]
+    } else if b.list.projects_unreadable {
+        why.push(words("Shepherdr can't read its projects."))
+        if place != "" { why.append_move([words(" Its space is "), bold(place), words(".")]) }
+    } else if place == "" {
+        why.push(words("It has no space."))
+    } else if projects.len() > 0 {
+        why = [words("From its space, "), bold(place), words(if closed { ", which is closed." } else { "." })]
+    } else {
+        why = [words("Its space, "), bold(place), words(if closed { ", which is closed, has no project." } else { ", has no project." })]
+    }
+    let names: Vec<El> = []
+    for p in projects {
+        if names.len() > 0 { names.push(words(", ")) }
+        names.push(bold(p))
+    }
+    if names.len() == 0 { names.push(name_el(own("No project"))) }
+    let row = el(.Li, "", "").holds([el(.Span, "", "").holds([el(.Span, "who", "").holds([el(.Span, "", "").holds(names)]), el(.Span, "why", "").holds(why)])])
+    if !b.list.projects_unreadable { row.kids.push(press("", "Change", OPEN_PROJECT, "", "move").with(.AriaLabel, "Change the project")) }
+    [el(.H3, "", if projects.len() > 1 { "Projects" } else { "Project" }), el(.Ul, "t-people", "").holds([move row])]
+}
+
+fn watchers_els(b: Board, t: Ticket, l: Ticket, going: Vec<Going>, z: Zones, now: i64) -> Vec<El> {
+    let head = el(.H3, "", "Watchers")
+    let add = press("t-add", "Add a watcher", OPEN_WATCH, "", "add")
+    if l.watchers.len() == 0 { return [move head, el(.P, "t-hint", "Nobody is watching this ticket."), move add] }
+    let (waking, old) = (b.list.waking, b.list.old_core)
+    let rows: Vec<El> = []
+    for w in l.watchers {
+        let seen = live_from(w.from, b.terminals)
+        let why: Vec<str> = [match w.why {
+            .Asked => if t.kind == Kind.Task { "Created this" } else { "Asked this" }
+            .Assigned => "Assigned", .Itself => "Watching since ${z.clock_time(w.since, now)}", .Person => "Added by you", .Moved => "Moved here by you"
+        }]
+        let status: Option<core.model.home.Status> = if seen.live is .Some(live) { live.status } else { .None }
+        if seen.live is .Some(live) && live.hint != "" { why.push(live.hint.clone()) }
+        if seen.other { why.push("a different agent is there now") } else if seen.live.is_some() && status is .None { why.push("no agent there now") }
+        // With an old Herdr Core, the hint says that they aren't woken.
+        if !old || w.from.herdr != Herdr.Core {
+            if w.waiting {
+                why.push("Waiting to wake it")
+            } else if waking && !w.wakes && status.is_some() {
+                why.push(if w.from.herdr == Herdr.Tui { "Shepherdr doesn't wake Herdr TUI terminals" } else { "a different agent is there now" })
+            }
+        }
+        let hint = if seen.live is .Some(live) && live.hint != "" { ", ${live.hint}" } else { "" }
+        let busy = going.any(|g| g.sent.body.number == t.number && g.sent.body.watcher == .Some(w.from.source.clone()))
+        let acts = open_terminal(seen, w.from.source)
+        acts.push(remove(REMOVE_WATCHER, w.from.source, w.from.source, "Remove ${full_name(seen.from)}$hint from the watchers", busy))
+        rows.push(el(.Li, "", "").keyed(w.from.source).holds([
+            el(.Span, "", "").holds([terminal_line(seen), el(.Span, "why", std.text.join(why, " · "))])
+            el(.Span, "t-acts", "").holds(acts)
+        ]))
+    }
+    [move head, el(.Ul, "t-people", "").holds(rows), el(.P, "t-hint", watchers_hint(b, l)), move add]
+}
+
+/// Whether waking stopped because of too many wakes.
+fn has_stopped(b: Board, l: Ticket) -> bool { b.list.waking && !b.list.old_core && l.waking_stopped }
+
+fn watchers_hint(b: Board, l: Ticket) -> str {
+    if !b.list.waking { return "Waking is off. These agents see changes when they check." }
+    if b.list.old_core { return "Shepherdr doesn't wake these agents: that needs Herdr Core 0.1.20 or newer. They see changes when they check." }
+    if l.waking_stopped { return "Waking stopped after 10 wakes. An answer or a comment from you starts it again." }
+    let woken = woken_by(l.watchers, "")
+    let back = all_away(woken, b.terminals)
+    let more = if !back && woken.any(|f| is_away(f, b.terminals)) { " An agent that isn't there now is woken once it is back." } else { "" }
+    "Shepherdr wakes these agents when this ticket changes, ${when_woken(l, woken, false, back)}$more"
+}
+
+/// Everything that happened, the newest first. It keeps each terminal's name from that moment.
+fn trail_els(b: Board, t: Ticket, z: Zones, now: i64) -> Vec<El> {
+    let list: Vec<El> = []
+    if t.trail is .Some(trail) {
+        for j in 0..trail.len() {
+            let i = trail.len() - 1 - j
+            let e = trail[i].clone()
+            let line: Vec<El> = [el(.Time, "", z.clock_time(e.at, now))]
+            line.append_move(entry_els(b, t, e, i))
+            list.push(el(.Li, if e.who.kind == Being.Shepherdr { "minor" } else { "" }, "").keyed("$i").holds(line))
+        }
+    }
+    [el(.H3, "", "Trail"), el(.Ol, "t-trail", "").holds(list)]
+}
+
+/// Whether this start took up a task that its assignee had paused.
+priv fn resumed(t: Ticket, at: u64) -> bool {
+    let .Some(trail) = t.trail else { return false }
+    for j in 0..at {
+        let what = trail[at - 1 - j].what
+        if what == What.Started || what == What.Assigned { return false }
+        if what == What.Paused { return true }
+    }
+    false
+}
+
+/// What a change was to, such as `title, details and options`. The command calls a question's text
+/// its body.
+priv fn changed(t: Ticket, text: str) -> str {
+    let word = if t.kind == Kind.Task { "details" } else { "text" }
+    let parts = text.split_once("body") ?? std.text.Pair { before: text.clone(), after: "" }
+    let s = if text.contains("body") { "${parts.before}$word${parts.after}" } else { text.clone() }
+    let cut = s.rsplit_once(", ") ?? return s
+    if cut.after.contains(",") { s } else { "${cut.before} and ${cut.after}" }
+}
+
+priv fn quote(s: str) -> Vec<El> { if s == "" { [] } else { [el(.Q, "", s).auto()] } }
+
+priv fn entry_els(b: Board, t: Ticket, e: Entry, at: u64) -> Vec<El> {
+    let whom: Vec<El> = if e.whom is .Some(w) { [name_el(who_name(w, b.terminals))] } else { [] }
+    let mine = e.who.kind == Being.Person
+    let itself = e.whom is .Some(w) && w.from is .Some(f) && is_from(e.who, f.source)
+    // Most begin with who did it. The others return at once.
+    let (before, after): (str, Vec<El>) = match e.what {
+        .Sent => return with_name("Sent to ", whom, "")
+        .NotSent => return not_sent(if e.whom is .Some(w) { w.from.clone() } else { .None }, e.text, b.terminals)
+        .Unconfirmed => return with_name("Couldn't confirm that this reached ", whom, unconfirmed_why(e.text))
+        .Woke => return with_name("Woke ", whom, "")
+        .NotWoken => return with_name("Didn't wake ", whom, wake_why(e.text))
+        .WakeUnconfirmed => return with_name("Couldn't confirm waking ", whom, if e.text == "" { "" } else { wake_why(e.text) })
+        .WatcherClosed => return with_name("", whom, " closed, so it stopped watching")
+        .Watched => if mine && e.whom.is_some() { (" added ", with_name("", whom, " as a watcher")) } else {
+            return with_name("", if e.whom.is_some() { whom } else { [name_el(who_name(e.who, b.terminals))] }, " started watching")
+        }
+        .Created => (" created this", [])
+        .Asked => (if t.kind == Kind.Decision { " asked you to decide" } else { " asked you to review" }, [])
+        .QuestionChanged | .TaskChanged => (" changed the ${changed(t, e.text)}", [])
+        .AskedAgain => (if e.text == "" { " asked you again" } else { " asked you again, and changed the ${changed(t, e.text)}" }, [])
+        .Answered => {
+            let note = if e.answer is .Some(a) { a.note.clone() } else { "" }
+            if e.answer is .Some(a) && a.kind == Verdict.Choice {
+                let said: Vec<El> = [el(.Bdi, "", a.option)]
+                said.append_move(quote(note))
+                (" chose ", move said)
+            } else {
+                (if e.answer is .Some(a) && a.kind == Verdict.Approved { " approved this" } else { " asked for changes" }, quote(note))
+            }
+        }
+        .Commented => (" commented", [markdown(e.text)])
+        .FileLinked => (" linked ", [el(.Bdi, "", e.text)])
+        .Assigned => if e.whom is .Some(w) {
+            if itself { (" took this", []) } else { (" assigned this to ", [name_el(who_after(w, b.terminals))]) }
+        } else if e.text != "" {
+            (" assigned this to nobody, because the terminal it was assigned to had closed", [])
+        } else {
+            (if mine { " assigned this to nobody" } else { " gave this up" }, [])
+        }
+        .TerminalMoved => {
+            let line: Vec<El> = if e.was is .Some(w) { [name_el(who_name(w, b.terminals))] } else { [] }
+            line.push(words(" to "))
+            line.append_move(move whom)
+            (" moved this from ", move line)
+        }
+        .Moved => if e.text != "" { (" moved this to the project ", [bold(e.text)]) } else {
+            (if space_key(t) != "" { " made this follow its space again" } else { " took this out of its project" }, [])
+        }
+        .Started => (if resumed(t, at) { " started this again" } else { " started this" }, [])
+        .Paused => (" paused this", [])
+        .ReviewAsked => (" asked you to review this", quote(e.text))
+        .ReviewWithdrawn => (" took the review back", [])
+        .WaitsOn => (" made this wait on #${e.ticket ?? 0}", [])
+        .WaitsOnRemoved => (" took away the wait on #${e.ticket ?? 0}", [])
+        .Unblocked => (" ${if e.text == "dropped" { "dropped" } else { "finished" }} #${e.ticket ?? 0}, so nothing holds this up now", [])
+        .Finished => (" finished this", [])
+        .Dropped => (" dropped this", [])
+        .Unwatched => (" stopped watching", [])
+        .WatcherRemoved => (" removed ", with_name("", whom, " from the watchers"))
+    }
+    let line: Vec<El> = [name_el(who_name(e.who, b.terminals)), words(before)]
+    line.append_move(move after)
+    line
+}
+
+priv fn with_name(before: str, name: Vec<El>, after: str) -> Vec<El> {
+    let line: Vec<El> = if before == "" { [] } else { [words(before)] }
+    for n in name { line.push(n.clone()) }
+    if after != "" { line.push(words(after)) }
+    line
+}

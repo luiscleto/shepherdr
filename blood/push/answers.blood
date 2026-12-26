@@ -1,0 +1,55 @@
+/// The page's messages about notifications, without HTTP.
+namespace push
+
+/// What the page asks about its own browser: its choices, or to forget it.
+@derive(core.json.Data)
+pub struct AskAbout { pub endpoint: str }
+
+@derive(core.json.Data)
+pub struct AskSave { pub events: Choices, pub subscription: FromBrowser }
+
+/// The most bytes of a request.
+pub const MOST_REQUEST: u64 = 16 << 10
+
+/// Reads `{}`, `AskAbout` or `AskSave`.
+pub fn read_request<T: core.json.Data>(body: [u8]) -> T fails { Broken } {
+    if body.len() > MOST_REQUEST { fail broken("the request is too large") }
+    let x: T = core.json.Data.blank()
+    let end = core.json.fill(mut x, body, .Strict) catch { _ => fail broken("the request can't be read") }
+    if !core.json.ends(body, end) { fail broken("the request can't be read") }
+    x
+}
+
+@derive(core.json.Data)
+pub struct Nothing {}
+
+@derive(core.json.Data)
+priv struct SetupAnswer { @core.json.Data(omit) contact: str, @core.json.Data(omit) public_key: str, setup: bool }
+@derive(core.json.Data)
+priv struct Unavailable { setup: bool, unavailable: bool }
+@derive(core.json.Data)
+priv struct Known { enabled: bool, events: Choices }
+@derive(core.json.Data)
+priv struct Off { enabled: bool }
+@derive(core.json.Data)
+priv struct Refused { error: str }
+
+priv fn written<T: core.json.Data>(x: T) -> str { core.text.owned((core.json.write(x, .Line) ?? std.bytes.Bytes.new()).view_of()) }
+
+/// `Manager.setup`'s answer. If that fails, `unavailable` goes out with status 503.
+pub fn setup_answer(s: Option<Setup>) -> str {
+    if s is .Some(s) { return written(SetupAnswer { contact: s.contact.clone(), public_key: s.public_key.clone(), setup: true }) }
+    written(SetupAnswer { contact: "", public_key: "", setup: false })
+}
+
+pub fn unavailable() -> str { written(Unavailable { setup: false, unavailable: true }) }
+
+/// `Manager.look`'s answer.
+pub fn look_answer(c: Option<Choices>) -> str { written(Known { enabled: c is .Some(_), events: c ?? Choices.usual() }) }
+
+pub fn saved_answer(events: Choices) -> str { written(Known { enabled: true, events }) }
+
+pub fn removed_answer() -> str { written(Off { enabled: false }) }
+
+/// For everything that went wrong, with status 400. Without a sign-in `serve` answers before this.
+pub fn refused_answer() -> str { written(Refused { error: "The notification request could not be completed." }) }

@@ -1,0 +1,130 @@
+/// Tickets: two switches that every device shares. Their elements stay the same while the page is
+/// open, so what arrives while Settings is open changes only the boxes.
+namespace page.settings
+
+/// The browser's clock for a switch has this key, or the next one. It goes to `View.waited`.
+pub const WAITS: u32 = 40
+
+pub fn is_wait(key: u32) -> bool { key == WAITS || key == WAITS + 1 }
+
+/// How long the server has, in milliseconds.
+priv const PATIENCE: f64 = 15_000.0
+priv const NAMES: [str; 2] = ["waking", "assigning"]
+
+struct Switch {
+    root: page.dom.Node, box: page.dom.Node, feedback: page.dom.Node
+    /// As Shepherdr last said, or nothing while there are no tickets.
+    on: Option<bool>
+    /// What is being saved, and the number it was sent with, or 0.
+    to: bool, key: u32
+}
+
+fn no_switch() -> Switch { Switch { root: page.dom.NONE, box: page.dom.NONE, feedback: page.dom.NONE, on: .None, to: false, key: 0 } }
+
+fn View.has_tickets(v: View) -> bool { v.switches[0].on.is_some() }
+
+/// What Shepherdr says of the switches, `waking` and then `assigning`, or nothing without tickets.
+pub fn View.tell_switches(mut v: View, mut d: page.dom.Tree, on: Option<(bool, bool)>) {
+    let had = v.has_tickets()
+    for i in 0..2 {
+        v.switches[i].on = if on is .Some(x) { .Some(if i == 0 { x.0 } else { x.1 }) } else { .None }
+        if v.switches[i].key == 0 { v.show_switch(mut d, i) }
+    }
+    if v.open && had != v.has_tickets() { v.draw(mut d, .None) }
+}
+
+priv fn View.show_switch(v: View, mut d: page.dom.Tree, i: u64) {
+    if v.switches[i].box != page.dom.NONE { d.out.check(v.switches[i].box, v.switches[i].on == .Some(true)) }
+}
+
+fn View.fill_tickets(mut v: View, mut d: page.dom.Tree, content: page.dom.Node) {
+    for i in 0..2 {
+        if v.switches[i].root == page.dom.NONE { v.make_switch(mut d, i) }
+        d.put(v.switches[i].root, content, page.dom.NONE)
+    }
+}
+
+priv fn View.make_switch(mut v: View, mut d: page.dom.Tree, i: u64) {
+    let name = NAMES[i]
+    let root = d.make(.Div, "settings-$name", "")
+    let field = d.make(.Label, "settings-choice", "")
+    let box = d.make(.Input, "", "")
+    d.attr(box, .Type, "checkbox")
+    d.attr(box, .AriaDescribedby, "settings-$name-hint")
+    let label = d.make(.Span, "", if i == 0 { "Wake watching agents" } else { "Let agents assign tickets to each other" })
+    d.add(field, [box, label])
+    let hint = d.make(.P, "notification-scope settings-choice-hint", if i == 0 {
+        "When a ticket changes, Shepherdr tells the agents watching it once they're idle or done, or right away for the agent assigned to it. It types without a tap, so it can also submit text left unfinished in their terminal. Applies to every device."
+    } else {
+        "An agent can give a ticket to another agent. While Wake watching agents is on, Shepherdr then types its one-line notice in that agent's terminal, even if that agent never watched the ticket. Applies to every device."
+    })
+    d.attr(hint, .Id, "settings-$name-hint")
+    let feedback = d.make(.P, "notification-feedback", "")
+    d.attr(feedback, .Role, "status")
+    d.flag(feedback, .Hidden, true)
+    d.add(root, [field, hint, feedback])
+    v.switches[i].root = root
+    v.switches[i].box = box
+    v.switches[i].feedback = feedback
+    v.show_switch(mut d, i)
+}
+
+/// Whether this is a box that is being saved. It only looks disabled: one that is would lose the
+/// focus, and Escape would no longer close Settings.
+fn View.is_saving(v: View, target: page.dom.Node) -> bool {
+    for s in v.switches { if target != page.dom.NONE && s.box == target && s.key != 0 { return true } }
+    false
+}
+
+fn View.turn_switch(mut v: View, mut d: page.dom.Tree, target: page.dom.Node, on: bool) {
+    for i in 0..2 {
+        if v.switches[i].box != target || target == page.dom.NONE || v.switches[i].key != 0 { continue }
+        let key = v.notices.next_key()
+        v.switches[i].key = key
+        v.switches[i].to = on
+        d.attr(target, .AriaDisabled, "true")
+        d.flag(v.switches[i].feedback, .Hidden, true)
+        d.out.post(ASKS + key, "/api/tickets/${NAMES[i]}", if on { "{\"on\":true}" } else { "{\"on\":false}" })
+        d.out.wait(WAITS + i.to_u32(), PATIENCE)
+    }
+}
+
+/// Gives whether this was the answer for a switch.
+fn View.switch_replied(mut v: View, mut d: page.dom.Tree, key: u32, status: u32, text: str) -> bool {
+    for i in 0..2 {
+        if v.switches[i].key != key { continue }
+        d.out.stop_wait(WAITS + i.to_u32())
+        let said: Option<core.json.Object<core.json.Raw>> = if status == 0 { .None } else { core.json.read(text, .Whole) ?? .None }
+        let problem = if said is .Some(o) {
+            if status >= 200 && status < 300 { "" } else { reason(o) }
+        } else { "Shepherdr couldn't be reached. Try again." }
+        v.settle(mut d, i, problem)
+        return true
+    }
+    false
+}
+
+/// What the server says is wrong, as a sentence.
+priv fn reason(o: core.json.Object<core.json.Raw>) -> str {
+    let text = if o.entries.get_view("text") is .Some(raw) { core.json.read<str>(raw.doc, .Whole) ?? "" } else { "" }
+    if text == "" { "That didn't work. Try again." } else { "${capital(core.text.plain_line(text))}." }
+}
+
+/// The clock of a switch has run out.
+pub fn View.waited(mut v: View, mut d: page.dom.Tree, key: u32) {
+    for i in 0..2 {
+        if key == WAITS + i.to_u32() && v.switches[i].key != 0 {
+            v.settle(mut d, i, "Shepherdr took too long to answer, so this may not be saved. Try again.")
+        }
+    }
+}
+
+/// The box shows a choice only once Shepherdr has confirmed it.
+priv fn View.settle(mut v: View, mut d: page.dom.Tree, i: u64, problem: str) {
+    v.switches[i].key = 0
+    if problem == "" { v.switches[i].on = .Some(v.switches[i].to) }
+    d.unset(v.switches[i].box, .AriaDisabled)
+    v.show_switch(mut d, i)
+    d.text(v.switches[i].feedback, problem)
+    d.flag(v.switches[i].feedback, .Hidden, problem == "")
+}

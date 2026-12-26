@@ -1,0 +1,369 @@
+/// What Home shows of a Herdr's state, and the names of its rows.
+namespace page.home
+
+@derive(Copy, Eq)
+pub enum Herdr { Tui, Core }
+
+/// All terminals, or only the agents of one kind.
+@derive(Copy, Eq)
+pub enum Mode { All, Blocked, Error, Pinned }
+
+/// How lately the server was heard.
+@derive(Copy, Eq)
+pub enum Reach { Current, Reconnecting, Offline }
+
+/// A space's place in Home's list, or a worktree's inside a workspace.
+@derive(Copy, Eq)
+pub struct Space { outer: u64, inner: Option<u64> }
+
+/// A terminal's place in Home.
+@derive(Copy, Eq)
+pub struct Spot { space: Space, tab: u64, terminal: u64 }
+
+/// A space with the tabs and terminals of it that a filter or a view leaves. Tabs with nothing
+/// left aren't here.
+pub struct Shown { at: Space, tabs: Vec<Group>, inner: Vec<Shown> }
+
+pub struct Group { tab: u64, terminals: Vec<u64> }
+
+/// Which row of Home stands for a terminal: its own, or the one whose picker lists it.
+@derive(Eq)
+pub enum RowOf { Pane(str), Picker(str) }
+
+pub const STATUSES: [core.model.home.Status; 6] = [.Working, .Blocked, .Error, .Idle, .Done, .Unknown]
+
+pub fn word(s: core.model.home.Status) -> str {
+    match s { .Working => "working", .Blocked => "blocked", .Error => "error", .Idle => "idle", .Done => "done", .Unknown => "unknown" }
+}
+
+pub fn count(c: core.model.home.AgentCounts, s: core.model.home.Status) -> u64 {
+    match s { .Working => c.working, .Blocked => c.blocked, .Error => c.error, .Idle => c.idle, .Done => c.done, .Unknown => c.unknown }
+}
+
+/// The counts that aren't 0, such as `1 working, 2 idle`.
+pub fn totals(c: core.model.home.AgentCounts) -> str {
+    let s = ""
+    for status in STATUSES {
+        let n = count(c, status)
+        if n == 0 { continue }
+        if s != "" { s.push(", ") }
+        s.push("$n ${word(status)}")
+    }
+    s
+}
+
+pub fn no_counts() -> core.model.home.AgentCounts {
+    core.model.home.AgentCounts { working: 0, blocked: 0, error: 0, idle: 0, done: 0, unknown: 0 }
+}
+
+pub fn empty_home() -> core.model.home.Home {
+    core.model.home.Home { actions: .None, app_window: .None, blocked_count: 0, error_count: 0, working_count: 0, workspaces: [] }
+}
+
+/// A Herdr nothing is known about yet.
+pub fn empty_side() -> core.model.home.Side {
+    core.model.home.Side {
+        connection: .Reconnecting, detail: "", gap: 0, has_home: false, herdr_version: "", home: empty_home(), last_known: false, can_open_terminals: false
+    }
+}
+
+pub fn herdr_name(h: Herdr) -> str { match h { .Tui => "Herdr TUI", .Core => "Herdr Core" } }
+
+pub fn space_word(h: Herdr) -> str { match h { .Tui => "workspace", .Core => "space" } }
+
+/// Shepherdr has finished its first attempt to reach this Herdr.
+pub fn is_settled(s: core.model.home.Side) -> bool { s.connection != core.model.home.Connection.Reconnecting || s.has_home }
+
+/// Shepherdr has had a Home from this Herdr, or it answers but can't be used.
+pub fn is_present(s: core.model.home.Side) -> bool { s.has_home || s.connection == core.model.home.Connection.Incompatible }
+
+/// Which Herdr Home shows first: none until both are settled, then the one this browser chose
+/// if it is present, then Herdr Core if it is, else the TUI.
+pub fn choose(s: core.model.home.State, chosen: Option<Herdr>) -> Option<Herdr> {
+    if !is_settled(s.tui) || !is_settled(s.core) { return .None }
+    if chosen is .Some(h) && is_present(side(s, h)) { return .Some(h) }
+    .Some(if is_present(s.core) { .Core } else { .Tui })
+}
+
+pub fn side(s: core.model.home.State, h: Herdr) -> view core.model.home.Side from { s } {
+    match h { .Tui => s.tui, .Core => s.core }
+}
+
+// Home changes all the time, so a place in it may be of an older one. These look before they read.
+
+pub fn space(h: core.model.home.Home, at: Space) -> Option<view core.model.home.Workspace> from { h } {
+    let .Some(w) = h.workspaces.get_view(at.outer) else { return .None }
+    let .Some(i) = at.inner else { return .Some(w) }
+    let .Some(list) = w.worktrees else { return .None }
+    list.get_view(i)
+}
+
+pub fn tab(h: core.model.home.Home, s: Spot) -> Option<view core.model.home.Tab> from { h } {
+    let .Some(w) = space(h, s.space) else { return .None }
+    w.tabs.get_view(s.tab)
+}
+
+pub fn terminal(h: core.model.home.Home, s: Spot) -> Option<view core.model.home.Terminal> from { h } {
+    let .Some(t) = tab(h, s) else { return .None }
+    t.terminals.get_view(s.terminal)
+}
+
+/// All spaces, worktrees right after their workspace.
+pub fn spaces(h: core.model.home.Home) -> Vec<Space> {
+    let list: Vec<Space> = []
+    for i in 0..h.workspaces.len() {
+        list.push(Space { outer: i, inner: .None })
+        if h.workspaces[i].worktrees is .Some(inner) { for j in 0..inner.len() { list.push(Space { outer: i, inner: .Some(j) }) } }
+    }
+    list
+}
+
+pub fn terminals(h: core.model.home.Home) -> Vec<Spot> {
+    let list: Vec<Spot> = []
+    for s in spaces(h) {
+        let .Some(w) = space(h, s) else { continue }
+        for t in 0..w.tabs.len() { for i in 0..w.tabs[t].terminals.len() { list.push(Spot { space: s, tab: t, terminal: i }) } }
+    }
+    list
+}
+
+pub fn find_space(h: core.model.home.Home, id: str) -> Option<Space> {
+    for s in spaces(h) { if space(h, s) is .Some(w) && w.id == id { return .Some(s) } }
+    .None
+}
+
+pub fn find_terminal(h: core.model.home.Home, pane: str) -> Option<Spot> {
+    for s in terminals(h) { if terminal(h, s) is .Some(t) && t.pane_id == pane { return .Some(s) } }
+    .None
+}
+
+/// The first terminal of a space, for one with only that.
+pub fn first_terminal(w: core.model.home.Workspace, at: Space) -> Option<Spot> {
+    for i in 0..w.tabs.len() { if w.tabs[i].terminals.len() > 0 { return .Some(Spot { space: at, tab: i, terminal: 0 }) } }
+    .None
+}
+
+pub fn is_pinned(t: core.model.home.Terminal) -> bool { t.agent is .Some(a) && a.pinned is .Some(true) }
+
+/// Whether a terminal belongs in this view of Home.
+pub fn in_view(t: core.model.home.Terminal, m: Mode) -> bool {
+    let .Some(a) = t.agent else { return m == Mode.All }
+    match m {
+        .All => true
+        .Blocked => a.status == core.model.home.Status.Blocked
+        .Error => a.status == core.model.home.Status.Error
+        .Pinned => is_pinned(t)
+    }
+}
+
+pub fn pinned_count(h: core.model.home.Home) -> u64 {
+    let n: u64 = 0
+    for s in terminals(h) { if terminal(h, s) is .Some(t) && is_pinned(t) { n += 1 } }
+    n
+}
+
+/// How many agents a view of Home has.
+pub fn view_count(m: Mode, h: core.model.home.Home) -> u64 {
+    match m { .All => 0, .Blocked => h.blocked_count, .Error => h.error_count, .Pinned => pinned_count(h) }
+}
+
+pub fn terminal_count(w: core.model.home.Workspace) -> u64 {
+    let n: u64 = 0
+    for t in w.tabs { n += t.terminals.len() }
+    n
+}
+
+/// Several tabs of it have terminals.
+pub fn shows_tabs(w: core.model.home.Workspace) -> bool {
+    let n: u64 = 0
+    for t in w.tabs { if t.terminals.len() > 0 { n += 1 } }
+    n > 1
+}
+
+/// In Herdr Core a space with several tabs lists them as rows under it. Otherwise it is one row
+/// with a picker.
+pub fn lists_tabs(h: Herdr, w: core.model.home.Workspace) -> bool { h == Herdr.Core && shows_tabs(w) }
+
+/// The tabs with terminals in this view, each with those.
+pub fn groups(w: core.model.home.Workspace, m: Mode) -> Vec<Group> {
+    let list: Vec<Group> = []
+    for i in 0..w.tabs.len() {
+        let left = [j for j in 0..w.tabs[i].terminals.len() if in_view(w.tabs[i].terminals[j], m)]
+        if left.len() > 0 { list.push(Group { tab: i, terminals: move left }) }
+    }
+    list
+}
+
+pub fn group_count(list: Vec<Group>) -> u64 {
+    let n: u64 = 0
+    for g in list { n += g.terminals.len() }
+    n
+}
+
+/// Everything in Home, as a filter that leaves all would.
+pub fn everything(h: core.model.home.Home) -> Vec<Shown> {
+    let list: Vec<Shown> = []
+    for i in 0..h.workspaces.len() {
+        let w = h.workspaces[i]
+        let inner: Vec<Shown> = []
+        if w.worktrees is .Some(trees) {
+            for j in 0..trees.len() { inner.push(Shown { at: Space { outer: i, inner: .Some(j) }, tabs: groups(trees[j], .All), inner: [] }) }
+        }
+        list.push(Shown { at: Space { outer: i, inner: .None }, tabs: groups(w, .All), inner: move inner })
+    }
+    list
+}
+
+pub fn tab_counts(t: core.model.home.Tab) -> core.model.home.AgentCounts {
+    let c = no_counts()
+    for one in t.terminals {
+        let .Some(a) = one.agent else { continue }
+        match a.status {
+            .Working => c.working += 1
+            .Blocked => c.blocked += 1
+            .Error => c.error += 1
+            .Idle => c.idle += 1
+            .Done => c.done += 1
+            .Unknown => c.unknown += 1
+        }
+    }
+    c
+}
+
+/// Names one tab's row. IDs may hold anything, so this is a JSON list.
+pub fn tab_key(space: str, tab: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('[')
+    push_quoted(mut b, space)
+    b.push_byte(',')
+    push_quoted(mut b, tab)
+    b.push_byte(']')
+    b.to_str() ?? ""
+}
+
+/// Writes a text as JavaScript's `JSON.stringify` does.
+priv fn push_quoted(mut to: std.bytes.Bytes, s: str) {
+    to.push_byte('"')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        match c {
+            '"' => to.push_str("\\\"")
+            '\\' => to.push_str("\\\\")
+            8 => to.push_str("\\b")
+            9 => to.push_str("\\t")
+            10 => to.push_str("\\n")
+            12 => to.push_str("\\f")
+            13 => to.push_str("\\r")
+            _ => if c < 32 {
+                to.push_str(if c < 16 { "\\u000" } else { "\\u001" })
+                to.push_byte("0123456789abcdef".byte((c % 16).to_u64()))
+            } else {
+                to.push_byte(c)
+            }
+        }
+    }
+    to.push_byte('"')
+}
+
+pub fn row_of(h: core.model.home.Home, s: Spot, herdr: Herdr) -> Option<RowOf> {
+    let .Some(w) = space(h, s.space) else { return .None }
+    let .Some(t) = tab(h, s) else { return .None }
+    let .Some(one) = terminal(h, s) else { return .None }
+    let pane = one.pane_id.clone()
+    if lists_tabs(herdr, w) { return .Some(if t.terminals.len() == 1 { .Pane(pane) } else { .Picker(tab_key(w.id, t.id)) }) }
+    .Some(if terminal_count(w) == 1 { .Pane(pane) } else { .Picker(w.id.clone()) })
+}
+
+/// A terminal's row as it is read out.
+pub fn spoken(w: core.model.home.Workspace, in_tab: core.model.home.Tab, t: core.model.home.Terminal, tabs: bool, herdr: Herdr) -> str {
+    let text = "Open ${t.title}, ${space_word(herdr)} ${w.label}"
+    if tabs { text.push(", tab ${in_tab.label}") }
+    if t.agent is .Some(a) {
+        if a.name != "" && a.name != t.title { text.push(", ${a.name}") }
+        text.push(", ${word(a.status)}")
+        if is_pinned(t) { text.push(", pinned") }
+    }
+    text
+}
+
+/// The row of a tab with one terminal as it is read out.
+pub fn spoken_tab(w: core.model.home.Workspace, in_tab: core.model.home.Tab, t: core.model.home.Terminal) -> str {
+    let label = in_tab.label.clone()
+    let text = "Open $label, space ${w.label}"
+    if t.title != label { text.push(", ${t.title}") }
+    if t.agent is .Some(a) {
+        if a.name != "" && a.name != t.title && a.name != label { text.push(", ${a.name}") }
+        text.push(", ${word(a.status)}")
+        if is_pinned(t) { text.push(", pinned") }
+    }
+    text
+}
+
+/// Every name the filter looks at.
+pub fn names(h: core.model.home.Home) -> Vec<str> {
+    let list: Vec<str> = []
+    for at in spaces(h) {
+        let .Some(w) = space(h, at) else { continue }
+        list.push(w.label.clone())
+        for t in w.tabs {
+            list.push(t.label.clone())
+            for one in t.terminals {
+                list.push(one.title.clone())
+                if one.agent is .Some(a) { list.push(a.name.clone()) }
+            }
+        }
+    }
+    list
+}
+
+/// Home with only what has `query` in its name. `lowered` has every name in lower case, and
+/// `query` is in lower case already.
+pub fn filtered(h: core.model.home.Home, query: str, lowered: std.SecureMap<str, str>) -> Vec<Shown> {
+    let list: Vec<Shown> = []
+    for whole in move everything(h) {
+        if filter_space(h, move whole, query, lowered) is .Some(one) { list.push(one) }
+    }
+    list
+}
+
+priv fn filter_space(h: core.model.home.Home, move whole: Shown, query: str, lowered: std.SecureMap<str, str>) -> Option<Shown> {
+    let .Some(w) = space(h, whole.at) else { return .None }
+    if matches(w.label, query, lowered) { return .Some(move whole) }
+    let tabs: Vec<Group> = []
+    for g in whole.tabs {
+        let .Some(t) = w.tabs.get_view(g.tab) else { continue }
+        let all = shows_tabs(w) && matches(t.label, query, lowered)
+        let left = [i for i in g.terminals if all || (t.terminals.get_view(i) is .Some(one) && fits(one, query, lowered))]
+        if left.len() > 0 { tabs.push(Group { tab: g.tab, terminals: move left }) }
+    }
+    let inner: Vec<Shown> = []
+    for one in move whole.inner { if filter_space(h, move one, query, lowered) is .Some(left) { inner.push(left) } }
+    if tabs.len() == 0 && inner.len() == 0 { return .None }
+    .Some(Shown { at: whole.at, tabs: move tabs, inner: move inner })
+}
+
+priv fn fits(t: core.model.home.Terminal, query: str, lowered: std.SecureMap<str, str>) -> bool {
+    matches(t.title, query, lowered) || (t.agent is .Some(a) && matches(a.name, query, lowered))
+}
+
+priv fn matches(name: str, query: str, lowered: std.SecureMap<str, str>) -> bool {
+    lowered.get_view_str(name) is .Some(low) && low.contains(query)
+}
+
+/// Without the space around it, as JavaScript's `trim` sees space.
+pub fn trimmed(s: str) -> str {
+    core.text.owned(core.text.trim_by(s, |c| (c >= 9 && c <= 13) || c == 32 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
+        c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF))
+}
+
+/// The repository folders open in the Herdr TUI, then in Herdr Core, each once. A Herdr that isn't
+/// live adds none.
+pub fn folders(sides: core.model.home.State) -> Vec<str> {
+    let list: Vec<str> = []
+    for h in [Herdr.Tui, .Core] {
+        let s = side(sides, h)
+        if s.connection != core.model.home.Connection.Live || s.last_known { continue }
+        for w in s.home.workspaces { if w.checkout_path is .Some(path) && !list.contains(path) { list.push(path.clone()) } }
+    }
+    list
+}

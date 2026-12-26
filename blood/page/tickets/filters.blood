@@ -1,0 +1,126 @@
+/// What the tickets can be filtered by, as rows to pick from.
+namespace page.tickets
+
+/// A row under its heading, if it starts one. `hint` tells it from others with the same name.
+pub struct FilterRow { filter: Option<Filter>, heading: str, hint: str }
+
+/// Who has unfinished tickets: the person, each terminal, and nobody. Terminals are in Home's order,
+/// and after them those that aren't there now, the last assigned first.
+priv struct Holder { at: i64, hint: str, name: str, numbers: Vec<u64>, place: u64, to: Terminal }
+
+priv fn holders(b: Board) -> Vec<Holder> {
+    let found: Vec<Holder> = []
+    for t in b.list.tickets {
+        if is_over(t) { continue }
+        let .Some(a) = t.assignee else { continue }
+        let .Some(f) = a.who.from else { continue }
+        let known = false
+        for h in mut found {
+            if h.to.source != f.source { continue }
+            h.at = std.num.max(h.at, a.at)
+            h.numbers.push(t.number)
+            known = true
+        }
+        if known { continue }
+        let to = Terminal { herdr: f.herdr, source: f.source.clone(), pane: "", id: "", agent: "" }
+        let (hint, place) = ("", b.terminals.len())
+        if live_from(f, b.terminals).live is .Some(l) {
+            to.pane = l.pane.clone()
+            to.id = l.id.clone()
+            hint = l.hint.clone()
+            for i in 0..b.terminals.len() { if live_key(b.terminals[i]) == live_key(l) { place = i } }
+        }
+        let name = filter_name(b.list, .Some(.Terminal(to.clone())), b.terminals, b.herdrs, b.word)
+        if to.pane == "" && name.closed { hint = "Closed" }
+        found.push(Holder { at: a.at, hint, name: name.name.clone(), numbers: [t.number], place, to })
+    }
+    found.sort_by(|x, y| if x.place != y.place { std.Ord.cmp(x.place, y.place) } else { std.Ord.cmp(y.at, x.at) })
+    found
+}
+
+/// Tells a space from others with the same name, and says what it is a worktree of.
+pub fn space_hint(l: List, s: Space) -> str {
+    let parts: Vec<str> = []
+    if s.parent is .Some(up) && find_space(l, up) is .Some(p) { parts.push("Worktree of ${p.name}") }
+    if !s.closed {
+        let same = [o.clone() for o in l.spaces if !o.closed && o.name == s.name]
+        if same.any(|o| o.herdr != s.herdr) { parts.push(match s.herdr { .Core => "Herdr Core", .Tui => "Herdr TUI" }) }
+        let here = [o.key.clone() for o in same if o.herdr == s.herdr]
+        for i in 0..here.len() { if here.len() > 1 && here[i] == s.key { parts.push("${i + 1} of ${here.len()} in Home's order") } }
+    }
+    std.text.join(parts, " · ")
+}
+
+pub fn filter_rows(b: Board) -> Vec<FilterRow> {
+    let rows: Vec<FilterRow> = [FilterRow { filter: .None, heading: "", hint: "" }]
+    if !b.list.projects_unreadable {
+        for i in 0..b.list.projects.len() {
+            rows.push(FilterRow { filter: .Some(.Project(b.list.projects[i].id.clone())), heading: if i == 0 { "Projects" } else { "" }, hint: "" })
+        }
+        rows.push(FilterRow { filter: .Some(.Project("none")), heading: "", hint: "" })
+        let heading = if b.word == "space" { "Spaces" } else { "Workspaces" }
+        for s in b.list.spaces {
+            if s.closed { continue }
+            rows.push(FilterRow { filter: .Some(.Space(s.key.clone())), heading, hint: space_hint(b.list, s) })
+            heading = ""
+        }
+        if filtered(b.list, .Some(.Space("closed"))).len() > 0 { rows.push(FilterRow { filter: .Some(.Space("closed")), heading: "", hint: "" }) }
+    }
+    rows.push(FilterRow { filter: .Some(.You), heading: "Assigned", hint: "" })
+    let all = holders(b)
+    for h in all {
+        let hints: Vec<str> = if h.hint == "" { [] } else { [h.hint.clone()] }
+        // Only their tickets tell closed terminals with the same name apart.
+        if h.to.pane == "" && all.any(|o| o.to != h.to && o.to.pane == "" && o.name == h.name) {
+            let numbers = h.numbers.clone()
+            numbers.sort()
+            hints.push(number_list(numbers))
+        }
+        rows.push(FilterRow { filter: .Some(.Terminal(h.to.clone())), heading: "", hint: std.text.join(hints, " · ") })
+    }
+    rows.push(FilterRow { filter: .Some(.Nobody), heading: "", hint: "" })
+    rows
+}
+
+fn filter_els(b: Board, rows: Vec<FilterRow>, now: Option<Filter>) -> El {
+    let list: Vec<El> = []
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if r.heading != "" { list.push(el(.H3, "", r.heading)) }
+        let n = filter_name(b.list, r.filter, b.terminals, b.herdrs, b.word)
+        // Only an assignee's row has words of Shepherdr's before the name: the headings say what the
+        // others are.
+        let line: Vec<El> = if n.name == "" { [name_el(own(n.own))] } else if r.filter is .Some(.Terminal(_)) { [name_el(own(n.own)), words(" "), bold(n.name)] } else { [bold(n.name)] }
+        if r.hint != "" { line.push(el(.Small, "", r.hint)) }
+        let kids: Vec<El> = [el(.Span, "", "").holds(line)]
+        let count = for_you(b.list.tickets, filtered(b.list, r.filter)).len()
+        if count > 0 { kids.push(el(.Span, "t-count", "$count for you")) }
+        let row = press("", "", CHOOSE_FILTER, "$i", "").holds(kids)
+        if same_filter(r.filter, now) { row.attrs.push((.AriaCurrent, "true")) }
+        list.push(move row)
+    }
+    el(.Div, "t-pick t-filters", "").holds(list)
+}
+
+/// What the filter button says, for the eye and for a screen reader.
+fn filter_label(n: FilterName) -> (El, str) {
+    let line: Vec<El> = if n.name == "" { [name_el(own(n.own))] } else { [el(.Small, "", "${n.own} "), bold(n.name)] }
+    if n.closed { line.push(el(.Small, "", " · Closed")) }
+    (el(.Span, "", "").holds(line), "Show: ${n.own}${if n.name == "" { "" } else { " ${n.name}" }}${if n.closed { " · Closed" } else { "" }}")
+}
+
+/// The unfinished tickets that this one could wait on too, the newest first, and whether others are
+/// left out because they wait on it already: that would be a circle.
+fn can_wait_on(list: Vec<Ticket>, t: Ticket) -> (Vec<u64>, bool) {
+    let behind: Vec<u64> = [t.number]
+    let i = 0u64
+    while i < behind.len() {
+        for j in unblocks(list, behind[i]) { if !behind.contains(list[j].number) { behind.push(list[j].number) } }
+        i += 1
+    }
+    let others = [i for i in 0..list.len() if list[i].number != t.number && !is_over(list[i]) && !t.waits_on.contains(list[i].number)]
+    let free = [i for i in others if !behind.contains(list[i].number)]
+    free.sort_by(|a, b| std.Ord.cmp(list[b].number, list[a].number))
+    let circles = free.len() < others.len()
+    (free, circles)
+}

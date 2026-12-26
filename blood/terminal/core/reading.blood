@@ -1,0 +1,126 @@
+/// What Reader shows: a terminal's output so far, from the first paint of a short attach that
+/// only watches. It never changes the terminal's size.
+namespace terminal.core
+
+/// Why there is nothing to read, with what today's Shepherdr answers.
+@derive(Eq, Show)
+pub enum Unread {
+    /// 404
+    Gone { text: str }
+    /// 502
+    Failed { text: str }
+    /// The session is over or the browser is gone. Nothing more goes to it.
+    Stopped
+}
+
+/// Reads up to `lines` of history and the screen. It waits, but not for more than about five
+/// seconds, and no longer than anybody wants to know.
+pub fn read(c: herdr.core.Client, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, target: Target, lines: u64) -> core.model.terminal.Output needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Unread } {
+    let slot = std.sync.IoSlot.new()
+    let (over, joined) = access.session.join(mut slot)
+    let changed = slot.inbox()
+    let watcher: Option<u64> = match slot.inbox_signal(changed) {
+        .Some(signal) => .Some(herdr.core.Board.join(board, move signal))
+        .None => .None
+    }
+    let links = Vec.new_linear<herdr.core.Link>()
+    let got: Result<Painted, Halt> = try paint_of(c, board, target, lines, mut slot, over, changed, mut links)
+    links.drain_with { move l => l.close(mut slot) }
+    if watcher is .Some(id) { herdr.core.Board.leave(board, id) }
+    let _ = try std.sync.IoSlot.close(move slot)
+    if joined is .Some(id) { access.session.SignIn.leave(id) }
+    let p = match got {
+        .Ok(p) => p
+        .Err(.Gone) => fail .Gone { text: "Terminal unavailable" }
+        .Err(.Stopped | .Failed { why: .Stopped }) => fail .Stopped
+        .Err(.Failed { why }) => {
+            herdr.core.Log.write(.Info, "terminal reader failed", [herdr.core.fact("herdr", "core"), herdr.core.fact("pane", target.address), herdr.core.fact("terminal", target.terminal_id), herdr.core.fact("error", why.text())])
+            fail .Failed { text: "Could not read this Herdr terminal" }
+        }
+    }
+    core.model.terminal.Output {
+        ansi: core.text.owned(herdr.core.reader_text(p.bytes.view_of()).view_of()), cols: p.cols, rows: p.rows, generation: target.connection
+        terminal_id: target.terminal_id.clone(), alternate_screen: herdr.core.is_alternate(p.bytes.view_of())
+    }
+}
+
+priv struct Painted { bytes: std.bytes.Bytes, cols: u64, rows: u64 }
+
+/// Why it ended early.
+priv enum Halt { Gone, Stopped, Failed { why: herdr.core.Failure } }
+
+/// Attaches and collects the first paint. The connection stays in `links`.
+priv fn paint_of(
+    c: herdr.core.Client
+    board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
+    target: Target
+    lines: u64
+    mut slot: std.sync.IoSlot
+    over: std.sync.WaitSource
+    changed: std.sync.WaitSource
+    mut links: Vec<herdr.core.Link>
+) -> Painted needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Halt } {
+    let until = std.sync.wait_clock_ns() + PATIENCE_NS
+    let wish = herdr.core.Wish { address: target.address.clone(), cols: 80, rows: 24, observe: true, events: false, history: lines }
+    let a = herdr.core.Attach.new(move wish) catch { why => fail .Failed { why } }
+    let p = herdr.core.Paint.new()
+    let (cols, rows) = (0i64, 0i64)
+    let input = std.bytes.Bytes.new()
+    loop {
+        if !target.is_current(board) { fail .Gone }
+        let now = std.sync.wait_clock_ns()
+        if now >= until { fail .Failed { why: .Away { text: "Herdr Core sent no complete first paint in time" } } }
+        if links.len() == 0 {
+            let dialed = herdr.core.dial(c.path, std.time.nanos(herdr.core.DIAL_NS)) catch { why => fail .Failed { why } }
+            match move dialed {
+                .Some(fd) => links.push_linear(herdr.core.Link.new(move fd, mut slot, 0, until) catch { why => fail .Failed { why } })
+                .None => {
+                    if waited(mut slot, [over, changed], now + herdr.core.DIAL_NS * 2)? == .Some(0) { fail .Stopped }
+                    continue
+                }
+            }
+        }
+        links[0].out.push_bytes(a.out.view_of())
+        a.out.clear()
+        let sent: Result<(), herdr.core.Failure> = .Ok(())
+        if !access.session.SignIn.guard({ || sent = try links[0].push() }) { fail .Stopped }
+        if sent is .Err(why) { fail .Failed { why } }
+        links[0].settle(mut slot) catch { why => fail .Failed { why } }
+        match waited(mut slot, [over, changed, links[0].ready], until)? {
+            .Some(0) => fail .Stopped
+            .Some(2) => links[0].receive_into(mut input) catch { why => fail .Failed { why } }
+            _ => continue
+        }
+        a.receive(input.view_of())
+        input.clear()
+        loop {
+            let .Some(e) = a.next() catch { why => fail .Failed { why } } else { break }
+            match e {
+                .Opened { cols: wide, rows: high } => { cols = wide; rows = high }
+                .Data { bytes } => {
+                    p.add(bytes) catch { why => fail .Failed { why } }
+                    if p.done {
+                        if cols < 2 || cols > 1000 || rows < 1 || rows > 1000 { fail .Failed { why: .Wrong { text: "Herdr Core terminal size is outside Reader's bounds" } } }
+                        // Says goodbye if that can be done at once.
+                        a.out.clear()
+                        a.end()
+                        if links[0].out.len() == 0 {
+                            links[0].out.push_bytes(a.out.view_of())
+                            let _ = try links[0].push()
+                        }
+                        return Painted { bytes: p.bytes, cols: cols.to_u64(), rows: rows.to_u64() }
+                    }
+                    a.credit(bytes.len())
+                }
+                .Closed { reason } => fail .Failed { why: .Away { text: "Herdr Core ended the stream: $reason" } }
+                _ => {}
+            }
+        }
+        if a.warning is .Some(warning) {
+            c.warn(warning)
+            a.warning = .None
+        }
+    }
+}
+
+priv fn waited(mut slot: std.sync.IoSlot, sources: [std.sync.WaitSource], until: u64) -> Option<u32> needs { std.sys.Poll } fails { Halt } { herdr.core.wait(mut slot, sources, .Some(until)) catch { why => fail .Failed { why } } }

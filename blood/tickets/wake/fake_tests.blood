@@ -1,0 +1,140 @@
+/// A small Herdr Core and a made-up Home, for the tests.
+namespace tickets.wake
+
+/// How the fake answers `terminal.send`
+enum Manner {
+    /// With a result or an error, as JSON
+    Says { text: str }
+    /// Somebody has unsent text there: only once it is asked to give up
+    Holds
+    /// It holds the text too, but was typing it when it was asked to give up.
+    TypesLate
+    /// It never answers.
+    Mute
+    HangsUp
+}
+
+fn typed_at_status(status: str) -> Manner { .Says { text: "\"result\":{\"status\":$status}" } }
+fn refuses(kind: str) -> Manner { .Says { text: "\"error\":{\"code\":-32000,\"message\":\"no\",\"data\":{\"kind\":\"$kind\"}}" } }
+
+struct World {
+    manner: Manner
+    version: str
+    methods: str
+    /// Every request, as it came
+    asked: Vec<str>
+    is_over: bool
+    /// What Home has and what a fresh read finds, for the terminal `t5`
+    home: tickets.Side
+    fresh: Result<tickets.Live, tickets.NoAgent>
+    /// What a fresh read finds once something was typed
+    then: Option<Result<tickets.Live, tickets.NoAgent>>
+}
+
+fn asker() -> tickets.Terminal { tickets.Terminal { herdr: "core", pane_id: "t5", terminal_id: "core:t5", pid: 4194304, start: 7, place: "lantern", tab: "art", agent: "claude-code" } }
+
+fn live(status: str) -> Result<tickets.Live, tickets.NoAgent> { .Ok(tickets.Live { terminal: asker(), status: status.clone() }) }
+
+fn home(agent: str, status: str) -> tickets.Side {
+    tickets.Side { is_live: true, id: "core", panes: [tickets.Pane { space: "s1", pane_id: "t5", terminal_id: "core:t5", agent: agent.clone(), status: status.clone() }] }
+}
+
+fn new_world() -> std.sync.Shared<std.sync.Mutex<World>> {
+    std.sync.Shared.new_mutex(World { manner: typed_at_status("\"idle\""), version: "0.1.20", methods: ",\"terminal.send\"", asked: [], is_over: false, home: home("claude-code", "idle"), fresh: live("idle"), then: .None })
+}
+
+layer Quiet(): herdr.core.Log { fn write(_level: herdr.core.Level, _text: str, _facts: [herdr.core.Fact]) {} }
+layer QuietStore(): tickets.Log { fn write(_level: tickets.Level, _text: str, _facts: [(str, str)]) {} }
+
+layer Stopping(stops: std.sync.Shared<std.sync.Mutex<Stops>>): tickets.Listener {
+    fn changed() {}
+    fn saved(_t: tickets.Ticket, _from: u64) {}
+    fn stopped(id: u64) { Stops.stop(stops, id) }
+}
+
+layer Made(w: std.sync.Shared<std.sync.Mutex<World>>): tickets.Herdrs {
+    fn find(_id: str) -> tickets.Live fails { tickets.NoAgent } { fail .NoTerminal }
+    fn terminal(_herdr: str, _id: str) -> tickets.Live fails { tickets.NoAgent } {
+        let found: Result<tickets.Live, tickets.NoAgent> = w.with_mutex { mut x => x.fresh.clone() }
+        found?
+    }
+    fn agents() -> Option<Vec<tickets.Live>> { .None }
+    fn home() -> tickets.Home { w.with_mutex { mut x => tickets.Home { core: x.home.clone(), can_type: true } } }
+    fn is_running(_t: tickets.Terminal) -> bool { true }
+    fn has_ended(_t: tickets.Terminal) -> bool { false }
+}
+
+/// A clock that goes as the real one does, `ahead` of it, so that no test waits for the ten seconds
+/// in which changes are gathered.
+layer Ahead(ahead: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock {
+    fn now() -> u64 { std.sync.wait_clock_ns() + ahead.with { a => a.load(.Acquire) } }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1_790_000_000_000_000_000 + (std.sync.wait_clock_ns() + ahead.with { a => a.load(.Acquire) }).to_i64() } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+fn pause() needs { std.tasks.Tasks } { let _ = try std.tasks.sleep(std.time.millis(1)) }
+
+/// Waits until Herdr Core was asked to send `count` texts.
+fn await_sends(w: std.sync.Shared<std.sync.Mutex<World>>, count: u64) needs { std.tasks.Tasks } {
+    for _ in 0..5000 { if sends(w).len() >= count { return } else { pause() } }
+}
+
+/// The parameters of each `terminal.send`
+fn sends(w: std.sync.Shared<std.sync.Mutex<World>>) -> Vec<str> {
+    w.with_mutex { mut x => [a[a.find("{\"if\"") ?? a.find("{\"terminal\"") ?? 0..a.len() - 1].clone() for a in x.asked if a.contains("\"terminal.send\"")] }
+}
+
+/// Answers one connection after another until the world is over.
+fn serve(w: std.sync.Shared<std.sync.Mutex<World>>, path: str) needs { std.sys.Net, std.sys.Unix, std.tasks.Tasks } {
+    let listener = std.sys.Unix.listen(path, 16) ?? return
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    while !w.with_mutex({ mut x => x.is_over }) {
+        match try std.sys.Net.accept_nonblocking(listener) {
+            .Ok(fd) => {
+                let _ = try std.sys.Net.set_nonblocking(fd, true)
+                answer(w, fd)
+                std.sys.Net.close_quiet(move fd)
+            }
+            .Err(_) => pause()
+        }
+    }
+    std.sys.Net.close_quiet(move listener)
+}
+
+priv fn answer(w: std.sync.Shared<std.sync.Mutex<World>>, fd: std.os.Fd) needs { std.sys.Net, std.tasks.Tasks } {
+    let got = std.bytes.Bytes.new()
+    let is_greeted = false
+    while !w.with_mutex({ mut x => x.is_over }) {
+        let is_ended = (try std.sys.Net.recv_upto(fd, mut got, 4096)) is .Ok(0)
+        let question: Option<Vec<u8>> = next_answer(mut got, is_greeted) ?? .None
+        let .Some(q) = question else {
+            if is_ended { return }
+            pause()
+            continue
+        }
+        let text = core.text.owned(q)
+        w.with_mutex { mut x => x.asked.push(text.clone()) }
+        let out = std.bytes.Bytes.new()
+        if !is_greeted {
+            is_greeted = true
+            let (version, methods) = w.with_mutex { mut x => (x.version.clone(), x.methods.clone()) }
+            out.push_str("{\"id\":0,\"jsonrpc\":\"2.0\",\"result\":{\"core\":{\"id\":\"core\"},\"generation\":1,\"version\":\"$version\",\"features\":[\"events\",\"framed\",\"attach\"],\"methods\":[\"hello\",\"events.subscribe\",\"terminal.list\",\"doc.get\",\"terminal.attach\",\"terminal.keys\",\"terminal.kill\",\"terminal.run\",\"terminal.label\"$methods]}}\n")
+        } else {
+            let gives_up = text.contains("$/cancelRequest")
+            let reply = w.with_mutex { mut x =>
+                if x.then is .Some(next) { x.fresh = next.clone() }
+                match x.manner.clone() {
+                    .Says { text } => text
+                    .Holds => if gives_up { "\"error\":{\"code\":-32800,\"message\":\"given up\",\"data\":{\"kind\":\"cancelled\"}}" } else { "" }
+                    .TypesLate => if gives_up { "\"result\":{\"status\":\"idle\"}" } else { "" }
+                    .Mute => ""
+                    .HangsUp => "-"
+                }
+            }
+            if reply == "-" { return }
+            if reply != "" { herdr.core.put_frame(mut out, 0, herdr.core.DATA, std.bytes.of_str("{\"id\":1,\"jsonrpc\":\"2.0\",$reply}")) }
+        }
+        while out.len() > 0 { match try std.sys.Net.send_from(fd, out, 0) { .Ok(n) => out.consume(n), .Err(_) => return } }
+    }
+}

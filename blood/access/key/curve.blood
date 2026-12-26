@@ -1,0 +1,175 @@
+/// ECDSA signatures on the curves y^2 = x^3 - 3x + b. Blood's own `tls` package checks those of
+/// P-256 and P-384; this is here for P-521, which it doesn't have. The tests also run it on the
+/// other two and compare.
+namespace access.key
+
+pub struct Curve {
+    /// Bytes of a coordinate.
+    len: u64
+    field: Around
+    order: Around
+    b: Vec<u64>
+    base: Point
+}
+
+/// A point (x / z^2, y / z^3), entered into the field. The neutral point has z = 0.
+priv struct Point { x: Vec<u64>, y: Vec<u64>, z: Vec<u64> }
+
+pub fn p521() -> Option<Curve> {
+    curve(66,
+        "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
+        "0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00",
+        "00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66",
+        "011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650")
+}
+
+/// A curve from its constants in hex, or none if its prime or order is even.
+priv fn curve(len: u64, prime: str, order: str, b: str, x: str, y: str) -> Option<Curve> {
+    let parts = (len + 7) / 8
+    let field = Around.new(hex(prime, parts)) ?? return .None
+    let point = Point { x: field.enter(hex(x, parts)), y: field.enter(hex(y, parts)), z: field.one.clone() }
+    let around = Around.new(hex(order, parts)) ?? return .None
+    .Some(Curve { len, b: field.enter(hex(b, parts)), base: point, field, order: around })
+}
+
+priv fn hex(text: str, parts: u64) -> Vec<u64> {
+    let out = Vec.filled(parts, 0u64)
+    let digits = text.len()
+    for i in 0..digits {
+        let c = text.byte(digits - 1 - i)
+        let digit = if c <= '9' { c - '0' } else { c - 'a' + 10 }
+        out[i / 16] = out[i / 16] | (digit.to_u64() << (i % 16 * 4))
+    }
+    out
+}
+
+/// The point with these coordinates, or none if they are too large or not on the curve.
+priv fn Curve.point(c: Curve, x: [u8], y: [u8]) -> Option<Point> {
+    let k = c.field.parts()
+    let px = from_bytes(x, k) ?? return .None
+    let py = from_bytes(y, k) ?? return .None
+    if !less(px, c.field.n) || !less(py, c.field.n) { return .None }
+    let f: view Around = c.field
+    let ex = f.enter(px)
+    let ey = f.enter(py)
+    // x^3 - 3x + b
+    let three = f.add(f.add(ex, ex), ex)
+    let right = f.add(f.sub(f.mul(f.mul(ex, ex), ex), three), c.b)
+    if !same(f.mul(ey, ey), right) { return .None }
+    .Some(Point { x: ex, y: ey, z: f.one.clone() })
+}
+
+pub fn Curve.has(c: Curve, x: [u8], y: [u8]) -> bool { c.point(x, y).is_some() }
+
+priv fn Curve.double(c: Curve, p: Point) -> Point {
+    let f: view Around = c.field
+    let delta = f.mul(p.z, p.z)
+    let gamma = f.mul(p.y, p.y)
+    let beta = f.mul(p.x, gamma)
+    let slope = f.mul(f.sub(p.x, delta), f.add(p.x, delta))
+    let alpha = f.add(f.add(slope, slope), slope)
+    let beta2 = f.add(beta, beta)
+    let beta4 = f.add(beta2, beta2)
+    let x = f.sub(f.mul(alpha, alpha), f.add(beta4, beta4))
+    let yz = f.add(p.y, p.z)
+    let z = f.sub(f.sub(f.mul(yz, yz), gamma), delta)
+    let gamma2 = f.mul(gamma, gamma)
+    let two = f.add(gamma2, gamma2)
+    let four = f.add(two, two)
+    let y = f.sub(f.mul(alpha, f.sub(beta4, x)), f.add(four, four))
+    Point { x, y, z }
+}
+
+priv fn Curve.add(c: Curve, p: Point, q: Point) -> Point {
+    if is_zero(p.z) { return q.clone() }
+    if is_zero(q.z) { return p.clone() }
+    let f: view Around = c.field
+    let pz2 = f.mul(p.z, p.z)
+    let qz2 = f.mul(q.z, q.z)
+    let u = f.mul(p.x, qz2)
+    let s = f.mul(p.y, f.mul(qz2, q.z))
+    let h = f.sub(f.mul(q.x, pz2), u)
+    let r = f.sub(f.mul(q.y, f.mul(pz2, p.z)), s)
+    if is_zero(h) {
+        if is_zero(r) { return c.double(p) }
+        return Point { x: f.one.clone(), y: f.one.clone(), z: small(0, f.parts()) }
+    }
+    let h2 = f.mul(h, h)
+    let h3 = f.mul(h2, h)
+    let v = f.mul(u, h2)
+    let x = f.sub(f.sub(f.mul(r, r), h3), f.add(v, v))
+    let y = f.sub(f.mul(r, f.sub(v, x)), f.mul(s, h3))
+    Point { x, y, z: f.mul(f.mul(p.z, q.z), h) }
+}
+
+/// Whether `sig` (r and s in DER) is right for a message with this digest, which isn't longer
+/// than a coordinate, and the public key (x, y).
+pub fn Curve.verify(c: Curve, x: [u8], y: [u8], digest: [u8], sig: [u8]) -> bool {
+    if digest.len > c.len { return false }
+    let key = c.point(x, y) ?? return false
+    let k = c.order.parts()
+    let (rb, sb) = signature(sig) ?? return false
+    let r = from_bytes(rb, k) ?? return false
+    let s = from_bytes(sb, k) ?? return false
+    let n: view Around = c.order
+    if is_zero(r) || is_zero(s) || !less(r, n.n) || !less(s, n.n) { return false }
+    let e = below(from_bytes(digest, k) ?? return false, n)
+    let w = n.invert(n.enter(s))
+    // One of the two is entered and the other isn't, so the product isn't either.
+    let u = n.mul(e, w)
+    let v = n.mul(r, w)
+    let both = c.add(c.base, key)
+    let sum = Point { x: c.field.one.clone(), y: c.field.one.clone(), z: small(0, k) }
+    let i = std.num.max(bits(u), bits(v))
+    while i > 0 {
+        i -= 1
+        sum = c.double(sum)
+        if bit(u, i) && bit(v, i) {
+            sum = c.add(sum, both)
+        } else if bit(u, i) {
+            sum = c.add(sum, c.base)
+        } else if bit(v, i) {
+            sum = c.add(sum, key)
+        }
+    }
+    if is_zero(sum.z) { return false }
+    let f: view Around = c.field
+    let z = f.invert(sum.z)
+    same(below(f.leave(f.mul(sum.x, f.mul(z, z))), n), r)
+}
+
+/// What is left of a number below 2n.
+priv fn below(x: Vec<u64>, n: Around) -> Vec<u64> {
+    let (lower, under) = minus(x, n.n)
+    if under == 0 { lower } else { x.clone() }
+}
+
+/// The two numbers of a signature, if it is written the one right way.
+priv fn signature(sig: [u8]) -> Option<([u8], [u8])> from { sig } {
+    let (all, end) = part(sig, 0, 0x30) ?? return .None
+    if end != sig.len { return .None }
+    let (r, next) = part(all, 0, 0x02) ?? return .None
+    let (s, last) = part(all, next, 0x02) ?? return .None
+    if last != all.len || !plain(r) || !plain(s) { return .None }
+    .Some((r, s))
+}
+
+/// Not below 0, and without a needless zero in front.
+priv fn plain(number: [u8]) -> bool {
+    number.len > 0 && number[0] < 0x80 && (number.len == 1 || number[0] != 0 || number[1] >= 0x80)
+}
+
+/// What the DER element at `at` holds, and where it ends. Signatures are shorter than 256 bytes.
+priv fn part(der: [u8], at: u64, kind: u8) -> Option<([u8], u64)> from { der } {
+    if der.len - at < 2 || der[at] != kind { return .None }
+    let from = at + 2
+    let len = der[at + 1].to_u64()
+    if len >= 0x80 {
+        if len != 0x81 || der.len - from < 1 || der[from] < 0x80 { return .None }
+        len = der[from].to_u64()
+        from += 1
+    }
+    if der.len - from < len { return .None }
+    .Some((der[from..from + len], from + len))
+}

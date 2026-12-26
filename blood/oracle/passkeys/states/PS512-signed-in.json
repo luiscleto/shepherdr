@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "public_origin": "https://shepherdr.example",
+  "rp_id": "shepherdr.example",
+  "session_lifetime": "30d",
+  "user_handle": "oij43iyNFJBdOnSPtKFSc-d3UAQeMJHbtSd3Y5hIlll7ghP9VIbO2GX11ModvR2EEZtSIrwcsPOn0xNefiKPIQ",
+  "credentials": [
+    {
+      "trust_id": "ndt7z_tRK2VIcjZKEfZ-Iw",
+      "label": "Sample",
+      "created_at": "2026-12-25T10:01:00Z",
+      "last_used_at": "2026-12-25T10:02:00Z",
+      "backup_observed_at": "2026-12-25T10:02:00Z",
+      "credential": {
+        "id": "YqDLN0M/uEBSluEnjoKBtnpi9LQ76uiTzNODdfq/cvI=",
+        "publicKey": "pAEDAzgmIFkBAMnvTE7iTSg0pNe6va+v0jtD2CKvLbHdQ1hGpQXypOTckGBUGQxXEZe767g6lDUTKqhddXRwb6Dl9ORyOt/CoZc/+oh1D6i/fKtdCFRm1DwDrYXas8ZekhsNFlyLNq1w3IoOJnYXqoHJgnoeP7iTDLSiRG3lEw0kvVrMqbRrn/8nquLAHFAXJirb0P+MNIZiOFu5SxOdTCYu1gtTcKB5/UWpf95W6ICfeQvaQLNQ48WzAgNB6QS/sg8EzuX5360qmr2LtLjgiPNTCNTwaSZFP1cNdPaC2OsDHsGHayYOtZa789cn3IJ+rV3lxakhs/e7tgaWbuuLNl+oXSUzL7WHUSEhQwEAAQ==",
+        "attestationType": "none",
+        "attestationFormat": "none",
+        "transport": [
+          "internal"
+        ],
+        "flags": {
+          "userPresent": true,
+          "userVerified": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        "authenticator": {
+          "AAGUID": "AAAAAAAAAAAAAAAAAAAAAA==",
+          "signCount": 6
+        },
+        "attestation": {
+          "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiWEJNdmU0NnNoTGNiNS1FSk43SnNDMXRweG5hTHZ4eTZRUUlNR204eFRRQSIsIm9yaWdpbiI6Imh0dHBzOi8vc2hlcGhlcmRyLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+          "clientDataHash": "oY8JLEaUTq6Wt/yL7YEVE5UIxwfAGyMdtCMpl7vY/yE=",
+          "object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVkBZjYa77GHHofLSSKKl2B7V6+zIZUQTuy8UsTKbBaVOtfORQAAAAUAAAAAAAAAAAAAAAAAAAAAACBioMs3Qz+4QFKW4SeOgoG2emL0tDvq6JPM04N1+r9y8qQBAwM4JiBZAQDJ70xO4k0oNKTXur2vr9I7Q9giry2x3UNYRqUF8qTk3JBgVBkMVxGXu+u4OpQ1EyqoXXV0cG+g5fTkcjrfwqGXP/qIdQ+ov3yrXQhUZtQ8A62F2rPGXpIbDRZcizatcNyKDiZ2F6qByYJ6Hj+4kwy0okRt5RMNJL1azKm0a5//J6riwBxQFyYq29D/jDSGYjhbuUsTnUwmLtYLU3Cgef1FqX/eVuiAn3kL2kCzUOPFswIDQekEv7IPBM7l+d+tKpq9i7S44IjzUwjU8GkmRT9XDXT2gtjrAx7Bh2smDrWWu/PXJ9yCfq1d5cWpIbP3u7YGlm7rizZfqF0lMy+1h1EhIUMBAAE="
+        }
+      }
+    }
+  ],
+  "sessions": [
+    {
+      "digest": "QvNrjgDUPqbQPVjIHpge58K3XWxmE0lV4pHW4lRAmSc",
+      "trust_id": "ndt7z_tRK2VIcjZKEfZ-Iw",
+      "created_at": "2026-12-25T10:01:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:01:00Z",
+      "fresh_trust_id": "ndt7z_tRK2VIcjZKEfZ-Iw",
+      "fresh_at": "2026-12-25T10:01:00Z"
+    },
+    {
+      "digest": "6nX-3ZxYMfIL7iVRNuFDb02xCJr_XtufJ9yTt0IUN4Q",
+      "trust_id": "ndt7z_tRK2VIcjZKEfZ-Iw",
+      "created_at": "2026-12-25T10:02:00Z",
+      "lifetime": "30d",
+      "expires_at": "2027-01-24T10:02:00Z",
+      "fresh_trust_id": "ndt7z_tRK2VIcjZKEfZ-Iw",
+      "fresh_at": "2026-12-25T10:02:00Z"
+    }
+  ],
+  "invitations": []
+}

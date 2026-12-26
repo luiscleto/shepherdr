@@ -1,0 +1,279 @@
+namespace core.text
+
+priv fn yes(b: bool) -> str { if b { "true" } else { "false" } }
+
+test "texts are quoted as Go does" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/quote.tsv" }
+        for r in core.samples.rows(c.file) {
+            let got = match std.text.from_utf8_lossy(r[0]) {
+                "%q" => quote(r[1])
+                "log value" => log_value(r[1])
+                _ => query_value(r[1])
+            }
+            c.same(r[1], got, r[2])
+        }
+        assert c.done()
+    }
+}
+
+test "case, trimming, words and repair" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/strings.tsv" }
+        for r in core.samples.rows(c.file) {
+            let how = std.text.from_utf8_lossy(r[0])
+            let got: Vec<u8> = match how {
+                "lower" => std.bytes.of_str(lower(r[1]))
+                "upper" => std.bytes.of_str(upper(r[1]))
+                "trim" => trim(r[1]).to_vec()
+                "fields joined with |" => spaced(r[1], "|").into_vec()
+                "valid" => std.bytes.of_str(yes(std.bytes.is_valid_utf8(r[1])))
+                "repair" => std.bytes.of_str(repair(r[1]))
+                "repair each byte" => std.bytes.of_str(repair_each(r[1]))
+                "characters" => std.bytes.of_str("${count(r[1])}")
+                _ => {
+                    let out = padded(r[1], 6)
+                    out.push_byte('|')
+                    out.into_vec()
+                }
+            }
+            c.same(std.bytes.of_str("$how ${quote(r[1])}"), got, r[2])
+        }
+        assert c.done()
+        let f = core.samples.Check { file: "rules/equal-fold.tsv" }
+        for r in core.samples.rows(f.file) { f.same(r[0], yes(same_fold(r[0], r[1])), r[2]) }
+        assert f.done()
+    }
+}
+
+test "Unicode's compatibility forms, with Go's joiner after 30 marks" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/normalise.tsv" }
+        for r in core.samples.rows(c.file) {
+            c.same(r[0], nfkc(r[0]).view_of(), r[1])
+            c.same(r[0], nfkd(r[0]).view_of(), r[2])
+        }
+        assert c.done()
+    }
+}
+
+priv fn code(cell: [u8]) -> u32 {
+    let at: u64 = 0
+    (cell.parse_u64(16, mut at) ?? 0).to_u32()
+}
+
+/// Checks a table for every code point there is, against the recorded one.
+test "the generated tables say what Go's say, for every character" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/unicode.tsv" }
+        let rows = core.samples.rows(c.file)
+        let sets: [(str, fn(u32) -> bool); 9] = [
+            ("Cf", is_format), ("IsPrint", is_print), ("L", is_letter), ("Mn", is_mark), ("Nd", is_digit), ("Cc", is_control)
+            ("White_Space", is_space), ("Other_Default_Ignorable_Code_Point", is_ignorable), ("Variation_Selector", is_selector)
+        ]
+        let maps: [(str, fn(u32) -> u32); 3] = [("lower", lower_char), ("upper", upper_char), ("ccc", class_of)]
+        if rows.len() == 0 { return }
+        for (name, has) in sets {
+            let next: u32 = 0
+            for r in rows {
+                if std.text.from_utf8_lossy(r[0]) != name { continue }
+                for cp in next..code(r[1]) { if has(cp) { c.same(std.bytes.of_str("$name $cp"), "in", "out") } }
+                for cp in code(r[1])..=code(r[2]) { if !has(cp) { c.same(std.bytes.of_str("$name $cp"), "out", "in") } }
+                next = code(r[2]) + 1
+            }
+            for cp in next..0x110000 { if has(cp) { c.same(std.bytes.of_str("$name $cp"), "in", "out") } }
+        }
+        for (name, to) in maps {
+            let next: u32 = 0
+            for r in rows {
+                if std.text.from_utf8_lossy(r[0]) != name { continue }
+                let cp = code(r[1])
+                let want = if name == "ccc" { std.text.from_utf8_lossy(r[3]) } else { "${code(r[3])}" }
+                for each in next..cp { if to(each) != (if name == "ccc" { 0 } else { each }) { c.same(std.bytes.of_str("$name $each"), "moved", "kept") } }
+                c.same(std.bytes.of_str("$name $cp"), "${to(cp)}", want)
+                next = cp + 1
+            }
+        }
+        for r in rows {
+            let from = std.text.from_scalar(code(r[1]))
+            match std.text.from_utf8_lossy(r[0]) {
+                "fold" => c.same(from, yes(same_fold(from, std.text.from_scalar(code(r[3])))), "true")
+                "nfkd" => {
+                    let want = ""
+                    for word in std.text.from_utf8_lossy(r[3]).split(" ") { want.push_scalar(code(word)) }
+                    c.same(from, nfkd(from).view_of(), want)
+                }
+                "compose" => c.same(from, "${joined(code(r[1]), code(r[2]))}", "${code(r[3])}")
+                _ => {}
+            }
+        }
+        assert c.done()
+    }
+}
+
+test "sizes are shown and read as before" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/sizes.tsv" }
+        for r in core.samples.rows(c.file) {
+            let n = r[0].to_str()?.parse_i64()?
+            c.same(r[0], size(n), r[1])
+            c.same(r[0], limit(n), r[2])
+        }
+        assert c.done()
+        let p = core.samples.Check { file: "rules/parse-size.tsv" }
+        for r in core.samples.rows(p.file) { p.same(r[0], "${parse_size(r[0].to_str()?) ?? 0}", r[1]) }
+        assert p.done()
+    }
+}
+
+test "times and durations" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/times.tsv" }
+        let shown: Vec<u8> = []
+        for r in core.samples.rows(c.file) {
+            let how = std.text.from_utf8_lossy(r[0])
+            let about = std.bytes.of_str("$how ${quote(r[1])}")
+            if how == "duration" {
+                let got = try { let d = parse_duration(r[1].to_str()?)?; "$d ns, written ${show_duration(d)}|" } catch {
+                    BadTime { text } => "|$text"
+                    std.Malformed { .. } => "not text"
+                }
+                c.same(about, got, std.bytes.of_str("${r[2].to_str()?}|${r[3].to_str()?}"))
+                continue
+            }
+            if how.starts_with("ticket clock") {
+                shown = r[2].clone()
+                continue
+            }
+            if how.starts_with("RFC 3339 in") {
+                // Where the clock stood tells the distance from UTC, to the second.
+                let there = parse_time(std.bytes.of_str("${shown.to_str()?.replace(" ", "T")}Z"))?
+                let seconds = parse_time(r[1])?.seconds
+                let at = Time { seconds, nanos: 0, offset: (there.seconds - seconds).to_i32() }
+                c.same(about, at.rfc3339(), r[2])
+                c.same(about, at.shown(), shown)
+                continue
+            }
+            if how.starts_with("write JSON, year") { continue }
+            let got = try {
+                let t = parse_time(r[1])?
+                match how {
+                    "write JSON" => "\"${t.json()?}\"|"
+                    "write JSON, UTC, cut to ms" => "\"${t.stored().json()?}\"|"
+                    "RFC 3339 without fraction" => "${t.rfc3339()}|"
+                    "HTTP date" => "${t.http()}|"
+                    _ => "${t.seconds} s ${t.nanos} ns, offset ${t.offset} s|"
+                }
+            } catch { BadTime { text } => if how == "read JSON" { "|$text" } else { "|Time.MarshalJSON: $text" } }
+            c.same(about, got, std.bytes.of_str("${r[2].to_str()?}|${r[3].to_str()?}"))
+        }
+        assert c.done()
+        let late = Time { seconds: 253402300800, nanos: 0, offset: 0 }.json() catch { BadTime { text } => text }
+        assert late == "year outside of range [0,9999]"
+        assert Time { seconds: 1767222000 + 3600, nanos: 0, offset: 3601 }.rfc3339().ends_with("+01:00")
+    }
+}
+
+test "the rules for tickets, projects and notifications" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/ticket-text.tsv" }
+        for r in core.samples.rows(c.file) {
+            let how = std.text.from_utf8_lossy(r[0])
+            let input = r[1].clone()
+            if how.ends_with("length only") {
+                // `a then PART N times`
+                let words = std.text.from_utf8_lossy(input).split(" ")
+                let times = words[words.len() - 2].clone()
+                let part = r[1][7..r[1].len() - times.len() - 7].to_vec()
+                input = std.bytes.of_str("a")
+                for _ in 0..times.parse_u64()? { input.append_copy(part) }
+            }
+            let got = try {
+                match how {
+                    "line, 60 characters" => check_line("a label", input, 60)?
+                    "agent text" => clean_text("a text", input)?
+                    "person text" => person_text("a text", input)?
+                    "agent text, length only" => "${clean_text("the body", input)?.len()}"
+                    "person text, length only" => "${person_text("the body", input)?.len()}"
+                    "shown line" => plain_line(input)
+                    "quoted" => quoted(input)
+                    "escaped" => escaped(input)
+                    _ => yes(is_blank(input))
+                }
+            } catch { Refused { text } => "refused: $text" }
+            let want = if r[3].len() > 0 { std.bytes.of_str("refused: ${r[3].to_str()?}") } else { r[2].clone() }
+            c.same(std.bytes.of_str("$how ${quote(r[1])}"), got, want)
+        }
+        assert c.done()
+        let s = core.samples.Check { file: "rules/same-label.tsv" }
+        for r in core.samples.rows(s.file) { s.same(r[0], yes(same_label(r[0], r[1])), r[2]) }
+        assert s.done()
+        let l = core.samples.Check { file: "rules/lookalikes.tsv" }
+        for r in core.samples.rows(l.file) {
+            l.same(r[0], skeleton(r[0]), r[1])
+            if r[2].len() > 0 { l.same(r[0], yes(looks_like(r[0], r[2])), "true") }
+        }
+        assert l.done()
+        let n = core.samples.Check { file: "rules/notification-text.tsv" }
+        for r in core.samples.rows(n.file) {
+            n.same(r[0], notice_text(r[0]), r[1])
+            n.same(r[0], notice_name(r[0]), r[2])
+        }
+        assert n.done()
+        let h = core.samples.Check { file: "rules/handles.tsv" }
+        for r in core.samples.rows(h.file) { h.same(r[2], "${quote(r[0])}|${quote(r[1])}|${quote(r[2])}", r[7]) }
+        assert h.done()
+    }
+}
+
+test "names of files and folders" {
+    provide { std.sys.Host } {
+        let c = core.samples.Check { file: "rules/upload-names.tsv" }
+        for r in core.samples.rows(c.file) {
+            let how = std.text.from_utf8_lossy(r[0])
+            let got = match how {
+                "file name" => file_name(r[1])
+                "folder label" => folder_label(r[1])
+                _ => try { check_path(r[1])?; "" } catch { Refused { text } => text }
+            }
+            c.same(std.bytes.of_str("$how ${quote(r[1])}"), got, r[2])
+        }
+        assert c.done()
+        let t = core.samples.Check { file: "rules/file-types.tsv" }
+        for r in core.samples.rows(t.file) {
+            let kind = file_type(r[0])
+            t.same(r[0], kind.content, r[1])
+            t.same(r[0], match kind.kind { .Image => "image", .Video => "video", .Audio => "audio", .Text => "text", .Pdf => "pdf", .Other => "other" }, r[2])
+            t.same(r[0], file_tag(r[0]), r[3])
+        }
+        assert t.done()
+    }
+}
+
+test "times at both ends of what can be counted" {
+    let first = Time { seconds: -9223372036854775808, nanos: 0, offset: 0 }
+    let last = Time { seconds: 9223372036854775807, nanos: 0, offset: 0 }
+    assert first.rfc3339() == "-292277022657-01-27T08:29:52Z"
+    assert last.rfc3339() == "292277026596-12-04T15:30:07Z"
+    assert first.http() == "Sun, 27 Jan -292277022657 08:29:52 GMT"
+    for t in [first, last, Time { seconds: first.seconds, nanos: 0, offset: -86399 }, Time { seconds: last.seconds, nanos: 0, offset: 86399 }] {
+        assert t.shown().len() > 24
+        assert try { t.json()?; "" } catch { BadTime { text } => text } == "year outside of range [0,9999]"
+    }
+}
+
+test "a clock less than a minute from UTC has no sign, as in Go" {
+    let wrong: Vec<str> = []
+    for (offset, want) in [(-30i32, "+00:00"), (30, "+00:00"), (-60, "-00:01"), (-3630, "-01:00"), (0, "Z")] {
+        let got = Time { seconds: 1766656800, nanos: 0, offset }.rfc3339()
+        if !got.ends_with(want) { wrong.push("$offset: $got") }
+    }
+    assert wrong == []
+}
+
+test "look-alikes are listed in lower case, and those in ASCII apart" {
+    let wrong: Vec<str> = []
+    for (_, others) in LOOKALIKES { for c in others.chars() { if c < 128 || lower_char(c) != c { wrong.push(quote_char(c)) } } }
+    assert wrong == []
+    assert skeleton("I1|l0O\u{13AA}") == "llllooa"
+}

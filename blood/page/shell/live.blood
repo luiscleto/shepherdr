@@ -1,0 +1,77 @@
+/// The live connection to Home: when it is current, when to check it, and when to open it again.
+namespace page.shell
+
+pub const STALE: f64 = 20000.0
+pub const OFFLINE: f64 = 45000.0
+pub const RETRY: f64 = 1200.0
+pub const FIRST_FRAME: f64 = 10000.0
+
+@derive(Copy, Eq)
+pub enum Reopen { WhenNeeded, AfterWindow, Now }
+
+@derive(Copy, Eq)
+pub enum Upkeep { Connected, Replaced, Stopped, Waiting }
+
+@derive(Copy)
+pub struct Live {
+    /// The socket in use, or 0.
+    socket: u32
+    /// It is open or opening, not closing.
+    active: bool
+    started: f64
+    /// It has brought something valid.
+    heard: bool
+    /// When anything valid last came.
+    last: f64
+    /// The page was out of view or offline, so the next connection must be a new one.
+    away: bool
+}
+
+pub fn Live.new(now: f64) -> Live { Live { socket: 0, active: false, started: 0.0, heard: false, last: now, away: false } }
+
+pub fn Live.reach(l: Live, now: f64) -> page.home.Reach {
+    let gone = now - l.last
+    if gone >= OFFLINE { return .Offline }
+    if gone >= STALE { .Reconnecting } else { .Current }
+}
+
+/// Lets go of the socket and gives it back to close, or 0.
+pub fn Live.clear(mut l: Live) -> u32 {
+    let old = l.socket
+    l.socket = 0
+    l.active = false
+    l.heard = false
+    old
+}
+
+pub fn Live.valid(mut l: Live, now: f64) {
+    l.heard = true
+    l.last = now
+}
+
+/// What to do about the connection. `Connected` and `Replaced` ask for a new socket.
+pub fn Live.upkeep(l: Live, now: f64, how: Reopen, allowed: bool) -> Upkeep {
+    if !allowed { return .Stopped }
+    let active = l.socket != 0 && l.active
+    if active && how != Reopen.Now {
+        if now - l.started < FIRST_FRAME { return .Waiting }
+        if l.heard && how == Reopen.WhenNeeded && l.reach(now) == page.home.Reach.Current { return .Waiting }
+    }
+    if active { .Replaced } else { .Connected }
+}
+
+/// How long until the connection needs another look.
+pub fn Live.next_check(l: Live, now: f64) -> f64 {
+    let reach = l.reach(now)
+    let left = if reach == page.home.Reach.Offline {
+        RETRY
+    } else {
+        std.f64.max(1.0, l.last + (if reach == page.home.Reach.Current { STALE } else { OFFLINE }) - now)
+    }
+    let active = l.socket != 0 && l.active
+    if active && !l.heard {
+        let first = l.started + FIRST_FRAME - now
+        if first > 0.0 { return if reach == page.home.Reach.Offline { first } else { std.f64.min(left, first) } }
+    }
+    if active { left } else { std.f64.min(RETRY, left) }
+}

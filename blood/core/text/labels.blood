@@ -1,0 +1,172 @@
+/// The rules for names and texts that people and agents choose.
+namespace core.text
+
+/// Why a text can't be used, in plain words.
+@derive(Eq, Show)
+pub struct Refused { text: str }
+
+/// The most bytes a ticket's text can have.
+pub const MOST_TEXT: u64 = 8 << 10
+
+/// A character that shows nothing itself: it turns the text around it, joins or marks letters,
+/// or is a filler that looks like a space. Two labels that differ only by one look the same.
+/// The two selectors that pick an emoji's or a plain symbol's look are allowed.
+pub fn is_unseen(cp: u32) -> bool {
+    if cp < 0xAD || cp == 0xFE0E || cp == 0xFE0F { return false }
+    // Three fillers that Unicode counts as visible.
+    if cp == 0x2800 || cp == 0x16FE4 || cp == 0x1D159 { return true }
+    is_format(cp) || is_ignorable(cp) || is_selector(cp)
+}
+
+/// An unseen character that isn't kept. The two joiners are kept, because joined emoji and
+/// Persian and Indic spellings need them.
+pub fn is_hidden(cp: u32) -> bool { cp != 0x200C && cp != 0x200D && is_unseen(cp) }
+
+priv fn breaks_line(cp: u32) -> bool { cp == 0x2028 || cp == 0x2029 }
+
+/// A character that could act on a terminal.
+priv fn acts(cp: u32) -> bool { cp != 10 && cp != 9 && is_control(cp) }
+
+/// Whether a text shows nothing.
+pub fn is_blank(text: [u8]) -> bool {
+    trim_by(text, |c| is_space(c) || is_unseen(c) || is_selector(c)).len() == 0
+}
+
+/// Whether a person can't be expected to tell two labels apart: they differ only in case,
+/// spacing, joiners, or how Unicode writes the same letters. Unseen characters go first, as one
+/// between a letter and its accent would keep them from joining.
+pub fn same_label(a: [u8], b: [u8]) -> bool { same_fold(plain_label(a), plain_label(b)) }
+
+priv fn plain_label(text: [u8]) -> str {
+    let seen = map(text, |c| if is_unseen(c) || is_selector(c) { .None } else { .Some(c) })
+    owned(spaced(nfkc(seen).view_of(), " ").view_of())
+}
+
+/// One line of plain text of at most `limit` characters. It is refused rather than changed,
+/// because an option is sent back exactly as it was shown.
+pub fn check_line(what: str, text: [u8], limit: u64) -> str fails { Refused } {
+    let line = trim(text)
+    if is_blank(line) { fail Refused { text: "$what is empty" } }
+    let kept = std.bytes.to_str(line) catch { _ => fail Refused { text: "$what isn't valid UTF-8 text" } }
+    let at: u64 = 0
+    while at < line.len() {
+        let c = char_at(line, at)
+        if is_control(c.cp) || breaks_line(c.cp) || is_hidden(c.cp) {
+            fail Refused { text: "$what must be one line without control or invisible characters" }
+        }
+        at += c.width
+    }
+    if count(line) > limit { fail Refused { text: "$what is longer than $limit characters" } }
+    kept
+}
+
+/// An agent's text of any number of lines, without the characters that could act on a terminal,
+/// turn the text around or hide in it.
+pub fn clean_text(what: str, text: [u8]) -> str fails { Refused } {
+    let lines = repair(text).replace("\r\n", "\n")
+    let kept = map(lines, |c| {
+        if c == 13 || breaks_line(c) { .Some(10) } else if acts(c) || is_hidden(c) { .None } else { .Some(c) }
+    })
+    check_text(what, trim(kept))?
+}
+
+/// The person's text exactly as they typed it, without the control characters that could act on
+/// a terminal.
+pub fn person_text(what: str, text: [u8]) -> str fails { Refused } {
+    let kept = map(text, |c| if acts(c) { .None } else { .Some(c) })
+    check_text(what, kept)?
+}
+
+priv fn check_text(what: str, text: [u8]) -> str fails { Refused } {
+    if is_blank(text) { return "" }
+    if text.len() > MOST_TEXT { fail Refused { text: "$what is longer than 8 KiB" } }
+    owned(text)
+}
+
+/// A name from Herdr, or of a file, on one line, for showing.
+pub fn plain_line(text: [u8]) -> str {
+    let line = map(repair(text), |c| {
+        if is_control(c) || breaks_line(c) { .Some(32) } else if is_hidden(c) { .None } else { .Some(c) }
+    })
+    owned(spaced(line, " ").view_of())
+}
+
+/// Whether a character could pass for a quotation mark: primes and the like, then ornaments,
+/// aren't in Unicode's own lists.
+priv fn looks_quoted(cp: u32) -> bool {
+    match cp {
+        0x2BA | 0x2DD | 0x2EE | 0x2F5 | 0x2F6 | 0x5F4 | 0x2033 | 0x2036 | 0x2057 | 0x3003 => true
+        0x275B | 0x275C | 0x275D | 0x275E | 0x275F | 0x2760 | 0x276E | 0x276F | 0x1F676 | 0x1F677 | 0x1F678 => true
+        _ => is_quotation_mark(cp)
+    }
+}
+
+/// One line an agent chose, such as a name or a title, in quotes it can't close itself, because
+/// every quotation mark in it becomes an apostrophe.
+pub fn quoted(line: [u8]) -> str {
+    let inside = map(line, |c| .Some(if looks_quoted(c) { 39 } else { c }))
+    "\"$inside\""
+}
+
+/// `quoted` as Go writes a string, so that what can't be seen shows as a code. Other marks that
+/// could pass for the closing one become apostrophes, because Go leaves them as they are.
+pub fn escaped(line: [u8]) -> str { quote(map(line, |c| .Some(if c != 34 && looks_quoted(c) { 39 } else { c }))) }
+
+/// Other characters that look like a letter in Shepherdr's own names. Compatibility forms,
+/// accents and case are handled too. An i and an l count as one letter, because a capital I
+/// looks like an l. All are in lower case here; `plain_letter` knows the ones in ASCII.
+priv const LOOKALIKES: [(u32, str); 15] = [
+    (97, "аαɑᴀꓮꭺ")
+    (99, "сϲᴄꓚꮯ")
+    (100, "ԁɗđᴅꓓꭰ")
+    (101, "еεҽɛᴇꓰꭼ")
+    (102, "ƒꞙꜰꓝϝ")
+    (106, "јϳȷᴊꓙꭻ")
+    (107, "кκᴋꓗꮶ")
+    (108, "іιɩıӏłɪʟǀ∣ⅼꓡꓲꮮ")
+    (110, "νոɴꓠп")
+    (111, "оοσօøᴏꓳⲟ")
+    (112, "рρᴘꓑꮲ")
+    (114, "гᴦʀꓣꮢ")
+    (115, "ѕꜱꓢꮪƽ")
+    (116, "тτᴛꓔꭲŧ")
+    (119, "ԝωѡᴡꓪꮃ")
+]
+
+priv fn plain_letter(cp: u32) -> u32 {
+    let c = lower_char(cp)
+    if c < 128 { return match c { 'i' | '1' | '|' => 'l', '0' => 'o', _ => c } }
+    for (letter, others) in LOOKALIKES { for other in others.chars() { if c == other { return letter } } }
+    c
+}
+
+/// What a name looks like at a glance. Look-alikes are read both before and after NFKD, which
+/// turns some of them, such as ϲ, into a letter that isn't one.
+/// A rare character takes a few microseconds, so check how long a name is first.
+pub fn skeleton(name: [u8]) -> str {
+    let apart = nfkd(map(name, |c| .Some(plain_letter(c))))
+    let seen = map(apart.view_of(), |c| if is_unseen(c) || is_mark(c) || is_selector(c) { .None } else { .Some(plain_letter(c)) })
+    owned(spaced(seen, " ").view_of())
+}
+
+/// Whether a name can't be told from one of Shepherdr's own.
+pub fn looks_like(name: [u8], own: [u8]) -> bool { skeleton(name) == skeleton(own) }
+
+/// A name for a notification: without control and format characters, so that it can't reorder or
+/// break the text around it, and with one space for each run of them.
+pub fn notice_text(text: [u8]) -> str {
+    let kept = map(text, |c| {
+        if is_space(c) { .Some(32) } else if is_control(c) || is_format(c) || c == BAD { .None } else { .Some(c) }
+    })
+    owned(spaced(kept, " ").view_of())
+}
+
+/// The most characters of a name a person gave that a notification shows.
+priv const MOST_NAME: u64 = 60
+
+/// `notice_text`, cut with an ellipsis if it is long.
+pub fn notice_name(text: [u8]) -> str {
+    let name = notice_text(text)
+    if count(name) <= MOST_NAME { return name }
+    "${owned(trim(first(name, MOST_NAME - 1)))}…"
+}

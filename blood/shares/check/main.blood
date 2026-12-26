@@ -1,0 +1,320 @@
+/// `check orders` takes one order a line and answers each with one line, both JSON. `_go/side/main.go`
+/// does the same with today's code, and `side.py` compares the two.
+///
+///     check orders
+///     check serve FOLDER SOCKET LIMIT TOTAL RATE ORIGIN PID    until its input ends
+///     check share WORD…                                        `shepherdr share`
+///     check ticket SOCKET                                      sends its input as a ticket request
+///     check note                                               the note for agents
+///     check small FILE                                         writes the small picture
+///     check fuzz SECONDS SEED FOLDER
+namespace shares.check
+
+@derive(core.json.Data)
+priv struct Order {
+    do: str
+    @core.json.Data(name: "words") words: Vec<str>
+    n: i64
+    m: i64
+}
+
+@derive(core.json.Data)
+priv struct Answer { error: str = "", words: Vec<str> = [], files: Vec<shares.Record> = [] }
+
+priv struct Lines { held: std.bytes.Bytes }
+
+priv fn Lines.next(mut l: Lines) -> Option<Order> needs { std.sys.Stdio } {
+    loop {
+        if std.bytes.find_byte_opt(l.held.view_of(), 10) is .Some(end) {
+            let order: Option<Order> = try core.json.read<Order>(l.held.view_of()[0..end], .Whole)
+            l.held.consume(end + 1)
+            return order
+        }
+        if (std.sys.Stdio.read_in(mut l.held) ?? 0) == 0 { return .None }
+    }
+}
+
+priv fn say(a: Answer) needs { std.sys.Stdio } {
+    let line = core.json.write(a, .Line) catch { _ => return }
+    let _ = try std.sys.Stdio.write_out(line.view_of())
+}
+
+priv fn failed(text: str) -> Answer { Answer { error: text.clone(), ..Answer {} } }
+
+priv layer Silent: uploads.Log { fn write(_level: uploads.Level, _text: str, _facts: [(str, str)]) {} }
+
+/// Says on standard output what the page would hear.
+priv layer Telling: shares.Listener needs { std.sys.Stdio } {
+    fn changed() {}
+    fn shared(files: [shares.Record]) { say(Answer { words: ["shared"], files: [f.clone() for f in files], ..Answer {} }) }
+}
+
+/// A Herdr TUI with one terminal, whose process the caller names.
+priv layer One(pid: i64): shares.Herdrs {
+    fn socket(herdr: shares.Herdr) -> Option<str> { .Some(if herdr == .Tui { "/side/herdr.sock" } else { "/side/core.sock" }) }
+    fn terminal(_herdr: shares.Herdr, name: str) -> Option<shares.Terminal> fails { core.private.Refused } {
+        if name != "p1" { return .None }
+        .Some(shares.Terminal { pid, pane_id: "p1", terminal_id: "t1", place: "Harbour · main", tab: "Tab 1", agent: "claude", status: "idle", space: .None })
+    }
+    fn is_current(_source: shares.Source) -> bool { true }
+}
+
+/// Answers a ticket request with itself. One that says "wait" has its answer once `moved` isn't 0.
+priv layer Echo(moved: std.sync.Shared<std.sync.Mutex<u64>>): shares.Tickets {
+    fn are_on() -> bool { true }
+    fn answer(_number: u64, source: Option<shares.Source>, _space: Option<shares.Space>, request: [u8]) -> shares.Answer {
+        if request.eq(b"\"wait\"") { return .Later }
+        let b = std.bytes.Bytes.new()
+        b.push_str("{\"tickets\":true,\"from\":\"${if source is .Some(s) { s.pane_id } else { "" }}\",\"echo\":")
+        b.push_bytes(request)
+        b.push_str("}")
+        .Now { line: b }
+    }
+    fn look(_number: u64) -> Option<std.bytes.Bytes> {
+        let times = moved.with_mutex { mut n => n }
+        if times == 0 { return .None }
+        let line = std.bytes.Bytes.new()
+        line.push_str("{\"tickets\":true,\"late\":true}")
+        .Some(line)
+    }
+    fn forget(_number: u64) {}
+    fn can_link(number: i64) fails { core.private.Refused } { if number > 20 { fail core.private.refused("there's no ticket #$number") } }
+    fn link(number: i64, _source: Option<shares.Source>, _file: shares.Record) fails { core.private.Refused } { if number == 13 { fail core.private.refused("ticket #13 is closed.") } }
+}
+
+pub fn main() -> u8 {
+    provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.mac.System, core.owner.System, std.tasks.PoolTasks, Silent, Telling } {
+        let words = std.os.args()
+        if words.len() == 0 { return 2 }
+        let rest = std.os.args_bytes()
+        let _ = rest.remove(0) catch { _ => return 2 }
+        match words[0] {
+            "share" => shares.share_command(rest)
+            x if x == shares.DECODER => shares.decode_picture()
+            "orders" => { orders(); 0 }
+            "small" => small(words[1])
+            "note" => { let _ = try std.sys.Stdio.write_out(std.bytes.of_str(core.agent_note())); 0 }
+            "defaults" => { defaults(); 0 }
+            "ticket" => ticket(words[1])
+            "serve" => serve(words)
+            "fuzz" => fuzz(words[1].parse_u64() ?? 1, words[2].parse_u64() ?? 1, words[3])
+            _ => 2
+        }
+    } }
+}
+
+priv fn limit(n: i64) -> uploads.Limit { uploads.Limit { bytes: if n < 0 { .None } else { .Some(n) } } }
+
+/// This program as the decoder.
+priv fn decoder() -> Vec<str> { ["/proc/self/exe", shares.DECODER] }
+
+priv fn place(found: Result<str, core.private.Refused>) -> str { match found { .Ok(path) => "$path\n", .Err(e) => "error: ${e.text}\n" } }
+
+/// Where today's Shepherdr keeps things, for the environment that this runs in.
+priv fn defaults() needs { std.sys.Env, std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${place(try shares.default_folder())}${place(try shares.default_socket())}${place(try uploads.default_path())}"))
+}
+
+priv fn small(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.sys.Fs.read(path) ?? return 1
+    let _ = try std.sys.Stdio.write_out(shares.small_picture(data) ?? return 3)
+    0
+}
+
+priv fn ticket(socket: str) -> u8 needs { core.owner.Owner, core.folder.Folders, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } {
+    let request = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut request) ?? 0) > 0 {}
+    let answer = shares.send_ticket(socket, request.view_of()) catch {
+        core.private.Refused { text } => {
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text))
+            return 1
+        }
+    }
+    let _ = try std.sys.Stdio.write_out(answer)
+    0
+}
+
+priv fn number(words: [str], i: u64) -> i64 { words[i].parse_i64() ?? 0 }
+
+priv fn serve(words: [str]) -> u8
+    needs { core.mac.System, core.owner.Owner, core.folder.Folders, uploads.Log, shares.Listener, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } {
+    let store = shares.Store.open(words[1], limit(number(words, 3)), limit(number(words, 4)), decoder()) catch {
+        shares.Unopened.InUse { text } => { say(failed(text)); return 1 }
+        shares.Unopened.Broken { text } => { say(failed(text)); return 1 }
+    }
+    defer store.close()
+    let opened: Result<shares.Door, core.private.Refused> = try shares.listen(words[2])
+    let door = match move opened { .Ok(d) => move d, .Err(e) => { say(failed(e.text)); return 1 } }
+    let doors = std.sync.Channel.new<shares.Door>(1)
+    match doors.try_send(move door) { .Ok(_) => {}, .Err(.Full { item } | .Closed { item }) => item.close() }
+    let pid = number(words, 7)
+    let options = shares.Options { origin: words[6].clone(), min_rate: number(words, 5) }
+    let moved = std.sync.Shared.new(std.sync.Mutex.new<u64>(0))
+    scope {
+        let making = fork { store.make_pictures() }
+        let serving = fork {
+            if (try doors.recv()) is .Ok(d) { provide { One(pid), Echo(moved) } { shares.serve(store, move d, options) } }
+        }
+        say(Answer { words: ["ready"], ..Answer {} })
+        let input = std.bytes.Bytes.new()
+        while (std.sys.Stdio.read_in(mut input) ?? 0) > 0 {
+            input.clear()
+            moved.with_mutex { mut n => n += 1 }
+            store.tickets_changed()
+        }
+        store.stop()
+        serving.join_ok()
+        making.join_ok()
+    }
+    moved.release_mutex()
+    doors.close_drain { move d => d.close() }
+    0
+}
+
+priv fn orders()
+    needs { core.owner.Owner, core.folder.Folders, uploads.Log, shares.Listener, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks } {
+    let lines = Lines { held: std.bytes.Bytes.new() }
+    while lines.next() is .Some(o) {
+        match o.do {
+            "open" => {
+                match try shares.Store.open(o.words[0], limit(o.n), limit(o.m), decoder()) {
+                    .Ok(store) => {
+                        say(Answer { files: store.list(), ..Answer {} })
+                        scope {
+                            let making = fork { store.make_pictures() }
+                            provide { One(1) } { store_orders(store, mut lines) }
+                            store.stop()
+                            making.join_ok()
+                        }
+                        store.close()
+                        say(Answer {})
+                    }
+                    .Err(.InUse { text } | .Broken { text }) => say(failed(text))
+                }
+            }
+            "uopen" => {
+                match try uploads.Manager.open(o.words[0], o.words[1]) {
+                    .Ok(m) => {
+                        say(Answer {})
+                        scope {
+                            let cleaning = fork { m.run() }
+                            upload_orders(m, mut lines)
+                            m.stop()
+                            cleaning.join_ok()
+                        }
+                        m.close()
+                        say(Answer {})
+                    }
+                    .Err(e) => say(failed(e.text))
+                }
+            }
+            "submission" => match try uploads.submission(o.words[1..o.words.len()], o.words[0]) { .Ok(words) => say(Answer { words, ..Answer {} }), .Err(e) => say(failed(e.text)) }
+            "insertion" => match try uploads.insertion(o.words, "") { .Ok(words) => say(Answer { words, ..Answer {} }), .Err(e) => say(failed(e.text)) }
+            "limit" => match try uploads.Limit.read(o.words[0]) { .Ok(l) => say(Answer { words: ["${l.bytes ?? -1}"], ..Answer {} }), .Err(e) => say(failed(e.text)) }
+            _ => say(failed("no such order"))
+        }
+    }
+}
+
+priv fn store_orders(store: shares.Store, mut lines: Lines)
+    needs { core.owner.Owner, core.folder.Folders, uploads.Log, shares.Herdrs, shares.Listener, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    while lines.next() is .Some(o) {
+        match o.do {
+            "close" => return
+            "list" => say(Answer { files: store.list(), ..Answer {} })
+            "keep" => say(keep(store, o))
+            "delete" => {
+                let done = store.delete(o.words)
+                say(Answer { error: done.problem ?? "", words: ["${done.deleted}", "${done.gone}"], ..Answer {} })
+            }
+            "show" => {
+                store.show(o.n.to_u64(), if o.words.len() == 0 { .All } else { .Of { handle: o.words[0].clone(), herdr: o.words[1].clone(), pane_id: o.words[2].clone(), terminal_id: o.words[3].clone() } })
+                say(Answer { files: store.list(), ..Answer {} })
+            }
+            "hide" => { store.hide(o.n.to_u64()); say(Answer {}) }
+            "read" => match store.open_file(o.words[0]) {
+                .Some((fd, record)) => {
+                    let data = whole(fd)
+                    std.sys.close_quiet(move fd)
+                    say(Answer { words: [hash(data.view_of())], files: [record], ..Answer {} })
+                }
+                .None => say(failed("gone"))
+            }
+            "picture" => match store.picture(o.words[0]) {
+                .Some(p) => {
+                    let shares.Picture { file, content, record } = move p
+                    let data = whole(file)
+                    std.sys.close_quiet(move file)
+                    say(Answer { words: [content, std.enc.hex_str(data.view_of())], files: [record], ..Answer {} })
+                }
+                .None => say(failed("none"))
+            }
+            _ => say(failed("no such order"))
+        }
+    }
+}
+
+priv fn whole(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let read: Option<Option<std.bytes.Bytes>> = try core.private.read_file(fd, 1 << 30)
+    (read ?? .None) ?? std.bytes.Bytes.new()
+}
+
+priv fn hash(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(data)) }
+
+/// Keeps `words[1]`, announced with the size `n` if that isn't 0. `m` is the pane it comes from.
+priv fn keep(store: shares.Store, o: Order) -> Answer needs { core.owner.Owner, core.folder.Folders, shares.Listener, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let data = std.bytes.of_str(o.words[1])
+    let size = if o.n != 0 { o.n } else { data.len().to_i64() }
+    let source: Option<shares.Source> = if o.m == 0 { .None } else { .Some(shares.Source { herdr: "tui", pane_id: "p${o.m}", terminal_id: "t${o.m}", pid: o.m, start: 5, place: "A <b> & \u{2028}", tab: "", agent: "claude" }) }
+    let begun: Result<shares.Incoming, shares.Unkept> = try store.begin(o.words[0], size)
+    let file = match move begun {
+        .Ok(file) => move file
+        .Err(.TooLarge { limit }) => return failed("too large: $limit")
+        .Err(.Full { kept, total }) => return failed("full: $kept of $total")
+        .Err(.Broken { text }) => return failed(text)
+    }
+    let written: Result<(), core.private.Refused> = try file.write(data[0..std.num.min<u64>(data.len(), file.left)])
+    if written is .Err(_) {
+        store.abort(move file)
+        return failed("not written")
+    }
+    match try store.commit(move file, source) { .Ok(r) => Answer { files: [r], ..Answer {} }, .Err(e) => failed(e.text) }
+}
+
+priv struct Typed { paths: Vec<str> }
+
+priv fn upload_orders(m: uploads.Manager, mut lines: Lines) needs { core.owner.Owner, core.folder.Folders, uploads.Log, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    while lines.next() is .Some(o) {
+        match o.do {
+            "close" => return
+            // The space, its name, how it ends, and the files' names, which are their bytes too.
+            "send" => {
+                let files = [uploads.File { name: n.clone(), size: std.bytes.of_str(n).len().to_i64() } for n in o.words[3..o.words.len()]]
+                let bytes = std.bytes.Bytes.new()
+                for n in o.words[3..o.words.len()] { bytes.push_str(n) }
+                let body = bytes
+                let words: Vec<str> = []
+                let paths: Vec<str> = []
+                let outcome: uploads.Outcome = match o.words[2] { "forwarded" => .Forwarded, "not_sent" => .NotSent, "occupied" => .Occupied, _ => .Unknown }
+                let sent = m.send(o.words[0], o.words[1], files, mut body, || Result.Ok(()),
+                    |mut b, mut into, most| {
+                        let n = std.num.min<u64>(most, b.len())
+                        into.push_bytes(b.view_of()[0..n])
+                        b.consume(n)
+                        .Ok(n)
+                    },
+                    |mut _b, batch| {
+                        for p in batch.paths { paths.push(p.clone()) }
+                        uploads.Sent { outcome, problem: .None }
+                    })
+                let problem = if sent.problem is .Some(p) { p.text } else { "" }
+                words.push(sent.outcome.word())
+                for p in paths { words.push(p.clone()) }
+                say(Answer { error: problem, words, ..Answer {} })
+            }
+            // `n` is 1 without a layout, and 2 for a first reading.
+            "observe" => { m.observe(o.words, o.n == 1, o.n == 2); say(Answer {}) }
+            _ => say(failed("no such order"))
+        }
+    }
+}

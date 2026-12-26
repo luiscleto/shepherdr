@@ -1,0 +1,234 @@
+/// Types text into a terminal for somebody who isn't its page, such as the names of files for an
+/// agent. It goes through the page that controls the terminal, between two of its commands.
+///
+/// Only the page's own thread writes to Herdr Core. Whoever has a text asks it for a turn. During
+/// that turn nothing else of the page goes out, so the last check can be made. Then the thread
+/// gets the text, and writes it inside the page's guard like everything else.
+namespace terminal.core
+
+/// What became of a text, and why.
+@derive(Eq, Show)
+pub enum Typed {
+    /// Herdr Core has all of it.
+    Forwarded
+    /// None of it went out.
+    NotSent { why: str }
+    /// Some of it may have arrived.
+    Unknown { why: str }
+}
+
+/// How far a text is.
+priv enum Step {
+    Waits
+    /// It may be checked now.
+    Turn
+    Checked { pieces: Vec<str> }
+    Typing
+    Done { typed: Typed }
+}
+
+priv linear struct Errand { id: u64, step: Step, signal: std.sync.InboxSignal }
+
+/// Where the page's thread and those with a text meet.
+linear struct Desk {
+    priv errands: Vec<Errand>
+    priv last_id: u64
+    /// What wakes the page's thread. Empty once that has ended.
+    priv wake: Vec<std.sync.InboxSignal>
+}
+
+fn Desk.new(move wake: std.sync.InboxSignal) -> std.sync.Shared<std.sync.Mutex<Desk>> {
+    let d = Desk { errands: Vec.new_linear<Errand>(), last_id: 0, wake: Vec.new_linear<std.sync.InboxSignal>() }
+    d.wake.push_linear(wake)
+    std.sync.Shared.new_mutex(move d)
+}
+
+fn Desk.release(move d: std.sync.Shared<std.sync.Mutex<Desk>>) {
+    d.release_mutex_with { move gone =>
+        let Desk { errands, last_id: _, wake } = move gone
+        errands.drain_with { move e => drop_errand(move e) }
+        wake.drain_with { move w => w.release() }
+    }
+}
+
+priv fn drop_errand(move e: Errand) {
+    let Errand { id: _, step: _, signal } = move e
+    signal.release()
+}
+
+priv fn Errand.now(mut e: Errand, move step: Step) {
+    e.step = step
+    let _ = e.signal.signal()
+}
+
+/// The page's thread looks after the first text that isn't done.
+fn Desk.tend(mut d: Desk, mut s: Session, facts: Facts) {
+    // Whoever had the turn may have left.
+    if s.is_lent() && !d.has_turn() { s.take_back_turn() }
+    for i in 0..d.errands.len() {
+        match d.errands[i].step.clone() {
+            .Done { .. } => continue
+            .Waits => if s.lend(facts) { d.errands[i].now(.Turn) }
+            // It took too long.
+            .Turn => if !s.is_lent() { d.errands[i].now(.Done { typed: .NotSent { why: "the check took too long" } }) }
+            .Checked { pieces } => if s.is_lent() {
+                s.type_in(pieces)
+                d.errands[i].step = .Typing
+            } else { d.errands[i].now(.Done { typed: .NotSent { why: "the check took too long" } }) }
+            .Typing => if s.has_typed() { d.errands[i].now(.Done { typed: .Forwarded }) }
+        }
+        return
+    }
+}
+
+priv fn Desk.has_turn(d: Desk) -> bool {
+    for i in 0..d.errands.len() { if d.errands[i].step is .Turn || d.errands[i].step is .Checked { .. } { return true } }
+    false
+}
+
+/// The page has ended, and `s` sends nothing more.
+fn Desk.close(mut d: Desk, s: Session) {
+    while d.wake.try_pop() is .Some(w) { w.release() }
+    for i in 0..d.errands.len() {
+        match d.errands[i].step.clone() {
+            .Done { .. } => {}
+            .Typing => d.errands[i].now(.Done { typed: s.what_was_typed() })
+            _ => d.errands[i].now(.Done { typed: .NotSent { why: ENDED } })
+        }
+    }
+}
+
+const ENDED: str = "controlling connection ended"
+
+priv fn Desk.call(d: Desk) { for i in 0..d.wake.len() { let _ = d.wake[i].signal() } }
+
+/// Asks for a turn. `signal` is signalled whenever something changes.
+fn Desk.ask(mut d: Desk, move signal: std.sync.InboxSignal) -> u64 {
+    d.last_id += 1
+    let id = d.last_id
+    d.errands.push_linear(Errand { id, step: if d.wake.len() > 0 { .Waits } else { .Done { typed: .NotSent { why: ENDED } } }, signal })
+    d.call()
+    id
+}
+
+fn Desk.step_of(d: Desk, id: u64) -> Step {
+    for i in 0..d.errands.len() { if d.errands[i].id == id { return d.errands[i].step.clone() } }
+    .Done { typed: .NotSent { why: ENDED } }
+}
+
+/// The text may go, if it is still its turn.
+fn Desk.checked(mut d: Desk, id: u64, pieces: [str]) {
+    for i in 0..d.errands.len() { if d.errands[i].id == id && d.errands[i].step is .Turn { d.errands[i].step = .Checked { pieces: pieces.to_vec() } } }
+    d.call()
+}
+
+/// Leaves, unless the text is on its way: then what became of it must be waited for.
+fn Desk.leave(mut d: Desk, id: u64) -> bool {
+    for i in 0..d.errands.len() {
+        if d.errands[i].id != id { continue }
+        if d.errands[i].step is .Checked { .. } || d.errands[i].step is .Typing { return false }
+        match move d.errands.try_remove(i) {
+            .Some(e) => drop_errand(move e)
+            .None => {}
+        }
+        break
+    }
+    d.call()
+    true
+}
+
+/// A page that controls a terminal.
+priv linear struct Controller { handle: str, address: str, terminal_id: str, who: str, desk: std.sync.Shared<std.sync.Mutex<Desk>> }
+
+/// All of them. A handle only says which page it is. It gives nobody the right to anything.
+pub linear struct Controllers { priv all: Vec<Controller> }
+
+pub fn Controllers.new() -> Controllers { Controllers { all: Vec.new_linear<Controller>() } }
+
+pub fn Controllers.release(move c: Controllers) {
+    let Controllers { all } = move c
+    all.drain_with { move each => drop_controller(move each) }
+}
+
+priv fn drop_controller(move c: Controller) {
+    let Controller { handle: _, address: _, terminal_id: _, who: _, desk } = move c
+    Desk.release(move desk)
+}
+
+fn Controllers.add(mut c: Controllers, handle: str, target: Target, who: str, move desk: std.sync.Shared<std.sync.Mutex<Desk>>) {
+    c.all.push_linear(Controller { handle: handle.clone(), address: target.address.clone(), terminal_id: target.terminal_id.clone(), who: who.clone(), desk })
+}
+
+fn Controllers.remove(mut c: Controllers, handle: str) {
+    for i in 0..c.all.len() {
+        if c.all[i].handle != handle { continue }
+        match move c.all.try_remove(i) {
+            .Some(gone) => drop_controller(move gone)
+            .None => {}
+        }
+        return
+    }
+}
+
+fn Controllers.find(c: Controllers, handle: str, address: str, terminal_id: str, who: str) -> Result<std.sync.Shared<std.sync.Mutex<Desk>>, str> {
+    for i in 0..c.all.len() {
+        if c.all[i].handle != handle || c.all[i].address != address || c.all[i].terminal_id != terminal_id { continue }
+        if c.all[i].who != who { return .Err("controlling connection belongs to another sign-in") }
+        return .Ok(c.all[i].desk.share())
+    }
+    .Err("controlling connection is unavailable")
+}
+
+/// Types `pieces` through the page that has this handle and controls the terminal. `who` has to be
+/// the page's own. `check` says why it can't be sent after all, if it can't. It is asked once, right
+/// before the text goes out, and the page waits meanwhile.
+pub fn send_through(controllers: std.sync.Shared<std.sync.Mutex<Controllers>>, handle: str, address: str, terminal_id: str, who: str, pieces: [str], check: || -> Option<str>) -> Typed needs { access.session.SignIn, std.sys.Poll } {
+    if pieces.len() == 0 { return .NotSent { why: "terminal batch is empty" } }
+    for piece in pieces { if piece == "" { return .NotSent { why: "terminal input batch contains an empty chunk" } } }
+    let found = controllers.with_mutex { mut c => c.find(handle, address, terminal_id, who) }
+    let desk = match move found {
+        .Ok(desk) => move desk
+        .Err(why) => return .NotSent { why }
+    }
+    let slot = std.sync.IoSlot.new()
+    let (over, joined) = access.session.join(mut slot)
+    let mine = slot.inbox()
+    let typed: Typed = match move slot.inbox_signal(mine) {
+        .Some(signal) => wait_for(desk, move signal, mut slot, over, mine, pieces, check)
+        .None => .NotSent { why: ENDED }
+    }
+    Desk.release(move desk)
+    let _ = try std.sync.IoSlot.close(move slot)
+    if joined is .Some(id) { access.session.SignIn.leave(id) }
+    typed
+}
+
+priv fn wait_for(desk: std.sync.Shared<std.sync.Mutex<Desk>>, move signal: std.sync.InboxSignal, mut slot: std.sync.IoSlot, over: std.sync.WaitSource, mine: std.sync.WaitSource, pieces: [str], check: || -> Option<str>) -> Typed needs { access.session.SignIn, std.sys.Poll } {
+    let id = desk.with_mutex { mut d => d.ask(move signal) }
+    // Nobody waits for the answer any more: its session is over, or Shepherdr is ending.
+    let stopped = false
+    let typed: Typed = loop {
+        match desk.with_mutex({ mut d => d.step_of(id) }) {
+            .Done { typed } => break typed
+            .Turn => {
+                if check() is .Some(why) { break .NotSent { why } }
+                desk.with_mutex { mut d => d.checked(id, pieces) }
+            }
+            _ => {}
+        }
+        if stopped && desk.with_mutex({ mut d => d.leave(id) }) { return .NotSent { why: "context canceled" } }
+        // Once it is on its way, the page's thread ends it soon: its session is the same.
+        let sources: Vec<std.sync.WaitSource> = [mine]
+        if !stopped { sources.push(over) }
+        match try herdr.core.wait(mut slot, sources, .None) {
+            .Ok(.Some(0)) => {}
+            .Ok(_) => stopped = true
+            .Err(_) => {
+                let _ = desk.with_mutex { mut d => d.leave(id) }
+                return .Unknown { why: "context canceled" }
+            }
+        }
+    }
+    let _ = desk.with_mutex { mut d => d.leave(id) }
+    typed
+}

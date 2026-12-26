@@ -1,0 +1,201 @@
+/// The Herdr TUI's side.
+namespace herdr.actions
+
+priv fn Tui.read(t: Tui) -> herdr.tui.Snapshot needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    let slot = std.sync.IoSlot.new()
+    let got: Result<herdr.tui.Snapshot, herdr.core.Failure> = try t.client.snapshot(mut slot)
+    let _ = try std.sync.IoSlot.close(move slot)
+    match got {
+        .Ok(s) => s.clone()
+        .Err(why) => fail unavailable(why.text())
+    }
+}
+
+/// Whether a change shows in a read after it. If nobody can read, nobody knows.
+priv fn Tui.confirm(t: Tui, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, is_so: |herdr.tui.Snapshot| -> bool) needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    let shows = if (try t.read()) is .Ok(after) { is_so(after) } else { false }
+    herdr.tui.Board.refresh(board)
+    if !shows { fail unknown(false) }
+}
+
+/// How a failed change of a terminal ends. Home may be another one then.
+priv fn tried(board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, e: herdr.core.NotDone) -> Stop {
+    if e.sent && !(e.why is .Barred) { herdr.tui.Board.refresh(board) }
+    stop_of(e)
+}
+
+fn Tui.prepare(t: Tui, q: core.model.actions.Question) -> core.model.actions.Answer needs { herdr.core.Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    let s = t.read()?
+    match q {
+        .CloseSpace { how, space } => .SpaceFacts { how, space: space.clone(), facts: space_facts(s, how, space)? }
+        .CloseTerminal { target } => .TerminalFacts { facts: terminal_facts(s, target)? }
+    }
+}
+
+fn Tui.run(t: Tui, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, a: core.model.actions.Action) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    match a {
+        .CreateSpace { folder, label, .. } => {
+            let path = expand(folder, t.person_folder)?
+            let name: Option<str> = if label is .Some(l) && l != "" { label.clone() } else { .None }
+            t.turn.with({ || try {
+                t.client.create_workspace(path, name, { mut l => send(mut l) }) catch { e => fail stop_of(e) }
+                herdr.tui.Board.refresh(board)
+                DONE
+            } })?
+        }
+        .CreateWorktree { space, branch } => {
+            let name: Option<str> = if branch is .Some(b) && b != "" { branch.clone() } else { .None }
+            t.turn.with({ || try {
+                let target = find(t.read()?, .CreateWorktree, space)?
+                let .Some(source) = target.source else { fail refuse(.NotApplicable) }
+                t.client.create_worktree(source, name, { mut l => send(mut l) }) catch { e => fail stop_of(e) }
+                herdr.tui.Board.refresh(board)
+                DONE
+            } })?
+        }
+        .CloseSpace { how, space, expected } => t.turn.with({ || try {
+            if space_facts(t.read()?, how, space)? != expected { fail refuse(.Stale) }
+            let closed: Result<(), herdr.core.NotDone> = if how is .DeleteCheckout {
+                try t.client.remove_worktree(space, { mut l => send(mut l) })
+            } else {
+                try t.client.close_workspace(space, how is .CloseGroup, { mut l => send(mut l) })
+            }
+            if closed is .Err(e) {
+                if e.why is .Refused { code, text } && code == "dirty_worktree_requires_force" { fail .Say { answer: .Refused { reason: .CheckoutHasChanges, detail: text.clone() } } }
+                // As today, Home isn't read again if nobody knows whether it worked.
+                fail stop_of(e)
+            }
+            herdr.tui.Board.refresh(board)
+            DONE
+        } })?
+        .Split { target, direction } => {
+            let .Some(to) = direction else { fail refuse(.InvalidRequest) }
+            t.turn.with({ || try { t.split(board, target, to)? } })?
+        }
+        .RenameTerminal { target, name } => t.turn.with({ || try { t.rename(board, target, if is_blank(name) { .None } else { .Some(name.clone()) })? } })?
+        .CloseTerminal { expected } => t.turn.with({ || try { t.close(board, expected)? } })?
+        _ => fail refuse(.InvalidRequest)
+    }
+}
+
+priv fn Tui.split(t: Tui, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, target: core.model.actions.Target, to: core.model.actions.Direction) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    let before = t.read()?
+    let pane = exact(before, target, .SplitTerminal)?.pane
+    let made = t.client.split_terminal(pane.pane_id, pane.cwd, if to is .Down { .Down } else { .Right }, { mut l => send(mut l) }) catch { e => fail tried(board, e) }
+    t.confirm(board, { after =>
+        let is_new = made.pane_id != pane.pane_id && pane_of(before, made.pane_id, made.terminal_id) is .None
+        let is_right = made.workspace_id == pane.workspace_id && made.tab_id == pane.tab_id && made.cwd == pane.cwd && made.label is .None
+        let same_focus = after.focused_workspace_id == before.focused_workspace_id && after.focused_tab_id == before.focused_tab_id && after.focused_pane_id == before.focused_pane_id
+        let shows = if pane_of(after, made.pane_id, made.terminal_id) is .Some(p) { p.workspace_id == made.workspace_id && p.tab_id == made.tab_id && p.cwd == pane.cwd && p.label is .None } else { false }
+        is_new && is_right && same_focus && shows
+    })?
+    .Done { terminal: .Some(core.model.actions.Target { workspace_id: made.workspace_id.clone(), tab_id: made.tab_id.clone(), pane_id: made.pane_id.clone(), terminal_id: made.terminal_id.clone() }) }
+}
+
+priv fn Tui.rename(t: Tui, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, target: core.model.actions.Target, name: Option<str>) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    let pane = exact(t.read()?, target, .RenameTerminal)?.pane
+    let named = t.client.rename_terminal(pane.pane_id, name, { mut l => send(mut l) }) catch { e => fail tried(board, e) }
+    t.confirm(board, { after => is_named(.Some(named.clone()), target, name) && is_named(pane_of(after, target.pane_id, target.terminal_id), target, name) })?
+    DONE
+}
+
+priv fn is_named(p: Option<herdr.tui.Pane>, target: core.model.actions.Target, name: Option<str>) -> bool {
+    let .Some(p) = p else { return false }
+    p.pane_id == target.pane_id && p.terminal_id == target.terminal_id && p.workspace_id == target.workspace_id && p.tab_id == target.tab_id && p.label == name
+}
+
+priv fn Tui.close(t: Tui, board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, expected: core.model.actions.TerminalFacts) -> core.model.actions.Answer needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Stop } {
+    let now = terminal_facts(t.read()?, expected.target)?
+    if now != expected { fail refuse(.Stale) }
+    let to: view core.model.actions.Target = now.target
+    let closed: Result<(), herdr.core.NotDone> = if now.workspace_action is .Some(how) {
+        try t.client.close_workspace(to.workspace_id, how is .CloseGroup, { mut l => send(mut l) })
+    } else {
+        try t.client.close_terminal(to.pane_id, { mut l => send(mut l) })
+    }
+    if closed is .Err(e) { fail tried(board, e) }
+    t.confirm(board, { after =>
+        if now.workspace_expected is .Some(space) {
+            !after.workspaces.view_of().any(|w| space.scope_workspace_ids.contains(w.workspace_id))
+        } else {
+            let gone = !after.panes.view_of().any(|p| p.pane_id == to.pane_id || p.terminal_id == to.terminal_id)
+            let stays = after.workspaces.view_of().any(|w| w.workspace_id == to.workspace_id)
+            gone && stays && !(now.closes_tab && after.tabs.view_of().any(|b| b.tab_id == to.tab_id))
+        }
+    })?
+    DONE
+}
+
+priv fn pane_of(s: herdr.tui.Snapshot, pane_id: str, terminal_id: str) -> Option<herdr.tui.Pane> {
+    for p in s.panes { if p.pane_id == pane_id && p.terminal_id == terminal_id { return .Some(p.clone()) } }
+    .None
+}
+
+/// What an action of a workspace is about, if it is there and has that action.
+priv fn find(s: herdr.tui.Snapshot, action: core.model.home.WorkspaceAction, id: str) -> herdr.tui.ActionTarget fails { Stop } {
+    if !s.workspaces.view_of().any(|w| w.workspace_id == id) { fail refuse(.NotFound) }
+    s.action(action, id) ?? fail refuse(.NotApplicable)
+}
+
+priv fn space_facts(s: herdr.tui.Snapshot, how: core.model.actions.Closing, id: str) -> core.model.actions.SpaceFacts fails { Stop } {
+    let t = find(s, match how { .CloseWorkspace => .CloseWorkspace, .CloseGroup => .CloseGroup, .DeleteCheckout => .DeleteCheckout }, id)?
+    let f = core.model.actions.SpaceFacts {
+        workspace_label: "", scope_workspace_ids: t.scope.clone(), agent_total: 0, interruption_counts: core.model.actions.Interrupted { working: 0, blocked: 0, error: 0, unknown: 0 }
+        checkout_path: if how is .DeleteCheckout { .Some(t.checkout_path.clone()) } else { .None }
+    }
+    for w in s.workspaces { if w.workspace_id == id { f.workspace_label = or_else(w.label, "Workspace") } }
+    for a in s.agents {
+        if !t.scope.contains(a.workspace_id) { continue }
+        f.agent_total += 1
+        match a.agent_status.text {
+            "working" => f.interruption_counts.working += 1
+            "blocked" => f.interruption_counts.blocked += 1
+            "unknown" => f.interruption_counts.unknown += 1
+            _ => {}
+        }
+    }
+    f
+}
+
+/// A terminal that is exactly where the page has it.
+priv struct Exact { pane: herdr.tui.Pane, shown: core.model.home.Terminal }
+
+priv fn exact(s: herdr.tui.Snapshot, to: core.model.actions.Target, action: core.model.home.TerminalAction) -> Exact fails { Stop } {
+    if !herdr.tui.manages_terminals(s.version) { fail refuse(.NotFound) }
+    let pane = pane_of(s, to.pane_id, to.terminal_id) ?? fail refuse(.NotFound)
+    if pane.workspace_id != to.workspace_id || pane.tab_id != to.tab_id { fail refuse(.NotFound) }
+    let home = herdr.tui.project(s) catch { _ => fail refuse(.NotFound) }
+    let shown = shown_in(home.workspaces, to.pane_id) ?? fail refuse(.NotFound)
+    if !shown.actions.contains(action) { fail refuse(.NotApplicable) }
+    Exact { pane, shown }
+}
+
+priv fn shown_in(spaces: Vec<core.model.home.Workspace>, pane_id: str) -> Option<core.model.home.Terminal> {
+    for w in spaces {
+        for tab in w.tabs { for t in tab.terminals { if t.pane_id == pane_id { return .Some(t.clone()) } } }
+        if w.worktrees is .Some(inner) && shown_in(inner, pane_id) is .Some(t) { return .Some(t) }
+    }
+    .None
+}
+
+priv fn terminal_facts(s: herdr.tui.Snapshot, to: core.model.actions.Target) -> core.model.actions.TerminalFacts fails { Stop } {
+    let e = exact(s, to, .CloseTerminal)?
+    let f = core.model.actions.TerminalFacts { target: to.clone(), workspace_label: "", tab_label: "", terminal_title: e.shown.title.clone(), agent: e.shown.agent.clone(), closes_tab: false }
+    for w in s.workspaces { if w.workspace_id == to.workspace_id { f.workspace_label = or_else(w.label, "Workspace") } }
+    for b in s.tabs { if b.tab_id == to.tab_id { f.tab_label = or_else(b.label, "Tab") } }
+    let in_space: u64 = 0
+    let in_tab: u64 = 0
+    for p in s.panes {
+        if p.workspace_id == to.workspace_id { in_space += 1 }
+        if p.tab_id == to.tab_id { in_tab += 1 }
+    }
+    if in_space > 1 {
+        f.closes_tab = in_tab == 1
+        return f
+    }
+    // Its last terminal takes the workspace along, or the whole group.
+    let how: core.model.actions.Closing = if s.action(.CloseWorkspace, to.workspace_id) is .Some(_) { .CloseWorkspace } else { .CloseGroup }
+    f.workspace_expected = .Some(space_facts(s, how, to.workspace_id)?)
+    f.workspace_action = .Some(how)
+    f
+}

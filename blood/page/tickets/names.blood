@@ -1,0 +1,158 @@
+/// The names of terminals and people, as Home has them now.
+namespace page.tickets
+
+/// A terminal that Home lists now. `hint` tells those with the same name apart, and `place_hint`
+/// the agents in the same place, whatever their kind.
+@derive(Eq)
+pub struct Live {
+    from: From
+    herdr: Herdr
+    hint: str, place_hint: str
+    pane: str, id: str
+    /// Its agent's status, if it has one.
+    status: Option<core.model.home.Status>
+    /// The space it is in, as Home lists it.
+    space: str
+}
+
+pub fn home_herdr(h: Herdr) -> page.home.Herdr { match h { .Tui => .Tui, .Core => .Core } }
+
+pub fn herdr_name(h: Herdr) -> str { page.home.herdr_name(home_herdr(h)) }
+
+/// The Herdrs whose terminals Home knows now.
+pub fn live_herdrs(s: core.model.home.State) -> Vec<Herdr> {
+    let all: [Herdr; 2] = [.Core, .Tui]
+    [h for h in all if knows(page.home.side(s, home_herdr(h)))]
+}
+
+priv fn knows(s: core.model.home.Side) -> bool { s.has_home && s.connection == core.model.home.Connection.Live && !s.last_known }
+
+/// The space and the tab.
+pub fn place_text(f: From) -> str { if f.tab == "" { f.place.clone() } else { "${f.place} / ${f.tab}" } }
+
+/// The place and then the agent, or the word terminal. An agent can choose the names of its space
+/// and tab, and this way none of them reads as You, Shepherdr or Outside Herdr.
+pub fn full_name(f: From) -> str { "${place_text(f)} · ${or(f.agent, "terminal")}" }
+
+/// The terminals of both Herdrs, in Home's order.
+pub fn live_terminals(s: core.model.home.State) -> Vec<Live> {
+    let list: Vec<Live> = []
+    // For each, its tab, the tab's number and its own place in the tab.
+    let tabs: Vec<(str, u64, u64)> = []
+    for h in live_herdrs(s) {
+        let home = page.home.side(s, home_herdr(h)).home
+        for spot in page.home.terminals(home) {
+            let .Some(space) = page.home.space(home, spot.space) else { continue }
+            let .Some(tab) = page.home.tab(home, spot) else { continue }
+            let .Some(t) = page.home.terminal(home, spot) else { continue }
+            let from = From {
+                agent: if t.agent is .Some(a) { a.name.clone() } else { "" }, current: .None, herdr: h
+                // Home's last group has the terminals that are in no space, each by its own title.
+                place: if h == Herdr.Core && space.id == "other" { t.title.clone() } else { space.label.clone() }
+                source: "", tab: if h == Herdr.Core && space.tabs.len() > 1 { tab.label.clone() } else { "" }
+            }
+            from.plain()
+            list.push(Live {
+                from: move from, herdr: h, hint: "", place_hint: "", pane: t.pane_id.clone(), id: t.terminal_id.clone()
+                status: if t.agent is .Some(a) { .Some(a.status) } else { .None }, space: space.id.clone()
+            })
+            tabs.push((tab.id.clone(), tab.number, spot.terminal + 1))
+        }
+    }
+    let names = [full_name(x.from) for x in list]
+    let places = [if x.status.is_some() { place_text(x.from) } else { "" } for x in list]
+    for i in 0..list.len() {
+        list[i].hint = hint_of(list, tabs, names, i)
+        if places[i] != "" { list[i].place_hint = hint_of(list, tabs, places, i) }
+    }
+    list
+}
+
+/// What tells terminal `i` from the others with its name: its Herdr and its place in Home's order,
+/// as far as those differ. One alone needs nothing.
+priv fn hint_of(list: Vec<Live>, tabs: Vec<(str, u64, u64)>, names: Vec<str>, i: u64) -> str {
+    let group = [j for j in 0..list.len() if names[j] == names[i]]
+    if group.len() < 2 { return "" }
+    let hint = parts_of(list, tabs, group, i)
+    let same = 0u64
+    for j in group { if parts_of(list, tabs, group, j) == hint { same += 1 } }
+    if hint != "" && same == 1 { return capital(hint) }
+    let at = 0u64
+    for j in group { if j <= i { at += 1 } }
+    capital("${if hint == "" { "" } else { "$hint, " }}$at of ${group.len()} in Home's order")
+}
+
+priv fn parts_of(list: Vec<Live>, tabs: Vec<(str, u64, u64)>, group: Vec<u64>, i: u64) -> str {
+    let parts: Vec<str> = []
+    if group.any(|j| list[j].herdr != list[i].herdr) { parts.push(herdr_name(list[i].herdr)) }
+    if group.any(|j| tabs[j].0 != tabs[i].0) { parts.push("tab ${tabs[i].1}") }
+    if group.any(|j| j != i && tabs[j].0 == tabs[i].0) { parts.push("terminal ${tabs[i].2}") }
+    std.text.join(parts, ", ")
+}
+
+/// With a capital first letter, for Shepherdr's own words.
+pub fn capital(s: str) -> str {
+    if s == "" { return "" }
+    let first = core.text.char_at(s, 0).width
+    "${core.text.upper(s[0..first])}${s[first..s.len()]}"
+}
+
+/// With a small first letter, for the middle of a sentence.
+pub fn uncapital(s: str) -> str {
+    if s == "" { return "" }
+    let first = core.text.char_at(s, 0).width
+    "${core.text.lower(s[0..first])}${s[first..s.len()]}"
+}
+
+pub fn find_live(list: Vec<Live>, h: Herdr, pane: str, id: str) -> Option<u64> {
+    for i in 0..list.len() { if list[i].herdr == h && list[i].pane == pane && list[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// A recorded terminal as Home names it now, or as it was recorded once it is gone. While another
+/// kind of agent is in it, it keeps its recorded names and `live` has no status.
+pub struct Seen { from: From, live: Option<Live>, other: bool }
+
+pub fn live_from(f: From, terminals: Vec<Live>) -> Seen {
+    let gone = Seen { from: f.clone(), live: .None, other: false }
+    let .Some(at) = f.current else { return gone }
+    let .Some(i) = find_live(terminals, f.herdr, at.pane_id, at.terminal_id) else { return gone }
+    let live = terminals[i].clone()
+    if live.from.agent != "" && f.agent != "" && live.from.agent != f.agent {
+        live.status = .None
+        return Seen { from: f.clone(), live: .Some(move live), other: true }
+    }
+    let from = live.from.clone()
+    // Its agent may have ended, which leaves the shell.
+    if from.agent == "" { from.agent = f.agent.clone() }
+    Seen { from: move from, live: .Some(move live), other: false }
+}
+
+/// The recorded agent isn't in its terminal now, which is still there.
+pub fn is_away(f: From, terminals: Vec<Live>) -> bool {
+    let seen = live_from(f, terminals)
+    seen.other || (seen.live is .Some(l) && l.status is .None)
+}
+
+/// Who, in one line. Only Shepherdr's own words are plain, and a terminal's name is always bold, so
+/// it can't pass for one of them.
+@derive(Eq)
+pub struct Name { own: bool, text: str }
+
+pub fn own(text: str) -> Name { Name { own: true, text: text.clone() } }
+
+pub fn who_name(w: Who, terminals: Vec<Live>) -> Name {
+    if w.from is .Some(f) { return Name { own: false, text: full_name(live_from(f, terminals).from) } }
+    own(match w.kind { .Person => "You", .Shepherdr => "Shepherdr", .Terminal | .Outside => "Outside Herdr" })
+}
+
+/// The same after a word like From, where the person is `you`.
+pub fn who_after(w: Who, terminals: Vec<Live>) -> Name { if w.kind == Being.Person { own("you") } else { who_name(w, terminals) } }
+
+/// Who shared a file.
+pub fn sharer(f: Option<From>, terminals: Vec<Live>) -> Name {
+    let .Some(from) = f else { return own("Outside Herdr") }
+    let plain = from.clone()
+    plain.plain()
+    Name { own: false, text: full_name(live_from(plain, terminals).from) }
+}

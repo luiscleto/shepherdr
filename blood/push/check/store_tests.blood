@@ -1,0 +1,54 @@
+namespace push.check
+
+/// Stands in for the system's answer about whose a file is.
+priv layer Owners(ours: bool): core.owner.Owner {
+    fn is_ours(_fd: std.os.Fd) -> bool { ours }
+}
+
+priv fn browser(n: u64) -> push.Subscription fails { push.Broken } {
+    let keys = push.BrowserKeys { auth: "BTBZMqHH6r4Tts7J_aSIgg", p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4" }
+    push.Subscription.new(push.FromBrowser { endpoint: "https://push.example/$n", expiration_time: .None, keys }, push.Choices.usual())?
+}
+
+priv const ONE: str = "AAAAAAAAAAAAAAAAAAAAAA"
+priv const TWO: str = "AQAAAAAAAAAAAAAAAAAAAA"
+
+test "a store" {
+    provide { std.sys.Host } { provide { std.os.Libc } { provide { core.folder.System, core.owner.System } {
+        let above = "${std.sys.Env.var("TMPDIR") ?? "."}/push-test-${std.sync.wait_clock_ns()}"
+        defer { let _ = try std.sys.Fs.remove_tree(above) }
+        let path = "$above/shepherdr/notifications.json"
+        let none = push.Store.open(path, .None)
+        defer none.close()
+        assert none.setup()? is .None && none.problem() is .None
+        assert !std.sys.Fs.exists(above)?
+
+        let s = push.Store.open(path, .Some(push.Contact.read("mailto:a@example.com")?))
+        defer s.close()
+        let key = (s.setup()? ?? fail push.Broken { text: "not set up" }).public_key
+        for i in 0..256 { s.save(browser(i)?, .Some(if i < 3 { ONE } else { TWO }))? }
+        assert (try s.save(browser(256)?, .None)) == .Err(push.Broken { text: "notification subscription limit reached" })
+        assert (try s.save(browser(0)?, .Some(TWO))) == .Err(push.Broken { text: "notification subscription belongs to another trusted sign-in" })
+        assert s.look("https://push.example/0", .Some(TWO))? is .None
+        assert !s.remove("https://push.example/0", .Some(TWO))?
+        s.save(browser(0)?, .Some(ONE))?
+        s.remove_device(TWO)?
+
+        let again = push.Store.open(path, .Some(push.Contact.read("mailto:b@example.com")?))
+        defer again.close()
+        assert again.problem() is .None
+        assert (again.setup()? ?? fail push.Broken { text: "not set up" }).public_key == key
+        assert again.look("https://push.example/0", .None)? == .Some(push.Choices.usual())
+        assert again.look("https://push.example/1", .Some(ONE))? == .Some(push.Choices.usual())
+        assert again.look("https://push.example/3", .None)? is .None
+        // A file of somebody else is refused and stays.
+        provide { Owners(false) } {
+            let theirs = push.Store.open(path, .None)
+            defer theirs.close()
+            assert theirs.problem() == .Some("notification state must be one owner-only 0600 regular file, owned by the current user, in an owner-only 0700 directory")
+            assert (try theirs.setup()) is .Err(_)
+            }
+        push.reset(path)?
+        assert std.sys.Fs.list("$above/shepherdr")?.len() == 0
+    } } }
+}
