@@ -1106,9 +1106,9 @@ test("the agent row follows the known agent, and a row that just changed ignores
   assert.equal(agentRow(host), "hidden");
   page.updateTarget("Trial", "idle", "claude");
   drawn();
-  assert.equal(agentRow(host), "Claude Code shortcuts: Shift + Tab, mode | Ctrl + Enter, send now | Left arrow, tab | Right arrow, tab | Tab, accept | Ctrl + O, transcript | Ctrl + B, background | Alt + P, model | /compact | /context | /usage | /rewind | /resume | /clear");
+  assert.equal(agentRow(host), "Claude Code shortcuts: Ctrl + J, new line | Shift + Tab, mode | Ctrl + Enter, send now | Left arrow, tab | Right arrow, tab | Tab, accept | Ctrl + O, transcript | Ctrl + B, background | Alt + P, model | /compact | /context | /usage | /rewind | /resume | /clear");
   const first = host.querySelector<HTMLButtonElement>(".terminal-agent-bar button")!;
-  assert.equal(first.querySelector("small")!.textContent, "mode");
+  assert.equal(first.querySelector("small")!.textContent, "new line");
   pass(580);
   // The row above moved up as this one appeared, so it waits too.
   tap(".terminal-agent-bar button"); tap(".terminal-agent-bar .agent-command"); tap('.terminal-command-bar [aria-label="Enter"]');
@@ -1118,20 +1118,20 @@ test("the agent row follows the known agent, and a row that just changed ignores
   assert.equal(host.querySelector(".terminal-agent-bar button") === first, true);
   pass(20);
   tap(".terminal-agent-bar button");
-  assert.equal(keys(), '{"base":"tab","shift":true}');
+  assert.equal(keys(), '{"base":"j","ctrl":true}');
   page.updateTarget("Trial", "working", "codex");
   drawn();
-  assert.equal(agentRow(host).startsWith("Codex shortcuts: Shift + Left arrow, question | "), true);
+  assert.equal(agentRow(host).startsWith("Codex shortcuts: Ctrl + J, new line | Shift + Left arrow, question | "), true);
   tap(".terminal-agent-bar button");
-  assert.equal(keys(), '{"base":"tab","shift":true}');
+  assert.equal(keys(), '{"base":"j","ctrl":true}');
   tap('.terminal-command-bar [aria-label="Enter"]');
-  assert.equal(keys(), '{"base":"tab","shift":true},{"base":"enter"}');
+  assert.equal(keys(), '{"base":"j","ctrl":true},{"base":"enter"}');
   for (const [key, row] of [["pi", "hidden"], ["newagent", "hidden"], [undefined, "hidden"]] as const) {
     page.updateTarget("Trial", "idle", key);
     assert.equal(agentRow(host), row);
   }
   tap('.terminal-command-bar [aria-label="Enter"]');
-  assert.equal(keys(), '{"base":"tab","shift":true},{"base":"enter"}');
+  assert.equal(keys(), '{"base":"j","ctrl":true},{"base":"enter"}');
 });
 
 const sharedHere: SharedFile = { id: "a".repeat(32), kind: "image", name: "a.png", seen: false, shared_at: 1_000, size: 10, tag: "PNG",

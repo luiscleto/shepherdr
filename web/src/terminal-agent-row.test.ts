@@ -43,6 +43,8 @@ test("every shipped shortcut is valid, sourced, sendable on Herdr Core and reada
         : typeof does === "string" && validateKey(rest) !== undefined && coreCanSend(validateKey(rest)!);
       assert.equal(good, true, `${key} ${JSON.stringify(item)}`);
     }
+    // Shift+Enter can arrive as plain Enter, which would send the message.
+    assert.equal(`${rowKeyLabel(entry.row[0] as never)}, ${entry.row[0].does}`, key === "omp" ? "Alt + Enter, new line" : "Ctrl + J, new line");
     const tint = rgb(entry.accent!).map((value, index) => value * 0.22 + rgb("#f7f3f1")[index] * 0.78);
     assert.equal(contrast(rgb("#57504b"), tint) >= 4.5, true, key);
   }
@@ -60,7 +62,7 @@ test("only edited agents are stored, invalid stored items are dropped, and unedi
   const browser = browserGlobals(t);
   const claude = knownAgent("claude")!, codex = knownAgent("codex")!;
   const defaults = shown("claude");
-  assert.equal(defaults, "Shift + Tab | Ctrl + Enter | ← | → | Tab | Ctrl + O | Ctrl + B | Alt + P | /compact | /context | /usage | /rewind | /resume | /clear");
+  assert.equal(defaults, "Ctrl + J | Shift + Tab | Ctrl + Enter | ← | → | Tab | Ctrl + O | Ctrl + B | Alt + P | /compact | /context | /usage | /rewind | /resume | /clear");
   // A row the person edited before a default was added keeps their list exactly.
   browser.localStorage.setItem(storageKey, JSON.stringify({ claude: [{ base: "tab", shift: true }, { base: "left" }, { command: "/compact" }] }));
   assert.equal(shown("claude"), "Shift + Tab | ← | /compact");
@@ -79,7 +81,7 @@ test("only edited agents are stored, invalid stored items are dropped, and unedi
     codex: "not a list", nobody: [{ command: "/x" }], constructor: [{ command: "/x" }],
   }));
   assert.equal(shown("claude") === `${long} | Esc`, true);
-  assert.equal(shown("codex").startsWith("Shift + ←"), true);
+  assert.equal(shown("codex").startsWith("Ctrl + J | Shift + ←"), true);
   assert.equal(["nobody", "constructor", "__proto__", "Claude", undefined].every(key => knownAgent(key) === undefined), true);
   for (const broken of ["{", "[]", "null", "7"]) {
     browser.localStorage.setItem(storageKey, broken);
@@ -119,7 +121,7 @@ test("Pin to and Edit shortcuts change only the chosen row, and nothing is sent"
   click("Edit shortcuts");
   assert.equal(pressed(), "Claude Code row");
   labeled("Remove Left arrow"); labeled("Move F5 earlier"); labeled("Move Shift + Tab later");
-  assert.equal(shown("claude"), "Ctrl + Enter | Shift + Tab | → | Tab | Ctrl + O | Ctrl + B | Alt + P | /compact | /context | /usage | /rewind | /resume | F5 | /clear");
+  assert.equal(shown("claude"), "Ctrl + J | Ctrl + Enter | Shift + Tab | → | Tab | Ctrl + O | Ctrl + B | Alt + P | /compact | /context | /usage | /rewind | /resume | F5 | /clear");
   labeled("Edit F5");
   assert.equal(pressed(), "");
   click("F6"); click("Save shortcut");
@@ -150,7 +152,7 @@ test("Pin to and Edit shortcuts change only the chosen row, and nothing is sent"
   assert.equal(JSON.stringify(readShortcuts()), common);
   assert.equal(shown("claude").endsWith("F6 | /clear"), true);
   click("Claude Code row"); click("Restore defaults");
-  assert.equal(shown("claude").startsWith("Shift + Tab | Ctrl + Enter | ←"), true);
+  assert.equal(shown("claude").startsWith("Ctrl + J | Shift + Tab | Ctrl + Enter | ←"), true);
   dialog.close(); sheet.open();
   assert.equal(pressed(), "");
 
