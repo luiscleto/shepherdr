@@ -768,10 +768,13 @@ export class TerminalPage {
   #tapCommand(command: string): void {
     if (this.#readerVisible) { this.#reader?.fillCommand(command); return; }
     if (!this.#canTypeCommand()) return;
-    if (this.#readerInput?.keyWaits()) this.#keptTyping = true;
-    else this.#fitAgain();
-    this.#type(terminalPaste(command));
-    if (!this.#mobile) this.#xterm.focus();
+    this.#xterm.finishComposition(() => {
+      if (!this.#canTypeCommand()) return;
+      if (this.#readerInput?.keyWaits()) this.#keptTyping = true;
+      else this.#fitAgain();
+      this.#type(terminalPaste(command));
+      if (!this.#mobile) this.#xterm.focus();
+    });
   }
 
   #canTypeCommand(): boolean { return this.#uploadState === "ready" && this.#canType(); }
@@ -780,10 +783,13 @@ export class TerminalPage {
     return this.#ownership === "controlling" && this.#uploadState === "ready" && this.#readerInput?.state() === "ready";
   }
 
-  #sendKey(key: KeySelection): boolean {
-    if (!this.#canSendKey()) return false;
-    this.#fitAgain();
-    return this.#readerInput?.sendKey(key) ?? false;
+  #sendKey(key: KeySelection): void {
+    if (!this.#canSendKey()) return;
+    this.#xterm.finishComposition(() => {
+      if (!this.#canSendKey()) return;
+      this.#fitAgain();
+      this.#readerInput?.sendKey(key);
+    });
   }
 
   // Herdr Core can hold a key for seconds, and what was typed after it must not go

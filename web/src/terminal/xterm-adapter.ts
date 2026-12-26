@@ -35,6 +35,10 @@ export class XTermAdapter {
   #pasteCleanup: (() => void) | undefined;
   #screenReaderCleanup: (() => void) | undefined;
   #destroyed = false;
+  // Where the word that is being composed starts in the terminal's input box, and
+  // whether xterm is about to send one that was.
+  #composedFrom: number | undefined;
+  #sendingComposed = false;
 
   // localScroll: for Herdr Core, which has no scroll command, the wheel and
   // swipes scroll this page's own scrollback, unless a full-screen program
@@ -120,6 +124,14 @@ export class XTermAdapter {
     host.addEventListener("paste", paste, true);
     this.#pasteCleanup = () => host.removeEventListener("paste", paste, true);
     terminal.onData(events.onData);
+    // These hear the box's events after xterm, so this timeout ends after the one in
+    // which xterm sends the word.
+    host.addEventListener("compositionstart", () => { this.#composedFrom = terminal.textarea?.value.length; });
+    host.addEventListener("compositionend", () => {
+      this.#composedFrom = undefined;
+      this.#sendingComposed = true;
+      setTimeout(() => { this.#sendingComposed = false; });
+    });
     // With screen-reader support on, xterm types Shift+Tab but leaves the key to
     // the browser too, which then moves the focus out. While nothing can be
     // typed here, it still does.
@@ -320,6 +332,26 @@ export class XTermAdapter {
 
   focus(): void {
     this.#terminal?.focus();
+  }
+
+  // finishComposition runs then once a word that the keyboard is still composing
+  // counts as typed. Emptying the box ends the composition for the browser, without
+  // a word to anyone, and the key, which types nothing, ends it for xterm. So neither
+  // gives the word again.
+  finishComposition(then: () => void): void {
+    if (this.#sendingComposed) {
+      setTimeout(() => this.finishComposition(then));
+      return;
+    }
+    const box = this.#terminal?.textarea;
+    if (box && this.#composedFrom !== undefined) {
+      const word = box.value.slice(this.#composedFrom);
+      this.#composedFrom = undefined;
+      box.value = "";
+      for (const type of ["keydown", "keyup"]) box.dispatchEvent(new KeyboardEvent(type, { key: "Unidentified" }));
+      if (word) this.#terminal?.input(word);
+    }
+    then();
   }
 
   paste(text: string): boolean {

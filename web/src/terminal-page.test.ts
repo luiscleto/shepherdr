@@ -238,7 +238,7 @@ test("the full terminal keeps screen-reader support on desktop and follows Setti
 async function coreAdapter(t: test.TestContext) {
   const browser = new Window({ url: "http://localhost/" });
   const globals = globalThis as Record<string, unknown>;
-  const originals = { document: globals.document, window: globals.window, ResizeObserver: globals.ResizeObserver, WheelEvent: globals.WheelEvent };
+  const originals = { document: globals.document, window: globals.window, ResizeObserver: globals.ResizeObserver, WheelEvent: globals.WheelEvent, KeyboardEvent: globals.KeyboardEvent };
   Object.defineProperty(browser.document, "fonts", { value: { load: async () => [] } });
   // xterm measures an 8×16 cell from these sizes.
   Object.defineProperty(browser.HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 256 });
@@ -250,7 +250,7 @@ async function coreAdapter(t: test.TestContext) {
       Object.defineProperties(this, { clientX: { value: init.clientX ?? 0 }, clientY: { value: init.clientY ?? 0 }, ctrlKey: { value: init.ctrlKey ?? false } });
     }
   }
-  Object.assign(globals, { document: browser.document, window: browser, WheelEvent: PointedWheelEvent, ResizeObserver: class { observe() {} disconnect() {} } });
+  Object.assign(globals, { document: browser.document, window: browser, KeyboardEvent: browser.KeyboardEvent, WheelEvent: PointedWheelEvent, ResizeObserver: class { observe() {} disconnect() {} } });
   const adapter = new XTermAdapter(10_000, true);
   t.after(() => {
     adapter.destroy();
@@ -334,6 +334,47 @@ test("Shift+Tab reaches a desktop terminal's program once and keeps the focus, a
   assert.equal(press(true), '["\\u001b[Z"] stays', "a program with other keyboard modes");
   adapter.setInputEnabled(false);
   assert.equal(press(true), "[] leaves", "a page that can't type keeps no key for the program");
+});
+
+test("a word that a phone's keyboard is still composing, or just finished, goes before a tapped key, once", async t => {
+  const { adapter, host, sent } = await coreAdapter(t);
+  const box = host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+  const { CompositionEvent } = window as unknown as { CompositionEvent: typeof globalThis.CompositionEvent };
+  const say = (type: string, data = "") => box.dispatchEvent(new CompositionEvent(type, { bubbles: true, data }));
+  const compose = (word: string) => {
+    say("compositionstart");
+    say("compositionupdate", word);
+    box.value += word;
+  };
+  const later = () => new Promise(resolve => setTimeout(resolve, 20));
+  const got = async () => { await later(); return sent.splice(0).join(""); };
+  const tap = () => adapter.finishComposition(() => sent.push("<key>"));
+  tap();
+  assert.equal(sent.splice(0).join(), "<key>", "nothing to finish, so at once");
+  box.value = "echo ";
+  compose("ls");
+  tap();
+  assert.equal(await got(), "ls<key>");
+  // The browser has no composition any more, so the next word is a new one.
+  compose("a");
+  say("compositionend", "a");
+  assert.equal(await got(), "a");
+  // xterm sends a finished word a moment later. The keyboard may add to it until then.
+  compose("no");
+  say("compositionend", "no");
+  tap();
+  box.value += " ";
+  assert.equal(await got(), "no <key>");
+  compose("on");
+  say("compositionend", "on");
+  compose("e");
+  tap();
+  assert.equal(await got(), "one<key>");
+  compose("x");
+  await later();
+  tap();
+  tap();
+  assert.equal(await got(), "x<key><key>");
 });
 
 test("an oversized core terminal's area pans to its edge before a full-screen program gets wheel reports", async t => {
@@ -1443,6 +1484,22 @@ test("files and their message that wait for typed letters stay a draft when the 
   page.destroy();
   await tick();
   assert.equal(uploads, 0);
+});
+
+test("a tapped key or command waits for the word that is being composed", async t => {
+  const { answer, arrived, drawn, events, host, number, page, sent } = await typist(t);
+  const pass = passing(t);
+  page.updateTarget("Trial", "idle", "claude");
+  drawn();
+  pass(600);
+  t.mock.method(XTermAdapter.prototype, "finishComposition", (then: () => void) => { events().onData("no"); then(); });
+  named(host, "Enter").click();
+  assert.equal(sent(), "no");
+  arrived(1);
+  assert.equal(sent(), "no<enter>");
+  answer("accepted");
+  host.querySelector<HTMLButtonElement>(".agent-command")!.click();
+  assert.equal(`${sent()} ${number()}`, "no<enter>no^[200~/compact^[201~ 4");
 });
 
 for (const [mobile, herdr] of [[true, "core"], [true, "tui"], [false, "core"], [false, "tui"]] as const) {

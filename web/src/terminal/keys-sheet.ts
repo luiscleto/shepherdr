@@ -16,7 +16,7 @@ function button(label: string, run: () => void): HTMLButtonElement {
 }
 
 interface KeysSheetOptions {
-  send(key: KeySelection): boolean;
+  send(key: KeySelection): void;
   changed(keys: KeySelection[]): void;
   // The person changed an agent's row.
   agentChanged?(): void;
