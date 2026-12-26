@@ -561,6 +561,105 @@ func TestOnlyTheEndOfItsOwnSignInDeletesTheCookie(t *testing.T) {
 	}
 }
 
+// What can't be saved doesn't happen: the sign-ins, their open pages and the
+// browser's cookie stay, and the same request works once it can be saved.
+func TestAnEndThatCannotBeSavedEndsNothing(t *testing.T) {
+	for _, test := range []struct {
+		name, path, body string
+		status           int
+		answer           string
+		ends             [2]bool
+		deletes          bool
+	}{
+		{"sign-out", "/api/auth/sign-out", "{}", http.StatusServiceUnavailable, "Could not sign out. Try again.", [2]bool{true, false}, true},
+		{"revoke this device", "/api/devices/revoke", "own", http.StatusConflict, "This trusted sign-in could not be revoked.", [2]bool{true, false}, true},
+		{"revoke another device", "/api/devices/revoke", "other", http.StatusConflict, "This trusted sign-in could not be revoked.", [2]bool{false, true}, false},
+		{"reset", "", "", 0, "", [2]bool{true, true}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := newProtectedTestServerWithOptions(t, nil, protectedTestServerOptions{credentialCount: 2})
+			defer server.store.Close()
+			defer server.manager.Close()
+			handler, folder := server.application.Handler(), filepath.Dir(server.path)
+			body := test.body
+			switch body {
+			case "own":
+				body = `{"trust_id":"` + server.trustIDs[0] + `"}`
+			case "other":
+				body = `{"trust_id":"` + server.trustIDs[1] + `"}`
+			}
+			var open [2]*access.SessionLease
+			for index, token := range server.tokens {
+				session, _ := server.manager.AuthenticateToken(token)
+				lease, ok := server.manager.Bind(session)
+				if !ok {
+					t.Fatal("no open page")
+				}
+				open[index] = lease
+				context.AfterFunc(lease.Context(), lease.Close)
+			}
+			// try says whether it worked, and checks which sign-ins it ended.
+			try := func(ends [2]bool) (*httptest.ResponseRecorder, bool) {
+				t.Helper()
+				var response *httptest.ResponseRecorder
+				worked := false
+				if test.path == "" {
+					runtimes, err := server.manager.Reset()
+					access.WaitRuntimes(runtimes)
+					worked = err == nil
+				} else {
+					request := httptest.NewRequest(http.MethodPost, "https://shepherdr.private"+test.path, strings.NewReader(body))
+					request.Header.Set("Origin", "https://shepherdr.private")
+					request.Header.Set("Content-Type", "application/json")
+					request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: server.tokens[0]})
+					response = httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					worked = response.Code == http.StatusOK
+				}
+				for index, token := range server.tokens {
+					_, valid := server.manager.AuthenticateToken(token)
+					if closed := open[index].Context().Err() != nil; valid == ends[index] || closed != ends[index] {
+						t.Errorf("sign-in %d: valid = %t, its open page closed = %t", index, valid, closed)
+					}
+				}
+				return response, worked
+			}
+			before, err := os.ReadFile(server.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+			if err := os.Chmod(folder, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				response, worked := try([2]bool{})
+				if worked {
+					t.Fatal("it worked without being saved")
+				}
+				if response != nil && (response.Code != test.status || response.Body.String() != `{"error":"`+test.answer+"\"}\n" || len(response.Result().Cookies()) != 0) {
+					t.Fatalf("answer = %d %s, cookies = %+v", response.Code, response.Body, response.Result().Cookies())
+				}
+			}
+			if after, err := os.ReadFile(server.path); err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("the saved sign-ins changed: %v", err)
+			}
+			if err := os.Chmod(folder, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			response, worked := try(test.ends)
+			if !worked {
+				t.Fatal("it still fails")
+			}
+			if response != nil {
+				if cookies := response.Result().Cookies(); test.deletes != (len(cookies) == 1 && cookies[0].Name == sessionCookieName && cookies[0].MaxAge == -1) {
+					t.Fatalf("cookies = %+v", cookies)
+				}
+			}
+		})
+	}
+}
+
 // readerFunc is an empty reader that calls the function when it is read.
 type readerFunc func()
 
@@ -677,6 +776,7 @@ type protectedTestServer struct {
 	store       *access.Store
 	tokens      []string
 	trustIDs    []string
+	path        string
 }
 
 type controlledAccessClock struct {
@@ -768,7 +868,7 @@ func newProtectedTestServerWithOptions(t *testing.T, bridge *TerminalBridge, opt
 	}
 	application := New(fstest.MapFS{"index.html": {Data: []byte("home")}}, nil, herdr.NewNotFollowedProjector(), bridge)
 	application.ConfigureProtectedAccess(manager)
-	return protectedTestServer{application: application, manager: manager, store: opened.Store, tokens: tokens, trustIDs: trustIDs}
+	return protectedTestServer{application: application, manager: manager, store: opened.Store, tokens: tokens, trustIDs: trustIDs, path: path}
 }
 
 func dialProtectedWebSocket(t *testing.T, serverURL, path, token string) *websocket.Conn {

@@ -11,6 +11,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Trusting a device now refuses a passkey that anyone could sign in with, or that could never sign in. No normal device makes one. If such a passkey was trusted before, it can't sign in any more, and you can revoke it in **Devices**.
 - On a desktop, **Shift+Tab** in the full terminal keeps the focus there, so the keys you press next reach the program too.
 - Signing in again in one tab is no longer undone by a late request from another tab.
+- When a sign-out can't be saved, for example because the disk is full, you stay signed in and **Sign out** works again as soon as it can be saved.
 - On a phone, buttons in a terminal and in its **Send keys** sheet work at the first tap while the keyboard is open.
 - **Send** on a ticket is no longer refused again and again with "What will be sent has changed; look at it again" while the ticket still shows the old text.
 - In Firefox, tickets, projects, deleting shared files, and creating, renaming and closing from Home now work instead of being refused.

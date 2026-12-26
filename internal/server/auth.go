@@ -157,15 +157,18 @@ func (s *Server) signOut(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	runtimes, err := s.access.SignOut(session)
-	// Unauthorized means that this sign-in ended meanwhile, and the browser may
-	// have a newer one by now.
-	if !errors.Is(err, access.ErrUnauthorized) {
-		deleteSessionCookie(writer)
-	}
-	if err != nil {
+	// Only a sign-out that worked deletes the cookie. Unauthorized means that this
+	// sign-in ended meanwhile, and the browser may have a newer one by now. After
+	// any other error it goes on, and the browser needs its cookie to try again.
+	if errors.Is(err, access.ErrUnauthorized) {
 		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
 		return
 	}
+	if err != nil {
+		writeAccessError(writer, http.StatusServiceUnavailable, "Could not sign out. Try again.")
+		return
+	}
+	deleteSessionCookie(writer)
 	access.WaitRuntimes(runtimes)
 	writeAccessJSON(writer, http.StatusOK, map[string]bool{"signed_out": true})
 }
