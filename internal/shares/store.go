@@ -131,9 +131,10 @@ func DefaultDirectory(getenv func(string) string, goos string) (string, error) {
 }
 
 // Open opens or creates the store in dir and locks it for this process. It
-// clears unfinished shares, drops index entries whose file is gone and keeps
-// files the index doesn't name, with a warning. If another process holds the
-// folder it returns ErrInUse and changes nothing.
+// clears unfinished shares and drops index entries whose file is gone. It keeps
+// files the index doesn't name, and listed ones that can't be opened as they
+// were shared, each with a warning. If another process holds the folder it
+// returns ErrInUse and changes nothing.
 func Open(dir string, limit, total uploads.Limit, logger *slog.Logger) (*Store, error) {
 	// Two Shepherdrs on one folder would each keep their own list and drop
 	// the other's files.
@@ -188,14 +189,29 @@ func (s *Store) load() error {
 	}
 	kept := records[:0]
 	known := map[string]bool{}
+	closed, closedSize, reason := []string{}, int64(0), ""
 	for _, record := range records {
-		if s.present(record) {
-			kept = append(kept, record)
-			known[record.ID] = true
+		file, err := s.openAsShared(record)
+		if err == nil {
+			file.Close()
+		} else if _, gone := s.root.Lstat(filepath.Join(record.ID, record.Name)); errors.Is(gone, fs.ErrNotExist) {
+			s.logger.Warn("A shared file is missing, so it was removed from the list", "id", record.ID)
+			// Its folder goes below, if nothing else is in it.
+			_ = s.root.Remove(filepath.Join(record.ID, thumbnailName))
 			continue
+		} else {
+			if len(closed) == 0 {
+				reason = reasonOf(err)
+			}
+			closed = append(closed, record.ID)
+			closedSize += record.Size
 		}
-		s.logger.Warn("A shared file is missing, so it was removed from the list", "id", record.ID)
-		_ = s.root.RemoveAll(record.ID)
+		kept = append(kept, record)
+		known[record.ID] = true
+	}
+	if len(closed) > 0 {
+		s.logger.Warn("Shared files are kept that can't be opened as they were shared, so they aren't given out. They stay in the list, and open again once Shepherdr can read them unchanged",
+			"count", len(closed), "size", FormatSize(closedSize), "folder", s.dir, "ids", strings.Join(closed[:min(len(closed), 10)], " "), "error", reason)
 	}
 	entries, err := fs.ReadDir(s.root.FS(), ".")
 	if err != nil {
@@ -247,18 +263,38 @@ func (s *Store) folderSize(id string) int64 {
 	return size
 }
 
-func (s *Store) present(record Record) bool {
-	info, err := s.root.Lstat(record.ID)
-	if err != nil || !uploads.OwnerOnlyDirectory(info) {
-		return false
+// openAsShared opens a listed file only while it is as it was shared: in
+// Shepherdr's own folder, with its own permissions and its own size.
+func (s *Store) openAsShared(record Record) (*os.File, error) {
+	folder, err := s.root.Lstat(record.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !uploads.OwnerOnlyDirectory(folder) {
+		return nil, errors.New("shared file folder must be an owner-only 0700 folder")
 	}
 	file, err := uploads.OpenPrivateRegularAt(s.root, filepath.Join(record.ID, record.Name), "shared file")
 	if err != nil {
-		return false
+		return nil, err
 	}
-	defer file.Close()
 	stat, err := file.Stat()
-	return err == nil && stat.Size() == record.Size
+	if err == nil && stat.Size() != record.Size {
+		err = errors.New("shared file has another size than when it was shared")
+	}
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// reasonOf is err without the path, which the log names already.
+func reasonOf(err error) string {
+	var at *fs.PathError
+	if errors.As(err, &at) {
+		return at.Err.Error()
+	}
+	return err.Error()
 }
 
 type index struct {
@@ -385,7 +421,7 @@ func (s *Store) Get(id string) (Record, bool) {
 	return s.records[index], true
 }
 
-// Open opens a shared file's copy for reading.
+// Open opens a shared file's copy for reading, while it is as it was shared.
 func (s *Store) Open(id string) (*os.File, Record, bool) {
 	s.mu.Lock()
 	index := slices.IndexFunc(s.records, func(record Record) bool { return record.ID == id })
@@ -395,7 +431,7 @@ func (s *Store) Open(id string) (*os.File, Record, bool) {
 	}
 	record := s.records[index]
 	s.mu.Unlock()
-	file, err := uploads.OpenPrivateRegularAt(s.root, filepath.Join(record.ID, record.Name), "shared file")
+	file, err := s.openAsShared(record)
 	if err != nil {
 		return nil, Record{}, false
 	}

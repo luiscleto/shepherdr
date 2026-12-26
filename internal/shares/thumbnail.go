@@ -61,8 +61,8 @@ var thumbnailExtensions = map[string]bool{"png": true, "jpg": true, "jpeg": true
 // Thumbnail opens the small preview of a shared image. One is made when the
 // file is shared, or here for a file shared before there were any. It reports
 // false for any other file, for an image that can't or shouldn't be decoded,
-// and for one whose thumbnail isn't ready soon; that one is still made, for
-// the next time.
+// for one that isn't as it was shared, and for one whose thumbnail isn't ready
+// soon; that one is still made, for the next time.
 func (s *Store) Thumbnail(ctx context.Context, id string) (file *os.File, record Record, contentType string, found bool) {
 	s.mu.Lock()
 	index := slices.IndexFunc(s.records, func(record Record) bool { return record.ID == id })
@@ -72,7 +72,12 @@ func (s *Store) Thumbnail(ctx context.Context, id string) (file *os.File, record
 	}
 	record = s.records[index]
 	s.mu.Unlock()
-	file, contentType, err := s.openThumbnail(id)
+	original, err := s.openAsShared(record)
+	if err != nil {
+		return nil, Record{}, "", false
+	}
+	original.Close()
+	file, contentType, err = s.openThumbnail(id)
 	if errors.Is(err, os.ErrNotExist) {
 		s.mu.Lock()
 		made := s.startThumbnail(id)
