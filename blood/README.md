@@ -26,6 +26,7 @@ Shepherdr lets you check and control your local Herdr workspaces, terminals, and
 - **Only checked by automated tests:** a computer's browser and keyboard, in Chromium and Firefox.
 - **Not tried by a person:** iPhone, Safari, macOS, a real ARM64 computer, and push notifications in other browsers or on Apple's devices.
 - **Needs:** [Herdr](https://github.com/herdrdev/herdr) 0.9.0 or later, or the Herdr app, under the same OS account, with `herdr` (or `herdr-app`) on `PATH` in the version that is running. On a Mac, macOS 15 or later.
+- **Linux:** Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, Arch, or newer (glibc 2.34). An older one says ``version `GLIBC_2.34' not found``, and Alpine doesn't find the program at all: neither can run it.
 - **Known versions:** Herdr up to 0.9.5, the Herdr app up to 0.1.21, and Herdr Core up to 0.1.23. Newer ones run best effort with a warning.
 - The program is called `shepherdr`, like the Go version's, because agents call it by that name. Install one of the two.
 - Both use the same saved state. Run only one of them at a time, and before you try this one, stop Shepherdr and back up `~/.config/shepherdr` and `~/.local/share/shepherdr`, or `~/Library/Application Support/shepherdr` on macOS.

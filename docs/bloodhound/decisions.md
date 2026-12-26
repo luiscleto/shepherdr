@@ -6,7 +6,7 @@ Only what is yours to decide: security, how Shepherdr looks and behaves, and the
 
 **Decided by the human, 2026-12-25:** the unaudited cryptography and the differences from today's version are fine, because this is an experiment. So D1 (trial use only), D2, D3, D6 and D9 follow their recommendations. D4 is also approved: the Blood version's page may run WebAssembly (`'wasm-unsafe-eval'`). Under D10, ODD-01 and ODD-19 are to be fixed in the Go version if they are confirmed; the port keeps the other oddities.
 
-**Decided by the human, 2026-12-26:** D5 and D7, more fixes under D10, and D12, how a terminal is shown. **Still open:** D11.
+**Decided by the human, 2026-12-26:** D5 and D7, more fixes under D10, D11, D12, how a terminal is shown, and D2 for the first releases. Nothing is open.
 
 ## D1. Where may the Blood version run while it is this young?
 
@@ -35,6 +35,8 @@ This includes a small behaviour we would add: if a fault stops Shepherdr, it sta
 - **C. Keep sign-in off** in the Blood version. Then everyone who can reach it is trusted.
 
 **Recommendation: A** for the trial in D1. Before any release, choose again between A and B.
+
+**Decided by the human, 2026-12-26: A**, for a preview that says so clearly. The readme and the changelog do.
 
 **One part would not match.** The Go library also accepts several kinds of device certificate when a new device is trusted, although Shepherdr never asks for one. Supporting them all means a lot of extra security code for something nobody uses. We recommend accepting only passkeys without a certificate or signed by themselves. A device that sends another kind anyway couldn't be trusted from the Blood version. Devices you already trust are not affected.
 
@@ -137,13 +139,13 @@ The ones most worth a look:
 
 ## D11. Portable Linux program or one more protection?
 
-Needed only before a release. The trial uses option A.
-
 **Why it matters.** Today's Linux download runs on any distribution. Blood can do that only with a program that always loads at the same place in memory. Normal programs load at a random place, which makes a memory fault harder to misuse.
 
 **Options:** **A.** Keep the portable program. **B.** Build for the common C library, with random placement; it then needs a recent enough Linux. **C.** Wait until Blood can do both.
 
 **Recommendation:** A for the trial. Decide again with the results of the final memory checks.
+
+**Decided by the human, 2026-12-26: B.** Old distributions need no support. The program needs glibc 2.34, which came out in 2021: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, or newer. It doesn't start on Alpine, which has another C library.
 
 ## D12. How is a terminal shown?
 

@@ -44,7 +44,7 @@ PAGE=../web/dist app/build.sh $NEW_FOLDER      # with today's page, to compare f
 
 The build puts a gzip form beside each file that gets at least a twentieth smaller (`app/gzip`), so a page can't have files named `*.gz` itself. A browser that takes gzip gets that form, others the plain one. Each form has its own ETag, made from its content, so a browser that has the file gets a 304. This differs from today's program on purpose, and only the page's own files do it. `Range` is ignored, as today.
 
-`build.sh` works on a copy of the sources in the new folder, so the page's files never land beside them. Options for `blood build` can follow, such as `--target x86_64-unknown-linux-musl`. `page.sh` makes only the page's files. `release.blood` stays empty here; `scripts/release/package.sh` has it filled in for a release.
+`build.sh` works on a copy of the sources in the new folder, so the page's files never land beside them. Options for `blood build` can follow, such as `--target aarch64-unknown-linux-gnu`. `page.sh` makes only the page's files. `release.blood` stays empty here; `scripts/release/package.sh` has it filled in for a release.
 
 ## Checks
 

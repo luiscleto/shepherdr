@@ -1,6 +1,6 @@
 # Releasing Bloodhound beside the Go version
 
-Decided by the human on 2026-12-26: both versions are shipped from this repository for now, and Bloodhound may replace the Go version later. Nothing here has run on GitHub yet.
+Decided by the human on 2026-12-26: both versions are shipped from this repository for now, and Bloodhound may replace the Go version later. The checks ran on GitHub for the first time that day; no release has been made yet.
 
 ## How it stands beside the other
 
@@ -25,11 +25,10 @@ Decided by the human on 2026-12-26: both versions are shipped from this reposito
 
 If GitHub has no Mac free, `gh run rerun RUN --failed` repeats only that job and fills the same draft.
 
-**Vulnerabilities:** nothing like `govulncheck` exists for Blood. The program contains Blood and six of its packages, bloodterm, and on Linux musl; `scripts/release/vulnerabilities.py` asks osv.dev and GitHub about those. An unknown answer, or none, stops the release. Four faults of musl are known and accepted, each with its reason: the parts aren't in the program, or can't be reached. It finds only what somebody has reported.
+**Vulnerabilities:** nothing like `govulncheck` exists for Blood. The program contains Blood and six of its packages, and bloodterm; `scripts/release/vulnerabilities.py` asks osv.dev and GitHub about those. A known fault, or no answer, stops the release. It finds only what somebody has reported. The C library is the system's own, and gets its fixes from there.
 
 ## What stays open
 
-- **No Mac has run it.** The first run of the workflow will be the first time. What a person has to try is in [on-a-mac.md](on-a-mac.md).
+- **No person has used it on a Mac.** Only the automated checks run there. What a person has to try is in [on-a-mac.md](on-a-mac.md).
 - **Not signed by Apple.** macOS asks before it opens a downloaded program, as with the Go version.
-- **D11** in [decisions.md](decisions.md): the Linux program runs everywhere, at the price of one protection.
 - **When it replaces the Go version** is a decision of its own. It would then take over the plain tags `v…`, and `go install` would end at the last Go version.

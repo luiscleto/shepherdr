@@ -42,8 +42,7 @@ defaults:
     shell: bash
 
 jobs:
-  # The checkers don't work with musl, so the tests run in a normal build with them, and the packed
-  # program is tried without them.
+  # The checkers make a program slow and large, so the packed one is tried without them.
   test:
     name: Test with ${{ matrix.checker }}, ${{ matrix.part }}
     strategy:

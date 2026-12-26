@@ -24,7 +24,9 @@ Everything they do to the program is in these scripts, so each can be run on its
 | `beside_go.sh` | compares it with the released Go version |
 | `logs.sh` | collects what they left behind |
 
-Linux also needs Clang 16 or newer, `lld` and `musl-dev`; the page needs `wasm-ld`, which `lld` has. Where musl isn't in Debian's place, `BLOOD_MUSL_SYSROOT` names it and `MUSL_LICENSE` its licence (`/usr/lib/musl` and `/usr/share/licenses/musl/COPYRIGHT` on Arch).
+Linux also needs Clang 16 or newer and `lld`; the page needs `wasm-ld`, which `lld` has.
+
+The Linux program needs glibc 2.34 or newer, wherever it is built. `unpack.sh` sees to that, and to the protections that a normal program has.
 
 The program holds one line that says where it comes from, which `grep -a shepherdr-build shepherdr` finds, and which the log shows with `-log-level debug`.
 

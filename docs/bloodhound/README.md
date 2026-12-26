@@ -4,7 +4,7 @@ Shepherdr rewritten in Blood. How it works is in [architecture.md](architecture.
 
 | File | What it is for | Later |
 |---|---|---|
-| [decisions.md](decisions.md) | What only the human decides. D11 is open | Decide it, then delete |
+| [decisions.md](decisions.md) | What only the human decides, and what they decided | Keep |
 | [parity/already-wrong.md](parity/already-wrong.md) | What is wrong or odd in the released version too | Keep, or make issues of it |
 | [release-proposal.md](release-proposal.md) | How it is released beside the Go version | Keep |
 | [shared-files.md](shared-files.md) | The guide for users | Keep |

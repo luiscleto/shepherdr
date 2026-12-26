@@ -4,6 +4,8 @@ What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherd
 
 ## [Unreleased]
 
+Bloodhound is an experiment: the cryptography it uses for passkeys and notifications hasn't been audited.
+
 Compared with Shepherdr 0.10.3:
 
 ### Added
@@ -26,6 +28,7 @@ Compared with Shepherdr 0.10.3:
 - For screen readers, the terminal is always readable, without a setting. They find the rows in view, not the whole history.
 - **Alt** and a click no longer moves the cursor.
 - After a crash, Shepherdr starts again by itself.
+- On Linux it needs Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, Arch, or newer (glibc 2.34). On an older one it doesn't start and says ``version `GLIBC_2.34' not found``. It doesn't run on Alpine.
 
 ### Fixed
 
