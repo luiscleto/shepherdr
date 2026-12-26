@@ -186,7 +186,8 @@ pub fn Desk.doing(k: Desk) -> str {
     if k.now() == State.Forwarding { "Forwarding input" } else if k.sends_files() { "Sending files" } else { "" }
 }
 
-pub fn Desk.has_new_output(k: Desk) -> bool { k.view is .Some(v) && v.new_output }
+/// Reader shows, but not yet all output. The terminal shows its output itself.
+pub fn Desk.has_new_output(k: Desk) -> bool { k.view is .Some(v) && v.visible && v.new_output }
 
 /// Control can change hands now.
 pub fn Desk.free(k: Desk) -> bool { k.now() != State.Forwarding && k.now() != State.Requesting }

@@ -104,6 +104,7 @@ priv fn phone(view: str) -> Browser {
 
 priv fn Browser.number(b: Browser) -> u32 { if b.p.term is .Some(t) { t.screen.number } else { 0 } }
 priv fn Browser.reads(b: Browser) -> bool { b.p.term is .Some(t) && t.desk.reads() }
+priv fn Browser.status(b: Browser) -> str { if b.p.term is .Some(t) { whole(b.p.d, t.state) } else { "" } }
 /// The button that switches the view, and the one for what a touch does.
 priv fn Browser.switches(b: Browser) -> (page.dom.Node, page.dom.Node) { if b.p.term is .Some(t) { (t.desk.switch, t.desk.mouse) } else { (page.dom.NONE, page.dom.NONE) } }
 
@@ -299,6 +300,17 @@ test "a phone opens Reader, and the terminal takes typing once it shows" {
     assert b.p.term is .Some(t) && t.strip.is_open()
     b.presses(switch)
     assert !b.types() && b.p.term is .Some(t) && !t.strip.is_open()
+}
+
+test "only Reader says New output, and coming back to it says so until the newest output shows" {
+    let b = phone("terminal")
+    b.wired(1, FRAMES[1])
+    assert !b.reads() && b.status() == "Controlling"
+    let (switch, _) = b.switches()
+    b.presses(switch)
+    assert b.reads() && b.status() == "Controlling · New output"
+    b.presses(switch)
+    assert !b.reads() && b.status() == "Controlling"
 }
 
 test "a phone opens the view it showed last, also from when there were two terminals" {

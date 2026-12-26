@@ -140,8 +140,7 @@ class Phone:
 
     def go(self):
         try:
-            # The first output after opening may still say "New output" in the status.
-            self.letters("x"); time.sleep(1.2); self.tab.js("watch(), 0"); text = "sixtylettersinonegoandnobodystopstolookatanyofthemuntiltheend"[:60]
+            self.tab.js("watch(), 0"); text = "sixtylettersinonegoandnobodystopstolookatanyofthemuntiltheend"[:60]
             came = self.got(lambda: self.letters(text, 0.06), text); self.so("sixty letters arrive, and nothing is unconfirmed", came == text and "could not be confirmed" not in self.tab.text(), came); time.sleep(0.5)
             seen, off = self.tab.js("[seen, off]"); kinds = {}
             for s in seen: kinds[s] = kinds.get(s, 0) + 1
