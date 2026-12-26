@@ -80,41 +80,36 @@ test "what is new is told apart from what was there before the subscription" {
     }
 }
 
-/// How often the connection was lost, once Home is live after at least `gap` times.
-priv fn live_after(board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, gap: u64) -> Option<u64> needs { std.tasks.Tasks } {
-    for _ in 0..2500 {
-        let side = herdr.tui.Board.side(board)
-        if side.connection is .Live && side.gap >= gap { return .Some(side.gap) }
-        std.tasks.sleep(std.time.millis(2)) ?? break
-    }
-    .None
+layer HasRead(breaks: std.sync.Shared<terminal.core.check.Breaks>): herdr.tui.Listener {
+    fn heard(s: herdr.tui.Snapshot, first: bool) {}
+    fn changed() {}
+    fn published(s: herdr.tui.Snapshot, first: bool) { breaks.with { b => b.has_read() } }
 }
 
 test "a wait that fails is a lost connection to the Herdr TUI, and is written down once" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         beside_a_fake() { folder, _, _ =>
-            // Its own follower, whose waits can fail.
+            // Its own follower, whose waits can fail: the first one for news, on two connections.
             let board = herdr.tui.Board.new(true)
-            let breaks = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+            let breaks = terminal.core.check.Breaks.new([1, 1])
             let told = std.sync.Shared.new_mutex<Vec<str>>([])
-            let (before, after): (Option<u64>, Option<u64>) = (.None, .None)
-            let again: Option<u64> = .None
+            let lost = false
             scope {
-                let follower = fork { provide { terminal.core.check.Breaks(breaks), terminal.core.check.WritesDown(told), Nobody() } { herdr.tui.follow(board, herdr.tui.Client.new("$folder/h", herdr.core.REPLY_LIMIT)) } }
-                before = live_after(board, 0)
-                breaks.with { b => b.store(1, .Release) }
-                herdr.tui.Board.refresh(board)
-                after = live_after(board, (before ?? 0) + 1)
-                breaks.with { b => b.store(1, .Release) }
-                herdr.tui.Board.refresh(board)
-                again = live_after(board, (before ?? 0) + 2)
+                let follower = fork { provide { terminal.core.check.Breaking(breaks), terminal.core.check.WritesDown(told), HasRead(breaks) } { herdr.tui.follow(board, herdr.tui.Client.new("$folder/h", herdr.core.REPLY_LIMIT)) } }
+                lost = terminal.core.check.comes_true({ || is_live(board, 2) })
                 follower.cancel()
             }
-            assert before is .Some(_) && after == .Some((before ?? 0) + 1) && again == .Some((before ?? 0) + 2)
+            assert lost
             assert told.with_mutex({ mut t => t.clone() }) == ["Waiting for Herdr failed"]
             told.release_mutex()
-            breaks.release()
+            breaks.release_with { move b => let _ = move b }
             herdr.tui.Board.release(move board)
         }
     }
+}
+
+/// Whether Home is live, after the connection was lost at least `gap` times.
+priv fn is_live(board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, gap: u64) -> bool {
+    let side = herdr.tui.Board.side(board)
+    side.connection is .Live && side.gap >= gap
 }

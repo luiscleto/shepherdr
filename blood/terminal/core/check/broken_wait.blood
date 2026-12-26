@@ -1,18 +1,53 @@
 /// A system that fails to wait, for the tests.
 namespace terminal.core.check
 
-/// As many waits as `breaks` says fail, from the one that is going on.
-pub layer Breaks(breaks: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Poll needs { std.sys.Poll } {
+/// Which waits fail. The thread that follows a Herdr says when it has read everything, so its next
+/// wait is the one for news. From any other thread, that moment would be a guess.
+pub struct Breaks {
+    /// How many waits fail in a row after the first read, after the second, and so on.
+    after_read: Vec<u64>
+    reads: std.sync.Atomic<u64>
+    left: std.sync.Atomic<u64>
+    pub failed: std.sync.Atomic<u64>
+}
+
+pub fn Breaks.new(after_read: [u64]) -> std.sync.Shared<Breaks> {
+    std.sync.Shared.new(Breaks { after_read: after_read.to_vec(), reads: std.sync.Atomic.new(0), left: std.sync.Atomic.new(0), failed: std.sync.Atomic.new(0) })
+}
+
+pub fn Breaks.has_read(b: Breaks) {
+    let n = b.reads.fetch_add(1, .AcqRel)
+    if n < b.after_read.len() { b.left.store(b.after_read[n], .Release) }
+}
+
+pub fn Breaks.stop(b: Breaks) { b.left.store(0, .Release) }
+
+priv fn Breaks.next_fails(b: Breaks) -> bool {
+    let left = b.left.load(.Acquire)
+    if left == 0 { return false }
+    b.left.store(left - 1, .Release)
+    let _ = b.failed.fetch_add(1, .AcqRel)
+    true
+}
+
+pub layer Breaking(breaks: std.sync.Shared<Breaks>): std.sys.Poll needs { std.sys.Poll } {
     fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
-        let n = std.sys.Poll.wait(mut p, mut out, timeout_ns)?
-        let left = breaks.with { b => b.load(.Acquire) }
-        if left > 0 { breaks.with { b => b.store(left - 1, .Release) } }
-        if left > 0 { fail std.sys.io(.Other { code: std.os.ENOMEM }, "") }
-        n
+        if breaks.with({ b => b.next_fails() }) { fail std.sys.io(.Other { code: std.os.ENOMEM }, "") }
+        std.sys.Poll.wait(mut p, mut out, timeout_ns)?
     }
     ..
 }
 
 pub layer WritesDown(told: std.sync.Shared<std.sync.Mutex<Vec<str>>>): herdr.core.Log {
     fn write(level: herdr.core.Level, text: str, facts: [herdr.core.Fact]) { told.with_mutex { mut t => t.push(text.clone()) } }
+}
+
+/// Waits until it is so. The limit only ends a run in which it never will be.
+pub fn comes_true(so: || -> bool) -> bool needs { std.tasks.Tasks } {
+    let end = std.sync.wait_clock_ns() + 9_000_000_000
+    while !so() {
+        if std.sync.wait_clock_ns() > end { return false }
+        std.tasks.sleep(std.time.millis(2)) ?? return false
+    }
+    true
 }
