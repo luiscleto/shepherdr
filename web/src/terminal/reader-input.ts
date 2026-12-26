@@ -17,6 +17,11 @@ interface ReaderInputOptions {
   session(): TerminalSessionLike | undefined;
   occupied(): boolean;
   acquire(takeover: boolean): Promise<boolean>;
+  // typing says that letters typed into the terminal are still on their way.
+  // Herdr TUI gets keys on another way than text, so one could overtake them, and
+  // after letters that may be lost, the person looks first. So what is sent then
+  // waits for typingArrived or inputUnconfirmed.
+  typing?(): boolean;
   // Herdr Core holds a key until about 3 s after the last typing, and the
   // server waits 5 s for its answer, so the page waits a little longer.
   core?: boolean;
@@ -31,6 +36,7 @@ export class ReaderInputQueue {
   #options: ReaderInputOptions;
   #state: ReaderInputState = "ready";
   #pending: string[] | undefined;
+  #held: { send(): void; key: boolean } | undefined;
   #active: { session: TerminalSessionLike; requestID: number; key?: boolean } | undefined;
   #timer: number | undefined;
   #generation = 0;
@@ -41,11 +47,21 @@ export class ReaderInputQueue {
   }
 
   state(): ReaderInputState { return this.#state; }
+  // keyWaits says that a key has no answer yet. Until it has, nothing typed goes out.
+  keyWaits(): boolean { return this.#active?.key === true || this.#held?.key === true; }
   enqueue(text: string): boolean { return this.enqueueBatch([text]); }
 
   sendKey(key: KeySelection): boolean {
     const session = this.#options.session();
     if (this.#state !== "ready" || !session) return false;
+    if (this.#options.typing?.()) {
+      this.#hold(() => { if (!this.#pressKey(session, key)) this.#keyDone("not_sent"); }, true);
+      return true;
+    }
+    return this.#pressKey(session, key);
+  }
+
+  #pressKey(session: TerminalSessionLike, key: KeySelection): boolean {
     const requestID = session.sendKey?.(key);
     if (requestID === undefined) return false;
     this.#active = { session, requestID, key: true };
@@ -58,8 +74,24 @@ export class ReaderInputQueue {
     if (!this.#active?.key || this.#active.session !== session || this.#active.requestID !== requestID) return;
     this.#clearTimer();
     this.#active = undefined;
+    this.#keyDone(result);
+  }
+
+  #keyDone(result: KeyResult): void {
     this.#setState(result === "unknown" ? "uncertain" : "ready");
     this.#events.onKeyResult?.(result);
+  }
+
+  // typingArrived sends what waited for the typed letters.
+  typingArrived(): void {
+    const held = this.#held;
+    this.#held = undefined;
+    held?.send();
+  }
+
+  #hold(send: () => void, key: boolean): void {
+    this.#held = { send, key };
+    this.#setState("forwarding");
   }
 
   enqueueBatch(chunks: string[]): boolean {
@@ -97,6 +129,7 @@ export class ReaderInputQueue {
 
   inputUnconfirmed(): void {
     this.#clearTimer();
+    this.#held = undefined;
     this.#active = undefined;
     this.#pending = undefined;
     this.#setState("uncertain");
@@ -110,6 +143,7 @@ export class ReaderInputQueue {
   clearTarget(): void {
     this.#generation++;
     this.#clearTimer();
+    this.#held = undefined;
     this.#pending = undefined;
     this.#active = undefined;
     this.#state = "ready";
@@ -120,6 +154,10 @@ export class ReaderInputQueue {
     if (!session) { this.#failed(); return; }
     const chunks = this.#pending;
     if (!chunks) return;
+    if (this.#options.typing?.()) {
+      this.#hold(() => this.#send(), false);
+      return;
+    }
     const requestID = session.inputBatch(chunks);
     if (requestID === undefined) { this.#failed(); return; }
     this.#pending = undefined;

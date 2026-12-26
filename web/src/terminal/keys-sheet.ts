@@ -16,7 +16,7 @@ function button(label: string, run: () => void): HTMLButtonElement {
 }
 
 interface KeysSheetOptions {
-  send(key: KeySelection): boolean;
+  send(key: KeySelection): void;
   changed(keys: KeySelection[]): void;
   // The person changed an agent's row.
   agentChanged?(): void;
@@ -133,12 +133,13 @@ export class KeysSheet {
 
   available(available: boolean, reason: string): void { this.#available = available; this.#reason = reason; this.#sync(); }
 
-  result(result: KeyResult): void {
+  // more goes behind what is said about a key that did not arrive.
+  result(result: KeyResult, more = ""): void {
     this.#uncertain = result === "unknown";
     this.#feedback.textContent = result === "accepted" ? ""
-      : result === "not_sent" ? "Key not sent. Check control and try again."
+      : (result === "not_sent" ? "Key not sent. Check control and try again."
       : result === "refused" ? "This program can't receive that key combination right now."
-      : "Could not confirm the key. Check the terminal before sending again.";
+      : "Could not confirm the key. Check the terminal before sending again.") + more;
     if (result !== "accepted") {
       if (this.#editing) { this.#editing = false; this.#command = undefined; this.#render(); }
       this.open();

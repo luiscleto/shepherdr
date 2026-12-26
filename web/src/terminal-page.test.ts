@@ -238,7 +238,7 @@ test("the full terminal keeps screen-reader support on desktop and follows Setti
 async function coreAdapter(t: test.TestContext) {
   const browser = new Window({ url: "http://localhost/" });
   const globals = globalThis as Record<string, unknown>;
-  const originals = { document: globals.document, window: globals.window, ResizeObserver: globals.ResizeObserver, WheelEvent: globals.WheelEvent };
+  const originals = { document: globals.document, window: globals.window, ResizeObserver: globals.ResizeObserver, WheelEvent: globals.WheelEvent, KeyboardEvent: globals.KeyboardEvent };
   Object.defineProperty(browser.document, "fonts", { value: { load: async () => [] } });
   // xterm measures an 8×16 cell from these sizes.
   Object.defineProperty(browser.HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 256 });
@@ -250,7 +250,7 @@ async function coreAdapter(t: test.TestContext) {
       Object.defineProperties(this, { clientX: { value: init.clientX ?? 0 }, clientY: { value: init.clientY ?? 0 }, ctrlKey: { value: init.ctrlKey ?? false } });
     }
   }
-  Object.assign(globals, { document: browser.document, window: browser, WheelEvent: PointedWheelEvent, ResizeObserver: class { observe() {} disconnect() {} } });
+  Object.assign(globals, { document: browser.document, window: browser, KeyboardEvent: browser.KeyboardEvent, WheelEvent: PointedWheelEvent, ResizeObserver: class { observe() {} disconnect() {} } });
   const adapter = new XTermAdapter(10_000, true);
   t.after(() => {
     adapter.destroy();
@@ -334,6 +334,47 @@ test("Shift+Tab reaches a desktop terminal's program once and keeps the focus, a
   assert.equal(press(true), '["\\u001b[Z"] stays', "a program with other keyboard modes");
   adapter.setInputEnabled(false);
   assert.equal(press(true), "[] leaves", "a page that can't type keeps no key for the program");
+});
+
+test("a word that a phone's keyboard is still composing, or just finished, goes before a tapped key, once", async t => {
+  const { adapter, host, sent } = await coreAdapter(t);
+  const box = host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+  const { CompositionEvent } = window as unknown as { CompositionEvent: typeof globalThis.CompositionEvent };
+  const say = (type: string, data = "") => box.dispatchEvent(new CompositionEvent(type, { bubbles: true, data }));
+  const compose = (word: string) => {
+    say("compositionstart");
+    say("compositionupdate", word);
+    box.value += word;
+  };
+  const later = () => new Promise(resolve => setTimeout(resolve, 20));
+  const got = async () => { await later(); return sent.splice(0).join(""); };
+  const tap = () => adapter.finishComposition(() => sent.push("<key>"));
+  tap();
+  assert.equal(sent.splice(0).join(), "<key>", "nothing to finish, so at once");
+  box.value = "echo ";
+  compose("ls");
+  tap();
+  assert.equal(await got(), "ls<key>");
+  // The browser has no composition any more, so the next word is a new one.
+  compose("a");
+  say("compositionend", "a");
+  assert.equal(await got(), "a");
+  // xterm sends a finished word a moment later. The keyboard may add to it until then.
+  compose("no");
+  say("compositionend", "no");
+  tap();
+  box.value += " ";
+  assert.equal(await got(), "no <key>");
+  compose("on");
+  say("compositionend", "on");
+  compose("e");
+  tap();
+  assert.equal(await got(), "one<key>");
+  compose("x");
+  await later();
+  tap();
+  tap();
+  assert.equal(await got(), "x<key><key>");
 });
 
 test("an oversized core terminal's area pans to its edge before a full-screen program gets wheel reports", async t => {
@@ -1081,11 +1122,18 @@ test("files wait until the program knows that the terminal lost the focus, and s
   sockets[0].message({ type: "terminal.input-forwarded", request_id: 1 });
   await until(() => sent.length === 1 && named(host, "Try again") !== undefined);
   assert.equal(sent.length, 1);
+  // So do files tapped while letters are on their way.
+  events().onData("a");
+  named(host, "Try again").click();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(sent.length, 1);
+  sockets[0].message({ type: "terminal.input-forwarded", request_id: 2 });
+  await until(() => sent.length === 2 && named(host, "Try again") !== undefined);
   events().onData("\x1b[O");
   named(host, "Try again").click();
   sockets[0].close();
   await until(() => host.textContent!.includes("input stream was not available"));
-  assert.equal(`${sent.length} ${host.textContent!.includes("input stream was not available")} ${host.querySelectorAll('[aria-label="Remove trial.txt"]').length}`, "1 true 1");
+  assert.equal(`${sent.length} ${host.textContent!.includes("input stream was not available")} ${host.querySelectorAll('[aria-label="Remove trial.txt"]').length}`, "2 true 1");
 });
 
 const agentRow = (host: HTMLElement) => {
@@ -1273,11 +1321,287 @@ test("on a phone, the terminal's own word that it lost the focus leaves the butt
     assert.equal(off(), "false,false,false");
   }
   assert.equal(sockets[0].commands.filter(command => command.type === "terminal.input").length, 2);
-  // What a person types still has to arrive first.
-  events().onData("a");
-  assert.equal(off(), "true,true,true");
-  sockets[0].message({ type: "terminal.input-forwarded", request_id: 3 });
-  assert.equal(off(), "false,false,false");
+});
+
+// typist is a full terminal, a phone's unless mobile is false, whose timers move
+// only with advance.
+async function typist(t: test.TestContext, mobile = true, herdr: "tui" | "core" = "core") {
+  const page = pageBrowser(t, mobile, undefined, herdr);
+  const { browser, events, host, sockets } = page;
+  await tick(); sockets[0].frame();
+  sockets[0].message({ type: "terminal.controller", handle: "c".repeat(64) });
+  const timers = new Map<number, { run: () => void; at: number }>();
+  let now = 0, next = 0;
+  t.mock.method(browser, "setTimeout", (run: () => void, ms = 0) => { timers.set(++next, { run, at: now + ms }); return next; });
+  t.mock.method(browser, "clearTimeout", (id: number) => { timers.delete(id); });
+  const advance = (ms: number) => {
+    now += ms;
+    for (const [id, timer] of [...timers]) if (timer.at <= now && timers.delete(id)) timer.run();
+  };
+  if (mobile) named(host, "Full terminal").click();
+  // What went to the program, in order.
+  const sent = () => sockets[0].commands.flatMap(command => command.type === "terminal.input" ? [command.text as string]
+    : command.type === "terminal.input-batch" ? [(command.chunks as string[]).join("")]
+    : command.type === "terminal.send-key" ? [`<${(command.key as { base: string }).base}>`] : []).join("").replaceAll("\x1b", "^");
+  const number = () => Math.max(...sockets[0].commands.map(command => Number(command.request_id ?? 0)));
+  const type = (text: string) => {
+    for (const letter of text) {
+      host.querySelector(".terminal-full-mount")!.dispatchEvent(new browser.Event("beforeinput") as unknown as Event);
+      events().onData(letter);
+    }
+  };
+  const arrived = (...numbers: number[]) => { for (const request_id of numbers) sockets[0].message({ type: "terminal.input-forwarded", request_id }); };
+  const answer = (result: string) => sockets[0].message({ type: "terminal.key-result", request_id: number(), result });
+  const feedback = host.querySelector<HTMLElement>(".reader-send-feedback")!;
+  const uncertain = () => !feedback.hidden && feedback.textContent!.includes("delivery could not be confirmed");
+  return { ...page, advance, answer, arrived, number, sent, type, uncertain, feedback };
+}
+
+test("typing on a phone changes nothing around the terminal, and what is tapped meanwhile goes after the letters, once", async t => {
+  const { arrived, answer, browser, host, page, sent, type } = await typist(t);
+  page.updateTarget("Trial", "idle", "claude");
+  const pass = passing(t);
+  pass(600);
+  named(host, "Send keys").click();
+  const before = host.outerHTML;
+  type("ab");
+  const typing = host.outerHTML === before;
+  arrived(1);
+  assert.equal(`${typing} ${host.outerHTML === before}`, "true true");
+  host.querySelector<HTMLDialogElement>(".keys-sheet")!.close();
+  pass(600);
+  // A command is typing itself.
+  host.querySelector<HTMLButtonElement>(".agent-command")!.click();
+  const command = sent();
+  assert.equal(/^ab\^\[200~\/\w+\^\[201~$/.test(command), true);
+  named(host, "Enter").click();
+  named(host, "Enter").click();
+  assert.equal(`${sent() === command} ${named(host, "Enter").disabled}`, "true true");
+  arrived(2);
+  assert.equal(sent() === command, true);
+  arrived(3);
+  assert.equal(sent(), `${command}<enter>`);
+  answer("accepted");
+  assert.equal(named(host, "Enter").disabled, false);
+  // Reader's message, sent while the last letters are on their way.
+  type("c");
+  named(host, "Reader").click();
+  pass(600);
+  named(host, "Message").click();
+  const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  editor.value = "note";
+  editor.dispatchEvent(new browser.Event("input", { bubbles: true }));
+  host.querySelector<HTMLButtonElement>(".reader-send")!.click();
+  assert.equal(`${sent() === `${command}<enter>c`} ${editor.value}`, "true note");
+  arrived(5);
+  assert.equal(sent(), `${command}<enter>c^[200~note^[201~\r`);
+  arrived(6);
+  assert.equal(editor.value, "");
+});
+
+for (const ending of ["silence", "closed"]) {
+  test(`nothing goes out after typed letters that stay unconfirmed (${ending}), and a message and files stay`, async t => {
+    const { advance, browser, feedback, host, number, sent, sockets, type, uncertain } = await typist(t);
+    const end = () => { if (ending === "silence") advance(2_500); else sockets[0].close(); };
+    const pass = passing(t);
+    pass(600);
+    let uploads = 0;
+    (globalThis as Record<string, unknown>).fetch = async (path: string) => {
+      if (path.startsWith("/api/terminal/files")) uploads++;
+      return new Response(JSON.stringify({ message: "Sent.", result: "forwarded" }));
+    };
+    const dismiss = () => [...feedback.querySelectorAll("button")].find(button => button.textContent === "Dismiss")!.click();
+    if (ending === "silence") {
+      type("a");
+      named(host, "Enter").click();
+      end();
+      assert.equal(`${uncertain()} ${sent()} ${named(host, "Enter").disabled}`, "true a true");
+      sockets[0].message({ type: "terminal.input-forwarded", request_id: number() });
+      assert.equal(sent(), "a");
+      dismiss();
+    }
+    const before = sent();
+    type("b");
+    named(host, "Attach files").click();
+    const picker = host.querySelector<HTMLInputElement>(".reader-file-input")!;
+    Object.defineProperty(picker, "files", { configurable: true, value: [new File(["tiny"], "trial.txt")] });
+    picker.dispatchEvent(new browser.Event("change"));
+    await tick();
+    pass(600);
+    named(host, "Insert files").click();
+    await tick();
+    end();
+    await tick();
+    assert.equal(`${uncertain()} ${sent() === `${before}b`} ${uploads} ${host.querySelectorAll('[aria-label="Remove trial.txt"]').length}`, "true true 0 1");
+  });
+}
+
+test("typing without a pause on a slow connection stays confirmed, and only silence for 2.5 s doesn't", async t => {
+  const { advance, arrived, sent, type, uncertain } = await typist(t);
+  // A letter every 100 ms, each confirmed 300 ms later, for 6 s.
+  let early = false;
+  for (let letter = 1; letter <= 60; letter++) {
+    type("a");
+    advance(100);
+    if (letter > 3) arrived(letter - 3);
+    early ||= uncertain();
+  }
+  assert.equal(`${early} ${sent().length}`, "false 60");
+  // Nothing more is confirmed. Typing on doesn't put it off.
+  for (let ms = 0; ms < 2_400; ms += 100) { type("b"); advance(100); }
+  advance(99);
+  early = uncertain();
+  advance(1);
+  assert.equal(`${early} ${uncertain()}`, "false true");
+});
+
+test("files and their message that wait for typed letters stay a draft when the person leaves, and never go out", async t => {
+  const { arrived, browser, host, page, type } = await typist(t);
+  const pass = passing(t);
+  pass(600);
+  let uploads = 0;
+  (globalThis as Record<string, unknown>).fetch = async (path: string) => {
+    if (path.startsWith("/api/terminal/files")) uploads++;
+    return new Response(JSON.stringify({ message: "Sent.", result: "forwarded" }));
+  };
+  type("a");
+  named(host, "Reader").click();
+  pass(600);
+  named(host, "Message").click();
+  const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  editor.value = "note";
+  editor.dispatchEvent(new browser.Event("input", { bubbles: true }));
+  const picker = host.querySelector<HTMLInputElement>(".reader-file-input")!;
+  Object.defineProperty(picker, "files", { configurable: true, value: [new File(["tiny"], "trial.txt")] });
+  picker.dispatchEvent(new browser.Event("change"));
+  await tick();
+  host.querySelector<HTMLButtonElement>(".reader-send")!.click();
+  await tick();
+  const sending = host.textContent!.includes("Sending files");
+  const draft = page.draft();
+  assert.equal(`${sending} ${draft?.text} ${draft?.files.map((file: File) => file.name).join()}`, "true note trial.txt");
+  arrived(1);
+  page.destroy();
+  await tick();
+  assert.equal(uploads, 0);
+});
+
+test("a tapped key or command waits for the word that is being composed", async t => {
+  const { answer, arrived, drawn, events, host, number, page, sent } = await typist(t);
+  const pass = passing(t);
+  page.updateTarget("Trial", "idle", "claude");
+  drawn();
+  pass(600);
+  t.mock.method(XTermAdapter.prototype, "finishComposition", (then: () => void) => { events().onData("no"); then(); });
+  named(host, "Enter").click();
+  assert.equal(sent(), "no");
+  arrived(1);
+  assert.equal(sent(), "no<enter>");
+  answer("accepted");
+  host.querySelector<HTMLButtonElement>(".agent-command")!.click();
+  assert.equal(`${sent()} ${number()}`, "no<enter>no^[200~/compact^[201~ 4");
+});
+
+for (const [mobile, herdr] of [[true, "core"], [true, "tui"], [false, "core"], [false, "tui"]] as const) {
+  test(`what is typed after a tapped key goes out behind it, once it arrived (${mobile ? "phone" : "desktop"}, ${herdr})`, async t => {
+    const { answer, drawn, events, host, number, page, sent, sockets, type } = await typist(t, mobile, herdr);
+    const pass = passing(t);
+    page.updateTarget("Trial", "idle", "claude");
+    drawn();
+    pass(600);
+    named(host, "Enter").click();
+    const key = number();
+    type("ab");
+    host.querySelector<HTMLButtonElement>(".agent-command")!.click();
+    events().onData("\x1b[I");
+    type("c");
+    // Other keys wait for the answer, as ever.
+    named(host, "Esc").click();
+    assert.equal(`${sent()} ${named(host, "Esc").disabled} ${host.querySelector<HTMLButtonElement>(".agent-command")!.disabled}`, "<enter> true false");
+    answer("accepted");
+    assert.equal(sent(), "<enter>ab^[200~/compact^[201~^[Ic");
+    assert.equal(`${number() - key} ${named(host, "Esc").disabled}`, "5 false");
+    type("d");
+    assert.equal(sent().endsWith("cd"), true);
+    // Someone who went to Reader meanwhile still typed it.
+    if (!mobile) return;
+    sockets[0].commands.length = 0;
+    for (let id = key + 1; id <= key + 6; id++) sockets[0].message({ type: "terminal.input-forwarded", request_id: id });
+    named(host, "Enter").click();
+    type("e");
+    named(host, "Reader").click();
+    answer("accepted");
+    assert.equal(sent(), "<enter>e");
+  });
+}
+
+for (const failure of ["not_sent", "refused", "unknown", "silence", "closed"]) {
+  test(`what is typed after a key that fails (${failure}) never goes out, and the sheet says so`, async t => {
+    const { advance, answer, events, host, sent, sockets, type } = await typist(t);
+    const pass = passing(t);
+    pass(600);
+    const said = () => host.querySelector(".keys-feedback")!.textContent!;
+    const lost = " What you typed after it was not sent.";
+    const fail = () => { if (failure === "silence") advance(6_000); else if (failure === "closed") sockets[0].close(); else answer(failure); };
+    if (failure !== "closed") {
+      // Nobody typed the terminal's own word.
+      named(host, "Enter").click();
+      events().onData("\x1b[O");
+      fail();
+      assert.equal(`${sent()} ${said().length > 0} ${said().includes(lost)}`, "<enter> true false");
+      Array.from(host.querySelectorAll<HTMLButtonElement>(".keys-sheet button")).find(button => button.textContent === "Dismiss" && !button.hidden)?.click();
+      host.querySelector<HTMLDialogElement>(".keys-sheet")!.close();
+      pass(600);
+      sockets[0].commands.length = 0;
+    }
+    named(host, "Enter").click();
+    type("ab");
+    fail();
+    assert.equal(`${sent()} ${said().endsWith(lost)}`, "<enter> true");
+    if (failure !== "closed") answer("accepted");
+    assert.equal(sent(), "<enter>");
+  });
+}
+
+test("a key that waits for letters keeps what is typed after it, and drops it when they stay unconfirmed", async t => {
+  const { advance, answer, arrived, feedback, host, sent, type } = await typist(t);
+  type("a");
+  named(host, "Enter").click();
+  type("b");
+  assert.equal(sent(), "a");
+  arrived(1);
+  assert.equal(sent(), "a<enter>");
+  answer("accepted");
+  assert.equal(sent(), "a<enter>b");
+  named(host, "Enter").click();
+  type("c");
+  advance(2_500);
+  assert.equal(`${sent()} ${feedback.textContent!.includes("before sending it again. What you typed after it was not sent.")}`, "a<enter>b true");
+});
+
+test("while a key waits, the terminal still takes typing, and a finger on a key leaves the focus in it", async t => {
+  const { browser, drawn, host, page, sent, type } = await typist(t);
+  const pass = passing(t);
+  page.updateTarget("Trial", "idle", "claude");
+  drawn();
+  pass(600);
+  const calls = (XTermAdapter.prototype.setInputEnabled as unknown as { mock: { calls: Array<{ arguments: [boolean] }> } }).mock.calls;
+  named(host, "Enter").click();
+  type("a");
+  assert.equal(`${sent()} ${calls.at(-1)!.arguments[0]}`, "<enter> true");
+  const input = browser.document.createElement("textarea");
+  host.querySelector(".terminal-full-mount")!.append(input as unknown as Node);
+  // Whether the button would take the focus from the input.
+  const takes = (button: Element, pointerType: string) => {
+    input.focus();
+    button.dispatchEvent(new browser.PointerEvent("pointerdown", { bubbles: true, pointerType }) as unknown as Event);
+    return button.dispatchEvent(new browser.MouseEvent("mousedown", { bubbles: true, cancelable: true }) as unknown as Event);
+  };
+  const buttons = [named(host, "Esc"), host.querySelector(".agent-command")!, named(host, "Send keys")];
+  assert.equal(buttons.map(button => `${takes(button, "touch")} ${takes(button, "mouse")}`).join(), "false true,false true,true true");
+  // Esc is off while Enter waits, and a browser gives it no mousedown.
+  assert.equal([named(host, "Esc"), named(host, "Send keys")].map(button =>
+    `${button.disabled} ${button.dispatchEvent(new browser.Event("touchend", { bubbles: true, cancelable: true }) as unknown as Event)}`).join(), "true false,false true");
 });
 
 for (const reader of [true, false]) {
