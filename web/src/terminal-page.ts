@@ -127,6 +127,10 @@ export class TerminalPage {
   #session: TerminalSession | undefined;
   #typedRequests = new Set<number>();
   #typingTimer: number | undefined;
+  // What told the program that the terminal got or lost the focus and has not
+  // arrived, and what waits for it.
+  #focusReports = new Set<number>();
+  #focusTold: (() => void) | undefined;
   #ownership: TerminalOwnership = "waiting";
   #desiredControl = true;
   #ready = false;
@@ -793,9 +797,11 @@ export class TerminalPage {
   #type(data: string): void {
     if (!this.#canType()) return;
     const requestID = this.#session?.input(data);
-    // The keys and files wait for what a person typed, not for the terminal's own
-    // word that it got or lost the focus, which a tap on their buttons causes.
-    if (this.#mobile && requestID !== undefined && data !== "\x1b[I" && data !== "\x1b[O") {
+    if (!this.#mobile || requestID === undefined) return;
+    // The buttons wait for what a person typed, not for the terminal's own word
+    // that it got or lost the focus, which a tap on one of them causes.
+    if (data === "\x1b[I" || data === "\x1b[O") this.#focusReports.add(requestID);
+    else {
       this.#typedRequests.add(requestID);
       if (this.#typingTimer === undefined) this.#typingTimer = window.setTimeout(() => this.#unconfirmedTyping(), 2_500);
       this.#render();
@@ -844,6 +850,7 @@ export class TerminalPage {
     this.#retry = undefined;
     const previous = this.#session;
     this.#session = undefined;
+    this.#forgetFocusReports();
     if (previous) this.#readerInput?.disconnected(previous);
     this.#unconfirmedTyping();
     this.#ownership = mode === "observe" ? (this.#ownership === "occupied" ? "occupied" : "waiting") : "requesting";
@@ -880,6 +887,8 @@ export class TerminalPage {
         },
         onInputForwarded: (requestID) => {
           this.#typedRequests.delete(requestID);
+          this.#focusReports.delete(requestID);
+          if (this.#focusReports.size === 0) this.#focusTold?.();
           if (this.#typedRequests.size === 0 && this.#typingTimer !== undefined) {
             window.clearTimeout(this.#typingTimer);
             this.#typingTimer = undefined;
@@ -894,6 +903,7 @@ export class TerminalPage {
           this.#session = undefined;
           this.#readerInput?.disconnected(session);
           this.#unconfirmedTyping();
+          this.#forgetFocusReports();
           this.#reader?.pauseLiveRefresh();
           const occupied = lastStatus.includes("already has an attached client") || lastStatus.includes("taken over");
           if (occupied) {
@@ -915,6 +925,12 @@ export class TerminalPage {
       this.#session = session;
       session.connect(this.paneID, this.#lastDimensions!);
     });
+  }
+
+  // A connection that ended confirms nothing any more.
+  #forgetFocusReports(): void {
+    this.#focusReports.clear();
+    this.#focusTold?.();
   }
 
   #scheduleReconnect(): void {
@@ -974,6 +990,17 @@ export class TerminalPage {
     this.#uploadAbort = abort;
     reader.filesSending();
     this.#render();
+    // Files go on a connection of their own, and must not overtake that word.
+    const session = this.#session;
+    if (this.#focusReports.size > 0) await new Promise<void>(resolve => { this.#focusTold = resolve; });
+    if (this.#destroyed || attempt !== this.#uploadAttempt) return;
+    if (session !== this.#session) {
+      this.#uploadState = "failed";
+      this.#uploadAbort = undefined;
+      reader.inputFailed("The terminal input stream was not available, so your input was not sent.", () => { void this.#sendFiles(intent, false); });
+      this.#render();
+      return;
+    }
     try {
       const outcome = await sendTerminalFiles({
         herdr: this.herdr, paneID: this.paneID, terminalID: this.terminalID, workspaceID: this.#workspaceID, controller, intent,

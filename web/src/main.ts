@@ -45,7 +45,7 @@ import { WorkspaceActionsClient } from "./workspace-actions";
 import { TerminalActionsClient, type TerminalActionTarget } from "./terminal-actions";
 import { NotificationsController } from "./notifications";
 import { settingsAction } from "./settings-action";
-import { coverPage } from "./dom";
+import { coverPage, focusWithClick } from "./dom";
 import {
   clearBrowserCopies,
   filterSource,
@@ -1121,5 +1121,6 @@ document.addEventListener("visibilitychange", () => {
   resumeHome();
 });
 
+focusWithClick(document);
 render();
 if (!trustRoute) probeAccess();

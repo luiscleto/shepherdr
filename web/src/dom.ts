@@ -78,6 +78,30 @@ export function ignoreRest(document: Document, closed = sheetJustClosed): void {
   document.addEventListener("click", click, true);
 }
 
+// focusWithClick lets a finger on a button take the focus from what is typed in
+// only with its click. Before it, the phone's keyboard would close and the page
+// move, and the browser would give the click to what is under the finger then. A
+// mouse and the keyboard are as ever. An iPhone gives a tapped button no focus.
+export function focusWithClick(document: Document): void {
+  if (globalThis.CSS?.supports("-webkit-touch-callout", "none")) return;
+  const tapped = (event: Event) => (event.target as Element).closest<HTMLElement>("button, summary, a");
+  let finger: HTMLElement | null = null;
+  let waits = false;
+  document.addEventListener("pointerdown", (event) => {
+    finger = event.pointerType === "touch" ? tapped(event) : null;
+    waits = false;
+  }, true);
+  document.addEventListener("mousedown", (event) => {
+    if (event.defaultPrevented || !finger || finger !== tapped(event) || !document.activeElement?.matches("input, textarea")) return;
+    event.preventDefault();
+    waits = true;
+  });
+  document.addEventListener("click", (event) => {
+    if (waits && finger === tapped(event)) finger?.focus({ preventScroll: true, focusVisible: false });
+    waits = false;
+  }, true);
+}
+
 // sheetClosedSince says a sheet closed at time or after it.
 export function sheetClosedSince(document: Document, time: number): boolean {
   return (sheetClosed.get(document) ?? -Infinity) >= time;

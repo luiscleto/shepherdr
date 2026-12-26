@@ -118,7 +118,7 @@ async function openPage(t: TestContext) {
   const inSpace = () => sockets.at(-1)!.dispatchEvent(list([{ herdr: "core", id: "w1", key: "b".repeat(16), name: "Work" }]));
   // told sends the list with how telling the ticket's agent went.
   const told = (delivery: object) => sockets.at(-1)!.dispatchEvent(list([], { delivery }));
-  return { button, document, escape, go, home, inSpace, save, saves, signedIn: () => signedIn, signOut, told };
+  return { button, document, escape, go, home, inSpace, save, saves, signedIn: () => signedIn, signOut, told, window: browser };
 }
 
 test("signing out forgets what was written on a ticket and not sent", async (t) => {
@@ -425,6 +425,44 @@ test("Back on a ticket or a list returns to the page the person came from, whate
   back().click();
   assert.equal(await at(terminal), terminal);
   assert.equal(item() !== undefined, true);
+});
+
+// If the focus left what is typed in before the click, a phone's keyboard would
+// close, the page move, and the click miss the button.
+test("a finger on a button takes the focus from what is typed in only with the click", async (t) => {
+  const { button, document, window } = await openPage(t);
+  await until(() => button("New ticket")?.hidden === false);
+  button("New ticket")!.click();
+  const title = document.querySelector<HTMLInputElement>(".home-action-form input")!;
+  const cancel = button("Cancel")!;
+  // send says whether the browser would still do what the event does by itself.
+  const send = (type: string, target: Element, pointerType?: string) => target.dispatchEvent(Object.assign(new window.MouseEvent(type, { bubbles: true, cancelable: true }), { pointerType }) as never);
+  const focused = () => document.activeElement === title ? "title" : document.activeElement === cancel ? "Cancel" : "other";
+  let atClick = "";
+  cancel.addEventListener("click", (event) => { atClick = focused(); event.stopImmediatePropagation(); }, true);
+
+  for (const pointer of ["mouse", "pen"]) {
+    title.focus();
+    send("pointerdown", cancel, pointer);
+    assert.equal(send("mousedown", cancel), true, pointer);
+  }
+  // Nothing typed is at stake, so the browser does as ever.
+  title.blur();
+  send("pointerdown", cancel, "touch");
+  assert.equal(send("mousedown", cancel), true);
+  // On what is typed in itself, too.
+  title.focus();
+  send("pointerdown", title, "touch");
+  assert.equal(send("mousedown", title), true);
+
+  send("pointerdown", cancel, "touch");
+  assert.deepEqual([send("mousedown", cancel), focused()], [false, "title"]);
+  send("click", cancel);
+  assert.equal(atClick, "Cancel");
+  // A click without a finger, such as a key's, moves no focus.
+  title.focus();
+  send("click", cancel);
+  assert.equal(atClick, "title");
 });
 
 // Firefox sends "Origin: null" for a POST in these modes, since Shepherdr's pages

@@ -1057,6 +1057,37 @@ test("Shared files and Show files wait while files are sending, as the view swit
   assert.deepEqual([sharedButton.disabled, show.disabled, toggle.disabled], [false, false, false]);
 });
 
+test("files wait until the program knows that the terminal lost the focus, and stay when the connection ends first", async t => {
+  const { host, browser, events, sockets } = pageBrowser(t, true, undefined, "core");
+  await tick();
+  sockets[0].frame();
+  sockets[0].message({ type: "terminal.controller", handle: "c".repeat(64) });
+  named(host, "Full terminal").click();
+  const sent: string[] = [];
+  (globalThis as Record<string, unknown>).fetch = async (path: string) => {
+    if (path.startsWith("/api/terminal/files")) sent.push(path);
+    return new Response(JSON.stringify({ message: "Busy.", result: "not_sent" }));
+  };
+  named(host, "Attach files").click();
+  const picker = host.querySelector<HTMLInputElement>(".reader-file-input")!;
+  Object.defineProperty(picker, "files", { value: [new File(["tiny"], "trial.txt")] });
+  picker.dispatchEvent(new browser.Event("change"));
+  await tick();
+  // The tap takes the focus, and its click comes before the word has arrived.
+  events().onData("\x1b[O");
+  named(host, "Insert files").click();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(sent.length, 0);
+  sockets[0].message({ type: "terminal.input-forwarded", request_id: 1 });
+  await until(() => sent.length === 1 && named(host, "Try again") !== undefined);
+  assert.equal(sent.length, 1);
+  events().onData("\x1b[O");
+  named(host, "Try again").click();
+  sockets[0].close();
+  await until(() => host.textContent!.includes("input stream was not available"));
+  assert.equal(`${sent.length} ${host.textContent!.includes("input stream was not available")} ${host.querySelectorAll('[aria-label="Remove trial.txt"]').length}`, "1 true 1");
+});
+
 const agentRow = (host: HTMLElement) => {
   const bar = host.querySelector<HTMLElement>(".terminal-agent-bar")!;
   return bar.hidden ? "hidden" : `${bar.getAttribute("aria-label")}: ${Array.from(bar.querySelectorAll("button"), button => button.getAttribute("aria-label") ?? button.textContent).join(" | ")}`;
