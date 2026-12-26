@@ -119,7 +119,7 @@ func (s *Server) reauthenticateBegin(writer http.ResponseWriter, request *http.R
 	}
 	begin, err := s.access.BeginReauthentication(cookieValue(request, reauthCeremonyCookie), session)
 	if err != nil {
-		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
+		writeReauthenticationError(writer, request, http.StatusConflict, "The passkey check failed. Try again.")
 		return
 	}
 	setCeremonyCookie(writer, reauthCeremonyCookie, begin.ClientToken, begin.ExpiresAt, begin.TTL)
@@ -139,16 +139,25 @@ func (s *Server) reauthenticateFinish(writer http.ResponseWriter, request *http.
 	issue, err := s.access.FinishReauthentication(clientToken, request, session)
 	finishCeremonyCookie(writer, reauthCeremonyCookie, err)
 	if errors.Is(err, access.ErrUnauthorized) {
-		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
+		writeReauthenticationError(writer, request, http.StatusConflict, "The passkey check failed. Try again.")
 		return
 	}
 	if err != nil {
-		writeAccessError(writer, http.StatusServiceUnavailable, "Could not save the passkey check. Try again.")
+		writeReauthenticationError(writer, request, http.StatusServiceUnavailable, "Could not save the passkey check. Try again.")
 		return
 	}
 	setSessionCookie(writer, issue)
 	access.WaitRuntimes(issue.Runtimes)
 	writeAccessJSON(writer, http.StatusOK, map[string]bool{"verified": true})
+}
+
+// writeReauthenticationError answers a passkey check that failed. The page
+// takes 401 for signed out, so that is only for a sign-in that has ended.
+func writeReauthenticationError(writer http.ResponseWriter, request *http.Request, status int, message string) {
+	if !requestAuthorityValid(request) {
+		status, message = http.StatusUnauthorized, "Sign in again."
+	}
+	writeAccessError(writer, status, message)
 }
 
 func (s *Server) signOut(writer http.ResponseWriter, request *http.Request) {

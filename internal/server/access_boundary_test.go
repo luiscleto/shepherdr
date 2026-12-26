@@ -680,15 +680,7 @@ func TestAPasskeyCheckThatCannotBeSavedChangesNothing(t *testing.T) {
 		}
 	}
 	post := func(path string, body io.Reader, more ...*http.Cookie) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "https://shepherdr.private"+path, body)
-		request.Header.Set("Origin", "https://shepherdr.private")
-		request.Header.Set("Content-Type", "application/json")
-		for _, cookie := range append(more, &http.Cookie{Name: sessionCookieName, Value: token}) {
-			request.AddCookie(cookie)
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
+		return postAs(handler, token, path, body, more...)
 	}
 	revoke := func() int {
 		return post("/api/devices/revoke", strings.NewReader(`{"trust_id":"`+server.trustIDs[1]+`"}`)).Code
@@ -732,7 +724,7 @@ func TestAPasskeyCheckThatCannotBeSavedChangesNothing(t *testing.T) {
 			t.Fatalf("try %d: %q, cookie = %+v", try, answer, cookie)
 		}
 	}
-	if answer, cookie := check(other, nothing); answer != unauthorized || cookie != nil {
+	if answer, cookie := check(other, nothing); answer != failedPasskeyCheck || cookie != nil {
 		t.Fatalf("a wrong passkey: %q, cookie = %+v", answer, cookie)
 	}
 	if _, valid := server.manager.AuthenticateToken(token); !valid || lease.Context().Err() != nil {
@@ -760,6 +752,156 @@ func TestAPasskeyCheckThatCannotBeSavedChangesNothing(t *testing.T) {
 	}); answer != unauthorized || cookie != nil {
 		t.Fatalf("a sign-in that ended meanwhile: %q, cookie = %+v", answer, cookie)
 	}
+}
+
+const failedPasskeyCheck = "Conflict {\"error\":\"The passkey check failed. Try again.\"}\n"
+
+// A passkey check that fails, for whatever reason, gives nothing and takes
+// nothing: only a sign-in that has ended is told to sign in again.
+func TestAFailedPasskeyCheckLeavesThePersonSignedIn(t *testing.T) {
+	type attempt struct {
+		clock   *controlledAccessClock
+		server  protectedTestServer
+		passkey serverTestPasskey
+		begin   func() *httptest.ResponseRecorder
+	}
+	nothing := func(*testing.T, *attempt) {}
+	for _, test := range []struct {
+		name string
+		// before changes something first, and meanwhile between begin and finish.
+		before, meanwhile func(*testing.T, *attempt)
+		ended, notAgain   bool
+	}{
+		{name: "a passkey that isn't trusted", before: func(t *testing.T, a *attempt) { a.passkey = newServerTestPasskey(t) }, meanwhile: nothing},
+		{name: "a passkey that was revoked", before: func(t *testing.T, a *attempt) {
+			if _, err := a.server.manager.RevokeLocal(a.server.trustIDs[0]); err != nil {
+				t.Fatal(err)
+			}
+		}, meanwhile: nothing, notAgain: true},
+		{name: "another check started meanwhile", before: nothing, meanwhile: func(_ *testing.T, a *attempt) { a.begin() }},
+		{name: "longer than five minutes", before: nothing, meanwhile: func(_ *testing.T, a *attempt) { a.clock.Advance(access.ReservationLifetime) }},
+		{name: "the sign-in ended meanwhile", before: nothing, meanwhile: func(t *testing.T, a *attempt) {
+			signOutTestSession(t, a.server.manager, a.server.tokens[1])
+		}, ended: true},
+		{name: "the sign-in expired meanwhile", before: nothing, meanwhile: func(_ *testing.T, a *attempt) { a.clock.Advance(24 * time.Hour) }, ended: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			trusted := newServerTestPasskey(t)
+			a := &attempt{clock: &controlledAccessClock{now: time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)}, passkey: trusted}
+			a.server = newProtectedTestServerWithOptions(t, nil, protectedTestServerOptions{credentialCount: 3, clock: a.clock, lifetime: "1d", publicKey: trusted.publicKey(t)})
+			defer a.server.store.Close()
+			defer a.server.manager.Close()
+			handler, token := a.server.application.Handler(), a.server.tokens[1]
+			a.begin = func() *httptest.ResponseRecorder {
+				return postAs(handler, token, "/api/auth/reauthenticate/begin", strings.NewReader("{}"))
+			}
+			finish := func(meanwhile func()) *httptest.ResponseRecorder {
+				t.Helper()
+				begin := a.begin()
+				if begin.Code != http.StatusOK {
+					t.Fatalf("begin = %d %s", begin.Code, begin.Body)
+				}
+				return postAs(handler, token, "/api/auth/reauthenticate/finish",
+					io.MultiReader(readerFunc(meanwhile), strings.NewReader(a.passkey.answer(t, begin.Body.Bytes()))), begin.Result().Cookies()...)
+			}
+			session, _ := a.server.manager.AuthenticateToken(token)
+			lease, ok := a.server.manager.Bind(session)
+			if !ok {
+				t.Fatal("no open page")
+			}
+			context.AfterFunc(lease.Context(), lease.Close)
+			a.clock.Advance(access.FreshLifetime + time.Second)
+			test.before(t, a)
+			saved, err := os.ReadFile(a.server.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			response := finish(func() { test.meanwhile(t, a) })
+			for _, cookie := range response.Result().Cookies() {
+				if cookie.Name == sessionCookieName {
+					t.Fatalf("cookie = %+v", cookie)
+				}
+			}
+			answer := http.StatusText(response.Code) + " " + response.Body.String()
+			if test.ended {
+				if answer != "Unauthorized {\"error\":\"Sign in again.\"}\n" {
+					t.Fatalf("answer = %q", answer)
+				}
+				return
+			}
+			if answer != failedPasskeyCheck {
+				t.Fatalf("answer = %q", answer)
+			}
+			if after, err := os.ReadFile(a.server.path); err != nil || !bytes.Equal(saved, after) || !lease.Valid() {
+				t.Fatalf("the sign-in changed: %v, still valid = %t", err, lease.Valid())
+			}
+			for path, body := range map[string]string{"/api/devices/revoke": `{"trust_id":"` + a.server.trustIDs[2] + `"}`, "/api/devices/invitations": "{}"} {
+				if response := postAs(handler, token, path, strings.NewReader(body)); response.Code != http.StatusPreconditionRequired {
+					t.Fatalf("%s after a failed check = %d %s", path, response.Code, response.Body)
+				}
+			}
+			if test.notAgain {
+				return
+			}
+			a.passkey = trusted
+			if response := finish(func() {}); response.Code != http.StatusOK {
+				t.Fatalf("trying again = %d %s", response.Code, response.Body)
+			}
+		})
+	}
+}
+
+// Five failed tries are the limit until their five minutes are over, also for
+// the right passkey, and the person stays signed in meanwhile.
+func TestFailedPasskeyChecksStayLimited(t *testing.T) {
+	trusted, other := newServerTestPasskey(t), newServerTestPasskey(t)
+	clock := &controlledAccessClock{now: time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)}
+	server := newProtectedTestServerWithOptions(t, nil, protectedTestServerOptions{credentialCount: 2, clock: clock, publicKey: trusted.publicKey(t)})
+	defer server.store.Close()
+	defer server.manager.Close()
+	handler, token := server.application.Handler(), server.tokens[0]
+	begin := func() *httptest.ResponseRecorder {
+		return postAs(handler, token, "/api/auth/reauthenticate/begin", strings.NewReader("{}"))
+	}
+	finish := func(with serverTestPasskey) string {
+		t.Helper()
+		begun := begin()
+		if begun.Code != http.StatusOK {
+			t.Fatalf("begin = %d %s", begun.Code, begun.Body)
+		}
+		response := postAs(handler, token, "/api/auth/reauthenticate/finish", strings.NewReader(with.answer(t, begun.Body.Bytes())), begun.Result().Cookies()...)
+		return http.StatusText(response.Code) + " " + response.Body.String()
+	}
+	for try := range 5 {
+		if answer := finish(other); answer != failedPasskeyCheck {
+			t.Fatalf("try %d: %q", try, answer)
+		}
+	}
+	clock.Advance(access.ReservationLifetime - time.Second)
+	if response := begin(); http.StatusText(response.Code)+" "+response.Body.String() != failedPasskeyCheck || len(response.Result().Cookies()) != 0 {
+		t.Fatalf("after five tries = %d %s", response.Code, response.Body)
+	}
+	if _, valid := server.manager.AuthenticateToken(token); !valid {
+		t.Fatal("the sign-in ended")
+	}
+	clock.Advance(time.Second)
+	if answer := finish(trusted); answer != "OK {\"verified\":true}\n" {
+		t.Fatalf("five minutes later: %q", answer)
+	}
+}
+
+// postAs is what a page sends that is signed in with token.
+func postAs(handler http.Handler, token, path string, body io.Reader, more ...*http.Cookie) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "https://shepherdr.private"+path, body)
+	request.Header.Set("Origin", "https://shepherdr.private")
+	request.Header.Set("Content-Type", "application/json")
+	for _, cookie := range append(more, &http.Cookie{Name: sessionCookieName, Value: token}) {
+		request.AddCookie(cookie)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
 }
 
 // serverTestPasskey answers a passkey check for the first test credential.
