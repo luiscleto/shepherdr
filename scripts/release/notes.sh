@@ -27,5 +27,5 @@ while read -r name; do
 		exit 1
 	fi
 done <<<"$nearby"
-sed -E "s#(\]\(|src=\")([A-Za-z0-9_-][A-Za-z0-9._-]*\.(png|jpg|gif|webp))([)\" ])#\1https://raw.githubusercontent.com/$repository/$tag/blood/release/\2\4#g" "release/$version.md"
+sed -E "s#(\]\(|(src|href)=\")([A-Za-z0-9_-][A-Za-z0-9._-]*\.(png|jpg|gif|webp))([)\" ])#\1https://raw.githubusercontent.com/$repository/$tag/blood/release/\3\5#g" "release/$version.md"
 printf '\n[Everything that changed](https://github.com/%s/blob/%s/blood/CHANGELOG.md)\n' "$repository" "$tag"
