@@ -537,12 +537,13 @@ func (s *Server) ticketShow(writer http.ResponseWriter, request *http.Request) {
 		http.NotFound(writer, request)
 		return
 	}
-	if err := withCommitAuthority(request, func() error {
-		s.writeTicket(writer, number, nil)
-		return nil
-	}); err != nil {
+	answer := newBufferedResponse()
+	s.writeTicket(answer, number, nil)
+	if !requestAuthorityValid(request) {
 		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
+		return
 	}
+	answer.Send(writer, lease)
 }
 
 // writeTicket writes the ticket as it is now, with why a change was refused.
@@ -669,7 +670,7 @@ func (s *Server) projectChange(name string) http.HandlerFunc {
 }
 
 // personChange reads a change the person made, if they are signed in, and
-// applies it.
+// applies it. The answer is sent once apply has let go of the sign-ins' lock.
 func personChange[Body any](s *Server, valid func(Body) bool, apply func(http.ResponseWriter, *http.Request, Body) error) http.HandlerFunc {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		request, lease, ok := s.bindAccessRequest(request)
@@ -688,9 +689,12 @@ func personChange[Body any](s *Server, valid func(Body) bool, apply func(http.Re
 			writeRefusal(writer, http.StatusBadRequest, "invalid_request", "")
 			return
 		}
-		if err := apply(writer, request, body); err != nil {
+		answer := newBufferedResponse()
+		if err := apply(answer, request, body); err != nil {
 			writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
+			return
 		}
+		answer.Send(writer, lease)
 	}
 }
 

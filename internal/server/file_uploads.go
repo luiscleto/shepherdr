@@ -196,12 +196,13 @@ func (s *Server) terminalFileSend(writer http.ResponseWriter, request *http.Requ
 	if sendErr != nil {
 		side.logger().Error("terminal file send stopped", "workspace", initial.workspace, "result", result, "error", sendErr)
 	}
-	if err := withCommitAuthority(request, func() error {
-		writeUploadResult(writer, status, result, message)
-		return nil
-	}); err != nil {
+	if !requestAuthorityValid(request) {
 		writeAccessError(writer, http.StatusUnauthorized, "Sign in again.")
+		return
 	}
+	answer := newBufferedResponse()
+	writeUploadResult(answer, status, result, message)
+	answer.Send(writer, lease)
 }
 
 // A file send's body has uploadBodyGrace to start, then must keep arriving

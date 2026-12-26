@@ -20,6 +20,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - On a phone, buttons in a terminal and in its **Send keys** sheet work at the first tap while the keyboard is open.
 - **Send** on a ticket is no longer refused again and again with "What will be sent has changed; look at it again" while the ticket still shows the old text.
 - If the list of shared files, `shared.json`, is lost or lists nothing, the next start no longer deletes the files. A warning in the log says where they are and how to show them again.
+- With sign-in on, a browser that has lost its connection or reads slowly no longer holds up everybody else, and signing it out or revoking its device no longer waits for it.
 - In Firefox, tickets, projects, deleting shared files, and creating, renaming and closing from Home now work instead of being refused.
 
 ## [0.10.3] - 2026-12-25
