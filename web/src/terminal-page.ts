@@ -1,6 +1,6 @@
 import { terminalPaste, terminalSubmission } from "./terminal-input";
 import { isCommand, keyPurpose, knownAgent, readAgentRow, rowKeyLabel, type KnownAgent } from "./terminal/agent-rows";
-import { coreCanSend, keyLabel, spokenKeyLabel, type KeySelection } from "./terminal/keys";
+import { coreCanSend, keyLabel, spokenKeyLabel, type KeyResult, type KeySelection } from "./terminal/keys";
 import { KeysSheet } from "./terminal/keys-sheet";
 import { LinkSheet } from "./terminal/link-sheet";
 import { doubleTap, ignoreRest, ignoreTaps, sheetClosedSince, sheetJustClosed, tapsIgnored } from "./dom";
@@ -114,6 +114,7 @@ export class TerminalPage {
   #placesObserver = new ResizeObserver(() => this.#notePlaces());
   // The button a tap began on, and what it said, if it had not just moved then.
   #pressed: { button: Element; says: string } | undefined;
+  #finger = false;
   // When Shared from here was last dismissed, so that the terminal is where it was.
   #dismissedAt = -Infinity;
   #mobile: boolean;
@@ -133,6 +134,10 @@ export class TerminalPage {
   // Files go on a connection of their own, so they wait until all of that and
   // everything typed has arrived.
   #filesWait: ((result: "arrived" | "ended" | "unconfirmed") => void) | undefined;
+  // What came from the terminal while a key waits for its answer, and whether a
+  // person typed any of it. It goes out behind the key, or not at all.
+  #kept: string[] = [];
+  #keptTyping = false;
   #ownership: TerminalOwnership = "waiting";
   #desiredControl = true;
   #ready = false;
@@ -244,7 +249,12 @@ export class TerminalPage {
     // program reach onData too, but they are not a person's input.
     const personInput = personInputFilter();
     for (const type of ["keydown", "keyup", "beforeinput", "paste"] as const) {
-      this.#terminalMount.addEventListener(type, () => { if (personInput(type) && this.#canType()) this.#fitAgain(); }, true);
+      this.#terminalMount.addEventListener(type, () => {
+        const person = personInput(type);
+        if (!this.#canType()) return;
+        if (this.#readerInput?.keyWaits()) this.#keptTyping ||= type !== "keyup";
+        else if (person) this.#fitAgain();
+      }, true);
     }
     this.#guardTaps(header, options.since ?? -Infinity);
     this.#watch(this.#surface, ...header.querySelectorAll("button"));
@@ -259,7 +269,7 @@ export class TerminalPage {
     else this.#readerInput = new ReaderInputQueue({
       onFailed: () => undefined, onForwarded: () => undefined, onLog: () => undefined,
       onOccupied: () => undefined, onSending: () => undefined, onUncertain: () => undefined,
-      onState: () => this.#render(), onKeyResult: result => this.#keysSheet?.result(result),
+      onState: () => this.#render(), onKeyResult: result => this.#keyDone(result),
     }, { session: () => this.#ownership === "controlling" ? this.#session : undefined,
       occupied: () => this.#ownership === "occupied", acquire: takeover => this.#acquire(takeover), core: this.herdr === "core" });
     this.#mountKeyActions();
@@ -334,6 +344,7 @@ export class TerminalPage {
   }
 
   #tapBegan = (event: Event): void => {
+    this.#finger = (event as PointerEvent).pointerType === "touch";
     const button = (event.target as Element).closest("button");
     this.#pressed = button && !this.#justMoved(event) ? { button, says: says(button) } : undefined;
   };
@@ -638,7 +649,7 @@ export class TerminalPage {
         this.#render();
       },
       onLog: () => undefined,
-      onKeyResult: result => this.#keysSheet?.result(result),
+      onKeyResult: result => this.#keyDone(result),
       onOccupied: (message) => reader.inputOccupied(message, () => {
         if (window.confirm("Take control? The current controller will lose input.")) void input.retry(true);
       }),
@@ -646,7 +657,7 @@ export class TerminalPage {
       onState: () => this.#render(),
       onUncertain: (message) => {
         this.#readerTextQueued = false;
-        reader.inputUncertain(message, () => input.dismissUncertain());
+        reader.inputUncertain(message + this.#dropKept(), () => input.dismissUncertain());
       },
     }, {
       session: () => this.#ownership === "controlling" ? this.#session : undefined,
@@ -675,6 +686,19 @@ export class TerminalPage {
     controls.append(sendKeys, this.#controlAction, this.#savedShortcuts);
     this.#watch(...controls.querySelectorAll("button"), enter);
     this.#agentBar.hidden = true;
+    // A finger on a key leaves the focus in what is typed in, so the phone's
+    // keyboard stays for what comes after the key. A program that asked is also not
+    // told of a lost focus, for which Herdr Core would hold the key for 3 s.
+    for (const row of [this.#savedShortcuts, this.#agentBar]) {
+      row.addEventListener("mousedown", event => {
+        if (this.#finger && document.activeElement?.matches("input, textarea")) event.preventDefault();
+      });
+      // A key that is off hears no mousedown.
+      row.addEventListener("touchend", event => {
+        const off = (event.target as Element).closest("button:disabled");
+        if (off && event.cancelable && document.activeElement?.matches("input, textarea")) event.preventDefault();
+      }, { passive: false });
+    }
     this.#host.append(controls, this.#agentBar);
     this.#renderAgentRow();
     this.#keysSheet = new KeysSheet(this.#host, {
@@ -742,11 +766,14 @@ export class TerminalPage {
   // gets it at the cursor, as Insert files does, without Enter.
   #tapCommand(command: string): void {
     if (this.#readerVisible) { this.#reader?.fillCommand(command); return; }
-    if (!this.#canSendKey()) return;
-    this.#fitAgain();
+    if (!this.#canTypeCommand()) return;
+    if (this.#readerInput?.keyWaits()) this.#keptTyping = true;
+    else this.#fitAgain();
     this.#type(terminalPaste(command));
     if (!this.#mobile) this.#xterm.focus();
   }
+
+  #canTypeCommand(): boolean { return this.#uploadState === "ready" && this.#canType(); }
 
   #canSendKey(): boolean {
     return this.#ownership === "controlling" && this.#uploadState === "ready" && this.#readerInput?.state() === "ready";
@@ -756,6 +783,29 @@ export class TerminalPage {
     if (!this.#canSendKey()) return false;
     this.#fitAgain();
     return this.#readerInput?.sendKey(key) ?? false;
+  }
+
+  // Herdr Core can hold a key for seconds, and what was typed after it must not go
+  // out if it fails, so that waits here.
+  #keyDone(result: KeyResult): void {
+    if (result === "accepted") {
+      const kept = this.#kept;
+      this.#forgetKept();
+      for (const data of kept) this.#send(data);
+    }
+    this.#keysSheet?.result(result, this.#dropKept());
+  }
+
+  // #dropKept gives what to say about it, if a person typed any.
+  #dropKept(): string {
+    const typed = this.#keptTyping && this.#kept.length > 0;
+    this.#forgetKept();
+    return typed ? " What you typed after it was not sent." : "";
+  }
+
+  #forgetKept(): void {
+    this.#kept = [];
+    this.#keptTyping = false;
   }
 
   // Herdr Core gives the terminal the size of the viewer used last. While
@@ -799,6 +849,11 @@ export class TerminalPage {
 
   #type(data: string): void {
     if (!this.#canType()) return;
+    if (this.#readerInput?.keyWaits()) this.#kept.push(data);
+    else this.#send(data);
+  }
+
+  #send(data: string): void {
     const requestID = this.#session?.input(data);
     if (!this.#mobile || requestID === undefined) return;
     // A key, a message or files tapped now wait for what a person typed. Only files
@@ -841,7 +896,7 @@ export class TerminalPage {
 
   #canType(): boolean {
     return !this.#readerVisible && this.#ownership === "controlling" && this.#uploadState !== "requesting" &&
-      this.#readerInput?.state() === "ready";
+      (this.#readerInput?.state() === "ready" || this.#readerInput?.keyWaits() === true);
   }
 
   async #connect(mode: SessionMode): Promise<boolean> {
@@ -1057,7 +1112,7 @@ export class TerminalPage {
     this.#reader?.setFileSelectionAvailable(live && this.#agentStatus !== undefined && state === "ready");
     for (const button of [...this.#shortcuts, ...this.#agentKeys]) button.disabled = !this.#canSendKey();
     const messageReady = availability.observerReady && state === "ready";
-    for (const button of this.#agentCommands) button.disabled = this.#readerVisible ? !messageReady : !this.#canSendKey();
+    for (const button of this.#agentCommands) button.disabled = this.#readerVisible ? !messageReady : !this.#canTypeCommand();
     this.#keysSheet?.available(this.#canSendKey(), this.#ownership === "controlling" ?
       (state === "uncertain" ? "Check the terminal before sending again." : "Wait for the current input.") :
       this.#ownership === "observing" ? "Use Control first." : this.#ownership === "occupied" ? "Use Take over first." : "Wait for the terminal to connect.");

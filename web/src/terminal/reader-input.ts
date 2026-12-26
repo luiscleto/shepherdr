@@ -36,7 +36,7 @@ export class ReaderInputQueue {
   #options: ReaderInputOptions;
   #state: ReaderInputState = "ready";
   #pending: string[] | undefined;
-  #held: (() => void) | undefined;
+  #held: { send(): void; key: boolean } | undefined;
   #active: { session: TerminalSessionLike; requestID: number; key?: boolean } | undefined;
   #timer: number | undefined;
   #generation = 0;
@@ -47,13 +47,15 @@ export class ReaderInputQueue {
   }
 
   state(): ReaderInputState { return this.#state; }
+  // keyWaits says that a key has no answer yet. Until it has, nothing typed goes out.
+  keyWaits(): boolean { return this.#active?.key === true || this.#held?.key === true; }
   enqueue(text: string): boolean { return this.enqueueBatch([text]); }
 
   sendKey(key: KeySelection): boolean {
     const session = this.#options.session();
     if (this.#state !== "ready" || !session) return false;
     if (this.#options.typing?.()) {
-      this.#hold(() => { if (!this.#pressKey(session, key)) this.#keyDone("not_sent"); });
+      this.#hold(() => { if (!this.#pressKey(session, key)) this.#keyDone("not_sent"); }, true);
       return true;
     }
     return this.#pressKey(session, key);
@@ -82,13 +84,13 @@ export class ReaderInputQueue {
 
   // typingArrived sends what waited for the typed letters.
   typingArrived(): void {
-    const send = this.#held;
+    const held = this.#held;
     this.#held = undefined;
-    send?.();
+    held?.send();
   }
 
-  #hold(send: () => void): void {
-    this.#held = send;
+  #hold(send: () => void, key: boolean): void {
+    this.#held = { send, key };
     this.#setState("forwarding");
   }
 
@@ -153,7 +155,7 @@ export class ReaderInputQueue {
     const chunks = this.#pending;
     if (!chunks) return;
     if (this.#options.typing?.()) {
-      this.#hold(() => this.#send());
+      this.#hold(() => this.#send(), false);
       return;
     }
     const requestID = session.inputBatch(chunks);

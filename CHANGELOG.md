@@ -23,6 +23,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - In Firefox, tickets, projects, deleting shared files, and creating, renaming and closing from Home now work instead of being refused.
 - On a phone, typing in the full terminal no longer switches the keys and buttons around it off and on with every letter. A key, message or files you send while letters are still on their way go out right after them.
 - On a phone with a slow connection, typing without a pause no longer brings "delivery could not be confirmed" while your letters are arriving. It still comes when nothing has been confirmed for 2.5 seconds.
+- What you type right after tapping a key, such as **Enter** or **Esc**, is no longer lost while Herdr holds that key back, which can take 3 seconds. It goes out in order behind the key. If the key doesn't arrive, it isn't sent, and Shepherdr says so. On a phone, tapping a key also leaves the keyboard open.
 
 ## [0.10.3] - 2026-12-25
 

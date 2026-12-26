@@ -1282,9 +1282,10 @@ test("on a phone, the terminal's own word that it lost the focus leaves the butt
   assert.equal(sockets[0].commands.filter(command => command.type === "terminal.input").length, 2);
 });
 
-// typist is a phone's full terminal whose timers move only with advance.
-async function typist(t: test.TestContext, options: Record<string, unknown> = {}) {
-  const page = pageBrowser(t, true, undefined, "core", options);
+// typist is a full terminal, a phone's unless mobile is false, whose timers move
+// only with advance.
+async function typist(t: test.TestContext, mobile = true, herdr: "tui" | "core" = "core") {
+  const page = pageBrowser(t, mobile, undefined, herdr);
   const { browser, events, host, sockets } = page;
   await tick(); sockets[0].frame();
   sockets[0].message({ type: "terminal.controller", handle: "c".repeat(64) });
@@ -1296,13 +1297,18 @@ async function typist(t: test.TestContext, options: Record<string, unknown> = {}
     now += ms;
     for (const [id, timer] of [...timers]) if (timer.at <= now && timers.delete(id)) timer.run();
   };
-  named(host, "Full terminal").click();
+  if (mobile) named(host, "Full terminal").click();
   // What went to the program, in order.
   const sent = () => sockets[0].commands.flatMap(command => command.type === "terminal.input" ? [command.text as string]
     : command.type === "terminal.input-batch" ? [(command.chunks as string[]).join("")]
     : command.type === "terminal.send-key" ? [`<${(command.key as { base: string }).base}>`] : []).join("").replaceAll("\x1b", "^");
   const number = () => Math.max(...sockets[0].commands.map(command => Number(command.request_id ?? 0)));
-  const type = (text: string) => { for (const letter of text) events().onData(letter); };
+  const type = (text: string) => {
+    for (const letter of text) {
+      host.querySelector(".terminal-full-mount")!.dispatchEvent(new browser.Event("beforeinput") as unknown as Event);
+      events().onData(letter);
+    }
+  };
   const arrived = (...numbers: number[]) => { for (const request_id of numbers) sockets[0].message({ type: "terminal.input-forwarded", request_id }); };
   const answer = (result: string) => sockets[0].message({ type: "terminal.key-result", request_id: number(), result });
   const feedback = host.querySelector<HTMLElement>(".reader-send-feedback")!;
@@ -1406,6 +1412,108 @@ test("typing without a pause on a slow connection stays confirmed, and only sile
   early = uncertain();
   advance(1);
   assert.equal(`${early} ${uncertain()}`, "false true");
+});
+
+for (const [mobile, herdr] of [[true, "core"], [true, "tui"], [false, "core"], [false, "tui"]] as const) {
+  test(`what is typed after a tapped key goes out behind it, once it arrived (${mobile ? "phone" : "desktop"}, ${herdr})`, async t => {
+    const { answer, drawn, events, host, number, page, sent, sockets, type } = await typist(t, mobile, herdr);
+    const pass = passing(t);
+    page.updateTarget("Trial", "idle", "claude");
+    drawn();
+    pass(600);
+    named(host, "Enter").click();
+    const key = number();
+    type("ab");
+    host.querySelector<HTMLButtonElement>(".agent-command")!.click();
+    events().onData("\x1b[I");
+    type("c");
+    // Other keys wait for the answer, as ever.
+    named(host, "Esc").click();
+    assert.equal(`${sent()} ${named(host, "Esc").disabled} ${host.querySelector<HTMLButtonElement>(".agent-command")!.disabled}`, "<enter> true false");
+    answer("accepted");
+    assert.equal(sent(), "<enter>ab^[200~/compact^[201~^[Ic");
+    assert.equal(`${number() - key} ${named(host, "Esc").disabled}`, "5 false");
+    type("d");
+    assert.equal(sent().endsWith("cd"), true);
+    // Someone who went to Reader meanwhile still typed it.
+    if (!mobile) return;
+    sockets[0].commands.length = 0;
+    for (let id = key + 1; id <= key + 6; id++) sockets[0].message({ type: "terminal.input-forwarded", request_id: id });
+    named(host, "Enter").click();
+    type("e");
+    named(host, "Reader").click();
+    answer("accepted");
+    assert.equal(sent(), "<enter>e");
+  });
+}
+
+for (const failure of ["not_sent", "refused", "unknown", "silence", "closed"]) {
+  test(`what is typed after a key that fails (${failure}) never goes out, and the sheet says so`, async t => {
+    const { advance, answer, events, host, sent, sockets, type } = await typist(t);
+    const pass = passing(t);
+    pass(600);
+    const said = () => host.querySelector(".keys-feedback")!.textContent!;
+    const lost = " What you typed after it was not sent.";
+    const fail = () => { if (failure === "silence") advance(6_000); else if (failure === "closed") sockets[0].close(); else answer(failure); };
+    if (failure !== "closed") {
+      // Nobody typed the terminal's own word.
+      named(host, "Enter").click();
+      events().onData("\x1b[O");
+      fail();
+      assert.equal(`${sent()} ${said().length > 0} ${said().includes(lost)}`, "<enter> true false");
+      Array.from(host.querySelectorAll<HTMLButtonElement>(".keys-sheet button")).find(button => button.textContent === "Dismiss" && !button.hidden)?.click();
+      host.querySelector<HTMLDialogElement>(".keys-sheet")!.close();
+      pass(600);
+      sockets[0].commands.length = 0;
+    }
+    named(host, "Enter").click();
+    type("ab");
+    fail();
+    assert.equal(`${sent()} ${said().endsWith(lost)}`, "<enter> true");
+    if (failure !== "closed") answer("accepted");
+    assert.equal(sent(), "<enter>");
+  });
+}
+
+test("a key that waits for letters keeps what is typed after it, and drops it when they stay unconfirmed", async t => {
+  const { advance, answer, arrived, feedback, host, sent, type } = await typist(t);
+  type("a");
+  named(host, "Enter").click();
+  type("b");
+  assert.equal(sent(), "a");
+  arrived(1);
+  assert.equal(sent(), "a<enter>");
+  answer("accepted");
+  assert.equal(sent(), "a<enter>b");
+  named(host, "Enter").click();
+  type("c");
+  advance(2_500);
+  assert.equal(`${sent()} ${feedback.textContent!.includes("before sending it again. What you typed after it was not sent.")}`, "a<enter>b true");
+});
+
+test("while a key waits, the terminal still takes typing, and a finger on a key leaves the focus in it", async t => {
+  const { browser, drawn, host, page, sent, type } = await typist(t);
+  const pass = passing(t);
+  page.updateTarget("Trial", "idle", "claude");
+  drawn();
+  pass(600);
+  const calls = (XTermAdapter.prototype.setInputEnabled as unknown as { mock: { calls: Array<{ arguments: [boolean] }> } }).mock.calls;
+  named(host, "Enter").click();
+  type("a");
+  assert.equal(`${sent()} ${calls.at(-1)!.arguments[0]}`, "<enter> true");
+  const input = browser.document.createElement("textarea");
+  host.querySelector(".terminal-full-mount")!.append(input as unknown as Node);
+  // Whether the button would take the focus from the input.
+  const takes = (button: Element, pointerType: string) => {
+    input.focus();
+    button.dispatchEvent(new browser.PointerEvent("pointerdown", { bubbles: true, pointerType }) as unknown as Event);
+    return button.dispatchEvent(new browser.MouseEvent("mousedown", { bubbles: true, cancelable: true }) as unknown as Event);
+  };
+  const buttons = [named(host, "Esc"), host.querySelector(".agent-command")!, named(host, "Send keys")];
+  assert.equal(buttons.map(button => `${takes(button, "touch")} ${takes(button, "mouse")}`).join(), "false true,false true,true true");
+  // Esc is off while Enter waits, and a browser gives it no mousedown.
+  assert.equal([named(host, "Esc"), named(host, "Send keys")].map(button =>
+    `${button.disabled} ${button.dispatchEvent(new browser.Event("touchend", { bubbles: true, cancelable: true }) as unknown as Event)}`).join(), "true false,false true");
 });
 
 for (const reader of [true, false]) {
