@@ -13,7 +13,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Signing in again in one tab is no longer undone by a late request from another tab.
 - On a phone, buttons in a terminal work at the first tap while the keyboard is open.
 - **Send** on a ticket is no longer refused again and again with "What will be sent has changed; look at it again" while the ticket still shows the old text.
-- In Firefox, tickets, projects, deleting shared files, and creating, renaming and closing from Home work again instead of being refused.
+- In Firefox, tickets, projects, deleting shared files, and creating, renaming and closing from Home now work instead of being refused.
 
 ## [0.10.3] - 2026-12-25
 
