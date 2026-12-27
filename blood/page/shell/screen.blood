@@ -57,14 +57,14 @@ fn Screen.enable(mut s: Screen, mut d: page.dom.Tree, can_type: bool) {
 }
 
 /// Shows output, at the size the program has.
-fn Screen.feed(mut s: Screen, mut d: page.dom.Tree, f: core.model.terminal.Frame, controls: bool) {
+fn Screen.feed(mut s: Screen, mut d: page.dom.Tree, f: core.model.terminal.Piece, controls: bool) {
     s.controls = controls
     let size = (std.num.clamp(f.width, 2, 1000), std.num.clamp(f.height, 1, 1000))
     if f.full { s.owed = .None }
     s.resize(mut d, size)
     // The terminal doesn't know this way to ask where the cursor is, and Herdr Core passes on no
     // other. It answers the plain question at the right moment, and `Screen.answers` does the rest.
-    s.tell(mut d, if f.full { .Replace } else { .Write }, swapped(f.data(), "\x1b[?6n", "\x1b[6n").view_of())
+    s.tell(mut d, if f.full { .Replace } else { .Write }, swapped(f.data, "\x1b[?6n", "\x1b[6n").view_of())
 }
 
 /// While this page controls, this comes before the frames at that size: a program that says nothing

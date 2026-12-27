@@ -84,9 +84,9 @@ priv fn App.run_terminal(a: App, visit: Visit, post: serve.Post, target: Target,
     provide { HerdrLog(), Session(a, visit), std.sys.Unix.Live } {
         match target {
             .Core { at } => a.core.client.with { c =>
-                terminal.core.run(c, a.core.board, a.core.sizes, a.core.controllers, at, visit.who.name(), asked.mode is .Control, size, w.from_page, w.wrote, w.to_page, { || post.wake() }, { || post.hang_up() })
+                terminal.core.run(c, a.core.board, a.core.sizes, a.core.controllers, at, visit.who.name(), asked.mode is .Control, size, asked.bytes, w.from_page, w.wrote, w.to_page, { || post.wake() }, { || post.hang_up() })
             }
-            .Tui { at } => terminal.tui.run(a.tui.bridge[0], a.tui.board, at, asked.mode, size, visit.who.name(), w.from_page, w.wrote, w.to_page, { || post.wake() }, { || post.hang_up() })
+            .Tui { at } => terminal.tui.run(a.tui.bridge[0], a.tui.board, at, asked.mode, size, asked.bytes, visit.who.name(), w.from_page, w.wrote, w.to_page, { || post.wake() }, { || post.hang_up() })
         }
     }
 }
@@ -119,7 +119,7 @@ priv fn App.pass(a: App, visit: Visit, mut x: serve.Exchange, post: serve.Post, 
                     .Ok(m) => {
                         if m.ping { let _ = serve.socket.ping(mut x) }
                         // The one thing that somebody who was signed out still gets.
-                        let sent = if m.signed_out { serve.socket.send(mut x, m.text) } else { a.send(visit, mut x, m.text) }
+                        let sent = if m.signed_out { serve.socket.send(mut x, m.text) } else { a.send_terminal(visit, mut x, m) }
                         if !sent { return }
                         queued = true
                         post.wake()

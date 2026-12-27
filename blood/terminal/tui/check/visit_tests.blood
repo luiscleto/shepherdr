@@ -17,7 +17,7 @@ fn visit(board: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>, b: terminal.tu
     let left_at: u64 = 0
     provide { Quiet(), terminal.core.check.SignedIn(door) } {
         scope {
-            let stream = fork { v.with { v => terminal.tui.run(b, board, target, mode, terminal.core.Size { cols: 80, rows: 24 }, "person", v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
+            let stream = fork { v.with { v => terminal.tui.run(b, board, target, mode, terminal.core.Size { cols: 80, rows: 24 }, false, "person", v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
             let page = fork { v.with { v => v.write(door) } }
             v.with { v =>
                 body(v)
@@ -303,7 +303,7 @@ priv fn sign_out_once(folder: str, n: u64, fake: std.sync.Shared<Fake>, board: s
     let wait = d.below(4) == 0
     provide { Quiet(), terminal.core.check.SignedIn(door) } {
         scope {
-            let stream = fork { b.with { b => v.with { v => terminal.tui.run(b, board, target, .Control, terminal.core.Size { cols: 80, rows: 24 }, "person", v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } } }
+            let stream = fork { b.with { b => v.with { v => terminal.tui.run(b, board, target, .Control, terminal.core.Size { cols: 80, rows: 24 }, false, "person", v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } } }
             let page = fork { v.with { v => v.write(door) } }
             let files = fork { b.with { b => send_files(b, board, v, alone, over, done) } }
             // Mostly it types only once it controls the terminal. Input before that ends the stream.
@@ -430,7 +430,7 @@ priv fn end_after(yes: u64, folder: str, fake: std.sync.Shared<Fake>, board: std
     provide { Quiet(), SoonOver(e, fake) } {
         scope {
             let stream = fork {
-                b.with { b => v.with { v => terminal.tui.run(b, board, target, .Control, terminal.core.Size { cols: 80, rows: 24 }, "person", v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
+                b.with { b => v.with { v => terminal.tui.run(b, board, target, .Control, terminal.core.Size { cols: 80, rows: 24 }, false, "person", v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
                 done.with { d => d.store(true, .Release) }
             }
             let page = fork { v.with { v => v.write(door) } }

@@ -52,7 +52,8 @@ pub const PAGE_ROOM: u64 = 16
 /// `from_page` has the page's text messages. `wrote` gets a `()` when the page's connection has
 /// written the last `ToPage`, and is closed when the page is gone. `wake` tells that connection to
 /// look at `to_page`, and `hang_up` to end at once. `who` is the page's sign-in, or empty: only
-/// somebody with the same one can type through this page. The README says more.
+/// somebody with the same one can type through this page. `as_bytes` says that the page takes output as
+/// `Piece.pack` writes it. The README says more.
 pub fn run(
     c: herdr.core.Client
     board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
@@ -62,6 +63,7 @@ pub fn run(
     who: str
     control: bool
     size: Size
+    as_bytes: bool
     from_page: std.sync.Channel<Vec<u8>>
     wrote: std.sync.Channel<()>
     to_page: std.sync.Channel<ToPage>
@@ -81,6 +83,7 @@ pub fn run(
     }
     match made {
         .Ok(s) => {
+            s.as_bytes = as_bytes
             if control && slot.inbox_signal(called) is .Some(signal) {
                 desk.push_linear(Desk.new(move signal))
                 controllers.with_mutex { mut all => all.add(handle, target, who, desk[0].share()) }

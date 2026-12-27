@@ -234,11 +234,11 @@ test "herdr's lines are checked before they go to the page" {
         assert (refused, line.clone()) == (true, line.clone())
     }
     let l = Lines {}
-    assert (try l.read(std.bytes.of_str(FIRST))) == .Ok(.Frame)
+    assert (try l.read(std.bytes.of_str(FIRST))) is .Ok(.Frame { .. })
     assert (try l.read(std.bytes.of_str(FIRST))) is .Err(_)
     assert (try l.read(std.bytes.of_str(frame(3)))) is .Err(_)
-    assert (try l.read(std.bytes.of_str(frame(2)))) == .Ok(.Frame)
-    assert (try l.read(std.bytes.of_str(FIRST.replace("\"seq\":1", "\"seq\":9")))) == .Ok(.Frame)
+    assert (try l.read(std.bytes.of_str(frame(2)))) is .Ok(.Frame { .. })
+    assert (try l.read(std.bytes.of_str(FIRST.replace("\"seq\":1", "\"seq\":9")))) is .Ok(.Frame { .. })
     assert (try l.read(std.bytes.of_str("{\"reason\":\"gone\",\"type\":\"terminal.closed\"}"))) == .Ok(.Closed { reason: "gone" })
 }
 
@@ -291,4 +291,25 @@ test "herdr gets the recorded lines for what a page says" {
         }
         assert n > 15
     }
+}
+
+test "a page that takes bytes gets the output of herdr's lines, and the rest as text" {
+    let s = Session.new(true, "secret", 0)
+    s.as_bytes = true
+    let events = core.model.terminal.Events {}
+    let came: Vec<str> = []
+    for line in [FIRST, frame(2)] {
+        s.herdr_said(std.bytes.of_str(line))
+        loop {
+            s.turn(at(1))
+            let m = s.next_for_page() ?? break
+            s.page_wrote()
+            if m.bytes.len() == 0 { came.push(m.text.trim().clone()); continue }
+            // The same as the page makes of the line itself.
+            let as_text = events.clone()
+            assert (try as_text.read(line)) == (try events.read_bytes(m.bytes))
+            came.push("output")
+        }
+    }
+    assert came == ["{\"handle\":\"secret\",\"type\":\"terminal.controller\"}", "output", "output"]
 }

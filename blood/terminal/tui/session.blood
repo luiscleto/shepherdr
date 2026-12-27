@@ -74,6 +74,9 @@ pub struct Session {
     priv over: bool
     /// Something for the log.
     log: Option<(str, str, str)>
+    /// The page takes output as bytes.
+    as_bytes: bool = false
+    priv burst: terminal.core.Burst = terminal.core.Burst.new()
 }
 
 /// `handle` is a secret.
@@ -262,6 +265,7 @@ pub fn Session.turn(mut s: Session, facts: Facts) {
     if !s.over && s.takes_command() && s.said.pop_front() is .Some(message) { s.command(message, facts) }
     s.show_next(facts)
     if s.over || !s.is_free() { return }
+    s.burst.rests(facts.now)
     if s.gone.clone() is .Some((failure, complaint)) {
         if failure is .None && complaint == "" { return s.end() }
         s.log = .Some(("terminal stream ended", failure ?? "", complaint.clone()))
@@ -284,7 +288,7 @@ priv fn Session.show_next(mut s: Session, facts: Facts) {
     if !facts.signed_in { return s.end() }
     if !s.begun && s.control { s.tell(.Controller { handle: s.handle.clone() }, false) }
     s.begun = true
-    s.give(terminal.core.ToPage.new(core.text.owned(line)), false)
+    s.give(if s.as_bytes && read is .Frame { piece } { s.burst.message(piece, true, facts.now) } else { terminal.core.ToPage.new(core.text.owned(line)) }, false)
 }
 
 priv fn Session.tell_key(mut s: Session, request_id: u64, outcome: Outcome, facts: Facts) {

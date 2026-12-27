@@ -90,7 +90,7 @@ priv fn acquire(desk: std.sync.Shared<std.sync.Mutex<Desk>>, board: std.sync.Sha
         }
         let lines = Lines {}
         return match try lines.read(first) {
-            .Ok(.Frame) => .Forwarded
+            .Ok(.Frame { .. }) => .Forwarded
             .Ok(.Closed { reason }) => if reason.contains(TAKEN) { .Occupied { why: reason } } else { .NotSent { why: reason } }
             .Err(Bad { why }) => .NotSent { why }
         }

@@ -64,6 +64,14 @@ fn App.send(a: App, v: Visit, mut x: serve.Exchange, text: [u8]) -> bool needs {
     sent
 }
 
+/// The same for a message of a terminal.
+fn App.send_terminal(a: App, v: Visit, mut x: serve.Exchange, m: terminal.core.ToPage) -> bool needs { Handler } {
+    if m.bytes.len() == 0 { return a.send(v, mut x, m.text) }
+    let sent = false
+    a.guard(v, { => sent = serve.socket.send_bytes(mut x, m.bytes) })
+    sent
+}
+
 /// The same for what goes to Herdr Core.
 layer Session(a: App, v: Visit): access.session.SignIn needs { std.sys.Clock } {
     fn guard(step: || -> ()) -> bool { a.guard(v, step) }

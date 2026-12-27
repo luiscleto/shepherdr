@@ -1,0 +1,66 @@
+/// A piece of a terminal's output, and the short form in which it goes to a page.
+///
+/// A page that asks for `output=bytes` gets each piece as a binary message, without base64, and
+/// packed where the server wants that. Everything else, and a page that doesn't ask, gets text.
+/// A page takes both, so either side may be older than the other.
+namespace core.model.terminal
+
+/// `full` says that it starts from an empty screen.
+@derive(Eq, Show)
+pub struct Piece { full: bool, seq: u64, width: u64, height: u64, data: Vec<u8> }
+
+// The first byte of a binary message has these bits and no others. After it come `seq` in eight
+// bytes, `width` and `height` in two each, and the output. If that is packed, its length in four
+// bytes and one whole stream of raw DEFLATE. The lowest byte of a number comes first.
+priv const FULL: u8 = 1
+priv const PACKED: u8 = 2
+priv const HEAD: u64 = 13
+
+/// Less than this is never packed, because it saves next to nothing.
+const LEAST_PACKED: u64 = 1024
+/// More than this is never packed, so a page unpacks no more than this at a time.
+pub const MOST_PACKED: u64 = 1 << 20
+
+/// The binary message for the page. Each one is packed on its own: nothing of another piece decides
+/// how short it gets.
+pub fn Piece.pack(p: Piece, may_pack: bool) -> Vec<u8> {
+    let short: Vec<u8> = []
+    if may_pack && p.data.len() >= LEAST_PACKED && p.data.len() <= MOST_PACKED { std.compress.deflate.deflate_level_into(p.data, 1, mut short) }
+    let packs = short.len() > 0 && short.len() + 4 < p.data.len()
+    let out = std.bytes.Bytes.with_capacity(HEAD + 4 + if packs { short.len() } else { p.data.len() })
+    out.push_byte((if p.full { FULL } else { 0 }) | (if packs { PACKED } else { 0 }))
+    out.push_u64_le(p.seq)
+    out.push_u16_le(p.width.to_u16())
+    out.push_u16_le(p.height.to_u16())
+    if packs { out.push_u32_le(p.data.len().to_u32()) }
+    out.push_bytes(if packs { short } else { p.data })
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn number(b: [u8], from: u64, bytes: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..bytes { n = n | b[from + i].to_u64() << (i * 8) }
+    n
+}
+
+/// Reads a binary message, which has to be exactly one and to follow the one before.
+pub fn Events.read_bytes(mut s: Events, message: [u8]) -> Event fails { Refusal } {
+    let bad = "terminal output is invalid"
+    if message.len() < HEAD || message[0] > (FULL | PACKED) { fail Refusal { text: bad } }
+    let p = Piece { full: message[0] & FULL != 0, seq: number(message, 1, 8), width: number(message, 9, 2), height: number(message, 11, 2), data: [] }
+    let follows = s.after(p)?
+    if message[0] & PACKED == 0 {
+        p.data = message[HEAD..message.len()].to_vec()
+    } else {
+        if message.len() < HEAD + 4 { fail Refusal { text: bad } }
+        let size = number(message, HEAD, 4)
+        // Never more memory than this, whatever the message says or holds.
+        if size > MOST_PACKED { fail Refusal { text: bad } }
+        let short = message[HEAD + 4..message.len()]
+        let options = std.compress.deflate.Options { max_out: size, size_hint: size }
+        let done = std.compress.deflate.inflate_consumed_into(short, options, std.compress.deflate.WINDOW, mut p.data) catch { _ => fail Refusal { text: bad } }
+        if done.written != size || done.consumed != short.len() { fail Refusal { text: bad } }
+    }
+    s.last = follows
+    .Output { piece: p }
+}

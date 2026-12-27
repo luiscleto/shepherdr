@@ -21,6 +21,38 @@ priv fn Browser.framed(mut b: Browser, seq: u64, cols: u64, full: bool, bytes: s
     b.wired(1, "{\"type\":\"terminal.frame\",\"seq\":$seq,\"encoding\":\"ansi\",\"width\":$cols,\"height\":24,\"full\":$full,\"bytes\":\"$bytes\"}")
 }
 
+/// The terminal's connection has a binary message.
+priv fn Browser.wired_bytes(mut b: Browser, message: [u8]) {
+    let r = b.head(114)
+    put32(mut r, if b.p.term is .Some(t) && t.session is .Some(s) { s.socket.to_u64() } else { 0 })
+    r.push(2)
+    put32(mut r, 0)
+    put32(mut r, message.len())
+    for x in message { r.push(x) }
+    b.p.event(r)
+}
+
+test "output as bytes is shown as output in text is, and either may follow the other" {
+    let long = "a line that comes again and again\r\n".repeat(100)
+    let shown: Vec<Vec<u8>> = []
+    for as_bytes in [false, true] {
+        let b = controlling()
+        let _ = b.words()
+        for (seq, text) in [(2u64, "hello"), (3, long.clone()), (4, "\x1b[?6n")] {
+            let p = core.model.terminal.Piece { full: false, seq, width: 80, height: 24, data: std.bytes.of_str(text) }
+            if as_bytes && seq != 4 { b.wired_bytes(p.pack(true)) } else { b.wired(1, core.model.terminal.Event.Output { piece: p }.write()) }
+        }
+        shown.push(b.p.d.out.bytes.view_of().to_vec())
+    }
+    assert std.bytes.find(shown[0], 0, shown[0].len(), std.bytes.of_str(long)) < shown[0].len()
+    assert shown[0] == shown[1]
+    // One that is wrong ends the connection, as in text.
+    let b = controlling()
+    let _ = b.words()
+    b.wired_bytes([0, 1, 2])
+    assert std.text.from_utf8_lossy(b.p.d.out.bytes.view_of()).contains("Invalid terminal protocol")
+}
+
 /// The sizes that the page told the program, as `rows;columns` with a space behind each.
 priv fn Browser.reports(mut b: Browser) -> str {
     let all = std.text.from_utf8_lossy(b.p.d.out.bytes.view_of())

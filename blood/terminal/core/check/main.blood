@@ -83,7 +83,7 @@ priv fn App.terminal(a: App, n: u64) needs { herdr.core.Log, access.session.Sign
                 refusal = "400 mode must be observe or control"
             } else if terminal.core.find(a.board, o.pane, id) is .Some(target) {
                 let size = terminal.core.Size { cols: o.cols, rows: o.rows }
-                terminal.core.run(a.client, a.board, a.sizes, a.controllers, target, "", o.mode is .Control, size, p.from_page, p.wrote, p.to_page, { || () }, { || a.pages[n].hang_up() })
+                terminal.core.run(a.client, a.board, a.sizes, a.controllers, target, "", o.mode is .Control, size, o.bytes, p.from_page, p.wrote, p.to_page, { || () }, { || a.pages[n].hang_up() })
                 return
             }
         }

@@ -322,3 +322,75 @@ priv fn is_unreadable(check: str, parse: str) -> bool {
     }
     (check.starts_with("json: ") && !check.contains("CollectedClientData")) || check.starts_with("invalid character") || check.starts_with("unexpected end")
 }
+
+priv fn piece(seq: u64, data: [u8]) -> core.model.terminal.Piece { core.model.terminal.Piece { full: seq == 1, seq, width: 80, height: 24, data: data.to_vec() } }
+
+/// What a page that has had `last` pieces makes of a binary message: its output, or why it refuses it.
+priv fn unpacked(last: u64, message: [u8]) -> Result<Vec<u8>, str> {
+    let e = core.model.terminal.Events { last }
+    match try e.read_bytes(message) {
+        .Ok(.Output { piece }) => { assert e.last == piece.seq; .Ok(piece.data) }
+        .Ok(_) => .Err("something else")
+        .Err(core.model.terminal.Refusal { text }) => { assert e.last == last; .Err(text) }
+    }
+}
+
+test "output as bytes comes out as it went in, packed or not" {
+    let long = "a line that comes again and again\r\n".repeat(200)
+    let odd: Vec<u8> = [(i * 197 >> 3 & 255).to_u8() for i in 0..5000u64]
+    let nothing: Vec<u8> = []
+    for data in [nothing, [0u8], std.bytes.of_str("x"), std.bytes.of_str(long), odd, Vec.filled<u8>(core.model.terminal.MOST_PACKED, 7), Vec.filled<u8>(core.model.terminal.MOST_PACKED + 1, 7)] {
+        for may_pack in [false, true] {
+            let message = piece(1, data).pack(may_pack)
+            assert unpacked(0, message) == .Ok(data.clone())
+            assert message.len() <= data.len() + 13
+            let packs = may_pack && data.len() >= 1024 && data.len() <= core.model.terminal.MOST_PACKED
+            assert (message[0] == 3) == (packs && message.len() < data.len())
+        }
+    }
+    assert piece(1, std.bytes.of_str(long)).pack(true).len() < long.len() / 20
+    // A page that asks for text gets the same as ever.
+    assert core.model.terminal.Event.Output { piece: piece(1, std.bytes.of_str("a")) }.write().trim() == frame("1", "true")
+}
+
+test "the page takes no bytes that aren't exactly one piece, in order, and no larger than it says" {
+    let long = std.bytes.of_str("a line that comes again and again\r\n".repeat(200))
+    let good = piece(1, long).pack(true)
+    for n in 0..good.len() { assert unpacked(0, good[0..n]) is .Err(_) }
+    let longer = good.clone()
+    longer.push(0)
+    assert unpacked(0, longer) is .Err(_)
+    // It says that it is shorter, longer, or far too long.
+    for (at, to) in [(13u64, 0u8), (14, 0), (14, 255), (15, 1), (16, 1), (16, 255)] {
+        let m = good.clone()
+        m[at] = to
+        assert unpacked(0, m) is .Err(_)
+    }
+    // A piece of 16 MB in a few KB: it is refused by what it says, and by what it holds.
+    let bomb = std.compress.deflate.deflate_level(Vec.filled<u8>(16 << 20, 0), 9)
+    for size: [u8; 4] in [[0u8, 0, 0, 1], [0u8, 0, 16, 0]] {
+        let m = good[0..13].to_vec()
+        for b in size { m.push(b) }
+        for b in bomb { m.push(b) }
+        assert unpacked(0, m) is .Err(_)
+    }
+    // Other bits, numbers and sizes.
+    let plain = piece(1, std.bytes.of_str("x")).pack(true)
+    assert unpacked(0, plain) == .Ok(std.bytes.of_str("x"))
+    for (at, to) in [(0u64, 0u8), (0, 5), (0, 129), (1, 0), (9, 0), (10, 255), (11, 0), (12, 255)] {
+        let m = plain.clone()
+        m[at] = to
+        assert unpacked(0, m) is .Err(_)
+    }
+    // The order counts as for text, across both forms.
+    assert unpacked(1, piece(2, std.bytes.of_str("x")).pack(false)) is .Ok(_)
+    assert unpacked(1, piece(3, std.bytes.of_str("x")).pack(false)) == .Err("terminal delta frame has a sequence gap")
+    assert unpacked(2, piece(2, std.bytes.of_str("x")).pack(false)) == .Err("terminal frame sequence is not monotonic")
+    assert unpacked(0, []) is .Err(_)
+}
+
+test "a page gets output as bytes only if it asks for just that" {
+    for (more, bytes) in [("", false), ("&output=bytes", true), ("&output=Bytes", false), ("&output=", false), ("&output=text&output=bytes", false)] {
+        assert core.model.terminal.read_opening("pane=t1&mode=observe&cols=80&rows=24$more")?.bytes == bytes
+    }
+}

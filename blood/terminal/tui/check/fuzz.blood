@@ -90,6 +90,7 @@ priv fn look(mut d: terminal.core.check.fuzz.Dice, s: Seeds) -> bool {
 priv fn terminal_of(mut d: terminal.core.check.fuzz.Dice, s: Seeds) -> bool {
     let now: u64 = 1
     let t = terminal.tui.Session.new(d.below(3) != 0, "HANDLE", now)
+    t.as_bytes = d.below(2) == 0
     let text = std.bytes.Bytes.new()
     // Mostly a right start, so that it comes further.
     for i in 0..d.below(12) + 1 {

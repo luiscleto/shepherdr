@@ -19,7 +19,7 @@ priv struct Closed { reason: str, @core.json.Data(name: "type") kind: str }
 
 @derive(Eq, Show)
 pub enum Line {
-    Frame
+    Frame { piece: core.model.terminal.Piece }
     /// The terminal's stream ended, and this is why.
     Closed { reason: str }
 }
@@ -68,7 +68,7 @@ pub fn Lines.read(mut s: Lines, line: [u8]) -> Line fails { Bad } {
     let data = core.text.Base64.read(.Standard, bytes) catch { _ => fail bad("frame bytes are not valid base64 within the size limit") }
     if data.len() > MOST_LINE { fail bad("frame bytes are not valid base64 within the size limit") }
     s.last = seq
-    .Frame
+    .Frame { piece: core.model.terminal.Piece { full, seq, width: width.to_u64(), height: height.to_u64(), data } }
 }
 
 @derive(core.json.Data)

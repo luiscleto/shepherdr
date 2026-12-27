@@ -96,7 +96,7 @@ priv fn App.terminal(a: App, n: u64) needs { herdr.core.Log, access.session.Sign
             let id = core.text.owned(core.text.query_get(std.bytes.of_str(query), "terminal") ?? [])
             if a.bridges.len() > 0 && terminal.tui.find(a.boards.tui, o.pane, id) is .Some(target) {
                 let size = terminal.core.Size { cols: o.cols, rows: o.rows }
-                terminal.tui.run(a.bridges[0], a.boards.tui, target, o.mode, size, "", p.from_page, p.wrote, p.to_page, { || () }, { || a.pages[n].hang_up() })
+                terminal.tui.run(a.bridges[0], a.boards.tui, target, o.mode, size, o.bytes, "", p.from_page, p.wrote, p.to_page, { || () }, { || a.pages[n].hang_up() })
                 return
             }
         }

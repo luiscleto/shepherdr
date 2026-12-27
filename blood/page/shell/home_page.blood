@@ -58,7 +58,7 @@ fn Page.home_wire(mut p: Page, wire: page.dom.Wire) {
             false
         }
         .Text(text) => !p.home_text(text)
-        .NotText => true
+        .Bytes(_) => true
         .Closed { .. } => {
             // It is closed already, so its number is of no more use.
             let _ = p.live.clear()

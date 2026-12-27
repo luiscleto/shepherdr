@@ -58,7 +58,7 @@ pub struct Scrolled {
     touches: u8, x: f64, y: f64
 }
 
-pub enum Wire { Open, Text(str), NotText, Closed { code: u32, why: str } }
+pub enum Wire { Open, Text(str), Bytes(Vec<u8>), Closed { code: u32, why: str } }
 
 pub struct Asked {
     key: u32
@@ -201,8 +201,11 @@ pub fn read_news(b: [u8]) -> Option<News> {
             let socket = r.u32(b)
             let kind = r.u8(b)
             let code = r.u32(b)
-            let text = r.str(b)
-            let wire: Wire = match kind { 0 => .Open, 1 => .Text(text), 2 => .NotText, 3 => .Closed { code, why: text }, _ => return .None }
+            let wire: Wire = match kind {
+                0 => .Open, 1 => .Text(r.str(b)), 3 => .Closed { code, why: r.str(b) }
+                2 => { let n = r.u32(b).to_u64(); .Bytes(r.take(b, n).to_vec()) }
+                _ => return .None
+            }
             .Socket { socket, wire: move wire }
         },
         115 => .Fetched { key: r.u32(b), status: r.u32(b) },

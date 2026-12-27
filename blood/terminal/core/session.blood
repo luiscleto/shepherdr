@@ -23,6 +23,8 @@ const MOST_HELD: u64 = 16 << 20
 @derive(Eq, Show)
 pub struct ToPage {
     text: str
+    /// A binary message, which then goes out in place of `text`.
+    bytes: Vec<u8> = []
     /// Whether a ping goes with it, whose answer shows that the page is still there.
     ping: bool = false
     /// The answer to somebody whose session isn't valid any more. Everything else goes out only
@@ -111,6 +113,9 @@ pub struct Session {
     priv over: bool
     /// Why it ended, for the log.
     why: str
+    /// The page takes output as bytes.
+    as_bytes: bool = false
+    priv burst: Burst = Burst.new()
 }
 
 /// `place` is its number in `Sizes`, which only a page that controls has. `handle` is a secret.
@@ -321,6 +326,7 @@ pub fn Session.turn(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>
     if !s.over && s.take_back && s.busy is .No && !s.deaf { s.take_size_back(sizes, facts) }
     s.show_next(facts)
     if s.over || !s.is_free() { return }
+    s.burst.rests(facts.now)
     if s.broken is .Some(why) { if facts.signed_in { s.end_with("Herdr terminal stream exited", why.clone()) } else { s.end("signed out") } }
 }
 
@@ -515,8 +521,11 @@ priv fn Session.show(mut s: Session, move e: herdr.core.Event, facts: Facts) {
             if s.frames == 1 && s.control { s.tell(.Controller { handle: s.handle.clone() }) }
             let (cols, rows) = s.shown
             // Every paint clears the screen itself, so only the first piece is a full one.
-            let frame = core.model.terminal.frame(bytes, s.frames == 1, s.frames, shown_side(cols), shown_side(rows))
-            s.give(ToPage { text: core.model.terminal.Event.Frame { frame }.write(), used: .Some(bytes.len()) })
+            let used = bytes.len()
+            let piece = core.model.terminal.Piece { full: s.frames == 1, seq: s.frames, width: shown_side(cols), height: shown_side(rows), data: bytes }
+            let m = s.burst.message(piece, s.as_bytes, facts.now)
+            m.used = .Some(used)
+            s.give(m)
         }
         _ => {}
     }

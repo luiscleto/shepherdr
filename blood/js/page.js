@@ -418,9 +418,10 @@ export async function startPage(source, root) {
   const connect = (number, path) => {
     const s = new WebSocket(new URL(path, location.href.replace(/^http/, "ws")));
     const say = (what, text, code = 0) => deliver(news(SOCKET).u32(number).u8(what).u32(code).str(text));
+    s.binaryType = "arraybuffer";
     sockets.set(number, s);
     s.addEventListener("open", () => say(0));
-    s.addEventListener("message", ({ data }) => typeof data === "string" ? say(1, data) : say(2));
+    s.addEventListener("message", ({ data }) => typeof data === "string" ? say(1, data) : deliver(news(SOCKET).u32(number).u8(2).u32(0).u32(data.byteLength).bytes(new Uint8Array(data))));
     s.addEventListener("close", ({ code, reason }) => { sockets.delete(number); say(3, reason, code); });
   };
   const post = async (key, path, body, method = "POST") => {

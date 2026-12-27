@@ -228,6 +228,8 @@ priv fn TermPage.dial(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, mode
     a.sockets += 1
     let path = "/api/terminal?pane=${form_escaped(t.at.pane)}&mode=${match mode { .Observe => "observe", .Control => "control", .Takeover => "takeover" }}"
     path.push("&cols=${size.0}&rows=${size.1}")
+    // A server that doesn't know this sends output as text, and the page takes that too.
+    path.push("&output=bytes")
     if t.at.id != "" { path.push("&terminal=${form_escaped(t.at.id)}") }
     path.push(match t.at.herdr { .Tui => "&herdr=tui", .Core => "&herdr=core" })
     d.out.connect(a.sockets, path)
@@ -270,9 +272,8 @@ fn TermPage.wire(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, socket: u
             d.out.wait(WAIT_LIVE, SILENCE)
             t.session = .Some(move s)
         }
-        .NotText => t.session = .Some(move s)
-        .Text(text) => {
-            let event = s.events.read(text) catch { core.model.terminal.Refusal { .. } => {
+        .Text(_) | .Bytes(_) => {
+            let event = heard_on(mut s.events, wire) catch { core.model.terminal.Refusal { .. } => {
                 // Browsers don't let a page close with this code, so the connection stays as it
                 // is, and closes later if nothing valid follows.
                 d.out.hang_up(socket, 1002, "Invalid terminal protocol")
@@ -284,7 +285,7 @@ fn TermPage.wire(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, socket: u
             if event is .Controller { handle } && s.mode != core.model.terminal.Mode.Observe { s.handle = handle.clone() }
             t.session = .Some(move s)
             match event {
-                .Frame { frame } => t.frame(mut d, a, frame)
+                .Output { piece } => t.output(mut d, a, piece)
                 .InputForwarded { request_id } => t.desk.arrived(mut d, request_id)
                 .KeyDone { request_id, result } => t.desk.key_done(mut d, a.saved, request_id, result)
                 _ => {}
@@ -313,14 +314,23 @@ fn TermPage.wire(mut t: TermPage, mut d: page.dom.Tree, mut a: Around, socket: u
     }
 }
 
-priv fn TermPage.frame(mut t: TermPage, mut d: page.dom.Tree, a: Around, f: core.model.terminal.Frame) {
+/// What the server said, as text or as bytes.
+priv fn heard_on(mut events: core.model.terminal.Events, wire: page.dom.Wire) -> core.model.terminal.Event fails { core.model.terminal.Refusal } {
+    match wire {
+        .Text(text) => events.read(text)?
+        .Bytes(bytes) => events.read_bytes(bytes)?
+        _ => fail core.model.terminal.Refusal { text: "" }
+    }
+}
+
+priv fn TermPage.output(mut t: TermPage, mut d: page.dom.Tree, a: Around, f: core.model.terminal.Piece) {
     let .Some(s) = t.session else { return }
     let controls = s.mode != core.model.terminal.Mode.Observe
     let first = !s.received
     t.screen.feed(mut d, f, controls)
     t.desk.output(mut d)
     // A program that asks to hear of the focus hears at once that it has it, also after a new connection.
-    let focused = controls && d.is_in(d.active, t.mount) && has_text(f.data(), "\x1b[?1004h")
+    let focused = controls && d.is_in(d.active, t.mount) && has_text(f.data, "\x1b[?1004h")
     if !first { return t.tell_focus(mut d, focused) }
     t.mark_received()
     t.say_view(mut d, a)

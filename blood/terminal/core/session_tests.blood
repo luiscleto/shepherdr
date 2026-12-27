@@ -475,3 +475,60 @@ test "a Herdr Core that takes nothing for five seconds is given up" {
     }
     assert last.contains("Herdr terminal stream exited") && s.is_done()
 }
+
+/// Takes all that is there for a page that takes output as bytes: each piece, and whether it was packed.
+priv fn pieces(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, mut events: core.model.terminal.Events, now: u64) -> Vec<(str, bool)> {
+    let all: Vec<(str, bool)> = []
+    loop {
+        s.turn(sizes, at(now))
+        s.core_took(s.stream.out.len())
+        let m = s.next_for_page() ?? break
+        s.page_wrote()
+        if m.bytes.len() == 0 { continue }
+        assert m.text == ""
+        let e = events.read_bytes(m.bytes) catch { _ => { assert false; continue } }
+        if e is .Output { piece } { all.push((core.text.owned(piece.data), m.bytes[0] & 2 != 0)) }
+    }
+    all
+}
+
+test "only a burst is packed, and every byte arrives in order" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = opened(true, sizes)?
+    s.as_bytes = true
+    let events = core.model.terminal.Events {}
+    s.core_said(data(2, PAINT).view_of())
+    assert pieces(mut s, sizes, mut events, 1) == [(PAINT, false)]
+    // A program that draws 8 KB thirty times a second, for a minute.
+    let now: u64 = 1
+    let screen = "a row of a screen that is drawn again\r\n".repeat(210)
+    for _ in 0..1800 {
+        now += 33_000_000
+        s.core_said(data(2, screen).view_of())
+        assert pieces(mut s, sizes, mut events, now) == [(screen.clone(), false)]
+    }
+    // A program that prints 200 KB without a pause, to a page that is slow now and then.
+    now += 1_000_000_000
+    s.turn(sizes, at(now))
+    let (sent, came, packed) = ("", "", 0u64)
+    for i in 0..50 {
+        let part = "$i ${"and so on, ".repeat(370)}\r\n"
+        sent.push(part)
+        s.core_said(data(2, part).view_of())
+        s.turn(sizes, at(now))
+        now += if i % 10 == 0 { 500_000_000 } else { 1_000_000 }
+        for (text, short) in pieces(mut s, sizes, mut events, now) {
+            came.push(text)
+            if short { packed += 1 }
+        }
+    }
+    assert came == sent
+    assert packed == 42
+    // An echo right behind it is as it was, and after a pause everything is.
+    s.core_said(data(2, "x").view_of())
+    assert pieces(mut s, sizes, mut events, now) == [("x", false)]
+    s.turn(sizes, at(now))
+    s.core_said(data(2, screen).view_of())
+    assert pieces(mut s, sizes, mut events, now + PAUSE_NS) == [(screen.clone(), false)]
+}

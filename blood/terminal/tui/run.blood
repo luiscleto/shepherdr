@@ -56,6 +56,7 @@ pub fn run(
     target: Target
     mode: core.model.terminal.Mode
     size: terminal.core.Size
+    as_bytes: bool
     who: str
     from_page: std.sync.Channel<Vec<u8>>
     wrote: std.sync.Channel<()>
@@ -68,6 +69,7 @@ pub fn run(
     // Without a secret that nobody can guess there is no controlling. That doesn't happen.
     let handle = terminal.core.new_handle() catch { _ => "" }
     let s = Session.new(!(mode is .Observe), handle, std.sync.wait_clock_ns())
+    s.as_bytes = as_bytes
     let desk = Desk.new()
     let called = slot.inbox()
     if slot.inbox_signal(called) is .Some(signal) { desk.with_mutex { mut d => d.attend(move signal) } }

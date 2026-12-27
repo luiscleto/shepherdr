@@ -84,7 +84,7 @@ priv fn visit(wires: std.sync.Shared<Wires>, board: std.sync.Shared<std.sync.Mut
     provide { Quiet(), SignedIn(door) } {
         scope {
             let stream = fork {
-                v.with { v => client.with { c => terminal.core.run(c, board, sizes, controllers, target, "me", true, terminal.core.Size { cols: 90, rows: 24 }, v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
+                v.with { v => client.with { c => terminal.core.run(c, board, sizes, controllers, target, "me", true, terminal.core.Size { cols: 90, rows: 24 }, true, v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
             }
             let page = fork { v.with { v => v.write(door) } }
             let reader = fork { if reads { client.with { c => { let _ = try terminal.core.read(c, board, target, 100) } } } }

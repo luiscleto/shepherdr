@@ -165,6 +165,9 @@ pub fn serve.socket.post(x: Exchange) -> Option<Post> {
 /// Queues one text message. `false` once the connection has ended.
 pub fn serve.socket.send(mut x: Exchange, text: [u8]) -> bool needs { Wire } { put_message(mut x, 1, text) }
 
+/// The same for one binary message.
+pub fn serve.socket.send_bytes(mut x: Exchange, data: [u8]) -> bool needs { Wire } { put_message(mut x, 2, data) }
+
 /// Queues a ping. The answer counts for `pong_within`.
 pub fn serve.socket.ping(mut x: Exchange) -> bool needs { Wire } { put_message(mut x, 9, b"") }
 

@@ -14,7 +14,11 @@ pub struct Refusal { text: str }
 
 /// What a page asks for when it opens a terminal.
 @derive(Eq, Show)
-pub struct Opening { pane: str, mode: Mode, cols: u64, rows: u64 }
+pub struct Opening {
+    pane: str, mode: Mode, cols: u64, rows: u64
+    /// It takes output as `Piece.pack` writes it.
+    bytes: bool = false
+}
 
 /// What Reader asks for: the output so far.
 @derive(Eq, Show)
@@ -51,7 +55,7 @@ pub fn read_opening(query: [u8]) -> Opening fails { Refusal } {
         "takeover" => .Takeover
         _ => fail Refusal { text: "mode must be observe, control, or takeover" }
     }
-    Opening { pane, mode, cols: number_of(query, "cols", 2, 1000)?, rows: number_of(query, "rows", 1, 1000)? }
+    Opening { pane, mode, cols: number_of(query, "cols", 2, 1000)?, rows: number_of(query, "rows", 1, 1000)?, bytes: (core.text.query_get(query, "output") ?? []) == b"bytes" }
 }
 
 pub fn read_reading(query: [u8]) -> Reading fails { Refusal } {
@@ -74,10 +78,10 @@ pub struct Output {
     @core.json.Data(omit) alternate_screen: bool
 }
 
-/// A piece of a terminal's output. `full` says that it starts from an empty screen.
+/// A `Piece` as text.
 @derive(core.json.Data, Eq, Show)
-pub struct Frame {
-    /// Base64. `frame` and `Frame.data` translate.
+priv struct Frame {
+    /// Base64.
     bytes: str
     encoding: str
     full: bool
@@ -87,11 +91,9 @@ pub struct Frame {
     width: u64
 }
 
-pub fn frame(data: [u8], full: bool, seq: u64, width: u64, height: u64) -> Frame {
-    Frame { bytes: core.text.Base64.write(.Standard, data), encoding: "ansi", full, height, seq, kind: "terminal.frame", width }
+priv fn frame(p: Piece) -> Frame {
+    Frame { bytes: core.text.Base64.write(.Standard, p.data), encoding: "ansi", full: p.full, height: p.height, seq: p.seq, kind: "terminal.frame", width: p.width }
 }
-
-pub fn Frame.data(f: Frame) -> Vec<u8> { core.text.Base64.read(.Standard, f.bytes) ?? [] }
 
 /// What became of a key.
 @derive(core.json.Data, Copy, Eq, Show)
@@ -100,7 +102,7 @@ pub enum KeyResult { Accepted, NotSent, Refused, Unknown }
 /// What the server says.
 @derive(Eq, Show)
 pub enum Event {
-    Frame { frame: Frame }
+    Output { piece: Piece }
     /// The page controls the terminal; `handle` proves it when it sends files.
     Controller { handle: str }
     Status { message: str }
@@ -109,7 +111,7 @@ pub enum Event {
     Heartbeat
 }
 
-/// Every event but a frame. Their names are in the order of the alphabet.
+/// Every event but output. Their names are in the order of the alphabet.
 @derive(core.json.Data, Eq, Show)
 pub struct Note {
     @core.json.Data(omit) handle: Option<str> = .None
@@ -121,7 +123,7 @@ pub struct Note {
 
 pub fn Event.write(e: Event) -> str {
     let note = match e {
-        .Frame { frame } => return text_of(frame)
+        .Output { piece } => return text_of(frame(piece))
         .Controller { handle } => Note { handle: .Some(handle.clone()), kind: "terminal.controller" }
         .Status { message } => Note { message: .Some(message.clone()), kind: "terminal.status" }
         .InputForwarded { request_id } => Note { request_id: .Some(request_id), kind: "terminal.input-forwarded" }
@@ -151,15 +153,23 @@ pub fn Events.read(mut s: Events, message: [u8]) -> Event fails { Refusal } {
     if kind_of(message) != "terminal.frame" { return read_note(message) ?? fail Refusal { text: "terminal message fields are invalid" } }
     let bad = "terminal frame fields are invalid"
     let f: Frame = core.json.read(message, .Exact) ?? fail Refusal { text: bad }
-    if f.kind != "terminal.frame" || f.encoding != "ansi" || f.seq == 0 || f.width == 0 || f.width > 1000 || f.height == 0 || f.height > 1000 { fail Refusal { text: bad } }
-    if s.last == 0 && !f.full { fail Refusal { text: "first terminal frame is not full" } }
-    if s.last > 0 && f.seq <= s.last { fail Refusal { text: "terminal frame sequence is not monotonic" } }
-    if s.last > 0 && !f.full && f.seq != s.last + 1 { fail Refusal { text: "terminal delta frame has a sequence gap" } }
+    if f.kind != "terminal.frame" || f.encoding != "ansi" { fail Refusal { text: bad } }
+    let p = Piece { full: f.full, seq: f.seq, width: f.width, height: f.height, data: [] }
+    let follows = s.after(p)?
     // Without the line breaks that `Base64` would skip.
     if f.bytes.contains("\n") || f.bytes.contains("\r") { fail Refusal { text: "invalid terminal frame bytes" } }
-    core.text.Base64.read(.Standard, f.bytes) catch { _ => fail Refusal { text: "invalid terminal frame bytes" } }
-    s.last = f.seq
-    .Frame { frame: f }
+    p.data = core.text.Base64.read(.Standard, f.bytes) catch { _ => fail Refusal { text: "invalid terminal frame bytes" } }
+    s.last = follows
+    .Output { piece: p }
+}
+
+/// The number of this piece, if it may come now.
+fn Events.after(s: Events, p: Piece) -> u64 fails { Refusal } {
+    if p.seq == 0 || p.width == 0 || p.width > 1000 || p.height == 0 || p.height > 1000 { fail Refusal { text: "terminal frame fields are invalid" } }
+    if s.last == 0 && !p.full { fail Refusal { text: "first terminal frame is not full" } }
+    if s.last > 0 && p.seq <= s.last { fail Refusal { text: "terminal frame sequence is not monotonic" } }
+    if s.last > 0 && !p.full && p.seq != s.last + 1 { fail Refusal { text: "terminal delta frame has a sequence gap" } }
+    p.seq
 }
 
 priv fn read_note(message: [u8]) -> Option<Event> {

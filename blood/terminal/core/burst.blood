@@ -1,0 +1,33 @@
+/// Which output is packed for the page.
+///
+/// How short something gets says a little about what is in it. Whoever sees how long the encrypted
+/// messages are, and has a say in the text beside a secret, could learn the secret from many tries. So
+/// only a burst is packed: what comes after `BURST` bytes without a pause, such as a long file or an
+/// agent that prints its whole conversation again. What a program does over and over while somebody
+/// could try, such as drawing its screen, echoing a key or adding a line to a log, stays as it is.
+namespace terminal.core
+
+/// So much goes out as it is before anything is packed. A full screen with colours is less.
+const BURST: u64 = 32 << 10
+/// Nothing for the page for this long ends a burst. Programs that draw 30 times a second pause longer.
+const PAUSE_NS: u64 = 20_000_000
+
+pub struct Burst {
+    priv bytes: u64 = 0
+    /// Since when the page has everything.
+    priv resting: Option<u64> = .None
+}
+
+pub fn Burst.new() -> Burst { Burst {} }
+
+/// The page has everything.
+pub fn Burst.rests(mut b: Burst, now: u64) { if b.resting is .None { b.resting = .Some(now) } }
+
+/// The message with this output.
+pub fn Burst.message(mut b: Burst, move p: core.model.terminal.Piece, as_bytes: bool, now: u64) -> ToPage {
+    if !as_bytes { return ToPage { text: core.model.terminal.Event.Output { piece: p }.write() } }
+    if b.resting is .Some(since) && now >= since + PAUSE_NS { b.bytes = 0 }
+    b.resting = .None
+    b.bytes = std.num.min<u64>(b.bytes + p.data.len(), std.u32.MAX.to_u64())
+    ToPage { text: "", bytes: p.pack(b.bytes > BURST) }
+}
