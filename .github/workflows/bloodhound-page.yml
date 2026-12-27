@@ -29,7 +29,10 @@ jobs:
       - name: Get Blood and what it needs
         run: scripts/release/runner.sh "$RUNNER_TEMP/blood"
       - name: Build the page
-        run: BLOOD="$RUNNER_TEMP/blood/blood" blood/app/page.sh "$RUNNER_TEMP/page"
+        # The machine brings brotli. Without it this stops, because a release has the Brotli forms.
+        run: |
+          brotli --version
+          BLOOD="$RUNNER_TEMP/blood/blood" blood/app/page.sh "$RUNNER_TEMP/page"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: page

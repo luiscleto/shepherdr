@@ -4,13 +4,19 @@
 #     BLOOD=... PAGE=... scripts/release/package.sh TARGET TAG COMMIT NEW_FOLDER
 #
 # TARGET is linux_amd64, linux_arm64, darwin_arm64 or darwin_amd64, TAG is like bloodhound-v1.2.3, and PAGE is
-# a finished page of blood/app/page.sh. NEW_FOLDER/out then has the archive and its checksum.
+# a finished page of blood/app/page.sh, made with the brotli command. NEW_FOLDER/out then has the archive and
+# its checksum.
 set -euo pipefail
 target=$1 tag=$2 commit=$3 folder=$4
 cd "$(dirname "$0")/../.."
 [[ "$tag" =~ ^bloodhound-v[0-9]+\.[0-9]+\.[0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ ]]
 # The program says that it comes from this commit, so it has to.
 [[ "$(git rev-parse HEAD)" == "$commit" && -z "$(git status --porcelain --untracked-files=all)" ]]
+# Every target serves the same Brotli forms: those of the page.
+[[ -s "$PAGE/kept-page.wasm.br" ]] || {
+	echo "the page in $PAGE was built without the brotli command" >&2
+	exit 1
+}
 
 case "$target" in
 linux_amd64) options=(--target x86_64-unknown-linux-gnu) ;;

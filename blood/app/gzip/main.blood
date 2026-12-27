@@ -1,4 +1,6 @@
-/// Writes `NAME.gz` beside each file of a folder, where that saves at least a twentieth.
+/// Writes `NAME.gz` beside each file of a folder, where that saves at least a twentieth. A Brotli form that
+/// is there already (`NAME.br`, from `app/page.sh`) has to hold the same as its file. It goes if it saves
+/// less than that, or isn't smaller than the gzip form.
 ///
 ///     gzip FOLDER
 namespace app.gzip
@@ -17,16 +19,25 @@ fn pack(folder: str) needs { std.sys.Fs } fails { Problem } {
     let listing = std.sys.Fs.list_lossless(folder) catch { e => fail Problem { text: "can't list $folder: ${e.kind}" } }
     if listing.invalid.len() > 0 { fail Problem { text: "$folder has a file whose name isn't UTF-8" } }
     let entries = listing.entries
-    // The program takes `NAME.gz` for the other form of `NAME`, so a page can't bring its own.
-    for e in entries { if e.name.ends_with(".gz") { fail Problem { text: "the page may not have the file ${e.name}" } } }
+    let names: std.Set<str> = std.Set.new()
+    for e in entries { if e.kind is .File { names.insert(e.name.clone()) } }
+    // The program takes these for the other forms of `NAME`, so a page can't have such files of its own.
+    for e in entries {
+        if e.name.ends_with(".gz") || (e.name.ends_with(".br") && !names.contains(e.name[0..e.name.len() - 3])) { fail Problem { text: "the page may not have the file ${e.name}" } }
+    }
     for e in entries {
         // Whatever isn't a plain file is refused by the next step.
-        if !(e.kind is .File) { continue }
+        if !(e.kind is .File) || e.name.ends_with(".br") { continue }
         let path = std.path.join(folder, e.name)
         let plain = std.sys.Fs.read(path) catch { e => fail Problem { text: "can't read $path: ${e.kind}" } }
         let small = std.compress.gzip.compress_level(plain, 9)
-        if small.len() + plain.len() / 20 >= plain.len() { continue }
-        std.sys.Fs.write("$path.gz", small) catch { e => fail Problem { text: "can't write $path.gz: ${e.kind}" } }
+        let enough = plain.len() - plain.len() / 20
+        if small.len() < enough { std.sys.Fs.write("$path.gz", small) catch { e => fail Problem { text: "can't write $path.gz: ${e.kind}" } } }
+        if !names.contains("${e.name}.br") { continue }
+        let form = std.sys.Fs.read("$path.br") catch { e => fail Problem { text: "can't read $path.br: ${e.kind}" } }
+        let same = match try brotli.decompress(form, plain.len()) { .Ok(all) => all == plain, .Err(_) => false }
+        if !same { fail Problem { text: "$path.br holds something else than $path" } }
+        if form.len() >= std.num.min(enough, small.len()) { std.sys.Fs.remove("$path.br") catch { e => fail Problem { text: "can't remove $path.br: ${e.kind}" } } }
     }
 }
 
@@ -45,5 +56,31 @@ test "only what gets smaller has a second form, and it holds the same" {
         assert std.sys.Fs.list("/page")?.len() == 4
         // A second run would find a file that isn't the page's.
         assert (try pack("/page")) is .Err(_)
+    }
+}
+
+/// What `brotli -q 11` makes of eight lines, and of `ab`.
+priv const LINE: str = "a line that comes again and again\n"
+priv const LONG_BR: [u8; 29] = [31, 15, 1, 24, 20, 161, 210, 83, 1, 36, 44, 7, 145, 100, 177, 88, 213, 10, 66, 136, 137, 164, 59, 84, 181, 27, 98, 20, 1]
+priv const SHORT_BR: [u8; 6] = [143, 0, 128, 97, 98, 3]
+
+test "a Brotli form stays only if it is worth it, and has to hold the same" {
+    let long = LINE.repeat(8)
+    provide { std.sys.MemFs } {
+        for (text, form, stays) in [(long.clone(), LONG_BR[0..].to_vec(), true), ("ab", SHORT_BR[0..].to_vec(), false)] {
+            let _ = try std.sys.Fs.remove_tree("/page")
+            std.sys.Fs.make_dir_all("/page")?
+            std.sys.write_text("/page/a.js", text)?
+            std.sys.Fs.write("/page/a.js.br", form)?
+            pack("/page")?
+            assert (try std.sys.Fs.read("/page/a.js.br")) is .Ok(_) == stays
+        }
+        for (name, text) in [("a.js", "another"), ("a.js", ""), ("b.js", long.clone())] {
+            std.sys.Fs.remove_tree("/page")?
+            std.sys.Fs.make_dir_all("/page")?
+            std.sys.write_text("/page/$name", text)?
+            std.sys.Fs.write("/page/a.js.br", LONG_BR[0..].to_vec())?
+            assert (try pack("/page")) is .Err(_)
+        }
     }
 }

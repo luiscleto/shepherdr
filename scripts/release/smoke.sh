@@ -204,6 +204,8 @@ curl -fsS "http://127.0.0.1:$port/" >"$smoke_root/home.html"
 grep -F '<title>Shepherdr</title>' "$smoke_root/home.html"
 curl -fsS "http://127.0.0.1:$port/page.wasm" >"$smoke_root/page.wasm"
 test -s "$smoke_root/page.wasm"
+curl -fsS -D "$smoke_root/brotli.txt" -o /dev/null -H 'Accept-Encoding: gzip, br' "http://127.0.0.1:$port/page.wasm"
+grep -i '^content-encoding: br' "$smoke_root/brotli.txt"
 if grep -F 'Browser assets are not built' "$smoke_root/home.html"; then
   exit 1
 fi

@@ -1,8 +1,9 @@
 /// Which form of an answer a client takes, and whether it has it already.
 namespace serve
 
-/// Whether the client takes gzip, and doesn't like the plain form better (RFC 9110, 12.5.3).
-pub fn Exchange.takes_gzip(x: Exchange) -> bool { takes_gzip(x.head) }
+/// Which of these codings the client likes best, as its place in the list, or none if it likes the
+/// plain form better (RFC 9110, 12.5.3). Of those it likes the same, the first.
+pub fn Exchange.takes(x: Exchange, codings: Vec<str>) -> Option<u64> { takes(x.head, codings) }
 
 /// Gives the answer an ETag and looks at `If-Match` and `If-None-Match`. When they ask for no
 /// body, this answers with 412 or 304 and gives `false`. Only for GET and HEAD.
@@ -13,8 +14,8 @@ pub fn Exchange.wants(mut x: Exchange, tag: str) -> bool needs { Wire } {
     true
 }
 
-pub fn takes_gzip(h: Head) -> bool {
-    let gzip: Option<u64> = .None
+pub fn takes(h: Head, codings: Vec<str>) -> Option<u64> {
+    let named: Vec<Option<u64>> = [.None for _ in codings]
     let plain: Option<u64> = .None
     let others: Option<u64> = .None
     for i in 0..h.count(b"accept-encoding") {
@@ -26,16 +27,23 @@ pub fn takes_gzip(h: Head) -> bool {
             let cut = at
             while cut < to && text[cut] != ';' { cut += 1 }
             let name = trimmed(text[at..cut])
+            if same(name, b"x-gzip") { name = b"gzip" }
             // What can't be read is not wanted.
             let q = weight(text[cut..to]) ?? 0
-            if same(name, b"gzip") || same(name, b"x-gzip") { gzip = .Some(std.num.min(gzip ?? q, q)) }
-            else if same(name, b"identity") { plain = .Some(std.num.min(plain ?? q, q)) }
+            if same(name, b"identity") { plain = .Some(std.num.min(plain ?? q, q)) }
             else if equal(name, b"*") { others = .Some(std.num.min(others ?? q, q)) }
+            else { for i in 0..codings.len() { if same(name, std.bytes.of_str(codings[i])) { named[i] = .Some(std.num.min(named[i] ?? q, q)) } } }
             at = to + 1
         }
     }
-    let wanted = gzip ?? (others ?? 0)
-    wanted > 0 && wanted >= (plain ?? (others ?? 0))
+    let rest = others ?? 0
+    let best: Option<u64> = .None
+    let most: u64 = 0
+    for i in 0..codings.len() {
+        let q = named[i] ?? rest
+        if q > most && q >= (plain ?? rest) { best = .Some(i); most = q }
+    }
+    best
 }
 
 /// `;q=0.5` in thousandths. Nothing at all means 1.

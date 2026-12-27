@@ -25,7 +25,7 @@ Everything they do to the program is in these scripts, so each can be run on its
 | `logs.sh` | collects what they left behind |
 | `notes.sh` | prints the text of the release |
 
-Linux also needs Clang 16 or newer and `lld`; the page needs `wasm-ld`, which `lld` has.
+Linux also needs Clang 16 or newer and `lld`; the page needs `wasm-ld`, which `lld` has, and the `brotli` command. Only the page's job builds the page, so the other machines don't need `brotli`.
 
 The Linux program needs glibc 2.34 or newer, wherever it is built. `unpack.sh` sees to that, and to the protections that a normal program has.
 

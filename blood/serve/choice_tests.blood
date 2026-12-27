@@ -7,6 +7,9 @@ priv fn asks(headers: str) -> Head {
     h
 }
 
+/// Whether the client gets gzip where there is nothing else.
+priv fn takes_gzip(h: Head) -> bool { takes(h, ["gzip"]) is .Some(_) }
+
 test "gzip goes only to a client that takes it" {
     for yes in ["gzip", "GZIP", "x-gzip", "br, gzip", "gzip, deflate, br, zstd", "*", "gzip;q=0.001", "gzip ; Q=1.000", "a,,\tgzip", "identity;q=0.5, gzip;q=0.5", "*;q=0, gzip", "identity;q=0, *"] {
         assert takes_gzip(asks("Accept-Encoding: $yes\r\n"))
@@ -17,6 +20,18 @@ test "gzip goes only to a client that takes it" {
     assert !takes_gzip(asks(""))
     assert takes_gzip(asks("Accept-Encoding: br\r\naccept-encoding: gzip\r\n"))
     assert !takes_gzip(asks("Accept-Encoding: gzip\r\nAccept-Encoding: gzip;q=0\r\n"))
+}
+
+test "a client gets the form it likes best, and Brotli when it likes both the same" {
+    for (said, gets) in [
+        ("gzip, deflate, br, zstd", "br"), ("br", "br"), ("BR", "br"), ("*", "br"), ("br;q=0.5, gzip;q=0.5", "br"), ("br;q=0.001", "br"), ("*;q=0.5, gzip;q=0.4", "br")
+        ("br;q=0.9, gzip", "gzip"), ("gzip, br;q=0", "gzip"), ("*, br;q=0", "gzip"), ("gzip", "gzip"), ("x-gzip, br;q=x", "gzip"), ("br, br;q=0, gzip;q=0.1", "gzip")
+        ("br;q=0", ""), ("identity, br;q=0.9", ""), ("identity;q=0.5, br;q=0.4, gzip;q=0.3", ""), ("brotli", ""), ("*;q=0", ""), ("", ""), ("deflate", "")
+    ] {
+        let form = match takes(asks("Accept-Encoding: $said\r\n"), ["br", "gzip"]) { .Some(0) => "br", .Some(_) => "gzip", .None => "" }
+        assert form == gets
+    }
+    assert takes(asks("Accept-Encoding: br, gzip\r\n"), []) is .None
 }
 
 test "a tag is found in a list of tags" {

@@ -72,7 +72,7 @@ priv fn describe(h: serve.Head) -> str {
     for name in ["host", "a", "connection", "content-length"] {
         for i in 0..h.count(name) { out.push(" ${core.text.quote(h.nth(name, i) ?? b"")}") }
     }
-    out.push(" ${core.text.quote(serve.clean(h.target.path))} ${serve.wants_socket(h)} ${serve.takes_gzip(h)}")
+    out.push(" ${core.text.quote(serve.clean(h.target.path))} ${serve.wants_socket(h)} ${serve.takes(h, ["br", "gzip"]) ?? 9}")
     for name in ["if-match", "if-none-match"] { out.push(" ${serve.names_tag(h, name, b"\"b\"", name == "if-match")}") }
     out
 }

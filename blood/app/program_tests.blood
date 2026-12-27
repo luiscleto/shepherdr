@@ -183,7 +183,7 @@ priv fn page_of(files: Vec<(str, str)>) -> Pages { Pages.of([(name.clone(), serv
 
 test "browsers keep only what is at its own address, and get today's file at an old one" {
     provide { std.sys.Host, std.os.Libc, core.folder.System, core.mac.System, core.open_files.System, core.owner.System, terminal.tui.child.System, std.tasks.PoolTasks, std.Log.Null } {
-        let pages = page_of([("icon.svg", "icon"), ("index.html", "index"), ("kept-0a1b-bloodterm-view.js", "view"), ("kept-0a1b-page.js", "page"), ("kept-0a1b-page.js.gz", "gzip")])
+        let pages = page_of([("icon.svg", "icon"), ("index.html", "index"), ("kept-0a1b-bloodterm-view.js", "view"), ("kept-0a1b-page.js", "page"), ("kept-0a1b-page.js.br", "brotli"), ("kept-0a1b-page.js.gz", "gzip")])
         let now = std.sys.Clock.wall().ns / 1_000_000_000
         // Nobody signs in for these.
         assert try_program(devices([("a", now - 1)]), move pages) { _, port, mut w =>
@@ -192,7 +192,7 @@ test "browsers keep only what is at its own address, and get today's file at an 
             // A page of another version asks here.
             let old: Vec<str> = ["/kept/ffff/page.js page", "/kept/ffff/bloodterm/view.js view", "/kept/0a1/page.js page", "/kept/0a1b0/page.js page"]
             // No file, or none that browsers keep
-            let none: Vec<str> = ["/kept/0a1b/none.js", "/kept/ffff/none.js", "/kept/0a1b/index.html", "/kept/0a1b/icon.svg", "/kept/0a1b/", "/kept/0a1b", "/kept/0a1b/api/home", "/kept/0a1b/page.js.gz"]
+            let none: Vec<str> = ["/kept/0a1b/none.js", "/kept/ffff/none.js", "/kept/0a1b/index.html", "/kept/0a1b/icon.svg", "/kept/0a1b/", "/kept/0a1b", "/kept/0a1b/api/home", "/kept/0a1b/page.js.gz", "/kept/0a1b/page.js.br"]
             let as_before: Vec<str> = ["/ index", "/index.html index", "/none.js index", "/kept index", "/icon.svg icon", "/page.js page", "/bloodterm/view.js view", "/bloodterm/again/view.js view"]
             for (keep, all) in [("max-age=31536000, immutable", kept), ("no-store", old), ("no-store", none), ("no-cache", as_before)] {
                 for one in all {
@@ -201,6 +201,10 @@ test "browsers keep only what is at its own address, and get today's file at an 
                     let answer = get(port, words[0], "")
                     w.check("${words[0]} gives $answer", answer.starts_with("HTTP/1.1 $status\r\n") && answer.contains("\r\nCache-Control: $keep\r\n") && answer.ends_with("\r\n\r\n$body"))
                 }
+            }
+            for (takes, coding) in [("gzip, deflate, br", "br"), ("gzip", "gzip"), ("br;q=0, gzip", "gzip")] {
+                let form = rest_of(ask(port, "GET /kept/0a1b/page.js", "", "Accept-Encoding: $takes\r\n$LAST")).text
+                w.check("$takes gives $form", form.contains("\r\nContent-Encoding: $coding\r\n") && form.contains("\r\nVary: Accept-Encoding\r\n") && form.ends_with("\r\n\r\n${if coding == "br" { "brotli" } else { "gzip" }}"))
             }
             let again = rest_of(ask(port, "GET /kept/0a1b/page.js", "", "If-Match: \"other\"\r\n$LAST")).text
             w.check("a refusal is kept", again.starts_with("HTTP/1.1 412 ") && again.contains("\r\nCache-Control: no-store\r\n"))

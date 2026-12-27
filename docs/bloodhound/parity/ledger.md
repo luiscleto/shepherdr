@@ -142,7 +142,7 @@ Also in no row: a sign-out keeps the last terminal and Home's filter, as today (
 | WEB-51 | program | serve.md |  |
 | WEB-52 | program | serve.md |  |
 | WEB-53 | program | serve.md |  |
-| WEB-54 | difference | serve.md, keep-files. ETags and gzip, and the browser keeps scripts, WebAssembly, styles and fonts, whose address changes with their content (approved by the human, 2026-12-27). index.html, the service worker, the manifest and the icons are asked for each time, as today. Below `/kept/` a name without a file is a 404, not index.html |  |
+| WEB-54 | difference | serve.md, keep-files. ETags, gzip and Brotli, and the browser keeps scripts, WebAssembly, styles and fonts, whose address changes with their content (approved by the human, 2026-12-27). index.html, the service worker, the manifest and the icons are asked for each time, as today. Below `/kept/` a name without a file is a 404, not index.html |  |
 | WEB-55 | program | run: pages.py |  |
 | WEB-56 | program | serve.md |  |
 | WEB-57 | program | serve.md |  |

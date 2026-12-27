@@ -1,6 +1,7 @@
-/// `app.gzip`: part of the build. Puts a gzip form beside each of the page's files.
+/// `app.gzip`: part of the build. Puts a gzip form beside each of the page's files, and looks at the Brotli forms.
 Package {
     name: "app.gzip"
     entry: "app.gzip.main"
     caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "brotli", source: .Blood, caps: [] }]
 }

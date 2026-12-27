@@ -1,7 +1,8 @@
 /// Names the files of a page that browsers keep. Their address has a hash of all of them in it, so
 /// that it never has two contents: `kept-page.js` becomes `kept-HASH-page.js`, and in index.html
 /// `/kept/page.js` becomes `/kept/HASH/page.js`. Among themselves they use addresses beside their own,
-/// which stay right.
+/// which stay right. A Brotli form (`NAME.br`) gets the name of its file, and doesn't count for the hash:
+/// the content is the same.
 ///
 ///     keep FOLDER
 namespace app.keep
@@ -24,6 +25,7 @@ fn name_kept(folder: str) needs { std.sys.Fs } fails { Problem } {
     names.sort()
     let all = std.bytes.Bytes.new()
     for name in names {
+        if name.ends_with(".br") { continue }
         let data = std.sys.Fs.read(std.path.join(folder, name)) catch { e => fail Problem { text: "can't read $name: ${e.kind}" } }
         all.push_str("$name\n")
         all.push_bytes(std.crypto.sha256(data))
@@ -68,6 +70,21 @@ test "a kept file's address changes with its content, and only then" {
         // Not even a byte that moves from one file to the next goes unseen.
         assert index_of("onet", "wo", "three")? != first
         assert index_of("two", "one", "three")? != first
+    }
+}
+
+test "a Brotli form goes with its file and leaves the address as it is" {
+    provide { std.sys.MemFs } {
+        let index = index_of("one", "two", "three")?
+        let hash = index.split("/")[2].clone()
+        // The same page again, now with a form
+        std.sys.Fs.remove_tree("/page")?
+        std.sys.Fs.make_dir_all("/page")?
+        std.sys.write_text("/page/index.html", index.replace("/$hash", ""))?
+        for (name, text) in [("kept-a.js", "one"), ("kept-a.js.br", "form"), ("kept-b.css", "two")] { std.sys.write_text("/page/$name", text)? }
+        name_kept("/page")?
+        assert std.sys.Fs.read_text("/page/index.html")? == index
+        assert std.sys.Fs.read_text("/page/kept-$hash-a.js.br")? == "form"
     }
 }
 

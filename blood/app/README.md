@@ -52,7 +52,13 @@ Browsers keep the files whose names start with `kept-`: scripts, WebAssembly, st
 
 A page without `kept-` files, such as today's, is asked for file by file.
 
-The build puts a gzip form beside each file that gets at least a twentieth smaller (`app/gzip`), so a page can't have files named `*.gz` itself. A browser that takes gzip gets that form, others the plain one. Each form has its own ETag, made from its content, so a browser that has the file and asks for it gets a 304. This differs from today's program on purpose, and only the page's own files do it. `Range` is ignored, as today.
+**Shorter forms.** The build puts a Brotli and a gzip form beside each file that gets at least a twentieth smaller, so a page can't have files named `*.br` or `*.gz` itself.
+
+- **Brotli** comes from the `brotli` command, in `page.sh`. Without the command the page has gzip only, and `page.sh` says so; a release refuses such a page. `index.html` has no Brotli form, because `app/keep` still changes it.
+- **gzip** comes from `app/gzip`, which also unpacks each Brotli form and compares it with its file.
+- **Browsers** take Brotli only over HTTPS and from `localhost`. Over plain `http` to another machine they get gzip.
+
+A browser gets the form it likes best, Brotli if it likes both the same, and the plain one if it takes neither. Each form has its own ETag, made from its content, so a browser that has the file and asks for it gets a 304. This differs from today's program on purpose, and only the page's own files do it. `Range` is ignored, as today.
 
 `build.sh` works on a copy of the sources in the new folder, so the page's files never land beside them. Options for `blood build` can follow, such as `--target aarch64-unknown-linux-gnu`. `page.sh` makes only the page's files. `release.blood` stays empty here; `scripts/release/package.sh` has it filled in for a release.
 

@@ -52,7 +52,7 @@ These return views of `x`. Copy what you still need after changing `x`: `serve.c
 | `x.insist_for_bytes(name, value)` | The same, but only with 200 or 206. It goes before what `insist` says. |
 | `x.reply(status, body)` | Status and body in one step |
 | `x.wants(tag) -> bool` | For GET and HEAD: sets the ETag, quotes included, and looks at `If-Match` and `If-None-Match`. On `false` it has answered 412 or 304 |
-| `x.takes_gzip() -> bool` | Whether `Accept-Encoding` asks for gzip. Only for files that are the same for everyone: how well a secret compresses beside chosen text can give it away |
+| `x.takes(codings) -> Option<u64>` | Which of these codings, such as `["br", "gzip"]`, `Accept-Encoding` likes best, by its place in the list. `.None`: send the plain form. Only for files that are the same for everyone: how well a secret compresses beside chosen text can give it away |
 | `x.started() -> bool` | Whether an answer has begun |
 | `x.start(status)`, `x.write(bytes) -> bool` | A long answer in parts. `false` means the browser is gone. |
 | `x.flush() -> bool` | Sends what was written so far |
@@ -224,7 +224,7 @@ To know: this is one thread for each connection, so somebody who reaches the add
 
 Blood 0.0.25 can't close a type whose functions are used in several files. These are open for that reason only:
 
-- **Readers**, which `check/fuzz.blood` also uses. They read bytes and touch nothing else: `Head` with `Ended`, `Framing`, `HeadStep`, `takes_gzip`, `names_tag` and `wants_socket`; `Target` and `BadTarget`; `Frames` with `Arrived`.
+- **Readers**, which `check/fuzz.blood` also uses. They read bytes and touch nothing else: `Head` with `Ended`, `Framing`, `HeadStep`, `takes`, `names_tag` and `wants_socket`; `Target` and `BadTarget`; `Frames` with `Arrived`.
   - Functions of `Head`: `new`, `size`, `at_least`, `get`, `nth`, `count`, `lists`, `host`, `step`, `read_trailers`. Of `Frames`: `new`, `step`.
 - **Parts of a connection**: `Link`, `Body`, `Reply`, `Talk` and `Mail`. An `Exchange` doesn't hand out its own, so nobody can reach a real connection through them.
   - Their functions: `open`, `close`, `pending`, `take`, `push`, `give_back`, `wait`, `none`, `hung_up`, `woken`, and `Exchange.stand_down`.
