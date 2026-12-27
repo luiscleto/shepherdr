@@ -19,6 +19,7 @@ from stand_in import Agent, until
 
 PICTURES = sys.argv[8] if len(sys.argv) > 8 else ""
 WHOLE, LEFT = 796, 470
+MESSAGE = "Msg, write a message"
 PAGE = """(() => {
   const view = visualViewport; let height = %d;
   Object.defineProperty(view, "height", { get: () => height });
@@ -66,7 +67,7 @@ class Phone:
 
     def write(self, text):
         """Opens the box with a finger and types into it."""
-        if not self.tab.js(f"!!{BOX}.offsetParent"): self.tap("Message")
+        if not self.tab.js(f"!!{BOX}.offsetParent"): self.tap(MESSAGE)
         assert self.tab.until(f"document.activeElement === {BOX}"), "the box has no focus"
         self.tab.call("Input.insertText", text=text); time.sleep(0.5)
 
@@ -92,8 +93,8 @@ class Phone:
 
     def over_terminal(self, view):
         so, js = self.is_so, self.tab.js; self.lines(39, "row", "the end\\033[?2004h")
-        self.show(view); so("the row begins with Message", js("document.querySelector('.terminal-command-bar button').innerText") == "Message")
-        rows = js("sizes.at(-1)"); js("sizes.length = 0"); self.tap("Message"); time.sleep(0.6)
+        self.show(view); so("the row begins with Msg", js("document.querySelector('.terminal-command-bar button').innerText") == "Msg")
+        rows = js("sizes.at(-1)"); js("sizes.length = 0"); self.tap(MESSAGE); time.sleep(0.6)
         so("the box has the keyboard", js(f"document.activeElement === {BOX} && visualViewport.height") == LEFT); so("it has both buttons", js(f"!!{named('Insert text')} && !!{named('Send text')}"))
         so("one new size for the box and the keyboard", len(set(js("sizes")) - {rows}) == 1, js("sizes")); good, more = self.last_line(); so("the last line is there", good, more)
         js("sizes.length = 0; sent.length = 0"); heights = []
@@ -131,18 +132,18 @@ class Phone:
         so = self.is_so; self.show(view); self.write("look\nhere"); self.add("a.txt", "b.txt"); so("two files wait", self.state() == [True, "look\nhere", 2], self.state())
         good, more = self.last_line(); so("the last line is there with files", good, more); came = self.got(lambda: self.tap("Insert text and files"))
         so("files and text go to the cursor", came == "\x1b[200~[User uploaded a.txt] [User uploaded b.txt] look\rhere\x1b[201~", came); so("the box is empty", self.state() == [False, "", 0], self.state())
-        self.tap("Message"); self.add("a.txt"); came = self.got(lambda: self.tap("Insert files")); so("files alone", came == "\x1b[200~[User uploaded a.txt] \x1b[201~", came)
+        self.tap(MESSAGE); self.add("a.txt"); came = self.got(lambda: self.tap("Insert files")); so("files alone", came == "\x1b[200~[User uploaded a.txt] \x1b[201~", came)
 
     def panel(self, view):
         """Attach files has its own files. Those of the message stay with it."""
-        so, js, tap = self.is_so, self.tab.js, lambda what: (time.sleep(0.5), self.tap(what)); self.show(view); row = js("[...document.querySelectorAll('.terminal-command-bar')].find(e => e.innerText.includes('Message')).innerText + [...document.querySelectorAll('.terminal-command-bar button')].filter(e => e.offsetParent).slice(0, 3).map(e => e.getAttribute('aria-label') || e.innerText).join()")
-        so("the row's order", row.endswith("Message,Attach files,Use touch as a mouse"), row); files = lambda: js("[!document.querySelector('.files-panel').hidden, document.querySelectorAll('.files-panel .reader-file-chip').length]")
+        so, js, tap = self.is_so, self.tab.js, lambda what: (time.sleep(0.5), self.tap(what)); self.show(view); row = js("[...document.querySelectorAll('.terminal-command-bar')].find(e => e.innerText.includes('Msg')).innerText + [...document.querySelectorAll('.terminal-command-bar button')].filter(e => e.offsetParent).slice(0, 3).map(e => e.getAttribute('aria-label') || e.innerText).join()")
+        so("the row's order", row.endswith(f"{MESSAGE},Attach files,Use touch as a mouse"), row); files = lambda: js("[!document.querySelector('.files-panel').hidden, document.querySelectorAll('.files-panel .reader-file-chip').length]")
         rows = js("sizes.at(-1)"); js("sizes.length = 0"); tap("Attach files"); time.sleep(0.6); so("one new size for the panel", len(set(js("sizes")) - {rows}) == 1, js("sizes")); so("the panel is open and empty", files() == [True, 0] and js(f"{named('Insert files')}.disabled"))
-        tap("Message"); self.write("look"); self.add("a.txt"); tap("Attach files"); so("the panel closes the box", self.state() == [False, "look", 1] and files() == [True, 0], (self.state(), files()))
+        tap(MESSAGE); self.write("look"); self.add("a.txt"); tap("Attach files"); so("the panel closes the box", self.state() == [False, "look", 1] and files() == [True, 0], (self.state(), files()))
         js("sizes.length = 0"); self.add("b.txt", "b.txt", panel=True); so("files wait in the panel", files() == [True, 2] and self.state() == [False, "look", 1], (files(), self.state())); so("no other size for files", not js("sizes"), js("sizes")); good, more = self.last_line(); so("the last line is there over the panel", good, more)
-        tap("Remove b.txt"); tap("Message"); so("the box closes the panel", self.state() == [True, "look", 1] and files() == [False, 1], (self.state(), files())); tap("Attach files")
+        tap("Remove b.txt"); tap(MESSAGE); so("the box closes the panel", self.state() == [True, "look", 1] and files() == [False, 1], (self.state(), files())); tap("Attach files")
         came = self.got(lambda: tap("Insert files")); so("only the panel's file goes to the cursor", came == "\x1b[200~[User uploaded b.txt] \x1b[201~", came); so("the message stays, the panel is empty and closed", self.state() == [False, "look", 1] and files() == [False, 0], (self.state(), files()))
-        tap("Attach files"); self.add("b.txt", panel=True); tap("Message"); came = self.got(lambda: tap("Send text and files")); so("only the message's file goes with it", came == "\x1b[200~User uploaded files:\r- a.txt\r\rlook\x1b[201~\r", came); so("the panel keeps its own", self.state() == [False, "", 0] and files() == [False, 1], (self.state(), files()))
+        tap("Attach files"); self.add("b.txt", panel=True); tap(MESSAGE); came = self.got(lambda: tap("Send text and files")); so("only the message's file goes with it", came == "\x1b[200~User uploaded files:\r- a.txt\r\rlook\x1b[201~\r", came); so("the panel keeps its own", self.state() == [False, "", 0] and files() == [False, 1], (self.state(), files()))
 
     def reader(self):
         so, js = self.is_so, self.tab.js; self.show("reader"); self.write(LONG); h = js(f"{BOX}.offsetHeight"); so("Reader's box grows as far", LEFT / 2 - 25 <= h <= LEFT / 2, h)
@@ -174,7 +175,7 @@ class Phone:
         self.lines(30, "The bridge is painted from the north side,", "> ")
         self.width = 360; self.tab.size(360, WHOLE)
         for view in ("terminal", "reader"):
-            self.show(view); self.tap("Message"); self.picture(f"{view}-empty"); self.write(LONG); self.picture(f"{view}-long")
+            self.show(view); self.tap(MESSAGE); self.picture(f"{view}-empty"); self.write(LONG); self.picture(f"{view}-long")
             self.show(view); self.write("Please compare these two."); self.add("a.txt", "b.txt"); self.picture(f"{view}-two-files")
         self.show("terminal"); self.tap("Attach files"); self.add("a.txt", "b.txt", panel=True); self.tab.shot(f"{PICTURES}/panel-{self.theme}.png")
 

@@ -43,7 +43,7 @@ def story(name, p, first, second):
     def at(pane):
         tab.js(f"location.hash = '#terminal={pane}&herdr=core'"); assert tab.until(f"!!{BOX}"), tab.text(); time.sleep(0.6)
     def write(text, *files):
-        if not tab.js(f"!!{BOX}.offsetParent"): tab.press("Message")
+        if not tab.js(f"!!{BOX}.offsetParent"): tab.press("Message" if name == "go" else "Msg")
         tab.until(f"!!{BOX}.offsetParent && !{BOX}.disabled"); tab.js(f"{BOX}.focus()"); tab.call("Input.insertText", text=text)
         if files:
             tab.call("DOM.enable"); tab.call("Page.setInterceptFileChooserDialog", enabled=True); tab.events.clear(); tab.press("Add files"); tab.press("Files")

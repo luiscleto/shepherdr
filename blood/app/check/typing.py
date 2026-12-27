@@ -112,11 +112,12 @@ class Phone:
             for words, want in (("Ctrl + J", "\n"), ("Shift + Tab", "\x1b[Z"), ("Ctrl + c", "\x03"), ("Enter", "\r"), ("Esc", "\x1b"), ("↑", "\x1b[A"), ("/compact", compact)):
                 came = self.got(lambda: (self.hold(named(words)), time.sleep(0.4)), want, 1.5); self.so(f"Enter held down on {words} sends it once", came == want, (len(came) / len(want), came[:60])); time.sleep(0.2)
                 came = self.got(lambda: (self.hold(named(words), 1), time.sleep(0.2), self.hold(named(words), 1)), want * 2, 1.5); self.so(f"and two presses send it twice", came == want * 2, came[:60]); time.sleep(0.2)
-            self.tab.press("Send keys"); time.sleep(0.5); send = "document.querySelector('.keys-send')"
+            keys = self.tab.js("document.querySelector('.terminal-send-keys').innerText")    # Today's page says Send keys.
+            self.tab.press(keys); time.sleep(0.5); send = "document.querySelector('.keys-send')"
             came = self.got(lambda: (self.hold(send), time.sleep(0.5)), "\x1b", 1.5); self.so("Enter held down on Send in the sheet sends the key once", came == "\x1b", (came[:60], self.tab.js("[document.activeElement?.textContent.slice(0, 40), document.querySelectorAll('dialog[open]').length]")))
             # The key takes longer than a double tap could, and the sheet is closed before it arrives.
-            self.tab.js("late = 1500"); self.tab.press("Send keys"); time.sleep(0.5)
-            def close_first(): self.tab.js("document.querySelector('.keys-send').click()"); time.sleep(0.2); self.tab.press("Close Send keys"); time.sleep(0.8); self.tab.press("Enter")
+            self.tab.js("late = 1500"); self.tab.press(keys); time.sleep(0.5)
+            def close_first(): self.tab.js("document.querySelector('.keys-send').click()"); time.sleep(0.2); self.tab.press(f"Close {keys}"); time.sleep(0.8); self.tab.press("Enter")
             came = self.got(close_first, "\x1b\r", 5); self.tab.js("late = 0"); self.so("the keys work after the sheet was closed on a key that hasn't arrived", came == "\x1b\r", came) if self.herdr == "core" else None
         except Exception: self.so("the presses go to their end", False, traceback.format_exc()[-900:])
         self.so("no errors in the presses", not self.tab.thrown(), self.tab.thrown()[:1]); return self
@@ -157,7 +158,7 @@ class Phone:
             self.so("two taps leave the focus in the terminal", self.tab.js(f"document.activeElement === {TYPING}"), came); assert self.tab.until("!document.body.innerText.includes('Forwarding')", 7); time.sleep(0.5)
             self.composed("Enter", "word\r"); self.composed("Ctrl + c", "word\x03"); self.composed("Ctrl + J", "word\n"); self.composed("/compact", "word/compact" if self.herdr == "tui" else "word\x1b[200~/compact\x1b[201~")
             if self.tab.js(f"!!{BOX}"):
-                self.tab.press("Message"); time.sleep(0.8); self.tab.call("Input.insertText", text="note"); time.sleep(0.3); self.then("so does a message", "Insert text", "abcde\x1b[200~note\x1b[201~")
+                self.tab.press("Msg"); time.sleep(0.8); self.tab.call("Input.insertText", text="note"); time.sleep(0.3); self.then("so does a message", "Insert text", "abcde\x1b[200~note\x1b[201~")
             good, took, came = self.typed_on(*self.slow, True); said = "Could not confirm the key. Check the terminal before sending again. What you typed after it was not sent."
             told = self.tab.until(f"document.body.innerText.includes({json.dumps(said)})", 8); time.sleep(0.5); self.so("nothing goes out after a key that isn't confirmed, and the page says so", good and told, (came, self.tab.text()[-300:]))
         except Exception: self.so("the way goes to its end", False, traceback.format_exc()[-900:])

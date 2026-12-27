@@ -1,4 +1,4 @@
-/// The Send keys sheet: any key with any modifiers, and the saved keys and rows. Saving never
+/// The Keys sheet: any key with any modifiers, and the saved keys and rows. Saving never
 /// sends, and only a key that arrived closes the sheet.
 namespace page.reader
 
@@ -60,12 +60,12 @@ fn Sheet.new(mut d: page.dom.Tree, core: bool, saved: Saved) -> Sheet {
     d.attr(dialog, .AriaLabelledby, "send-keys-heading")
     d.on(dialog, SHEET_LAYER, "", "")
     let head = d.make(.Header, "keys-sheet-header", "")
-    let heading = d.make(.H2, "", "Send keys")
+    let heading = d.make(.H2, "", "Keys")
     d.attr(heading, .Id, "send-keys-heading")
     d.attr(heading, .Tabindex, "-1")
     let edit = d.button("", "Edit shortcuts", EDIT)
     let close = d.button("", "×", CLOSE_SHEET)
-    d.attr(close, .AriaLabel, "Close Send keys")
+    d.attr(close, .AriaLabel, "Close Keys")
     d.add(head, [heading, edit, close])
     let body = d.make(.Div, "keys-sheet-body", "")
     let footer = d.make(.Div, "keys-sheet-footer", "")
@@ -197,7 +197,7 @@ fn Sheet.draw(mut s: Sheet, mut d: page.dom.Tree, saved: Saved) {
     s.super_note = NONE
     s.why = NONE
     d.text(s.heading, match s.shows {
-        .Choose { at } => if at.is_some() { "Edit shortcut" } else { "Send keys" }
+        .Choose { at } => if at.is_some() { "Edit shortcut" } else { "Keys" }
         .Edit => "Edit shortcuts"
         .Command { at } => if at.is_some() { "Edit command" } else { "Add command" }
     })
@@ -306,7 +306,7 @@ priv fn Sheet.draw_saved(s: Sheet, mut d: page.dom.Tree, saved: Saved) {
         s.row_choice(mut d, choice, "Row to edit", NONE)
         d.put(choice, s.body, NONE)
     }
-    let help = "Message, files, Enter, Send keys and control stay available."
+    let help = "Message, files, Enter, Keys and control stay available."
     if agent is .Some(a) { help = "Shown while ${a.name} runs in the terminal. Keys are sent at once. Commands are filled in for you to send." }
     d.put(d.make(.P, "keys-help", help), s.body, NONE)
     let items = s.items(saved)

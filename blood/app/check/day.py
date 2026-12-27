@@ -262,7 +262,7 @@ class Day:
             # Reader is where a phone writes a message and adds files.
             open(f"{self.F}/chart <1>.txt", "w").write("a chart\n")
             if self.tab.js("[...document.querySelectorAll('button')].some(e => e.getAttribute('aria-label') === 'Reader')"): do("Reader", "More", "Reader")
-            do("Message", "Message"); step(f"{name}, a message", lambda: fill("textarea", "Look at this\nplease")); step(f"{name}, add a file", lambda: self.files(f"{self.F}/chart <1>.txt"))
+            do("Message", "Message" if self.tab.js("[...document.querySelectorAll('button')].some(e => e.innerText === 'Message')") else "Msg"); step(f"{name}, a message", lambda: fill("textarea", "Look at this\nplease")); step(f"{name}, add a file", lambda: self.files(f"{self.F}/chart <1>.txt"))
             step(f"{name}, send both", lambda: heard(lambda: press("Send", exact=False), 2.5)); press("More", exact=False)
             step(f"{name}, the terminal", lambda: press("Full terminal" if self.tab.js("!!document.querySelector('[aria-label=\"Full terminal\"]')") else "Terminal"))
         step(f"{name}, type", lambda: heard(lambda: self.tab.type("abc\r")))

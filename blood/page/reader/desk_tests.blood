@@ -194,9 +194,9 @@ priv fn Seat.taps_for_herdr(mut s: Seat) {
 
 test "a key waits for its answer, and one that may have arrived blocks the next" {
     let s = seat(.Controlling)
-    assert s.bar() == "Esc Enter ↑ ↓ ⌫ Ctrl + c / / "
+    assert s.bar() == "Esc Enter Tab ↑ ↓ ⌫ Ctrl + c / / "
     s.taps("Enter")
-    assert s.settle(.Controlling, true) == "key Enter|" && s.bar() == "(Esc) (Enter) (↑) (↓) (⌫) (Ctrl + c) / / "
+    assert s.settle(.Controlling, true) == "key Enter|" && s.bar() == "(Esc) (Enter) (Tab) (↑) (↓) (⌫) (Ctrl + c) / / "
     // The answer to typed text with the same number isn't the key's.
     s.k.arrived(mut s.d, s.number)
     s.taps("Esc")
@@ -401,6 +401,17 @@ test "as long as letters arrive nothing is unconfirmed, however long somebody ty
     assert s.d.out.bytes.len() == 0
     s.k.waited(mut s.d, s.saved, WAIT_TYPING)
     assert !s.k.takes_typing() && s.says().ends_with("[Dismiss]")
+}
+
+test "the row says Msg and Keys, and Tab stands after Enter with both Herdrs" {
+    for core in [true, false] {
+        let s = seat_on(.Controlling, core)
+        let kids = s.d.item(s.k.bar).kids.clone()
+        let names: Vec<str> = []
+        for n in [s.k.message, kids[3], s.k.sheet.heading] { names.push("${s.d.item(n).text}|${s.d.value_of(n, .AriaLabel)}") }
+        assert names == ["Msg|Msg, write a message", "Keys|", "Keys|"]
+        assert s.bar().starts_with("Esc Enter Tab ↑ ↓ ⌫ Ctrl + c / ")
+    }
 }
 
 test "a plain key is typed by the terminal and switches nothing off, and one that it can't make is left to Herdr" {

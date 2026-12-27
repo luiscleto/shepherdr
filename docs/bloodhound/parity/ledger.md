@@ -4,11 +4,11 @@ All 995 rows of the checklists, on 2026-12-27. The whole program is joined.
 
 | State | Rows | What it means |
 |---|---|---|
-| program | 612 | Proved with the whole Blood program, beside today's |
-| its part | 352 | Proved for its own part: by its tests, or as a page on today's server. The whole program still has to show it |
+| program | 611 | Proved with the whole Blood program, beside today's |
+| its part | 351 | Proved for its own part: by its tests, or as a page on today's server. The whole program still has to show it |
 | partly | 8 | Some of it is proved; the note or the report says what is missing |
 | open | 0 | Not there yet, or nobody has looked |
-| difference | 23 | Different on purpose, or as agreed in decisions.md. For the terminal see its list below |
+| difference | 25 | Different on purpose, or as agreed in decisions.md. For the terminal see its list below |
 
 ## What is left: 8 rows
 
@@ -44,13 +44,14 @@ On 2026-12-26 the human made bloodterm the terminal, in the place of the page's 
 11. **New besides:** pictures, a **Latest** button after scrolling up, a search, with the magnifying glass left of More or Ctrl+Shift+F (with Herdr Core it finds the last 2,000 rows and what comes after them, with the Herdr TUI only what is on the screen; Reader has none), Ctrl+Shift+C to copy, a bar with Copy and Paste after selecting with a finger, marks beside commands that failed.
 12. **Typing on a phone** switches no key or button off. What is tapped while letters are on their way goes out after them. Today each letter switches the keys off until it has arrived, and a tap meanwhile does nothing. What is typed while a key waits goes out behind it, or not at all if the key isn't confirmed, and the page says so (ODD-83).
 13. **Keys don't wait for Herdr Core.** Keys from the rows and the sheet, also with Ctrl, Alt or Shift, go out as a keyboard's would, in 0.02 to 0.05 s instead of up to 3 s after typing (KEYS-03). Such a key counts as delivered once Herdr has it, like a typed letter; nobody says whether the program did something with it. A key that the terminal would make something else of is still pressed by Herdr Core: Ctrl + Enter and Shift + Enter for a program that hasn't asked for more, which would be a plain Enter. So is every one with Super, and in Reader every one with something held, and F1 to F12. A program that asked for xterm's way (modifyOtherKeys) gets that form of a key, and also keys that Herdr Core refuses there. With the Herdr TUI, Herdr presses all of them, as before.
+14. **The row says Msg and Keys, and has Tab** (decided by the human, 2026-12-27). Today's buttons are **Message** and **Send keys**; for a screen reader the first is "Msg, write a message", and the sheet is called **Keys** too. **Tab** is a default shortcut, right after Enter (KEYS-01, KEYS-02, KEYS-07). A browser that saved its shortcuts keeps those.
 
 If the terminal can't be loaded, the page says so and shows Reader, also on a computer.
 
 ## How far to trust this
 
 - **"program"** needs a run of the whole program in a report. These runs were on different states; no single run covers every row. Where only tests show a part of the row, the note says so.
-- **"its part", 352 rows:** nothing is known to be missing, but no report shows that row in the whole program. Most of them are the server's rules for sign-in, Herdr, terminals, shared files and notifications, and the terminal itself.
+- **"its part", 351 rows:** nothing is known to be missing, but no report shows that row in the whole program. Most of them are the server's rules for sign-in, Herdr, terminals, shared files and notifications, and the terminal itself.
 - **"side by side"** is one run of 13 scripts at computer and phone size, in Chromium and Firefox 162. That was with the page's first terminal. What differed is known: Theme in Settings, the old name of a hidden button on today's page, and the character that today's terminal loses from a full row (ODD-58).
 - **"side.go over HTTP" and "actions.py"** name no rows. I compared their steps with each row; what they don't do is in the note, or the row stays "its part". The Herdr app is a stand-in in both.
 - On a real phone (Android with Chrome), only these were tried row by row: typing in the terminal, also swipe typing, an emoji, a suggested word and dictation; a push that arrives, and a tap on it that opens a terminal; Settings upright and sideways; large system text; and in a terminal the last rows with the message box open, and the key bar above the keyboard. No person has tried an iPhone, a Mac or Safari.
@@ -957,13 +958,13 @@ Also in no row: a sign-out keeps the last terminal and Home's filter, as today (
 | READ-23 | program | side by side, Chromium and Firefox |  |
 | READ-24 | program | side by side, Chromium and Firefox |  |
 | READ-25 | its part | shared-page.md, shared-page-2.md. Ask for a file is missing |  |
-| KEYS-01 | difference | message-box.md, paperclip.md. Decided by the human: Message in both views, and Attach files beside it in the terminal |  |
-| KEYS-02 | its part | keys |  |
+| KEYS-01 | difference | message-box.md, paperclip.md. Decided by the human: Message in both views, and Attach files beside it in the terminal. Shorter names: difference 14 |  |
+| KEYS-02 | difference | keys. Tab is one of the defaults: difference 14. The rest is the same |  |
 | KEYS-03 | program | side by side, Chromium and Firefox |  |
 | KEYS-04 | program | side by side, Chromium and Firefox |  |
 | KEYS-05 | program | side by side, Chromium and Firefox |  |
 | KEYS-06 | program | side by side, Chromium and Firefox |  |
-| KEYS-07 | program | side by side, Chromium and Firefox |  |
+| KEYS-07 | difference | side by side, Chromium and Firefox. Called Keys: difference 14. The rest is the same |  |
 | KEYS-08 | program | side by side, Chromium and Firefox |  |
 | KEYS-09 | program | side by side, Chromium and Firefox |  |
 | KEYS-10 | program | side by side, Chromium and Firefox |  |

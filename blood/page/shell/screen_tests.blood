@@ -457,7 +457,7 @@ test "without the terminal the page says so, and Reader works" {
         b.wired(0, "")
         b.wired(1, FRAMES[0])
         assert b.p.term is .Some(t) && t.owner == page.reader.Owner.Controlling && !b.types()
-        assert b.p.d.find(page.dom.ROOT, [.Button]).filter({ n => whole(b.p.d, n) == "Message" }).len() == 1
+        assert b.p.d.find(page.dom.ROOT, [.Button]).filter({ n => whole(b.p.d, n) == "Msg" }).len() == 1
         // Another terminal's page doesn't try again.
         b.p.hash = ""
         b.p.draw()

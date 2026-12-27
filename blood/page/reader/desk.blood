@@ -72,9 +72,10 @@ pub fn Desk.new(
 ) -> Desk {
     let bar = d.make(.Nav, "terminal-command-bar", "")
     d.attr(bar, .AriaLabel, "Terminal commands")
-    let message = if touch { d.button("terminal-write-text", "Message", MESSAGE) } else { page.dom.NONE }
+    let message = if touch { d.button("terminal-write-text", "Msg", MESSAGE) } else { page.dom.NONE }
     if touch {
-        name(mut d, message, "Message")
+        // What is seen comes first in the name, for people who press it by voice.
+        name(mut d, message, "Msg, write a message")
         d.put(message, bar, page.dom.NONE)
     }
     let attach = if touch { icon_button(mut d, "terminal-write-text terminal-view-toggle", "Attach files", CLIP_ICON, ATTACH) } else { page.dom.NONE }
@@ -85,7 +86,7 @@ pub fn Desk.new(
         d.put(mouse, bar, page.dom.NONE)
     }
     let saved_keys = d.make(.Span, "terminal-saved-shortcuts", "")
-    let send_keys = d.button("terminal-send-keys", "Send keys", OPEN_SHEET)
+    let send_keys = d.button("terminal-send-keys", "Keys", OPEN_SHEET)
     d.add(bar, [send_keys, control, saved_keys])
     let enter = key_button(mut d, "", "Enter", PRESS_KEY)
     d.attr(enter, .AriaLabel, "Enter")

@@ -71,7 +71,7 @@ priv fn Shelf.list(b: Shelf) -> str { key_names(b.s.keys) }
 test "the saved keys outlive a full storage, and another tab's change is taken" {
     let b = Shelf { d: page.dom.Tree.new(), s: Saved.new() }
     b.answer()
-    assert b.list() == "Esc ↑ ↓ Backspace Ctrl + c"
+    assert b.list() == "Esc Tab ↑ ↓ Backspace Ctrl + c"
     b.full = true
     b.s.save_keys(mut b.d, [.Key(plain_key("tab"))])
     b.answer()
@@ -89,6 +89,24 @@ test "the saved keys outlive a full storage, and another tab's change is taken" 
         b.answer()
         assert b.list() == "Esc Super + ↑"
     }
+}
+
+test "saved keys from before Tab was one of them stay, and only a change stores any" {
+    let old = r#"[{"base":"esc"},{"base":"up"},{"base":"down"},{"base":"backspace"},{"base":"c","ctrl":true}]"#
+    let b = Shelf { d: page.dom.Tree.new(), s: Saved.new(), keys: .Some(old.clone()) }
+    b.answer()
+    assert b.list() == "Esc ↑ ↓ Backspace Ctrl + c"
+    let sheet = Sheet.new(mut b.d, false, b.s)
+    sheet.show(mut b.d, b.s)
+    // Opening the sheet and choosing a key store nothing, with saved keys and without.
+    for keys in [Option<str>.Some(old.clone()), .None] {
+        b.keys = keys.clone()
+        b.answer()
+        for act in [EDIT, DONE] { sheet.press(mut b.d, mut b.s, sheet.edit, act) }
+        b.answer()
+        assert b.keys == keys
+    }
+    assert b.list() == "Esc Tab ↑ ↓ Backspace Ctrl + c"
 }
 
 test "only changed rows are stored, and what isn't valid in them is left out" {

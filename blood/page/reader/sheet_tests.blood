@@ -83,9 +83,9 @@ test "keys are pinned, changed, moved and restored" {
     o.types("+", .Input)
     o.click("Save shortcut")
     o.click("Remove Esc")
-    assert o.keys() == "↑ ↓ Backspace Ctrl + Super + + Ctrl + c"
+    assert o.keys() == "Tab ↑ ↓ Backspace Ctrl + Super + + Ctrl + c"
     o.click("Restore defaults")
-    assert o.keys() == "Esc ↑ ↓ Backspace Ctrl + c"
+    assert o.keys() == "Esc Tab ↑ ↓ Backspace Ctrl + c"
 }
 
 test "Herdr Core offers only what it can send, and says so for any other character" {
@@ -141,7 +141,7 @@ test "only the chosen row changes, and an agent that exits keeps its row until t
     o.click("Common row")
     assert o.button("Add command") == NONE
     o.click("Remove Esc")
-    assert o.saved.keys.len() == 4
+    assert o.saved.keys.len() == 5
     o.click("Restore defaults")
     assert o.keys() == common && o.row("claude").ends_with("F6 | /clear")
     o.click("Claude Code row")

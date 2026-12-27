@@ -130,7 +130,7 @@ test "one message with its files is in both views, and stays open when they chan
         s.press(SWITCH)
         s.k.show(mut s.d, .Controlling)
         assert s.message() == "hello|open|free" && s.files() == "b.txt · 5 B, Send text and files" && s.insert() == insert
-        assert s.d.item(s.k.message).text == "Message" && !s.d.has(s.k.message, .Hidden)
+        assert s.d.item(s.k.message).text == "Msg" && !s.d.has(s.k.message, .Hidden)
     }
 }
 

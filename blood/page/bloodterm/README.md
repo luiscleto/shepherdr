@@ -12,5 +12,5 @@ The terminal of a terminal's page is [bloodterm](https://github.com/luiscleto/bl
 - **Links:** a tapped link shows its address in a bar of the terminal. A press there counts only once that has been readable for a moment, so a double tap opens nothing unread.
 - **Herdr TUI** has the history itself, so the wheel and a finger ask it to scroll (`askHerdr`).
 - **Search:** the button in the header opens and closes the terminal's own search (`Word.Search`).
-- **Keys:** with Herdr Core, a key from the rows or **Send keys** becomes what a keyboard would send for it now (`Word.Key`). The page sends that only if it is that very key (`is_stroke` in `page/reader/keys.blood`); otherwise Herdr presses it.
-- **Touch as a mouse:** on a touch screen a button in the row below the terminal, after **Message** and, while an agent runs, **Attach files**, sends taps and swipes to the program and keeps the on-screen keyboard shut (`Desk.as_mouse`). Leaving the page forgets it.
+- **Keys:** with Herdr Core, a key from the rows or **Keys** becomes what a keyboard would send for it now (`Word.Key`). The page sends that only if it is that very key (`is_stroke` in `page/reader/keys.blood`); otherwise Herdr presses it.
+- **Touch as a mouse:** on a touch screen a button in the row below the terminal, after **Msg** and, while an agent runs, **Attach files**, sends taps and swipes to the program and keeps the on-screen keyboard shut (`Desk.as_mouse`). Leaving the page forgets it.

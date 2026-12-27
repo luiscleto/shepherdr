@@ -31,6 +31,10 @@ PAGE = """(() => {
 LATER = {"before": f"to({WHOLE})", "after": f"setTimeout(() => typed(document.activeElement) || to({WHOLE}), 120)"}
 
 
+# What the row's buttons are called: here, and on today's page.
+MESSAGE, KEYS = {"go": "Message", "blood": "Msg, write a message"}, {"go": "Send keys", "blood": "Keys"}
+
+
 class Phone:
     def __init__(self, name, order, program, agent, ticket):
         self.name, self.order, self.taps = name, order, {}
@@ -77,19 +81,19 @@ class Phone:
         inserts, box = "document.querySelector('.terminal-file-insertion, .files-panel:not([hidden])')", None
         if view == "reader" or self.name == "blood":
             # Only this program has the message box over the terminal too.
-            box = "document.querySelector('.reader-composer textarea')"; self.finger(*self.place(named("Message"))); time.sleep(1); self.tab.type("hello")
-            word = "Send" if view == "reader" else "Insert"; self.tap(f"{view}: {word}", named(f"{word} text"), f"!{box}.offsetParent"); time.sleep(0.5); self.finger(*self.place(named("Message"))); time.sleep(1)
+            box = "document.querySelector('.reader-composer textarea')"; self.finger(*self.place(named(MESSAGE[self.name]))); time.sleep(1); self.tab.type("hello")
+            word = "Send" if view == "reader" else "Insert"; self.tap(f"{view}: {word}", named(f"{word} text"), f"!{box}.offsetParent"); time.sleep(0.5); self.finger(*self.place(named(MESSAGE[self.name]))); time.sleep(1)
             if view != "reader": self.tap(f"{view}: Close composer", named("Close composer"), f"!{box}.offsetParent", box); box = None
         if view == "terminal":
             self.attach(); self.tap(f"{view}: Insert files", named("Insert files"), f"!{inserts}"); self.tap(f"{view}: Attach files", named("Attach files"), f"!!{inserts}")
             self.tap(f"{view}: Cancel", named("Cancel file insertion" if self.name == "go" else "Close files"), f"!{inserts}")
         self.tap(f"{view}: Enter", named("Enter"), "keys === 1", box); self.tap(f"{view}: the agent's key", "document.querySelector('.terminal-agent-bar button:not(.agent-command)')", "keys === 2", box)
-        self.tap(f"{view}: Send keys", named("Send keys"), "!!document.querySelector('dialog[open]')", box); self.tab.js("document.querySelector('dialog[open]').close()"); time.sleep(0.8)
+        self.tap(f"{view}: Keys", named(KEYS[self.name]), "!!document.querySelector('dialog[open]')", box); self.tab.js("document.querySelector('dialog[open]').close()"); time.sleep(0.8)
         self.tap(f"{view}: More", "document.querySelector('.terminal-more')", "document.querySelector('.terminal-more').getAttribute('aria-expanded') === 'true'", box); self.finger(*self.place("document.querySelector('.terminal-more')")); time.sleep(0.8)
         self.tap(f"{view}: Release", named("Release"), f"!{named('Release')}", box)
 
     def sheets(self):
-        """Send keys has a box for a character. The question about a link has none, and opens while the keyboard is there."""
+        """Keys has a box for a character. The question about a link has none, and opens while the keyboard is there."""
         self.show("terminal", f"#terminal={self.agent.address}&herdr=core", "document.body.innerText.includes('Controlling')")
         # Herdr Core leaves the link out when it draws the screen for somebody new.
         self.agent.shell("printf '\\033]8;;https://tides.example/today\\007tides.example/today\\033]8;;\\007' >/dev/tty")
@@ -104,9 +108,9 @@ class Phone:
         self.finger(*self.place(named("Cancel" if self.tab.js("!!document.querySelector('dialog[open]')") else "Copy"))); self.taps["link question: Cancel or Copy"] = 1 if self.tab.until(f"!({asks})", 1.2) else "never"; time.sleep(1.5)
         box = "document.querySelector('dialog[open] input')"
         for what, done in (("Shift", f"{named('Shift')}?.getAttribute('aria-pressed') === 'true'"), ("Close", "!document.querySelector('dialog[open]')")):
-            if not self.tab.js("!!document.querySelector('dialog[open]')"): self.tab.js(f"{named('Send keys')}.click()"); time.sleep(0.8)
+            if not self.tab.js("!!document.querySelector('dialog[open]')"): self.tab.js(f"{named(KEYS[self.name])}.click()"); time.sleep(0.8)
             self.finger(*self.place(named("Character"))); time.sleep(0.8)
-            self.tap(f"Send keys sheet: {what}", "[...document.querySelectorAll('dialog[open] button')].find(e => e.innerText.trim() === '×')" if what == "Close" else named(what), done, box)
+            self.tap(f"Keys sheet: {what}", "[...document.querySelectorAll('dialog[open] button')].find(e => e.innerText.trim() === '×')" if what == "Close" else named(what), done, box)
 
     def tickets(self):
         self.show("reader", f"#ticket={self.ticket}", "document.body.innerText.includes('Which one?')")

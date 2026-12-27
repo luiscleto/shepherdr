@@ -95,7 +95,7 @@ fn spoken(label: str) -> str { label.replace("↑", "Up arrow").replace("↓", "
 fn default_keys() -> Vec<core.model.keys.Key> {
     let c = plain_key("c")
     c.ctrl = true
-    [plain_key("esc"), plain_key("up"), plain_key("down"), plain_key("backspace"), move c]
+    [plain_key("esc"), plain_key("tab"), plain_key("up"), plain_key("down"), plain_key("backspace"), move c]
 }
 
 /// The parts of a stored list, or nothing if it is no list.

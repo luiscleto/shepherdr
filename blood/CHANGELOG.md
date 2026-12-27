@@ -4,6 +4,11 @@ What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherd
 
 ## [Unreleased]
 
+### Changed
+
+- **Tab** is one of the default shortcuts below a terminal, right after **Enter**. If you changed that row, it stays as it is: add the key in **Keys** with **Edit shortcuts**.
+- The buttons **Message** and **Send keys** are now called **Msg** and **Keys**, so more shortcuts fit on a phone.
+
 ### Fixed
 
 - The first terminal you open shows its text sooner, above all on a phone with a slow connection.

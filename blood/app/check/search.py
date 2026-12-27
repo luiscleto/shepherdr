@@ -138,7 +138,7 @@ class Page:
         self.js(f"{BOX}.focus()"); time.sleep(1); self.look_for("row"); self.tap(self.below); s = self.in_view("the first row"); so("the text moved down for it", s["moved"] and s["count"].startswith("1/"), s)
         self.tap("Close"); s = self.state(); so("its own Close does the same", not s["open"] and s["told"] == "false" and s["height"] == WHOLE, s)
         self.tap("Use touch as a mouse"); self.go_round("touch is a mouse"); self.tap("Use touch as a mouse"); self.js("document.activeElement.blur()"); time.sleep(1.2)
-        self.tap("Message"); self.tab.call("Input.insertText", text="half a message"); time.sleep(0.5); self.tap("Search"); self.look_for("needle"); self.in_view("over the message box"); self.tap("Search")
+        self.tap("Msg, write a message"); self.tab.call("Input.insertText", text="half a message"); time.sleep(0.5); self.tap("Search"); self.look_for("needle"); self.in_view("over the message box"); self.tap("Search")
         so("the message is still there", self.js("document.querySelector('.reader-composer textarea').value") == "half a message"); self.tap("Close composer")
         self.tap("Release"); assert self.tab.until("document.body.innerText.includes('Observing')"); time.sleep(0.8); self.go_round("only watching"); time.sleep(0.6); self.tap("Control"); assert self.tab.until("document.body.innerText.includes('Controlling')"), self.tab.text()[:300]; time.sleep(0.8)
         self.tap("Search"); self.more("Reader"); so("Reader has no Search", not self.js("!!document.querySelector('.terminal-search').offsetParent")); self.more("Terminal"); s = self.state(); so("and it is shut after Reader", not s["open"] and s["told"] == "false", s)
