@@ -8,6 +8,9 @@ What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherd
 
 - **Tab** is one of the default shortcuts below a terminal, right after **Enter**. If you changed that row, it stays as it is: add the key in **Keys** with **Edit shortcuts**.
 - The buttons **Message** and **Send keys** are now called **Msg** and **Keys**, so more shortcuts fit on a phone.
+- In **Terminal**, a shell's cursor blinks, and so does text that a program wants to blink.
+- With the Herdr app, **Terminal** also shows pictures from programs that use iTerm2's way, such as `imgcat`.
+- **Search** in a terminal ignores capitals in every alphabet, and a regular expression can't make the page hang any more. Lookahead, lookbehind and back references no longer work in one.
 
 ### Fixed
 
@@ -18,6 +21,7 @@ What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherd
 - On a phone, a terminal has its final size as soon as it opens. With an agent's shortcuts or an unsent message below it, it changed its size once more a moment later.
 - In **Terminal**, the line below the title no longer says **New output** while you are looking at the newest output. Only **Reader** says it.
 - In **Terminal**, text after a tab at the end of a full line goes on in the next line. It replaced the last letter before.
+- In **Terminal**, a link that a program broke over several lines opens whole.
 
 ## [0.1.0] - 2026-12-26
 

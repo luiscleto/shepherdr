@@ -2,7 +2,8 @@
 """Search in a terminal, from the button in its header: with a finger on a phone, 360 and 411 pixels
 wide, and with a mouse on a computer, with both Herdrs. What is typed in the search stays there, what
 it finds is in view, and closing it opens no keyboard. The keyboard is made up: the visible height
-changes with the focus. Also prints how far back the search finds something.
+changes with the focus. A computer also looks for a regular expression. Also prints how far back the search
+finds something.
 
     search.py ANY BLOOD_PROGRAM HERDR_CORE NEW_FOLDER PORT HERDR CHROMIUM [PICTURES]
 
@@ -147,11 +148,21 @@ class Page:
         if self.width <= 520: self.at(*self.js("(r => [r.x + 22, r.y + 22])(document.querySelector('.terminal-more').getBoundingClientRect())")); time.sleep(0.7)
         self.tap(words)
 
+    def pattern(self):
+        """A regular expression. What reads those comes only now, from beside the terminal's other files."""
+        # `type` would send some of these signs as other keys.
+        put = lambda text: (self.js(f"{BOX}.select()"), self.tab.call("Input.insertText", text=text), time.sleep(0.8))
+        came = "performance.getEntriesByType('resource').filter(e => e.name.includes('/pattern.wasm')).length"; self.tap("Search"); self.look_for("needle"); before = self.js(came)
+        self.tap("Regular expression"); put(r"^needle row \d+0\b"); s = self.in_view("a regular expression"); self.so("a regular expression finds, and what it needs comes once", before == 0 and s["count"] == ("2/2" if self.herdr == "core" else "1/1") and self.js(came) == 1, (before, s, self.js(came)))
+        put("needle ("); s = self.state(); self.so("half a regular expression says so", s["count"] == "incomplete" and not s["now"], s)
+        self.tap("Regular expression"); self.look_for("needle"); self.so("and without it the search is as before", "/" in self.state()["count"], self.state()); self.tap("Search")
+
     def on_a_computer(self):
         so = self.so; self.go_round("controlling"); self.key("F", 70, 10); s = self.state(); so("Ctrl+Shift+F opens it too, and the button knows", s["open"] and s["told"] == "true" and s["focus"] == "search", s)
         before = self.typed(); self.look_for("needle"); self.key("Enter", 13); s = self.in_view("Enter"); so("Enter goes up", s["count"].split("/")[0] == str(int(s["count"].split("/")[1]) - 1), s)
         self.key("Escape", 27); s = self.state(); so("Escape in the box closes it", not s["open"] and s["told"] == "false" and s["focus"] == "terminal", s); so("and doesn't reach the program", self.typed() == before, self.typed()[len(before):])
         self.tap("Search"); self.js("document.querySelector('.terminal-search').focus()"); self.key("Escape", 27); so("Escape on the button closes it", not self.state()["open"], self.state()); so("and doesn't reach the program", self.typed() == before, self.typed()[len(before):])
+        self.pattern()
         # In the terminal every key is the program's, also with the search open.
         self.tap("Search"); self.js("document.querySelector('.bt-typing').focus()"); self.key("Escape", 27); self.tab.type("x"); time.sleep(0.6); so("Escape in the terminal is the program's", self.typed() == before + "\x1bx" and self.state()["open"], (self.typed()[len(before):], self.state())); self.tap("Search")
         self.tap("Release"); assert self.tab.until("document.body.innerText.includes('Observing')"); time.sleep(0.8); self.go_round("only watching")

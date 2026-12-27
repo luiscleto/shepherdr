@@ -40,7 +40,7 @@ On 2026-12-26 the human made bloodterm the terminal, in the place of the page's 
 7. **The letters are a little narrower,** so more columns fit: 146 where today has 139, and 45 for 44 on a phone. Herdr gets that size (FULL-18).
 8. **Two fingers** change the size of the text on a phone, and with it the columns and rows.
 9. **Programs learn more:** whether a picture could be shown, and a new size if they asked for it. Programs that ask for Kitty's keyboard protocol get it.
-10. **The terminal's files** (913 KB, 357 KB compressed) load with every terminal's page, also when Reader shows.
+10. **The terminal's files** (801 KB, 293 KB with Brotli) load with every terminal's page, also when Reader shows. A search for a regular expression loads 602 KB more (179 KB with Brotli), once.
 11. **New besides:** pictures, a **Latest** button after scrolling up, a search, with the magnifying glass left of More or Ctrl+Shift+F (with Herdr Core it finds the last 2,000 rows and what comes after them, with the Herdr TUI only what is on the screen; Reader has none), Ctrl+Shift+C to copy, a bar with Copy and Paste after selecting with a finger, marks beside commands that failed.
 12. **Typing on a phone** switches no key or button off. What is tapped while letters are on their way goes out after them. Today each letter switches the keys off until it has arrived, and a tap meanwhile does nothing. What is typed while a key waits goes out behind it, or not at all if the key isn't confirmed, and the page says so (ODD-83).
 13. **Keys don't wait for Herdr Core.** Keys from the rows and the sheet, also with Ctrl, Alt or Shift, go out as a keyboard's would, in 0.02 to 0.05 s instead of up to 3 s after typing (KEYS-03). Such a key counts as delivered once Herdr has it, like a typed letter; nobody says whether the program did something with it. A key that the terminal would make something else of is still pressed by Herdr Core: Ctrl + Enter and Shift + Enter for a program that hasn't asked for more, which would be a plain Enter. So is every one with Super, and in Reader every one with something held, and F1 to F12. A program that asked for xterm's way (modifyOtherKeys) gets that form of a key, and also keys that Herdr Core refuses there. With the Herdr TUI, Herdr presses all of them, as before.
@@ -875,7 +875,7 @@ Also in no row: a sign-out keeps the last terminal and Home's filter, as today (
 | FULL-10 | its part | one-terminal. Set in `view.js`; looked at, not compared dot by dot |  |
 | FULL-11 | its part | bloodterm-view.md, side by side by eye |  |
 | FULL-12 | difference | one-terminal. bloodterm's own widths, D6 |  |
-| FULL-13 | its part | one-terminal. Set in `view.js`; looked at, not compared dot by dot |  |
+| FULL-13 | its part | `app/check/terminal.py`, also after a program resets the terminal. Not compared dot by dot |  |
 | FULL-14 | program | one-terminal, with a cut connection |  |
 | FULL-15 | its part | bloodterm-03: a page busy with output, in Chromium |  |
 | FULL-16 | program | one-terminal |  |

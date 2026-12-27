@@ -2,7 +2,9 @@
 """What page/bloodterm/view.js promises, on the whole page with a real Herdr Core: a double tap on a
 link opens and copies nothing unread, every way to paste is marked, a key held since before types
 nothing, watching sends nothing, a terminal waits for its styles, its files come ahead and may fail to,
-no size is told twice, and nothing keeps watching a page that was left. The fingers are Chromium's own touch events.
+no size is told twice, and nothing keeps watching a page that was left. tmux control mode in output does
+nothing, a cursor blinks unless a program says otherwise, and of two pages at one terminal the one that is
+only open leaves its size alone. The fingers are Chromium's own touch events.
 
     terminal.py ANY BLOOD_PROGRAM HERDR_CORE NEW_FOLDER PORT CHROMIUM
 
@@ -95,6 +97,21 @@ class Visit:
         came = self.got(lambda: [key("keyDown", text="a", autoRepeat=True) for _ in range(3)]); self.so("a key held since before types nothing", came == "", came); key("keyUp")
         came = self.got(lambda: (key("keyDown", text="a"), key("keyDown", text="a", autoRepeat=True), key("keyUp"))); self.so("a key pressed here repeats", came == "aa", came)
 
+    def control_mode(self):
+        self.tab.js(f"{TYPING}.focus()"); agent.shell("printf '\\033[2J\\033[Hone\\033]0;t\\033P1000p%%begin 1 2 1\\n\\007\\033[0m two' >/dev/tty"); time.sleep(0.6)
+        seen = self.tab.js("[document.querySelector('.bt-content').textContent.trim(), !!document.querySelector('.bt-ask')?.checkVisibility(), document.activeElement.className]")
+        came = self.got(lambda: self.tab.type("ok\r")); self.so("tmux control mode in output does nothing", "two" in seen[0] and seen[1:] == [False, "bt-typing"] and came == "ok\r", (seen, came))
+
+    def cursor(self):
+        """As it is on opening, and after each of these."""
+        blinks = f"document.querySelector('.bt-cursor').getAnimations().length > 0"; self.tab.js(f"{TYPING}.focus()"); came = []
+        for what, wants in (("", True), ("\\033[2 q", False), ("\\033[0 q", True), ("\\033[2 q\\033[!p", True), ("\\033[2 q\\033c", True)):
+            agent.shell(f"printf '{what}' >/dev/tty"); time.sleep(0.4)
+            if self.tab.js(blinks) != wants: came.append((what, wants))
+        self.so("the cursor blinks, also after a program resets it", not came, came)
+        # That also made Herdr Core forget the agent, and its keys took their row along.
+        agent.says("idle"); time.sleep(1.5)
+
     def watches(self):
         self.tab.press("Release"); assert self.tab.until("document.body.innerText.includes('Observing')"), self.tab.text(); time.sleep(0.5); self.tab.js("sent.length = 0")
         agent.shell("printf '\\033[?1000h\\033[?1006h\\033[6n' >/dev/tty"); self.tab.js(f"{TYPING}.focus()"); self.tab.type("a\r"); self.tab.js(f"(() => {{ const d = new DataTransfer(); d.setData('text/plain', 'x'); {TYPING}.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: d, bubbles: true, cancelable: true }})); }})()")
@@ -147,9 +164,24 @@ class Visit:
         try:
             self.show()
             if self.tab.phone: self.links()
-            self.pastes(); self.slants(); self.keys(); self.watches(); self.to(""); time.sleep(0.5); self.leaves(); self.styles(); self.ahead(); self.one_size()
+            self.pastes(); self.slants(); self.keys(); self.control_mode(); self.cursor(); self.watches(); self.to(""); time.sleep(0.5); self.leaves(); self.styles(); self.ahead(); self.one_size()
         except Exception: self.so("the way goes to its end", False, traceback.format_exc()[-1500:])
         self.so("no errors", not self.tab.thrown(), self.tab.thrown()[:1])
+
+
+def two_pages():
+    """A wide page makes the terminal wider than a small one. That gets a scroll bar, which takes room from its rows."""
+    small, wide = Visit(False), Visit(False); wide.tab.size(1700, 1000)
+    for v in (small, wide): v.tab.call("Emulation.setFocusEmulationEnabled", enabled=True)
+    # Rows are less than 20 pixels high, so at one of these heights the bar takes a whole row.
+    for height in (692, 701):
+        small.tab.size(800, height)
+        for v in (small, wide): v.home(); v.show()
+        small.tab.js("sizes.length = 0"); wide.tab.js(f"{TYPING}.focus()"); wide.tab.type("a"); time.sleep(0.5)
+        # The others hear of a size with the next output.
+        agent.shell("printf . >/dev/tty"); time.sleep(0.8)
+        cols, rows = wide.tab.js("sizes.at(-1)"); has = agent.shell("stty size </dev/tty")[1].split(); asked = small.tab.js("sizes")
+        check(f"{height} pixels: a page that is only open asks for no size", asked == [] and has == [str(rows), str(cols)] and small.tab.js("(p => p.scrollWidth > p.clientWidth && p.offsetHeight > p.clientHeight)(document.querySelector('.bt-pane'))"), repr((asked, has, cols, rows)))
 
 
 hc("server", "start"); chromium = None
@@ -157,6 +189,7 @@ try:
     agent = Agent("blood", BLOOD, "one", False); layout(space("one", "Engine", HERDR["HOME"], agent.address)); program = Program(BLOOD, "blood", PORT); time.sleep(1); PLACE = f"#terminal={agent.address}&herdr=core"
     chromium = Browser(sys.argv[6], f"{FOLDER}/chromium", PORT + 1)
     for phone in (True, False): Visit(phone).go()
+    two_pages()
 finally:
     if chromium: chromium.stop()
     for p in Program.every: p.stop()

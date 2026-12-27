@@ -4,8 +4,8 @@
 # The files' names start with `kept-bloodterm-`, and the program has them at /kept/HASH/bloodterm/,
 # because one is named like a file of the page.
 set -euo pipefail
-version=0.3.6
-sum=7968403d74f62b48c93676ddafc3524e201ae215c9691f8bd384114f7118fe8b
+version=0.5.0
+sum=9d395871e6c7e89c05a0223581739fa9cb1fc9c6877d0a4d56cf78bda4d2a9a8
 here=$(cd "${0%/*}" && pwd) out=$1
 file=${BLOODTERM:-${XDG_CACHE_HOME:-$HOME/.cache}/bloodterm-$version.tgz}
 check() { echo "$sum  $1" | $(command -v sha256sum || echo shasum -a 256) -c - >/dev/null; }    # a Mac has only the second
@@ -18,8 +18,9 @@ if [ ! -e "$file" ]; then
   mv "$part" "$file"
 fi
 check "$file"
-# Left out: its fonts, because the page has one, its own themes, and what is for TypeScript.
-for name in terminal.js terminal.css preload.js bloodterm.wasm; do
+# Left out: its fonts, because the page has one, its own themes, and what this page never asks for.
+# Only a search with a regular expression asks for pattern.wasm.
+for name in terminal.js terminal.css preload.js bloodterm.wasm pattern.wasm; do
   tar -xzOf "$file" "package/web/$name" > "$out/kept-bloodterm-$name"
 done
 tar -xzOf "$file" package/LICENSE package/NOTICE.md > "$out/kept-bloodterm-LICENSE.txt"
