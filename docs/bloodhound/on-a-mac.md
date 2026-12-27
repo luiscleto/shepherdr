@@ -1,6 +1,6 @@
 # What has to be tried on a Mac
 
-Everything here was written on Linux. On 2026-12-26 the program for Apple silicon ran on a Mac of GitHub's for the first time; the one for Intel has never run. No person has tried either. Needs macOS 15 or newer, the Xcode command line tools, Herdr TUI 0.9.5, and the Herdr app with Herdr Core 0.1.23.
+Everything here was written on Linux. On 2026-12-26 the program for Apple silicon ran on a Mac of GitHub's for the first time; the one for Intel did with the release of 0.1.0, also on GitHub's. No person has tried either. Needs macOS 15 or newer, the Xcode command line tools, Herdr TUI 0.9.5, and the Herdr app with Herdr Core 0.1.23.
 
 The workflow `bloodhound.yml` goes through most of it on a Mac of GitHub's: points 1 to 6, point 7 with a PNG, a shorter point 8, and in Safari Home, two terminals, Settings and Tickets. What it can't do says **By hand**. An Intel Mac gets points 2 to 7 when a release is prepared.
 

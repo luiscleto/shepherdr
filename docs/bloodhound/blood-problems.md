@@ -364,3 +364,15 @@ The older one ends with "source was superseded by a newer owner", also if it is 
 `blood test page.reader page.shell` ended with `refused=17`: "prior incomplete reach" for functions and tests that had been deleted some hours before. All 144 tests of the two packages had run and passed, but the last line had no `ok`. In the same cache folder `blood test page` refused nothing. `BLOOD_NO_VERDICT_CACHE=1` changed nothing; a new cache folder did. We have no small case for it.
 
 **Instead:** if a refused name isn't in the source any more, run it again with a new cache folder.
+
+## 41. Tests that run side by side share one `TMPDIR`
+
+The documentation of `std.test.TempDir` promises each test a `TMPDIR` of its own. Tests of one package that run at the same time get the same one, so two that choose the same name for a folder meet in it.
+
+**Instead:** `core.samples.new_folder` makes a folder with a random name and has the system refuse one that is taken.
+
+## 42. `std.sys.Unix.listen` shows its socket before anybody can connect
+
+The file is there a moment before it listens. Whoever waits for the file and then connects can be refused.
+
+**Instead:** `listen_with_mode` shows the file only once it listens. Its path needs 12 bytes more.

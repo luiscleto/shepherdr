@@ -1,18 +1,18 @@
 # Where each row stands
 
-All 995 rows of the checklists, on 2026-12-26. The whole program is joined.
+All 995 rows of the checklists, on 2026-12-27. The whole program is joined.
 
 | State | Rows | What it means |
 |---|---|---|
-| program | 607 | Proved with the whole Blood program, beside today's |
+| program | 612 | Proved with the whole Blood program, beside today's |
 | its part | 352 | Proved for its own part: by its tests, or as a page on today's server. The whole program still has to show it |
-| partly | 13 | Some of it is proved; the note or the report says what is missing |
+| partly | 8 | Some of it is proved; the note or the report says what is missing |
 | open | 0 | Not there yet, or nobody has looked |
 | difference | 23 | Different on purpose, or as agreed in decisions.md. For the terminal see its list below |
 
-## What is left: 13 rows
+## What is left: 8 rows
 
-### All 13 only the human can show or decide
+### All 8 only the human can show or decide
 
 | Row | What is missing |
 |---|---|
@@ -23,12 +23,7 @@ All 995 rows of the checklists, on 2026-12-26. The whole program is joined.
 | FULL-48 | Phone: Japanese input, and Gboard again. With the new terminal nothing was tried on one |
 | FULL-54 | Screen reader: Orca or NVDA while `ls` runs |
 | PUSH-30 | Push service: a real push arrives in Firefox and on an iPhone. In Chrome on Android one did (the human, 2026-12-26) |
-| REL-01 | Mac: the program for Apple silicon has run on GitHub's, the one for Intel never. Linux on ARM ran only under QEMU |
-| REL-10 | Mac: smoke.sh on an Intel one. It passes on Apple silicon, for Linux on Intel/AMD, and on ARM under QEMU |
 | REL-08 | GitHub: a release run with a wrong commit. Only linted |
-| REL-12 | GitHub: a release run, then `gh attestation verify`. Only linted |
-| REL-13 | GitHub: a release run that makes the draft. The checksums and notes ran here |
-| REL-11 | GitHub: a run of `bloodhound.yml`. Blood has no check of its own, so `scripts/release/vulnerabilities.py` asks osv.dev and GitHub about the list. It ran here |
 
 On a Mac also the macOS halves of SHARE-14, 17, 31, 35 and UP-19, which count here for Linux. `docs/bloodhound/on-a-mac.md` is the list.
 
@@ -274,17 +269,17 @@ Also in no row: a sign-out keeps the last terminal and Home's filter, as today (
 | PUSH-76 | its part | settings.md |  |
 | PUSH-77 | its part | settings.md |  |
 | PUSH-78 | program | settings, part 1. Phone (the human, Android with Chrome, 2026-12-26): Settings upright and sideways |  |
-| REL-01 | partly | release.md. Mac: the program for Apple silicon has run on GitHub's, the one for Intel never. Linux on ARM ran only under QEMU | only the human |
+| REL-01 | program | release.md. In the release run of 0.1.0 (2026-12-26) the four programs ran on GitHub's machines: Linux on Intel/AMD and ARM, macOS on Apple silicon and Intel |  |
 | REL-02 | its part | release.md |  |
 | REL-03 | its part | release.md |  |
 | REL-04 | its part | release.md |  |
 | REL-05 | its part | release.md |  |
 | REL-08 | partly | release.md. GitHub: a release run with a wrong commit. Only linted | only the human |
 | REL-09 | its part | release.md |  |
-| REL-10 | partly | release.md. Mac: smoke.sh on an Intel one. It passes on Apple silicon, for Linux on Intel/AMD, and on ARM under QEMU | only the human |
-| REL-11 | partly | report-ship-both.md. `scripts/release/vulnerabilities.py` ran here on the real list. GitHub: a run of `bloodhound.yml` | only the human |
-| REL-12 | partly | release.md. GitHub: a release run, then `gh attestation verify`. Only linted | only the human |
-| REL-13 | partly | release.md. GitHub: a release run that makes the draft. The checksums and notes ran here | only the human |
+| REL-10 | program | release.md. smoke.sh passed on all four in the release run of 0.1.0 (2026-12-26) |  |
+| REL-11 | program | report-ship-both.md. Blood has no check of its own, so `scripts/release/vulnerabilities.py` asks osv.dev and GitHub about the list. It and the other checks pass in `bloodhound.yml` and the release run |  |
+| REL-12 | program | release.md. The release run of 0.1.0 (2026-12-26), then `gh attestation verify` on all four files |  |
+| REL-13 | program | release.md. The release run of 0.1.0 (2026-12-26) made the draft, with the checksums and notes |  |
 
 ### Herdr, terminals and uploads ([herdr.md](herdr.md))
 
