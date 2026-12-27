@@ -38,8 +38,9 @@ fn Screen.open(mut d: page.dom.Tree, mut a: Around, mount: page.dom.Node, in_cor
     if a.alone.is_some() { return s }
     a.views += 1
     s.number = a.views
-    // Herdr Core has no scroll command, so its terminals scroll here, with Core's history.
-    let lines: u64 = if a.touch && !in_core { 0 } else { 10_000 }
+    // Herdr Core has no scroll command, so its terminals scroll here, with Core's history. An agent
+    // can print its whole conversation again at each new size, and that is long.
+    let lines: u64 = if a.touch && !in_core { 0 } else { 50_000 }
     d.out.open_terminal(s.number, mount, "${s.size.0} ${s.size.1} $lines ${if a.touch { "1" } else { "0" }} ${if in_core { "0" } else { "1" }}")
     s
 }

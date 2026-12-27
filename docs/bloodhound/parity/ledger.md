@@ -4,11 +4,11 @@ All 995 rows of the checklists, on 2026-12-27. The whole program is joined.
 
 | State | Rows | What it means |
 |---|---|---|
-| program | 610 | Proved with the whole Blood program, beside today's |
+| program | 609 | Proved with the whole Blood program, beside today's |
 | its part | 349 | Proved for its own part: by its tests, or as a page on today's server. The whole program still has to show it |
 | partly | 8 | Some of it is proved; the note or the report says what is missing |
 | open | 0 | Not there yet, or nobody has looked |
-| difference | 28 | Different on purpose, or as agreed in decisions.md. For the terminal see its list below |
+| difference | 29 | Different on purpose, or as agreed in decisions.md. For the terminal see its list below |
 
 ## What is left: 8 rows
 
@@ -46,6 +46,7 @@ On 2026-12-26 the human made bloodterm the terminal, in the place of the page's 
 13. **Keys don't wait for Herdr Core.** Keys from the rows and the sheet, also with Ctrl, Alt or Shift, go out as a keyboard's would, in 0.02 to 0.05 s instead of up to 3 s after typing (KEYS-03). Such a key counts as delivered once Herdr has it, like a typed letter; nobody says whether the program did something with it. A key that the terminal would make something else of is still pressed by Herdr Core: Ctrl + Enter and Shift + Enter for a program that hasn't asked for more, which would be a plain Enter. So is every one with Super, and in Reader every one with something held, and F1 to F12. A program that asked for xterm's way (modifyOtherKeys) gets that form of a key, and also keys that Herdr Core refuses there. With the Herdr TUI, Herdr presses all of them, as before.
 14. **The row says Msg and Keys, and has Tab** (decided by the human, 2026-12-27). Today's buttons are **Message** and **Send keys**; for a screen reader the first is "Msg, write a message", and the sheet is called **Keys** too. **Tab** is a default shortcut, right after Enter (KEYS-01, KEYS-02, KEYS-07). A browser that saved its shortcuts keeps those.
 15. **Output comes as bytes,** without base64, and the long output that follows an opening or a new size is compressed, with Herdr Core, at most 20 times in a row for a terminal (`blood/terminal/core/README.md`). The start option `-no-output-compression` turns that off (CLI-04). The page asks for it with `output=bytes`; a page of the Go version, or one from before an update, doesn't and gets today's messages, and this page takes those too (TERM-06, TERM-08, FULL-69).
+16. **It keeps 50,000 lines** where today keeps 10,000 (FULL-04), because some agents print their whole conversation again at each new size.
 
 If the terminal can't be loaded, the page says so and shows Reader, also on a computer.
 
@@ -866,7 +867,7 @@ Also in no row: a sign-out keeps the last terminal and Home's filter, as today (
 | FULL-01 | difference | one-terminal. D6 and the human: bloodterm |  |
 | FULL-02 | its part | one-terminal. Set in `view.js`; looked at, not compared dot by dot |  |
 | FULL-03 | difference | one-terminal. Alt+click doesn't move the cursor. The rest looked at |  |
-| FULL-04 | program | one-terminal, with both Herdrs. The columns: FULL-18 |  |
+| FULL-04 | difference | 50,000 lines, for an agent's long conversation on a phone. The rest: one-terminal, with both Herdrs. The columns: FULL-18 |  |
 | FULL-05 | its part | one-terminal. bloodterm waits for the fonts, since 0.3.3 at most 300 ms; `app/check/terminal.py` with a late font |  |
 | FULL-06 | its part | one-terminal |  |
 | FULL-07 | its part | one-terminal |  |

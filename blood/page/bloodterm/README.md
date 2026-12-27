@@ -12,5 +12,6 @@ The terminal of a terminal's page is [bloodterm](https://github.com/luiscleto/bl
 - **Links:** a tapped link shows its address in a bar of the terminal. A press there counts only once that has been readable for a moment, so a double tap opens nothing unread.
 - **Herdr TUI** has the history itself, so the wheel and a finger ask it to scroll (`askHerdr`).
 - **Search:** the button in the header opens and closes the terminal's own search (`Word.Search`). Only a search for a regular expression loads `pattern.wasm`.
+- **History:** it keeps 50,000 rows (`Screen.open`), or as many shorter ones as take the same memory: on a phone up to about 90,000. Herdr Core brings only the last 2,000 when a terminal opens. The rest is what comes while it is open, such as the whole conversation that some agents print again at a new size.
 - **Keys:** with Herdr Core, a key from the rows or **Keys** becomes what a keyboard would send for it now (`Word.Key`). The page sends that only if it is that very key (`is_stroke` in `page/reader/keys.blood`); otherwise Herdr presses it.
 - **Touch as a mouse:** on a touch screen a button in the row below the terminal, after **Msg** and, while an agent runs, **Attach files**, sends taps and swipes to the program and keeps the on-screen keyboard shut (`Desk.as_mouse`). Leaving the page forgets it.

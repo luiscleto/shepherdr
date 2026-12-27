@@ -8,6 +8,7 @@ What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherd
 
 - **Tab** is one of the default shortcuts below a terminal, right after **Enter**. If you changed that row, it stays as it is: add the key in **Keys** with **Edit shortcuts**.
 - The buttons **Message** and **Send keys** are now called **Msg** and **Keys**, so more shortcuts fit on a phone.
+- With the Herdr app, **Terminal** keeps 50,000 lines of output while it is open, instead of 10,000. An agent that prints its long conversation again when you open it, such as Antigravity, can be read from the start.
 - In **Terminal**, a shell's cursor blinks, and so does text that a program wants to blink.
 - With the Herdr app, **Terminal** also shows pictures from programs that use iTerm2's way, such as `imgcat`.
 - **Search** in a terminal ignores capitals in every alphabet, and a regular expression can't make the page hang any more. Lookahead, lookbehind and back references no longer work in one.
