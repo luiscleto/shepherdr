@@ -157,4 +157,17 @@ The ones most worth a look:
 - **Message** in the terminal opens the same box as in Reader, with the same layout and one draft for both. There it also has **Insert**, which puts text and files at the cursor without Enter. **Attach files** stays beside it, for files alone, with its own list: files chosen there never go out with a message. Today's version keeps its paperclip, and refuses an insert that has text.
 - Each agent's row starts with a key for a **new line**: Ctrl+J, and Alt+Enter for oh-my-pi. Shift+Enter isn't used, because it can arrive as plain Enter and send the message. A row that somebody edited stays as it is. Today's version doesn't have the key, so comparisons of these rows differ on purpose.
 
-**Decided by the human, 2026-12-27,** about compressing long bursts of terminal output: "we can make the compression configurable but on by default, the risk sounds very unlikely". The start option is `-no-output-compression`, for all devices. What is compressed was made less after that: only what opening a terminal or a new size brings.
+**Decided by the human, 2026-12-27,** about compressing terminal output. Their words:
+
+- First, before the size of what is left was known: "we can make the compression configurable but on by default, the risk sounds very unlikely".
+- After hearing what is left, including the worker's calculated figure of 7 to 15 minutes for a letter of a secret in a case built for it, and what somebody needs for that: "this seems like a nearly impossible attack vector to succeed at. i don't remember even getting secrets over a terminal from agents, so this does sound a bit paranoid".
+- About the texts: "we can still document it, the rationale (you don't typically get secrets from agents in the shell which is our main usage) and how to turn it off for extra security".
+
+So compression is on by default, and the start option `-no-output-compression` turns it off for all devices.
+
+**Technical choices,** made by the orchestrator and the worker, not by the human:
+
+- **When:** only the long output that follows when a page opens a terminal of Herdr Core, connects again or gives it another size. For at most 10 seconds and 8 MiB, ending at the first pause after 32 KiB, and only pieces of 4,090 bytes or more. Output of the Herdr TUI isn't compressed.
+- **How often:** 20 times for a terminal, then once every 10 seconds, for all its pages together. That many, so that a phone's keyboard can come and go without losing the fast opening.
+- **Random bytes:** each compressed message ends with 0 to 255 random bytes, so its length doesn't show the compressed length to the byte.
+- **What is left:** the limits and the random bytes make guessing from sizes slower, not impossible. The figure above is calculated from a measurement of how fast the random bytes average out; no letter was found in that measurement. `blood/terminal/core/README.md` says what counts as a try.

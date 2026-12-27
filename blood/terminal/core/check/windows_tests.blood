@@ -1,0 +1,77 @@
+/// How often a terminal's output is packed, seen through `run` beside the fake Herdr Core.
+namespace terminal.core.check
+
+/// One page that opens the terminal and leaves at its first packed message, or after a second.
+/// Answers whether it got one.
+priv fn gets_packed(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, socket: str, packing: std.sync.Shared<std.sync.Mutex<terminal.core.Packing>>) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let .Some(target) = terminal.core.find(board, "t1", "c:t1") else { return false }
+    let client = std.sync.Shared.new(herdr.core.Client.new(socket, herdr.core.REPLY_LIMIT))
+    let sizes = std.sync.Shared.new_mutex(terminal.core.Sizes.new())
+    let controllers = std.sync.Shared.new_mutex(terminal.core.Controllers.new())
+    let door = Door.new()
+    let v = std.sync.Shared.new(Visit.new(0))
+    provide { Quiet(), SignedIn(door) } {
+        scope {
+            let stream = fork {
+                v.with { v => client.with { c => terminal.core.run(c, board, sizes, controllers, packing, target, "me", false, terminal.core.Size { cols: 90, rows: 24 }, true, v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
+            }
+            let page = fork { v.with { v => v.write(door) } }
+            let end = std.sync.wait_clock_ns() + 1_000_000_000
+            while std.sync.wait_clock_ns() < end && v.with({ v => v.packed.load(.Acquire) }) == 0 { std.tasks.sleep(std.time.millis(1)) ?? break }
+            let _ = Door.sign_out(door, { || () })
+            stream.join_ok()
+            page.join_ok()
+        }
+    }
+    let got = v.with { v => v.packed.load(.Acquire) } > 0
+    v.release_with { move v => v.release() }
+    Door.release(move door)
+    sizes.release_mutex()
+    controllers.release_mutex_with { move c => c.release() }
+    client.release()
+    got
+}
+
+/// Lets so many pages open the fake's terminal one after the other, which prints without a pause.
+/// Answers how many of them got packed output, and how many windows came back in that time.
+priv fn pages_with_packed(pages: u64, on: bool) -> (u64, u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+    let folder = core.samples.new_folder("windows") catch { _ => return (0, 0) }
+    let (home, socket) = ("$folder/h", "$folder/p")
+    let wires = std.sync.Shared.new(Wires.new())
+    let board = herdr.core.Board.new(true)
+    let packing = std.sync.Shared.new_mutex(terminal.core.Packing.new(on))
+    let (got, back) = (0u64, 0u64)
+    provide { Quiet(), Nobody() } {
+        scope {
+            let fake = fork { wires.with { w => w.serve(home, socket, 1) } }
+            let follower = fork { herdr.core.follow(board, herdr.core.Client.new(home, herdr.core.REPLY_LIMIT), "/") }
+            for _ in 0..500 { if terminal.core.find(board, "t1", "c:t1") is .None { std.tasks.sleep(std.time.millis(10)) ?? break } }
+            let began = std.sync.wait_clock_ns()
+            for _ in 0..pages { if gets_packed(board, socket, packing) { got += 1 } }
+            back = (std.sync.wait_clock_ns() - began) / terminal.core.WINDOW_BACK_NS
+            wires.with { w => w.stop.store(true, .Release) }
+            follower.cancel()
+            fake.join_ok()
+        }
+    }
+    packing.release_mutex()
+    herdr.core.Board.release(move board)
+    wires.release_with { move w => w.release() }
+    std.sys.Fs.remove_tree(folder) ?? ()
+    (got, back)
+}
+
+test "all pages of a terminal share its windows, however many come" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (got, back) = pages_with_packed(terminal.core.MOST_WINDOWS + 3, true)
+        assert got >= terminal.core.MOST_WINDOWS && got <= terminal.core.MOST_WINDOWS + back
+    }
+}
+
+test "a page's output is packed only if its terminal still has a window" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert pages_with_packed(2, true).0 == 2
+        // With `-no-output-compression` there is none.
+        assert pages_with_packed(2, false).0 == 0
+    }
+}

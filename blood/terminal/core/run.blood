@@ -138,7 +138,7 @@ priv fn serve(
     to_page: std.sync.Channel<ToPage>
     wake: || -> ()
     hang_up: || -> ()
-) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } {
+) needs { herdr.core.Log, access.session.SignIn, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
     // Home changed: the terminal may be another one now.
     let changed = slot.inbox()
     let watcher: Option<u64> = match slot.inbox_signal(changed) {
@@ -167,6 +167,8 @@ priv fn serve(
             s.signed_out()
             seen.signed_out(mut slot)
         }
+        // Without randomness the output goes out as it is. One turn has at most one message with output.
+        if s.wants_noise() && (try std.sys.Random.bytes(core.model.terminal.NOISE)) is .Ok(random) { s.add_noise(random) }
         s.turn(sizes, facts)
         if s.wants_window {
             s.wants_window = false

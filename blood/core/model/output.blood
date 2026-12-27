@@ -10,11 +10,13 @@ namespace core.model.terminal
 pub struct Piece { full: bool, seq: u64, width: u64, height: u64, data: Vec<u8> }
 
 // The first byte of a binary message has these bits and no others. After it come `seq` in eight
-// bytes, `width` and `height` in two each, and the output. If that is packed, its length in four
-// bytes and one whole stream of raw DEFLATE. The lowest byte of a number comes first.
+// bytes, `width` and `height` in two each, and the output. If that is packed, there are its length in
+// four bytes, how many random bytes the message ends with in one, one whole stream of raw DEFLATE, and
+// those random bytes. The lowest byte of a number comes first.
 priv const FULL: u8 = 1
 priv const PACKED: u8 = 2
 priv const HEAD: u64 = 13
+priv const PACKED_HEAD: u64 = HEAD + 5
 
 /// Less than this is never packed. A program that prints faster than Herdr Core reads fills a whole
 /// read of 4,095 bytes, and a few less where that would cut a letter. A line of a log, an echo and most
@@ -22,20 +24,31 @@ priv const HEAD: u64 = 13
 const LEAST_PACKED: u64 = 4090
 /// More than this is never packed, so a page unpacks no more than this at a time.
 pub const MOST_PACKED: u64 = 1 << 20
+/// So many random bytes are needed for each packed piece: how many go along, and up to 255 of them.
+pub const NOISE: u64 = 256
 
 /// The binary message for the page. Each one is packed on its own: nothing of another piece decides
 /// how short it gets.
-pub fn Piece.pack(p: Piece, may_pack: bool) -> Vec<u8> {
+///
+/// `noise` is `NOISE` random bytes that nothing else has used, or empty if it may not be packed. The
+/// first of them says how many of the others go along, so that the length of the message doesn't show
+/// how short the output got. Nor may anything else here depend on that: it is packed even where that
+/// makes it longer.
+pub fn Piece.pack(p: Piece, noise: [u8]) -> Vec<u8> {
+    let packs = noise.len() == NOISE && p.data.len() >= LEAST_PACKED && p.data.len() <= MOST_PACKED
     let short: Vec<u8> = []
-    if may_pack && p.data.len() >= LEAST_PACKED && p.data.len() <= MOST_PACKED { std.compress.deflate.deflate_level_into(p.data, 1, mut short) }
-    let packs = short.len() > 0 && short.len() + 4 < p.data.len()
-    let out = std.bytes.Bytes.with_capacity(HEAD + 4 + if packs { short.len() } else { p.data.len() })
+    if packs { std.compress.deflate.deflate_level_into(p.data, 1, mut short) }
+    let out = std.bytes.Bytes.with_capacity(PACKED_HEAD + NOISE + if packs { short.len() } else { p.data.len() })
     out.push_byte((if p.full { FULL } else { 0 }) | (if packs { PACKED } else { 0 }))
     out.push_u64_le(p.seq)
     out.push_u16_le(p.width.to_u16())
     out.push_u16_le(p.height.to_u16())
-    if packs { out.push_u32_le(p.data.len().to_u32()) }
-    out.push_bytes(if packs { short } else { p.data })
+    if packs {
+        out.push_u32_le(p.data.len().to_u32())
+        out.push_byte(noise[0])
+        out.push_bytes(short)
+        out.push_bytes(noise[1..1 + noise[0].to_u64()])
+    } else { out.push_bytes(p.data) }
     std.bytes.Bytes.into_vec(move out)
 }
 
@@ -62,11 +75,12 @@ pub fn Events.read_bytes(mut s: Events, message: [u8]) -> Event fails { Refusal 
     if message[0] & PACKED == 0 {
         p.data = message[HEAD..message.len()].to_vec()
     } else {
-        if message.len() < HEAD + 4 { fail Refusal { text: bad } }
+        if message.len() < PACKED_HEAD { fail Refusal { text: bad } }
         let size = number(message, HEAD, 4)
+        let noise = message[HEAD + 4].to_u64()
         // Never more memory than this, whatever the message says or holds.
-        if size > MOST_PACKED { fail Refusal { text: bad } }
-        if !unpack(message[HEAD + 4..message.len()], size, mut p.data) { fail Refusal { text: bad } }
+        if size > MOST_PACKED || message.len() < PACKED_HEAD + noise { fail Refusal { text: bad } }
+        if !unpack(message[PACKED_HEAD..message.len() - noise], size, mut p.data) { fail Refusal { text: bad } }
     }
     s.last = follows
     .Output { piece: p }

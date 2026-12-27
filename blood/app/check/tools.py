@@ -162,7 +162,7 @@ class Program:
 def as_text(m):
     """A piece of output as `core/model/output.blood` writes it, as the message that a page gets which doesn't ask for bytes."""
     kind, seq, width, height = struct.unpack("<BQHH", m[:13]); data = m[13:]; assert kind < 4
-    if kind & 2: z = zlib.decompressobj(-15); size, = struct.unpack("<I", data[:4]); data = z.decompress(data[4:]); assert z.eof and not z.unused_data and len(data) == size
+    if kind & 2: z = zlib.decompressobj(-15); size, noise = struct.unpack("<IB", data[:5]); data = z.decompress(data[5:]); assert z.eof and len(z.unused_data) == noise and len(data) == size
     return json.dumps({"bytes": base64.b64encode(data).decode(), "encoding": "ansi", "full": kind & 1 == 1, "height": height, "seq": seq, "type": "terminal.frame", "width": width}, separators=(",", ":")).encode()
 
 

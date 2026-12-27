@@ -214,6 +214,11 @@ pub fn Session.page_said(mut s: Session, move message: Vec<u8>) { if !s.deaf { s
 /// Lets the next output be packed for a while, if there is a lot of it.
 pub fn Session.open_window(mut s: Session, now: u64) { s.burst.open(s.frames == 0, now) }
 
+/// Whether the next output may be packed, once `add_noise` has brought `core.model.terminal.NOISE` new random bytes.
+pub fn Session.wants_noise(s: Session) -> bool { s.burst.wants_noise() }
+
+pub fn Session.add_noise(mut s: Session, move random: Vec<u8>) { s.burst.noise = random }
+
 /// Whether Herdr Core let it attach.
 pub fn Session.is_open(s: Session) -> bool { s.stream.is_open() }
 

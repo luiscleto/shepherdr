@@ -33,14 +33,14 @@ priv fn Browser.wired_bytes(mut b: Browser, message: [u8]) {
 }
 
 test "output as bytes is shown as output in text is, and either may follow the other" {
-    let long = "a line that comes again and again\r\n".repeat(100)
+    let long = "a line that comes again and again\r\n".repeat(200)
     let shown: Vec<Vec<u8>> = []
     for as_bytes in [false, true] {
         let b = controlling()
         let _ = b.words()
         for (seq, text) in [(2u64, "hello"), (3, long.clone()), (4, "\x1b[?6n")] {
             let p = core.model.terminal.Piece { full: false, seq, width: 80, height: 24, data: std.bytes.of_str(text) }
-            if as_bytes && seq != 4 { b.wired_bytes(p.pack(true)) } else { b.wired(1, core.model.terminal.Event.Output { piece: p }.write()) }
+            if as_bytes && seq != 4 { b.wired_bytes(p.pack(Vec.filled<u8>(core.model.terminal.NOISE, 7))) } else { b.wired(1, core.model.terminal.Event.Output { piece: p }.write()) }
         }
         shown.push(b.p.d.out.bytes.view_of().to_vec())
     }

@@ -154,7 +154,7 @@ priv fn Caller.go_on(mut c: Caller, w: Wires, now: u64) needs { std.sys.Net } {
         c.turn_at = now + 3_000_000
     }
     if c.attached && !quiet && c.out.len() == 0 {
-        herdr.core.put_frame(mut c.out, 2, herdr.core.DATA, std.bytes.of_str("\x1b[?9001l${"some output ".repeat(300)}"))
+        herdr.core.put_frame(mut c.out, 2, herdr.core.DATA, std.bytes.of_str("\x1b[?9001l${"some output ".repeat(350)}"))
     }
     if c.out.len() > 0 {
         match try std.sys.Net.send_from(c.fd, c.out, 0) {

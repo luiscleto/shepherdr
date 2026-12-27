@@ -480,6 +480,7 @@ test "a Herdr Core that takes nothing for five seconds is given up" {
 priv fn pieces(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, mut events: core.model.terminal.Events, now: u64) -> Vec<(str, bool)> {
     let all: Vec<(str, bool)> = []
     loop {
+        if s.wants_noise() { s.add_noise(Vec.filled<u8>(core.model.terminal.NOISE, 9)) }
         s.turn(sizes, at(now))
         s.core_took(s.stream.out.len())
         let m = s.next_for_page() ?? break
@@ -587,6 +588,27 @@ test "in the window neither short pieces nor a long one alone are packed" {
     }
 }
 
+test "without random bytes nothing is packed, and each packed piece needs its own" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = reading(sizes, true)?
+    let text = "a row that comes again, ".repeat(200)
+    let short: Vec<bool> = []
+    // Before the last three pieces there are random bytes once.
+    for i in 0..15u64 {
+        assert s.wants_noise()
+        if i == 12 { s.add_noise(Vec.filled<u8>(core.model.terminal.NOISE, 9)) }
+        s.core_said(data(2, text).view_of())
+        s.turn(sizes, at(i * MS))
+        while s.next_for_page() is .Some(m) {
+            if m.bytes.len() > 0 { short.push(m.bytes[0] & 2 != 0) }
+            s.page_wrote()
+            s.turn(sizes, at(i * MS))
+        }
+    }
+    assert short == [i == 12 for i in 0..15u64]
+}
+
 test "a new size opens the window again, and only a new one that somebody asks for" {
     let sizes = std.sync.Shared.new_mutex(Sizes.new())
     defer sizes.release_mutex()
@@ -601,21 +623,21 @@ test "a new size opens the window again, and only a new one that somebody asks f
     }
 }
 
-test "a terminal's window opens five times, and then once a minute" {
+test "a terminal's window opens twenty times, and then once in ten seconds" {
     let off = Packing.new(false)
     assert !off.allows("t1", 0)
     let p = Packing.new(true)
-    let minute: u64 = 60_000 * MS
-    for i in 0..5u64 { assert p.allows("t1", i * MS) }
-    assert !p.allows("t1", 6 * MS) && !p.allows("t1", minute - MS)
-    assert p.allows("t2", minute - MS)
-    assert p.allows("t1", minute) && !p.allows("t1", minute + MS)
+    let back: u64 = 10_000 * MS
+    for i in 0..20u64 { assert p.allows("t1", i * MS) }
+    assert !p.allows("t1", 21 * MS) && !p.allows("t1", back - MS)
+    assert p.allows("t2", back - MS)
+    assert p.allows("t1", back) && !p.allows("t1", back + MS)
     // Whoever tries all the time gets no more than that.
     let n: u64 = 0
-    for i in 0..600u64 { if p.allows("t1", 2 * minute + i * 1000 * MS) { n += 1 } }
-    assert n == 10
+    for i in 0..600u64 { if p.allows("t1", 2 * back + i * 1000 * MS) { n += 1 } }
+    assert n == 60
     // A terminal that has all of them again is forgotten.
-    assert p.allows("t3", 100 * minute) && p.used.len() == 1
+    assert p.allows("t3", 1000 * back) && p.used.len() == 1
 }
 
 test "every byte arrives in order at a page that is slow now and then" {

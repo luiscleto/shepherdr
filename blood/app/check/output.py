@@ -34,6 +34,11 @@ try:
         print(f"  {len(said[0])} bytes took {sum(n for n, _ in burst)}, in {len(burst)} messages, {sum(p for _, p in burst)} of them packed")
         time.sleep(0.3); before = [len(p.sizes) for p in pages]; had = [len(p.drawn()) for p in pages]; say("go"); assert until(lambda: all(len(p.drawn()) >= n + len(said[0]) for p, n in zip(pages, had)))
         check(f"{name}: the same again isn't, because it is no opening", not any(k for p, n in zip(pages, before) for _, k in p.sizes[n:]))
+        # Two of the terminal's 20 windows are used. One comes back every 10 seconds.
+        again = []
+        for _ in range(24): p = program.page(at + "observe&output=bytes"); time.sleep(0.25); again.append(any(k for _, k in p.sizes)); p.close()
+        if option: check(f"{name}: nor is anything for pages that open it again", not any(again), again)
+        else: check(f"{name}: all pages of the terminal share its 20 windows", 18 <= sum(again) <= 20 and all(again[:18]) and not any(again[21:]), again)
         program.stop()
 finally:
     for p in Program.every: p.stop()

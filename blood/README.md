@@ -120,6 +120,18 @@ Keep Shepherdr on a network of people and devices you trust with this machine.
 - Use one private HTTPS hostname only for Shepherdr, with no other service on any port of it. When sign-in is on, open only Shepherdr's own address—never loopback, IP, `localhost`, another name, or another port.
 - Never expose Shepherdr publicly or via Tailscale Funnel. Passkeys are an extra lock, not permission to publish.
 
+### Compressed terminal output
+
+With the Herdr app, Shepherdr compresses the long output that follows when you open a terminal, connect to it again or change its size, so a long conversation shows sooner on a slow connection. It does that at most 20 times in a row for one terminal, and then once every 10 seconds.
+
+The size of compressed data can give a little away about what is on screen. Somebody would have to watch your encrypted traffic, get text of their own printed beside a secret in that terminal, and have it sent to you a great many times. Shepherdr adds random bytes to what it compresses, which makes this slower, not impossible.
+
+It is on because Shepherdr is mainly for working with agents, and secrets don't typically show up in their terminals. For extra security, turn it off:
+
+```sh
+shepherdr -no-output-compression
+```
+
 ## Devices
 
 Manage trusted sign-ins in **Settings → Devices**, or stop Shepherdr to run local commands:
@@ -165,7 +177,7 @@ Upload and share size flags accept bytes, `KiB`/`MiB`/`GiB`, or `none`.
 | `-session-lifetime` | `30d` | `1d`–`365d`, or `none`. Saved; activity does not extend it. |
 | `-herdr-socket` | `~/.config/herdr/herdr.sock` | Uses `$XDG_CONFIG_HOME/herdr/herdr.sock` when nonempty (including on macOS). Must be an absolute path. |
 | `-herdr-core-socket` | `$XDG_RUNTIME_DIR/herdr-core/default.sock` | Herdr Core, behind the Herdr app. Absolute path. When unset along with `XDG_RUNTIME_DIR`, Shepherdr follows only Herdr TUI. |
-| `-no-output-compression` | off | When you open a terminal of Herdr Core or change its size, Shepherdr compresses its long output, so it shows sooner on a slow connection. The size of compressed output can hint at what is on screen to somebody who watches your traffic: unlikely, but this turns it off for all devices. |
+| `-no-output-compression` | off | Sends terminal output without compressing any of it, for all devices. See [Compressed terminal output](#compressed-terminal-output). |
 | `-log-level` | `info` | `debug`, `info`, `warn`, or `error`. |
 | `-upload-parent` | system temp | Folder for attached files (sent as local paths). System temp may be in RAM. |
 | `-upload-limit` | `1GiB` | Per send. |

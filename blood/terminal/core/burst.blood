@@ -4,7 +4,7 @@
 /// messages are, and has a say in the text beside a secret, could learn the secret from many tries. So
 /// output is packed only for a short while after somebody opens a terminal or changes its size: the
 /// history that Herdr Core then sends, and what the program prints anew. All else goes out as it is,
-/// however much it is. The README says what is left of the risk.
+/// however much it is, and each packed message gets random bytes. The README says what is left.
 namespace terminal.core
 
 /// So much of a burst goes out as it is before anything is packed. A full screen with colours is less.
@@ -29,7 +29,12 @@ pub struct Burst {
     priv window: Window = .Shut
     priv until: u64 = 0
     priv left: u64 = 0
+    /// Random bytes for the next piece that is packed. Without them it isn't.
+    priv noise: Vec<u8> = []
 }
+
+/// Whether the next piece may be packed, and lacks the random bytes for it.
+fn Burst.wants_noise(b: Burst) -> bool { b.window != .Shut && b.noise.len() == 0 }
 
 /// The page has everything.
 fn Burst.rests(mut b: Burst, now: u64) { if b.resting is .None { b.resting = .Some(now) } }
@@ -61,12 +66,15 @@ fn Burst.message(mut b: Burst, p: core.model.terminal.Piece, now: u64) -> Vec<u8
     let packs = b.window != .Shut && b.bytes > BURST
     if b.window != .Shut { b.left -= size }
     b.bytes = std.num.min<u64>(b.bytes + size, WINDOW_BYTES)
-    p.pack(packs)
+    if !packs { return p.pack([]) }
+    let noise = std.mem.replace(mut b.noise, Vec.new<u8>())
+    p.pack(noise)
 }
 
-/// How often a terminal's window may open: so many times at once, and then once in this time.
-const MOST_WINDOWS: u64 = 5
-const EACH_NS: u64 = 60_000_000_000
+/// How often a terminal's window may open: so many times at once, and then once in this time. Somebody
+/// who types on a phone uses two each time the keyboard comes and goes.
+pub const MOST_WINDOWS: u64 = 20
+pub const WINDOW_BACK_NS: u64 = 10_000_000_000
 
 /// How many windows each terminal still has, for all pages and every thread as `Shared<Mutex<Packing>>`.
 /// Whoever sits on the line can cut a page's connection so that it opens the terminal again, and what
@@ -88,8 +96,8 @@ fn Packing.allows(mut p: Packing, address: str, now: u64) -> bool {
         if u.until <= now { continue }
         if u.address == address { until = u.until } else { used.push(u.clone()) }
     }
-    let allowed = until + EACH_NS <= now + MOST_WINDOWS * EACH_NS
-    if allowed { until += EACH_NS }
+    let allowed = until + WINDOW_BACK_NS <= now + MOST_WINDOWS * WINDOW_BACK_NS
+    if allowed { until += WINDOW_BACK_NS }
     if until > now { used.push(Used { address: address.clone(), until }) }
     p.used = used
     allowed

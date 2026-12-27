@@ -44,13 +44,20 @@ Some of it is packed too, with DEFLATE, each piece on its own. `burst.blood` dec
 - **When:** only in a window that opens when a page opens the terminal, connects again, or gives it another size. What comes then is Herdr Core's history, and what the program prints anew.
 - **What:** pieces of at least 4,090 bytes, after the first 32 KiB of a burst. 4,095 bytes are what Herdr Core reads at once from a program that prints fast, so a larger limit would pack almost nothing of an agent's conversation.
 - **Until when:** the window shuts at the first pause of 20 ms after more than 32 KiB. The history doesn't count, nor what was on its way when the size changed. In any case it shuts after 10 seconds or 8 MiB.
-- **How often:** a terminal has five windows, and gets one back each minute, for all pages together. Somebody on the line can cut the connection, and what a program prints can change the page's layout and so its size. Neither gets more windows than that.
+- **How often:** a terminal has 20 windows, and gets one back every 10 seconds, for all pages together. A phone's keyboard that comes and goes takes two each time. Somebody on the line can cut the connection, and what a program prints can change the page's layout and so its size. Neither gets more windows than that.
 
 Outside such a window everything goes out as it is, however long it is: a large file, a build, a log. So does all output of the Herdr TUI, and everything with `-no-output-compression`. Nothing waits for more to pack.
 
-**Why so little:** how short a packed text gets says a little about what is in it. Somebody who sees the size of each encrypted message, and has a say in the text beside a secret, could try guesses until one packs better (CRIME and BREACH did that to web pages).
+**Why so little:** how short a packed text gets says a little about what is in it. Somebody who sees the size of each encrypted message, and has a say in the text beside a secret, could try guesses until one packs better.
 
-**What is left of that:** within a window a program that prints without a pause can still try many guesses, some 2,000 pieces at most. A server's log can be such a program, if somebody opens it at that moment and its lines are long enough. In a trial made to suit the guesser, one window gave away 1 to 3 of 9 letters. So don't pack anything else on the way to the page, and never what the person sends.
+**Random bytes:** each packed message ends with 0 to 255 random bytes from the system, so its length doesn't show the packed length to the byte. A piece that may be packed is packed even where that makes it longer, so that only the random bytes decide how long the message is. Without randomness it goes out unpacked.
+
+**What is left:** the limits and the random bytes make such guessing slower, not impossible, because many messages average the random bytes out. Every packed message is a try:
+
+- **What a program prints in a window,** in pieces of 4,090 bytes or more. Short lines count when several are written at once: of lines of 200 bytes, 21 in one write were packed, 1 or 10 were not.
+- **Older output, whatever the length of its lines.** Herdr Core sends the history in pieces of 16 KiB, so a terminal with a long history brings about 20 packed messages each time it is opened.
+
+So pack nothing else on the way to the page, and nothing that the person sends.
 
 ## Sign-in
 
