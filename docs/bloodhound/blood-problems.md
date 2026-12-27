@@ -1,6 +1,6 @@
-# Problems found in Blood 0.0.23
+# Problems found in Blood
 
-Each one has the smallest case we have and what we do instead. Nothing has been reported to the Blood project; that is up to the human.
+Bloodhound uses Blood 0.0.25. Everything here is still so in 0.0.25, except 36, which is solved, and one row of the first table in 15. Each one has the smallest case we have and what we do instead. Nothing has been reported to the Blood project; that is up to the human.
 
 ## 1. Constant bytes can be returned only if they are valid text
 
@@ -103,7 +103,7 @@ None of these is a fault, but each showed as a difference from today's terminal.
 | Output | `pkg/vt` | xterm.js 6.0.0 |
 |---|---|---|
 | `abcde ESC[K f` | `abcdf` | `abcde`, then `f` on the next row |
-| `abcde TAB f` | `abcdf` | `abcde`, then `f` on the next row |
+| `abcde TAB f` | `abcdf` up to Blood 0.0.23, since then like xterm.js | `abcde`, then `f` on the next row |
 | `abcdefg ESC[A CR LF X` | the second row still continues the first | it no longer does |
 | `y ESC[C ESC[2b` | repeats the last character printed | repeats only a character directly before |
 | bytes that aren't UTF-8 | `�` | nothing |
@@ -329,17 +329,17 @@ In a function of its own, `check` refuses it too. In a layer only `build` does.
 
 **Instead:** a slice of structs with the two texts lends them; a slice of pairs doesn't (`log` in `blood/app/herdr_core.blood`). Build the program before you trust a check.
 
-## 36. A program for Intel Macs builds only with `--lto`
+## 36. Solved: a program for Intel Macs built only with `--lto`
 
-`blood build --target x86_64-apple-darwin`, with or without `--release`, stops for every program, even one that prints a line:
+With Blood 0.0.23, `blood build --target x86_64-apple-darwin` stopped for every program, even one that prints a line:
 
 ```
 error: unsupported relocation with subtraction expression, symbol '_.fn_…' can not be undefined in a subtraction expression
 ```
 
-With `--lto full` it builds. `BLOOD_CC` brings the error back even then, because Clang then makes the objects. Tried on Linux with Clang 23; there is no Blood 0.0.23 that runs on an Intel Mac.
+With 0.0.25 the whole program builds without `--lto`, also with `BLOOD_CC`. Tried on Linux with Clang 23, up to `/usr/bin/codesign`, which only a Mac has. There is no Blood that runs on an Intel Mac.
 
-**Instead:** `scripts/release/package.sh` builds that target with `--lto full`, on an Apple silicon Mac. From Linux it gets as far as `/usr/bin/codesign`, which only a Mac has.
+**Still so:** `scripts/release/package.sh` builds that target with `--lto full`, on an Apple silicon Mac. A program without it hasn't run on a Mac yet.
 
 ## 37. Each new cache folder needs `blood pkg fetch` first
 
@@ -388,3 +388,15 @@ out.push(name)
 `blood check` refuses `out.push(name)`: "a value that is kept must be owned". The line above it is the cause, and the message doesn't name it. Asked for `.to_owned()` there, the compiler says that `s[a..b]` already is a `str` and needs no copy.
 
 **Instead:** `name = name[2..name.len()].clone()`.
+
+## 44. A part of a loop's element can't be kept without a copy
+
+```blood
+priv struct File { id: str }
+fn ask(ids: Vec<str>) {}
+fn each(all: Vec<File>) { for f in all.clone() { ask([f.id]) } }      // refused: view_escapes
+```
+
+New in 0.0.25; 0.0.23 accepted it. The same goes for a part of a value that a `match` or an `if … is` took apart. The message names the right line and says that the value must be owned.
+
+**Instead:** `f.id.clone()`.
