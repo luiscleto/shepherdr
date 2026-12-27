@@ -116,4 +116,4 @@ Workspace actions must continue to prove real creation, close scope, clean delet
 - Herdr may send many events during active terminal output. The one-read-plus-one-pending-refresh rule prevents parallel work and retry storms.
 - Missing or malformed provenance keeps workspaces flat; Shepherdr never guesses.
 - A connection can fail during an action. Unknown is safer than an automatic retry.
-- Mobile browsers and private-network proxies can interrupt connections or cache files. Reconnect from current Herdr state, and make browser files revalidate.
+- Mobile browsers and private-network proxies can interrupt connections or cache files. Reconnect from current Herdr state, and make browser files revalidate. In the Blood version a browser may keep the page's own files without asking, because their address changes whenever their content does; the page itself still revalidates (approved 2026-12-27).
