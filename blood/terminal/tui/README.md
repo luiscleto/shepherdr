@@ -10,11 +10,11 @@ let bridge = terminal.tui.Bridge.new(program, socket, limit)        // one for t
 
 let target = terminal.tui.find(board, pane, terminal_id)            // .None: 404 Terminal unavailable
 provide { sign_in } {                                               // and `Children`, see below
-    terminal.tui.run(bridge, board, target, mode, size, who, from_page, wrote, to_page, wake, hang_up)
+    terminal.tui.run(bridge, board, target, mode, size, as_bytes, who, from_page, wrote, to_page, wake, hang_up)
 }
 ```
 
-The channels, `wake`, `hang_up` and `SignIn` are the ones in [terminal/core/README.md](../core/README.md), and the server has the same to do for them. Three things are different:
+The channels, `wake`, `hang_up` and `SignIn` are the ones in [terminal/core/README.md](../core/README.md), and the server has the same to do for them. `as_bytes` gives the page the output of Herdr's lines as [bytes](../core/README.md#output-as-bytes). Three things are different:
 
 - `who` is the sign-in of the page. Only a request with the same `who` can send files through this page.
 - `mode` can also be `.Takeover`.

@@ -233,7 +233,7 @@ priv fn pieces(mut d: Dice, s: Seeds) -> u64 {
     let data: Vec<u8> = []
     for _ in 0..d.below(6) { for b in s.output[d.below(s.output.len())] { data.push(b) } }
     if d.below(4) == 0 { data = Vec.filled<u8>(d.below(core.model.terminal.MOST_PACKED + 9), 32) }
-    let good = core.model.terminal.Piece { full: true, seq: 1 + d.below(9), width: 80, height: 24, data }.pack(d.below(4) != 0)
+    let good = core.model.terminal.Piece { full: true, seq: 1 + d.below(9), width: 80, height: 24, data: data.clone() }.pack(d.below(4) != 0)
     let events = core.model.terminal.Events {}
     let whole = events.clone()
     assert (try whole.read_bytes(good)) is .Ok(.Output { piece }) && piece.data == data

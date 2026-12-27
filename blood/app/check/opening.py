@@ -22,7 +22,7 @@ WATCH = """(() => {
   const m = window.seen = { sizes: [], drawn: 0 }, send = WebSocket.prototype.send;
   WebSocket.prototype.send = function (x) { const c = JSON.parse(x); if (c.type === "terminal.resize") m.sizes.push([c.cols, c.rows]); send.call(this, x); };
   const listen = WebSocket.prototype.addEventListener;
-  WebSocket.prototype.addEventListener = function (name, act, ...more) { listen.call(this, name, name !== "message" ? act : (e) => { if (/"terminal.frame"/.test(e.data)) m.output ??= performance.now(); act(e); }, ...more); };
+  WebSocket.prototype.addEventListener = function (name, act, ...more) { listen.call(this, name, name !== "message" ? act : (e) => { if (typeof e.data !== "string" || /"terminal.frame"/.test(e.data)) m.output ??= performance.now(); act(e); }, ...more); };
   if (window.GPUQueue) { const submit = GPUQueue.prototype.submit; GPUQueue.prototype.submit = function (...a) { if (m.output) m.card ??= performance.now(); return submit.apply(this, a); }; }
   const look = () => {
     const now = performance.now(), row = document.querySelector("[data-pane-id]");

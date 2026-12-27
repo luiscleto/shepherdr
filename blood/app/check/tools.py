@@ -2,7 +2,7 @@
 
 The arguments are GO_PROGRAM BLOOD_PROGRAM HERDR_CORE NEW_FOLDER PORT.
 """
-import base64, json, os, re, signal, socket, struct, subprocess, sys, threading, time
+import base64, json, os, re, signal, socket, struct, subprocess, sys, threading, time, zlib
 
 GO, BLOOD, CORE, FOLDER, PORT = *sys.argv[1:5], int(sys.argv[5])
 PROGRAMS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../oracle/_record/programs")
@@ -159,10 +159,17 @@ class Program:
     def page(self, path, *headers): return Page(self, path, *headers)
 
 
+def as_text(m):
+    """A piece of output as `core/model/output.blood` writes it, as the message that a page gets which doesn't ask for bytes."""
+    kind, seq, width, height = struct.unpack("<BQHH", m[:13]); data = m[13:]; assert kind < 4
+    if kind & 2: z = zlib.decompressobj(-15); size, = struct.unpack("<I", data[:4]); data = z.decompress(data[4:]); assert z.eof and not z.unused_data and len(data) == size
+    return json.dumps({"bytes": base64.b64encode(data).decode(), "encoding": "ansi", "full": kind & 1 == 1, "height": height, "seq": seq, "type": "terminal.frame", "width": width}, separators=(",", ":")).encode()
+
+
 class Page:
-    """A WebSocket and everything that came on it."""
+    """A WebSocket and everything that came on it. Output that came as bytes is in `came` as it would be in text, and `sizes` has the length of each such message and whether it was packed."""
     def __init__(self, program, path, *headers):
-        self.came, self.over, self.program = [], None, program
+        self.came, self.sizes, self.over, self.program = [], [], None, program
         self.s = program.raw("GET", path, "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==", *headers)
         self.f = self.s.makefile("rb"); self.lock = threading.Lock(); self.began = time.monotonic()
         head = b""
@@ -183,6 +190,7 @@ class Page:
                 else:
                     # Go sends a message of more than 4 KB in parts. The last one has the first bit set.
                     message += data
+                    if a & 15 == 2: self.sizes.append((n, message[0] & 2 != 0)); message = as_text(message)
                     if a & 128: self.came.append(message.decode()); message = b""
         except (OSError, ValueError): pass
         self.over = time.monotonic()

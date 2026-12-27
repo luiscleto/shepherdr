@@ -12,6 +12,7 @@ What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherd
 ### Fixed
 
 - The first terminal you open shows its text sooner, above all on a phone with a slow connection.
+- A terminal with much output, such as an agent's long conversation, takes about a third of the data, so it opens sooner on a slow connection.
 - Opening Shepherdr again is faster, above all with a slow connection: the browser keeps its files until an update brings new ones.
 - Over HTTPS the first visit downloads about a sixth less.
 - On a phone, a terminal has its final size as soon as it opens. With an agent's shortcuts or an unsent message below it, it changed its size once more a moment later.

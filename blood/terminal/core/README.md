@@ -9,7 +9,7 @@ let sizes = std.sync.Shared.new_mutex(terminal.core.Sizes.new())    // one for t
 
 let target = terminal.core.find(board, pane, terminal_id)           // .None: 404 Terminal unavailable
 provide { sign_in } {                                               // the page's own, see below
-    terminal.core.run(client, board, sizes, controllers, target, who, control, size, from_page, wrote, to_page, wake, hang_up)
+    terminal.core.run(client, board, sizes, controllers, target, who, control, size, as_bytes, from_page, wrote, to_page, wake, hang_up)
 }
 ```
 
@@ -20,6 +20,7 @@ provide { sign_in } {                                               // the page'
 | `from_page` | A channel with room for 16 text messages. The next one is taken only when the answer to the last one is written. |
 | `wrote` | A channel with room for 1. The page's connection sends `()` when it has written the last `ToPage`, and closes it when the page is gone. |
 | `to_page` | A channel with room for 1. The next message comes only after `wrote`. `run` closes it when nothing more comes. |
+| `ToPage.bytes` | If there are any, they go out as a binary message, and there is no text. |
 | `ToPage.ping` | A ping goes out before the text. |
 | `wake()` | Called after each message, when `to_page` closes, and when a message was taken from `from_page`, so that one that had no room can follow. |
 | `hang_up()` | The session is over: the connection ends at once, and what it still has for the page is dropped. |
@@ -27,11 +28,19 @@ provide { sign_in } {                                               // the page'
 With `serve`, `wake` is `post.wake()` and `hang_up` is `post.hang_up()`. On `.Woken` the page's thread:
 
 1. sends to `wrote`, if it had a message from `to_page` since the last time. `.Woken` comes only when everything before it is written.
-2. takes the next message from `to_page`, pings if asked, sends the text, and calls `post.wake()` itself to hear when that is written.
+2. takes the next message from `to_page`, pings if asked, sends the text or the bytes, and calls `post.wake()` itself to hear when that is written.
 
 It is a slow page that holds Herdr Core back this way: Herdr Core hears that output was used only once the page has it.
 
 **The page's thread must never wait for room in `from_page`.** It also writes, and the next command may be waiting for just that. Use `try_send`. While the channel is full, call `serve.socket.wait` in place of `serve.socket.next`: it goes on writing and leaves the browser's next message unread.
+
+## Output as bytes
+
+A page that opens its terminal with `output=bytes` gets output as binary messages instead of `terminal.frame`, a quarter shorter because there is no base64. `core/model/output.blood` writes and reads them. Everything else is text as before, and so is output for a page that doesn't ask. A page takes both, because the program may be older than the page.
+
+`burst.blood` decides which are packed too, with DEFLATE: what comes after 32 KiB without a pause of 20 ms, in pieces of 1 KiB to 1 MiB. Nothing waits for that, each piece is packed on its own, and nothing is kept between them.
+
+**Why only a burst:** how short a packed text gets says a little about what is in it. Somebody who sees the size of each encrypted message, and has a say in the text beside a secret, could try guesses until one packs better (CRIME and BREACH did that to web pages). What a program shows over and over in small pieces, such as a screen, an echo or a line of a log, is therefore never packed. Text that long bursts print again and again next to a secret still says a little. So don't pack anything else on the way to the page, and never what the person sends.
 
 ## Sign-in
 
@@ -85,6 +94,7 @@ The answer has to go out inside `guard`.
 
 - `session.blood` decides everything, without a socket or a clock, so the recordings can be replayed exactly.
 - `run.blood` waits for the page, Herdr Core and the time, and moves the bytes.
+- `burst.blood` decides which output is packed.
 - `sizes.blood` decides which page has a terminal's size.
 - `seen.blood` marks an agent's finished turn as seen, on connections of its own: one follows the terminal while the page is in view, one writes the mark.
 

@@ -62,7 +62,7 @@ def measure(path, name):
     home = program.page("/api/home")
     while not any(t in m for m in home.states() for t in [f'"{echo}"']): time.sleep(0.02)
     ids = {t["pane_id"]: t["terminal_id"] for w in json.loads(home.states()[-1])["core"]["home"]["workspaces"] for b in w["tabs"] for t in b["terminals"]}
-    at = lambda t, cols, rows, mode: f"/api/terminal?herdr=core&pane={t}&terminal={ids[t]}&cols={cols}&rows={rows}&mode={mode}"
+    at = lambda t, cols, rows, mode: f"/api/terminal?herdr=core&pane={t}&terminal={ids[t]}&cols={cols}&rows={rows}&mode={mode}&output=bytes"
     stop, answer = multiprocessing.Event(), multiprocessing.Queue()
     readers = [multiprocessing.Process(target=watch, args=(program, at(t, 120, 40, "observe"), stop, answer)) for t in floods]
     for r in readers: r.start()

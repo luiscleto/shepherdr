@@ -133,6 +133,7 @@ while true {
 ```
 
 - `serve.socket.send(mut x, text) -> bool` queues a text message. `next` writes it while it waits. A message that can't be written within 10 seconds closes the connection.
+- `serve.socket.send_bytes(mut x, bytes) -> bool` does the same with a binary message.
 - `.Woken` and `.TimedOut` come only when everything queued has been written. A slow browser therefore never piles up messages.
 - `serve.socket.wait(mut x, until)` is `next` without reading: it writes what is queued and answers `.Woken`, `.TimedOut` or `.Closed`. Use it while there is no place for another message, such as behind a slow Herdr Core. The browser then waits. Whoever makes room calls `post.wake()`. A lost connection is noticed; a browser that has only ended its side is noticed by `next`, after what it sent before. `pong_within` counts on meanwhile, and `next` looks at it, as today.
 - `serve.socket.ping(mut x) -> bool` sends a ping; `false` once the connection has ended. `Options.pong_within` closes a connection that stops answering them.
