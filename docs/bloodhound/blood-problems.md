@@ -1,6 +1,6 @@
 # Problems found in Blood
 
-Bloodhound uses Blood 0.0.25. Everything here is still so in 0.0.25, except 36, which is solved, and one row of the first table in 15. Each one has the smallest case we have and what we do instead. Nothing has been reported to the Blood project; that is up to the human.
+Bloodhound uses Blood 0.0.25. With 0.0.25, 36 is solved, and so is one row of the first table in 15; the rest is still so, as far as we checked. We looked up 5, 22, 27, 32, 33, 34, 39 and 42 only in Blood's source, and didn't try 16, 19 and 40 again. Each one has the smallest case we have and what we do instead. Nothing has been reported to the Blood project; that is up to the human.
 
 ## 1. Constant bytes can be returned only if they are valid text
 
