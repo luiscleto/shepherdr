@@ -1,8 +1,8 @@
 # The terminal
 
-The terminal of a terminal's page is [bloodterm](https://github.com/luiscleto/bloodterm) (MIT) 0.3.3, unchanged. Reader is the other view.
+The terminal of a terminal's page is [bloodterm](https://github.com/luiscleto/bloodterm) (MIT), unchanged. Reader is the other view.
 
-- `files.sh` gets the release, checks it against the checksum in the script, and takes what the page needs. Set `BLOODTERM` to the release's file to build without a network. Nothing of the release is in this repository.
+- `files.sh` gets the release, checks it against the checksum in the script, and takes what the page needs. A new version is two lines there, `version` and `sum`. Set `BLOODTERM` to the release's file to build without a network. Nothing of the release is in this repository.
 - `view.js` is all that knows bloodterm. The browser loads it, and with it the rest, once Home is drawn and it has nothing else to do, or at once when a terminal opens before that (`fetchTerminal` in `js/page.js`). If loading ahead fails, nobody hears of it, and opening a terminal asks again. If that fails too, the page says so and has only Reader (`TELL_FAILED` in `page/shell/screen.blood`).
 - `page/shell/screen.blood` is the page's side of it: what it is told, and what it tells.
 - **Size:** it says how much fits, and the page asks Herdr, once for each size. Every frame then says the size. A font that is more than 300 ms late can change what fits after the first text.

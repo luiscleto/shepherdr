@@ -28,7 +28,7 @@ fn Pages.of(move files: Vec<(str, std.bytes.Bytes)>) -> Pages {
             kept = name[5..dash].clone()
             name = name[dash + 1..name.len()].clone()
         }
-        // They have a folder of their own, because two are named like files of the page.
+        // They have a folder of their own, because one is named like a file of the page.
         if name.starts_with("bloodterm-") { name = "bloodterm/${name[10..name.len()]}" }
         // `app/gzip` made these. They follow their plain forms, because the names are sorted.
         if name.ends_with(".gz") {

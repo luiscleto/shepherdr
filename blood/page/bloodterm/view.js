@@ -41,7 +41,7 @@ export async function open(place, body, tell) {
   let struck, takes = false;
   const term = await openTerminal(place, {
     cols, rows, history, autofit: false, readOnly: true, theme: theme(),
-    fontFamily: FONT, fontSize: FONT_SIZE, paddingX: touch ? 2 : 8, minimumContrast: 4.5, cursorBlink: true,
+    fontFamily: FONT, fontSize: FONT_SIZE, paddingX: touch ? 2 : 8, minimumContrast: 4.5,
     words: { paste: PASTED },
     // Programs neither read nor change the clipboard.
     programCopies: false, schemes: ["http", "https"],

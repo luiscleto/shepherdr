@@ -127,7 +127,7 @@ class Visit:
 
     def ahead(self):
         tab = self.tab; came = "performance.getEntriesByType('resource').filter(e => e.name.includes('/bloodterm/')).length"
-        self.home(); self.so("a terminal's files come ahead", tab.until(f"document.fonts.check('14px \"IBM Plex Mono\"') && {came} > 24"), tab.js(came)); before = tab.js(came)
+        self.home(); self.so("a terminal's files come ahead", tab.until(f"document.fonts.check('14px \"IBM Plex Mono\"') && {came} > 4"), tab.js(came)); before = tab.js(came)
         self.show(); self.so("and opening it asks for none of them again", tab.js(came) == before, (before, tab.js(came)))
         held = self.hold("*/bloodterm/*"); self.home(); self.soon(held)
         for request in held(): tab.call("Fetch.failRequest", requestId=request, errorReason="ConnectionFailed")

@@ -388,7 +388,7 @@ export async function startPage(source, root) {
   // What the browser may refuse, such as storage that is turned off.
   const stored = (use) => { try { return use(); } catch { return undefined; } };
 
-  // Everything a terminal needs, at once: by itself the browser finds its scripts one after another.
+  // Everything a terminal needs, at once: by itself the browser asks for the module only once it has the script.
   // If this fails, nobody hears of it, and opening a terminal asks again.
   const fetchTerminal = () => {
     import("./bloodterm/preload.js").then((m) => m.preload()).catch(() => {});
