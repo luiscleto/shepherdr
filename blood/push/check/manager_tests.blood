@@ -18,14 +18,16 @@ priv layer Nowhere(calls: std.sync.Atomic<u64>): std.sys.Net needs { std.sys.Net
     ..
 }
 
-/// How many connections are tried for these browsers while many things happen.
+/// How many connections are tried for these browsers while many things happen. Only the first event is sure
+/// to get one of the 32 places: which others do depends on how fast the senders are.
 priv fn calls_after(m: push.Manager, notes: Notes, calls: std.sync.Atomic<u64>, names: Vec<str>, stops: bool) -> u64
     needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } {
     provide { Noted(notes), Names(names), Authority(""), OnlyOne(), Nowhere(calls) } {
         scope {
+            m.trusted("Phone")
             let t = fork { m.run() }
             let others = fork { for _ in 0..200 { m.shared(.None, "") } }
-            for _ in 0..200 { m.trusted("Phone") }
+            for _ in 0..199 { m.trusted("Phone") }
             others.join_ok()
             if stops { m.stop() } else { m.finish() }
             t.join_ok()
@@ -62,11 +64,12 @@ test "who gets a notification" {
             // Everything that happened is told once, sent or not.
             assert count(lines, "DEBUG Notification candidate enqueued") + count(lines, "INFO Notification candidate dropped") == 401
             assert lines.len() >= 802
+            // `usual` has trusted devices but not shared files.
+            let chosen = count(lines, "DEBUG Notification candidate enqueued event_kind=trusted_sign_in_added")
+            assert chosen > 0
             if owner == TWO || names == "127.0.0.1" { assert got == 0 }
-            if owner == ONE && names == "8.8.8.8" && !stops {
-                // `usual` has trusted devices but not shared files.
-                assert got > 0 && count(lines, "INFO Notification push failed") == got
-            }
+            // `finish` forgets nothing that has a place, and nothing is sent twice.
+            if owner == ONE && names == "8.8.8.8" && !stops { assert got == chosen && count(lines, "INFO Notification push failed") == chosen }
         }
     } } }
 }

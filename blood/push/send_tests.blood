@@ -85,8 +85,9 @@ test "answers, whole and in pieces" {
     }
 }
 
-priv layer Later(by: u64): std.sys.Clock needs { std.sys.Clock } {
-    fn now() -> u64 { std.sys.Clock.now() + by }
+/// The clock stands still, at so many seconds.
+priv layer At(seconds: u64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { seconds * SECOND }
     ..
 }
 
@@ -96,15 +97,17 @@ test "one notification a minute for a ticket" {
     provide { std.sys.Host } {
         let m = Manager.new(Store.unavailable(""))
         defer m.close()
-        assert take_turn(m, about(5, .TicketCommented), "a")
-        assert !take_turn(m, about(5, .TicketFinished), "a")
-        assert take_turn(m, about(5, .TicketFinished), "b") && take_turn(m, about(6, .TicketOpen), "a")
-        for c in [Choice.TicketForYou, .TicketAssigned, .TicketCreated, .TicketStopped] { assert take_turn(m, about(5, c), "a") && take_turn(m, about(5, c), "a") }
-        // It wasn't sent.
-        give_back(m, about(5, .TicketCommented), "a")
-        assert take_turn(m, about(5, .TicketDropped), "a") && !take_turn(m, about(5, .TicketDropped), "a")
-        assert !take_turn(m, about(6, .TicketOpen), "a")
-        provide { Later(59 * SECOND) } { assert !take_turn(m, about(5, .TicketOpen), "a") }
-        provide { Later(60 * SECOND) } { assert take_turn(m, about(5, .TicketOpen), "a") }
+        provide { At(1000) } {
+            assert take_turn(m, about(5, .TicketCommented), "a")
+            assert !take_turn(m, about(5, .TicketFinished), "a")
+            assert take_turn(m, about(5, .TicketFinished), "b") && take_turn(m, about(6, .TicketOpen), "a")
+            for c in [Choice.TicketForYou, .TicketAssigned, .TicketCreated, .TicketStopped] { assert take_turn(m, about(5, c), "a") && take_turn(m, about(5, c), "a") }
+            // It wasn't sent.
+            give_back(m, about(5, .TicketCommented), "a")
+            assert take_turn(m, about(5, .TicketDropped), "a") && !take_turn(m, about(5, .TicketDropped), "a")
+            assert !take_turn(m, about(6, .TicketOpen), "a")
+        }
+        provide { At(1059) } { assert !take_turn(m, about(5, .TicketOpen), "a") }
+        provide { At(1060) } { assert take_turn(m, about(5, .TicketOpen), "a") }
     }
 }
