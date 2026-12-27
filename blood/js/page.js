@@ -363,7 +363,8 @@ export async function startPage(source, root) {
         }
         case 92: post(u32(), str(), str(), "DELETE"); break;
         case 93: push(u32(), u8(), raw(u32()).slice()); break;
-        // A view that a script of its own draws. That comes from the server only now.
+        case 96: if (u8() === 1) whenIdle(fetchTerminal); else fetchTerminal(); break;
+        // A view that a script of its own draws.
         case 97: { const number = u32(), body = raw(u32()).slice(); openTerminal(number, n, body); break; }
         case 98: { const number = u32(), word = u32(), body = raw(u32()).slice(); terminals.get(number)?.then((t) => { if (terminals.has(number)) t?.take[word](body); }); break; }
         case 99: { const number = u32(); terminals.get(number)?.then((t) => t?.close()); terminals.delete(number); break; }
@@ -387,10 +388,22 @@ export async function startPage(source, root) {
   // What the browser may refuse, such as storage that is turned off.
   const stored = (use) => { try { return use(); } catch { return undefined; } };
 
+  // Everything a terminal needs, at once: by itself the browser finds its scripts one after another.
+  // If this fails, nobody hears of it, and opening a terminal asks again.
+  const fetchTerminal = () => {
+    import("./bloodterm/preload.js").then((m) => m.preload()).catch(() => {});
+    import("./bloodterm/view.js").then((m) => m.prepare()).catch(() => {});
+  };
+  // Safari has no way to ask for an idle moment.
+  const whenIdle = (act) => { if (window.requestIdleCallback) requestIdleCallback(act); else setTimeout(act, 500); };
   // Its script comes apart from the page's. Without it the module says so, and has only Reader.
   const openTerminal = (number, place, body) => {
+    fetchTerminal();
+    // WebKit never asks again for a script that it once failed to get, but the server has the same
+    // files at a second address.
+    const script = import("./bloodterm/view.js").catch(() => import("./bloodterm/again/view.js"));
     const tell = (kind, bytes) => { if (terminals.has(number)) deliver(news(SAID).u32(number).u32(kind).bytes(bytes)); };
-    terminals.set(number, import("./bloodterm/view.js").then((m) => (terminals.has(number) ? m.open(place, body, tell) : undefined)).catch((error) => {
+    terminals.set(number, script.then((m) => (terminals.has(number) ? m.open(place, body, tell) : undefined)).catch((error) => {
       console.error(error);
       tell(FAILED, new Uint8Array(Uint16Array.of(place.clientWidth, place.clientHeight).buffer));
     }));

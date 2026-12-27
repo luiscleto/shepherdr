@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """What page/bloodterm/view.js promises, on the whole page with a real Herdr Core: a double tap on a
 link opens and copies nothing unread, every way to paste is marked, a key held since before types
-nothing, watching sends nothing, a terminal waits for its styles, and nothing keeps watching a page
-that was left. The fingers are Chromium's own touch events.
+nothing, watching sends nothing, a terminal waits for its styles, its files come ahead and may fail to,
+no size is told twice, and nothing keeps watching a page that was left. The fingers are Chromium's own touch events.
 
     terminal.py ANY BLOOD_PROGRAM HERDR_CORE NEW_FOLDER PORT CHROMIUM
 
@@ -110,12 +110,36 @@ class Visit:
 
     def styles(self):
         """Another terminal opens while the first one's styles are still on their way."""
-        self.home(); usual = self.sizes_of(); self.home(); tab = self.tab; tab.call("Fetch.enable", patterns=[{"urlPattern": "*terminal.css"}]); tab.call("Network.setCacheDisabled", cacheDisabled=True); tab.events.clear()
-        held = lambda: [e["params"]["requestId"] for e in tab.events if e["method"] == "Fetch.requestPaused"]; self.to(PLACE); end = time.monotonic() + 8
-        while not held() and time.monotonic() < end: tab.js("1"); time.sleep(0.05)
+        self.home(); usual = self.sizes_of(); tab = self.tab; held = self.hold("*/bloodterm/terminal.css"); self.home(); self.to(PLACE); self.soon(held)
         self.to(""); time.sleep(0.3); self.to(PLACE); time.sleep(1); self.so("a terminal waits for its styles", held() and tab.js("sizes.length === 0 && !document.querySelector('.bt-content')"), (held(), tab.js("sizes")))
         for request in held(): tab.call("Fetch.continueRequest", requestId=request)
         assert tab.until(SHOWS), tab.text(); time.sleep(0.8); sizes = tab.js("sizes"); tab.call("Fetch.disable"); self.so("and then has its usual size", {tuple(s) for s in sizes} == usual, (sizes, usual))
+
+    def hold(self, address):
+        """Keeps what is at this address from coming. Gives what looks for those that wait."""
+        self.tab.call("Fetch.enable", patterns=[{"urlPattern": address}]); self.tab.call("Network.setCacheDisabled", cacheDisabled=True); self.tab.events.clear()
+        return lambda: [e["params"]["requestId"] for e in self.tab.events if e["method"] == "Fetch.requestPaused"]
+
+    def soon(self, look):
+        end = time.monotonic() + 8
+        while not look() and time.monotonic() < end: self.tab.js("1"); time.sleep(0.05)
+        return look()
+
+    def ahead(self):
+        tab = self.tab; came = "performance.getEntriesByType('resource').filter(e => e.name.includes('/bloodterm/')).length"
+        self.home(); self.so("a terminal's files come ahead", tab.until(f"document.fonts.check('14px \"IBM Plex Mono\"') && {came} > 24"), tab.js(came)); before = tab.js(came)
+        self.show(); self.so("and opening it asks for none of them again", tab.js(came) == before, (before, tab.js(came)))
+        held = self.hold("*/bloodterm/*"); self.home(); self.soon(held)
+        for request in held(): tab.call("Fetch.failRequest", requestId=request, errorReason="ConnectionFailed")
+        time.sleep(0.5); self.so("if they fail to, nobody hears of it", "Engine" in tab.text() and not tab.thrown(), tab.text()); tab.call("Fetch.disable"); self.show(); self.so("and a terminal opens as usual", True)
+
+    def one_size(self):
+        self.home(); usual = self.sizes_of(); tab = self.tab; tab.js("sizes.length = 0; for (let i = 0; i < 3; i++) document.fonts.dispatchEvent(new Event('loadingdone'))"); time.sleep(0.5)
+        self.so("the same size again isn't told", tab.js("sizes") == [], tab.js("sizes"))
+        # The font is so late that the first text can't wait for it.
+        held = self.hold("*.woff2"); self.home(); tab.js("sizes.length = 0"); self.to(PLACE); self.so("the first text doesn't wait for its font", self.soon(held) and tab.until(SHOWS), tab.text()); time.sleep(0.5)
+        for request in held(): tab.call("Fetch.continueRequest", requestId=request)
+        time.sleep(1); sizes = tab.js("sizes"); tab.call("Fetch.disable"); self.so("and a late font changes the size once at most", {tuple(sizes[-1])} == usual and len(sizes) <= 2 and len({tuple(s) for s in sizes}) == len(sizes), (sizes, usual))
 
     def sizes_of(self): self.tab.js("sizes.length = 0"); self.show(); return {tuple(s) for s in self.tab.js("sizes")}
 
@@ -123,7 +147,7 @@ class Visit:
         try:
             self.show()
             if self.tab.phone: self.links()
-            self.pastes(); self.slants(); self.keys(); self.watches(); self.to(""); time.sleep(0.5); self.leaves(); self.styles()
+            self.pastes(); self.slants(); self.keys(); self.watches(); self.to(""); time.sleep(0.5); self.leaves(); self.styles(); self.ahead(); self.one_size()
         except Exception: self.so("the way goes to its end", False, traceback.format_exc()[-1500:])
         self.so("no errors", not self.tab.thrown(), self.tab.thrown()[:1])
 

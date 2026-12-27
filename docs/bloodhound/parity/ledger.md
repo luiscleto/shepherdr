@@ -870,7 +870,7 @@ Also in no row: a sign-out keeps the last terminal and Home's filter, as today (
 | FULL-02 | its part | one-terminal. Set in `view.js`; looked at, not compared dot by dot |  |
 | FULL-03 | difference | one-terminal. Alt+click doesn't move the cursor. The rest looked at |  |
 | FULL-04 | program | one-terminal, with both Herdrs. The columns: FULL-18 |  |
-| FULL-05 | its part | one-terminal. bloodterm waits for the fonts; read in its source |  |
+| FULL-05 | its part | one-terminal. bloodterm waits for the fonts, since 0.3.3 at most 300 ms; `app/check/terminal.py` with a late font |  |
 | FULL-06 | its part | one-terminal |  |
 | FULL-07 | its part | one-terminal |  |
 | FULL-08 | its part | one-terminal. Set in `view.js`; looked at, not compared dot by dot |  |

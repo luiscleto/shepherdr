@@ -205,6 +205,30 @@ test "a terminal's address opens it once Home says that it is there" {
     assert gone.p.term.is_none() && whole(gone.p.d, page.dom.ROOT).contains("This terminal is no longer here.")
 }
 
+/// Whether the browser was told to fetch what a terminal needs, now (0) or when it is idle (1).
+fn Browser.fetches(mut b: Browser, quiet: u8) -> bool {
+    let all = std.mem.replace(mut b.p.d.out.bytes, std.bytes.Bytes.new())
+    has_text(all.view_of(), [96, 0, 0, 0, 0, quiet])
+}
+
+test "what a terminal needs is fetched after Home, or at once where the address names one" {
+    let b = started("")
+    b.fetched(404)
+    assert !b.fetches(0) && !b.fetches(1)
+    b.said(1, one_terminal())
+    assert b.fetches(1)
+    b.said(1, one_terminal().replace("the shell", "another"))
+    assert !b.fetches(1)
+    let straight = started("#terminal=t1&herdr=core")
+    assert !straight.fetches(0)
+    straight.fetched(404)
+    assert straight.fetches(0)
+    // Nobody is signed in.
+    let out = started("#terminal=t1&herdr=core")
+    out.fetched(401)
+    assert !out.fetches(0)
+}
+
 /// The terminal's connection reports that it opened (0), said `text` (1), or closed (3).
 fn Browser.wired(mut b: Browser, kind: u8, text: str) {
     let r = b.head(114)

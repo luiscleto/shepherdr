@@ -60,6 +60,7 @@ for path, data in {**files, "/": files["/index.html"], "/no/such/file": files["/
     status, h, body = ask(path, "POST", Accept_Encoding="gzip", If_None_Match=plain["etag"])
     check(f"{path} POST as before", status == 405 and not {"etag", "vary", "content-encoding"} & set(h), status)
     check(f"{path} q=0", "content-encoding" not in ask(path, Accept_Encoding="br, gzip;q=0")[1])
+check("a second address for the terminal's files", all(ask(p.replace("/bloodterm/", "/bloodterm/again/"))[2] == d for p, d in files.items() if p.startswith("/bloodterm/")))
 check("each content has its own tags", all(len(d) == 1 for d in tags.values()))
 for path in "/healthz", "/api/none":
     h = ask(path, Accept_Encoding="gzip")[1]

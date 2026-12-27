@@ -9,6 +9,7 @@ const PASTED = "Paste";
 // How long the bar about a link shows its address before a press on it counts, in ms: longer than a
 // double tap. As DOUBLE_TAP in page/shell/taps.blood.
 const READABLE = 600;
+const FONT = '"IBM Plex Mono", "Cascadia Mono", monospace', FONT_SIZE = 14;
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 
 // Each terminal waits until they are there, also one that opens while they load for another.
@@ -19,6 +20,9 @@ const styles = () => loading ??= new Promise((done, failed) => {
   link.onerror = () => { link.remove(); loading = undefined; failed(new Error("no styles")); };
   document.head.append(link);
 });
+
+// The styles and the font, before a terminal opens.
+export const prepare = () => Promise.all([styles(), ...["", "bold "].map((weight) => document.fonts.load(`${weight}${FONT_SIZE}px ${FONT}`))]);
 
 const theme = () => {
   // This theme is made after bloodterm's own, which it has without being told.
@@ -37,7 +41,7 @@ export async function open(place, body, tell) {
   let struck, takes = false;
   const term = await openTerminal(place, {
     cols, rows, history, autofit: false, readOnly: true, theme: theme(),
-    fontFamily: '"IBM Plex Mono", "Cascadia Mono", monospace', fontSize: 14, paddingX: touch ? 2 : 8, minimumContrast: 4.5, cursorBlink: true,
+    fontFamily: FONT, fontSize: FONT_SIZE, paddingX: touch ? 2 : 8, minimumContrast: 4.5, cursorBlink: true,
     words: { paste: PASTED },
     // Programs neither read nor change the clipboard.
     programCopies: false, schemes: ["http", "https"],
@@ -89,6 +93,7 @@ export async function open(place, body, tell) {
   });
   // A tap on a link opens a bar over the last rows, perhaps right under the finger. The rest of a
   // double tap must not press its buttons, because nobody has read the address yet.
+  // bloodterm waits as long, but counts until the finger leaves, so one that stays down would press.
   const bar = place.querySelector(".bt-card");
   let shown = 0, down;
   const reading = new MutationObserver(() => { shown = performance.now(); });

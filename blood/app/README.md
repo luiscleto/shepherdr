@@ -77,6 +77,7 @@ python3 app/check/keyboard.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NE
 python3 app/check/message.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $HERDR $CHROMIUM   # the message box over the terminal and in Reader, on a phone, with both Herdrs; a folder after it for pictures
 python3 app/check/typing.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $HERDR $CHROMIUM   # letters change nothing around the terminal on a phone, what is tapped meanwhile goes after them, and what is typed after a key behind it, with both Herdrs
 python3 app/check/terminal.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $CHROMIUM   # links, pastes, held keys and watching in the terminal itself, on a phone and a computer
+python3 app/check/opening.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $CHROMIUM 200 4 5   # measures how long a terminal takes to show its text, on a slow line and processor
 python3 app/check/search.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $HERDR $CHROMIUM   # Search in a terminal, with a finger and a mouse, with both Herdrs, and how far back it finds something; a folder after it for pictures
 python3 app/check/upload_folders.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $HERDR   # their folders and records, also damaged ones and each other's
 python3 app/check/flood.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310      # speed under a flood; needs a quiet machine

@@ -1,11 +1,12 @@
 # The terminal
 
-The terminal of a terminal's page is [bloodterm](https://github.com/luiscleto/bloodterm) (MIT) 0.3.2, unchanged. Reader is the other view.
+The terminal of a terminal's page is [bloodterm](https://github.com/luiscleto/bloodterm) (MIT) 0.3.3, unchanged. Reader is the other view.
 
 - `files.sh` gets the release, checks it against the checksum in the script, and takes what the page needs. Set `BLOODTERM` to the release's file to build without a network. Nothing of the release is in this repository.
-- `view.js` is all that knows bloodterm. The browser loads it, and with it the rest, with the first terminal's page, also when Reader shows. If that fails, the page says so and has only Reader (`TELL_FAILED` in `page/shell/screen.blood`).
+- `view.js` is all that knows bloodterm. The browser loads it, and with it the rest, once Home is drawn and it has nothing else to do, or at once when a terminal opens before that (`fetchTerminal` in `js/page.js`). If loading ahead fails, nobody hears of it, and opening a terminal asks again. If that fails too, the page says so and has only Reader (`TELL_FAILED` in `page/shell/screen.blood`).
 - `page/shell/screen.blood` is the page's side of it: what it is told, and what it tells.
-- **Size:** it says how much fits, and the page asks Herdr. Every frame then says the size.
+- **Size:** it says how much fits, and the page asks Herdr, once for each size. Every frame then says the size. A font that is more than 300 ms late can change what fits after the first text.
+- **WebGPU:** if the graphics card takes longer than 100 ms, the first text is page text, and WebGPU takes over when it is ready.
 - **Answers:** what the person does goes to the program as it is. Of what the terminal answers by itself only four things go on, each written anew in a strict form (`page/shell/answers.blood`): whether a picture could be shown, where the cursor is, the focus, and the size. The size goes out only while this page controls, after it asked Herdr for that very size (`TermPage.tell_size`). Herdr answers everything else.
 - **Pasting:** the page marks everything a person pastes as a paste, whether the program asked or not, so a shell doesn't run its lines (`wrap_paste` in `page/reader`). Only the message that a computer gets ready for a file goes through the terminal's own paste, which marks it if the program asked.
 - **Links:** a tapped link shows its address in a bar of the terminal. A press there counts only once that has been readable for a moment, so a double tap opens nothing unread.

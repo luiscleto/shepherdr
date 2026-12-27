@@ -62,6 +62,13 @@ fn Pages.answer(p: Pages, mut x: serve.Exchange) needs { serve.Wire } {
     let name = serve.clean(x.path())
     if name.len() > 0 && name.byte(0) == 47 { name.consume(1) }
     if serve.starts(name, b"api/") { x.error(404, "404 page not found"); return }
+    // The same files at a second address: see `openTerminal` in `js/page.js`.
+    if serve.starts(name, b"bloodterm/again/") {
+        let first = std.bytes.Bytes.new()
+        first.push_str("bloodterm/")
+        first.push_bytes(name.view_of()[16..name.len()])
+        name = first
+    }
     let at = p.find(name) ?? (p.find(b"index.html") ?? p.all.len())
     if at >= p.all.len() {
         x.error(503, "Browser assets are not built. Run the production build first.")

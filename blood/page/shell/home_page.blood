@@ -31,6 +31,8 @@ fn Page.upkeep(mut p: Page, how: Reopen) {
             p.live.active = true
             p.live.started = p.a.now
             p.d.out.connect(p.a.sockets, "/api/home?tickets=5")
+            // The terminal in the address opens as soon as the first state is there.
+            if p.raw == "" && read_route(p.hash).is_some() { p.d.out.fetch_terminal(false) }
             p.plan_check()
         }
     }
@@ -81,7 +83,8 @@ fn Page.home_wire(mut p: Page, wire: page.dom.Wire) {
 /// Gives whether the message is right.
 priv fn Page.home_text(mut p: Page, text: str) -> bool {
     let was = p.live.reach(p.a.now) == page.home.Reach.Current
-    let same = p.raw != "" && text == p.raw
+    let first = p.raw == ""
+    let same = !first && text == p.raw
     if !same {
         if core.model.home.read_heartbeat(text).is_some() {
             p.live.valid(p.a.now)
@@ -100,6 +103,7 @@ priv fn Page.home_text(mut p: Page, text: str) -> bool {
     p.live.valid(p.a.now)
     let moved = p.settle_side()
     if !same || moved || !was { p.draw() }
+    if first { p.d.out.fetch_terminal(true) }
     true
 }
 

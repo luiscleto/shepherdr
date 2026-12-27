@@ -578,6 +578,13 @@ pub fn Out.push(mut o: Out, key: u32, act: PushAct, public_key: [u8]) {
     o.str(public_key)
 }
 
+/// Has the browser fetch what a terminal needs, so that the first one opens at once. With `quiet`
+/// that waits until the browser has nothing else to do. More than once does nothing.
+pub fn Out.fetch_terminal(mut o: Out, quiet: bool) {
+    o.op(96, NONE)
+    o.bytes.push_byte(if quiet { 1 } else { 0 })
+}
+
 /// Opens a terminal in `n` as `view`. What it has to say is reported as `Said`.
 pub fn Out.open_terminal(mut o: Out, view: u32, n: Node, setup: str) {
     o.key(97, n, view)

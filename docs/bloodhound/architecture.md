@@ -8,7 +8,7 @@ Shepherdr is one program on your machine. It shows your Herdrs on a page and pas
 
 - **Shepherdr** listens only on the machine's loopback address. The HTTPS in front of it is somebody else's, such as Tailscale Serve.
 - **The page** is inside the program. Its logic is WebAssembly made from Blood; a small JavaScript file passes on what happens in the browser and draws what it is told.
-- **The terminal** on that page is [bloodterm](https://github.com/luiscleto/bloodterm) 0.3.2, a program of its own: JavaScript and WebAssembly that the build downloads and checks. The browser loads it when you first open a terminal. If it can't start there, the page says so and shows the terminal in Reader.
+- **The terminal** on that page is [bloodterm](https://github.com/luiscleto/bloodterm) 0.3.3, a program of its own: JavaScript and WebAssembly that the build downloads and checks. The browser loads it once Home is drawn, or when you open a terminal before that. If it can't start there, the page says so and shows the terminal in Reader.
 - **Herdr Core and the Herdr TUI** are followed at the same time, each over its own socket. A terminal of the TUI is opened with the `herdr` command. When a Herdr says that something changed, Shepherdr reads its whole state again and sends the page the whole of Home.
 - **Agents** reach Shepherdr with `shepherdr share` and `shepherdr ticket`, over a socket that only your account can open.
 
