@@ -559,7 +559,7 @@ export async function startPage(source, root) {
     // The message box, and the panel for files after it. At most one of them shows.
     const box = input.parentElement, panel = box.nextElementSibling, room = scroll.parentElement;
     const open = () => [box, panel].find((el) => !el.hidden);
-    let was = open(), settling;
+    let was, settling;
     const slide = () => {
       const covered = n.offsetHeight - scroll.offsetHeight;
       n.style.top = covered > 0 ? `${-Math.max(0, Math.min(covered, endOfText(n) - scroll.offsetHeight))}px` : "0";
@@ -583,7 +583,9 @@ export async function startPage(source, root) {
     for (const el of [room, scroll, box, panel, n]) sizes.observe(el);
     const lines = new MutationObserver(() => { if (n.offsetHeight > scroll.offsetHeight) slide(); });
     lines.observe(n, { childList: true, characterData: true, subtree: true });
-    fit();
+    // What comes with the page is still to come, such as the row of the agent's keys, and the terminal
+    // measures its room before the browser tells of a new size. A program would hear of two.
+    queueMicrotask(() => { was = open(); fit(); });
   };
   const fileAt = (id) => `/api/shared/${encodeURIComponent(id)}`;
   // Asking for each address again, past the browser's copy, gets a refusal in its place. A few files
