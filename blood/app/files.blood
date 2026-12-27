@@ -267,7 +267,7 @@ priv fn App.keep_and_type(a: App, manager: uploads.Manager, of_core: bool, send:
             match incoming.with({ mut i => try i.more(a, visit, mut x, mut extra, 1) }) {
                 .Ok(0) => a.type_paths(of_core, send, agent, visit, batch, mut x)
                 .Ok(_) => uploads.not_sent("files were not sent because the request body is longer than its files")
-                .Err(e) => uploads.Sent { outcome: .NotSent, problem: .Some(uploads.Problem { text: e.text, unread: true }) }
+                .Err(e) => uploads.Sent { outcome: .NotSent, problem: .Some(uploads.Problem { text: e.text.clone(), unread: true }) }
             }
         })
 }

@@ -517,7 +517,7 @@ priv fn View.ask_delete_one(mut v: View, mut d: page.dom.Tree, tickets: Vec<page
     for f in v.named.clone() {
         if f.id != id { continue }
         let copy: Vec<page.tickets.El> = [page.tickets.words("This removes Shepherdr's copy for every device. The file the agent shared from stays where it was.")]
-        v.ask_delete(mut d, tickets, "Delete ${f.name}?", copy, "Delete", [f.id])
+        v.ask_delete(mut d, tickets, "Delete ${f.name}?", copy, "Delete", [f.id.clone()])
     }
 }
 

@@ -287,10 +287,10 @@ priv fn cases(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoE
             let r = herdr.core.Read { id: "c", version: "0.1.23", terminals: l.terminals.clone(), document: core.json.Raw { doc: std.bytes.of_str(c[3]) }, window }
             let p = herdr.core.project(r, "/home/person", { folder => if folder.contains("repo") { "/r$folder" } else { "" } })?
             let text = core.text.owned((core.json.write(p.home, .Compact) ?? std.bytes.Bytes.new()).view_of())
-            for s in p.snapshot.spaces { text = "$text\tspace${row([s.id, s.label, "${s.number}"])}" }
-            for t in p.snapshot.tabs { text = "$text\ttab${row([t.space, t.id, t.name, "${t.number}", "${t.panes}"])}" }
-            for x in p.snapshot.panes { text = "$text\tpane${row([x.space, x.tab, x.address, x.terminal_id, x.folder, x.title])}" }
-            for a in p.snapshot.agents { text = "$text\tagent${row([a.space, a.tab, a.address, a.terminal_id, "${a.status}"])}" }
+            for s in p.snapshot.spaces { text = "$text\tspace${row([s.id.clone(), s.label.clone(), "${s.number}"])}" }
+            for t in p.snapshot.tabs { text = "$text\ttab${row([t.space.clone(), t.id.clone(), t.name.clone(), "${t.number}", "${t.panes}"])}" }
+            for x in p.snapshot.panes { text = "$text\tpane${row([x.space.clone(), x.tab.clone(), x.address.clone(), x.terminal_id.clone(), x.folder.clone(), x.title.clone()])}" }
+            for a in p.snapshot.agents { text = "$text\tagent${row([a.space.clone(), a.tab.clone(), a.address.clone(), a.terminal_id.clone(), "${a.status}"])}" }
             for t in l.terminals {
                 let end = herdr.core.ends_with(l.terminals, t.address)
                 end.sort()

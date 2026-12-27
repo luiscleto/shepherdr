@@ -60,7 +60,7 @@ install -m 0755 "${archive%.tar.gz}/shepherdr" "$HOME/.local/bin/shepherdr"
 
 ### Build it
 
-- **Needs:** [Blood 0.0.23](https://github.com/anomalyco/blood#readme), which there isn't for Intel Macs, Clang 16 or later with `wasm-ld` (in a package often named `lld`, also with Homebrew: Apple's tools don't have it), Git, Bash, `curl`, `tar`, and the network the first time.
+- **Needs:** [Blood 0.0.25](https://github.com/anomalyco/blood#readme), which there isn't for Intel Macs, Clang 16 or later with `wasm-ld` (in a package often named `lld`, also with Homebrew: Apple's tools don't have it), Git, Bash, `curl`, `tar`, and the network the first time.
 - **Intel and AMD:** Haswell, Zen, or newer. Set `BLOOD_CPU=generic` when building for an older one.
 
 From a checkout of this repository, into a folder that doesn't exist yet:

@@ -289,7 +289,7 @@ priv fn share_file(mut t: Talk, path: [u8], ticket: i64) -> Ended needs { std.sy
         .Err(e) => {
             about(path, match e.kind {
                 .NotFound => " wasn't shared: there's no such file."
-                .Denied => " wasn't shared: you can't read it."
+                .Denied | .NotPermitted => " wasn't shared: you can't read it."
                 _ => " wasn't shared: open ${core.text.owned(path)}: ${core.folder.words(e)}."
             })
             return .NotShared

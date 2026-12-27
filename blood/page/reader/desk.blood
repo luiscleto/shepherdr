@@ -590,7 +590,7 @@ pub fn Desk.key_done(mut k: Desk, mut d: page.dom.Tree, saved: Saved, number: u6
     k.active = .None
     k.is_key = false
     k.state = if r == .Unknown { .Uncertain } else { .Ready }
-    if r == .Accepted { for x in std.mem.take(mut k.kept) { k.wants.push(.Kept { text: x.0, typed: x.1 }) } }
+    if r == .Accepted { for x in std.mem.take(mut k.kept) { k.wants.push(.Kept { text: x.0.clone(), typed: x.1 }) } }
     let more = k.drop_kept()
     if k.sheet.result(mut d, saved, r, more) { k.close_sheet(mut d) }
 }

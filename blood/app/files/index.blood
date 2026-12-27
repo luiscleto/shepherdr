@@ -15,7 +15,7 @@ pub fn parts(file: u64) -> u64 {
     }
 }
 
-/// Appends one piece. Blood 0.0.23 refuses to return constant bytes that aren't valid text.
+/// Appends one piece. Blood 0.0.25 refuses to return constant bytes that aren't valid text.
 pub fn push_part(mut out: std.bytes.Bytes, file: u64, piece: u64) {
     match (file, piece) {
         _ => {}

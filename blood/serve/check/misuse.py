@@ -8,7 +8,7 @@ BLOOD, SOURCES, FOLDER = sys.argv[1:4]
 os.mkdir(FOLDER)
 for name in ["core", "serve"]: shutil.copytree(f"{SOURCES}/{name}", f"{FOLDER}/{name}")
 os.mkdir(f"{FOLDER}/misuse")
-open(f"{FOLDER}/workspace.blood", "w").write('Workspace {\n    toolchain: "0.0.23"\n    members: ["core", "core/tables", "serve", "misuse"]\n}\n')
+open(f"{FOLDER}/workspace.blood", "w").write('Workspace {\n    toolchain: "0.0.25"\n    members: ["core", "core/tables", "serve", "misuse"]\n}\n')
 open(f"{FOLDER}/misuse/package.blood", "w").write('''Package {
     name: "misuse"
     entry: "misuse.main"
