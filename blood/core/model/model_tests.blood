@@ -345,8 +345,12 @@ priv fn noise(n: u8) -> Vec<u8> {
 test "output as bytes comes out as it went in, packed or not" {
     let long = "a line that comes again and again\r\n".repeat(200)
     let odd: Vec<u8> = [(i * 197 >> 3 & 255).to_u8() for i in 0..5000u64]
+    // Nothing in it comes twice, so packing makes it longer.
+    let r = std.rand.seeded(7)
+    let random: Vec<u8> = [r.below(256).to_u8() for _ in 0..5000u64]
+    assert piece(1, random).pack(noise(0)).len() > piece(1, random).pack([]).len() + 5
     let nothing: Vec<u8> = []
-    for data in [nothing, [0u8], std.bytes.of_str("x"), std.bytes.of_str(long), odd, Vec.filled<u8>(core.model.terminal.MOST_PACKED, 7), Vec.filled<u8>(core.model.terminal.MOST_PACKED + 1, 7)] {
+    for data in [nothing, [0u8], std.bytes.of_str("x"), std.bytes.of_str(long), odd, random, Vec.filled<u8>(core.model.terminal.MOST_PACKED, 7), Vec.filled<u8>(core.model.terminal.MOST_PACKED + 1, 7)] {
         let plain = piece(1, data).pack([])
         assert unpacked(0, plain) == .Ok(data.clone()) && plain.len() == data.len() + 13
         let packs = data.len() >= 4090 && data.len() <= core.model.terminal.MOST_PACKED
