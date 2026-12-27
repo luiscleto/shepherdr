@@ -1,4 +1,5 @@
-/// Many people sign in, sign out, are removed and run out of time at once, with slow pages open.
+/// Many people sign in, sign out, are removed and run out of time at once, with slow pages open and
+/// beside somebody whose sign-out can't finish.
 namespace access
 
 /// Numbers that look random and are the same for the same seed.
@@ -62,8 +63,12 @@ priv fn phone_of(m: Manager, device: str, is_revoked: std.sync.Atomic<u64>, is_d
     }
 }
 
-/// A page that sends until it can't. Now and then it is stuck, until its connection ends.
-priv fn page_of(m: Manager, doors: Doors<TestPage>, who: Identity, is_over: std.sync.Atomic<u64>, seen: Seen, seed: u64) needs { std.sys.Clock } {
+/// Far longer than anything here takes, also on a slow machine
+priv const STUCK: u64 = 30_000_000_000
+
+/// A page that sends until it can't. Now and then it is stuck, until its connection ends. If nothing
+/// ends that, it is noted as failed.
+priv fn page_of(m: Manager, doors: Doors<TestPage>, who: Identity, is_over: std.sync.Atomic<u64>, seen: Seen, seed: u64) needs { std.sys.Clock, std.sys.Stdio } {
     let dice = Dice { state: seed }
     let gone = std.sync.Shared.new(std.sync.WaitFlag.new())
     if doors.enter(m, who, TestPage { gone: gone.share() }) is .Some(seat) {
@@ -71,7 +76,10 @@ priv fn page_of(m: Manager, doors: Doors<TestPage>, who: Identity, is_over: std.
         while goes {
             let kind = dice.below(40)
             goes = seat.send() {
-                if kind == 0 { let _ = gone.with { f => f.wait_timeout(20_000_000_000) } }
+                if kind == 0 && !(gone.with { f => f.wait_timeout(STUCK) }) {
+                    std.sys.Stdio.eprintln("a stuck page was not cut off")
+                    let _ = seen.failed.fetch_add(1, .SeqCst)
+                }
                 work(is_over, seen, kind)
                 true
             }
@@ -89,13 +97,19 @@ priv fn leave_as(m: Manager, who: Identity, may_be_over: bool) needs { core.owne
     if done is .Err(n) && !(may_be_over && n == .SignIn) { fail n.clone() }
 }
 
-/// One person, who signs in again and again until `end`.
+priv const PEOPLE: u64 = 12
+/// How many sign-ins of each person end at least, however long that takes
+priv const ROUNDS: u64 = 5
+
+/// One person, who signs in again and again until `end`, and at least `ROUNDS` times.
 priv fn person(m: Manager, doors: Doors<TestPage>, name: str, seen: Seen, seed: u64, end: u64)
-    needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { No } {
+    needs { core.owner.Owner, Pages, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { No } {
     let dice = Dice { state: seed }
     let device = trust_as(m, name)?
     let token = sign_in_as(m, device, "")?
-    while std.sync.wait_clock_ns() < end {
+    let rounds: u64 = 0
+    while (rounds < ROUNDS || std.sync.wait_clock_ns() < end) && seen.failed.load(.SeqCst) == 0 {
+        rounds += 1
         let who = m.authenticate(token) ?? fail .SignIn
         let is_over = std.sync.Atomic.new(0u64)
         let is_revoked = std.sync.Atomic.new(0u64)
@@ -204,9 +218,44 @@ priv fn person(m: Manager, doors: Doors<TestPage>, name: str, seen: Seen, seed: 
     }
 }
 
-priv const PEOPLE: u64 = 12
+/// "a" signs out while its page is busy, and the page leaves only after `body`. So `body` never comes
+/// to its end if anybody in it has to wait for "a". Answers whether it did within `limit`.
+priv fn beside_a_slow_one(m: Manager, doors: Doors<TestPage>, limit: u64, body: || -> ()) -> bool
+    needs { core.owner.Owner, Pages, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let a = m.authenticate(token_of("a")) ?? return false
+    let gone = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let is_in = std.sync.WaitFlag.new()
+    let may_go = std.sync.WaitFlag.new()
+    let in_time = false
+    scope {
+        let page = fork {
+            let went = false
+            if doors.enter(m, a, TestPage { gone: gone.share() }) is .Some(seat) {
+                let _ = seat.send() {
+                    is_in.notify_all()
+                    went = may_go.wait_timeout(limit)
+                    true
+                }
+                doors.leave(m, move seat)
+            }
+            went
+        }
+        is_in.wait_timeout(LONG)
+        let ending = fork { let _ = try sign_out(m, a) }
+        // Its page is told once the sign-out waits for it.
+        let is_waiting = gone.with { f => f.wait_timeout(LONG) }
+        body()
+        may_go.notify_all()
+        in_time = page.join_ok() && is_waiting
+        ending.join_ok()
+    }
+    is_in.close()
+    may_go.close()
+    gone.release()
+    in_time
+}
 
-/// Answers how many sends came late, how many people failed, how long the slowest end took, how
+/// Answers how many sends came late, how much failed, how long the slowest end took, how
 /// much is noted after the stop, and how many sign-ins ended.
 priv fn crowd(m: Manager, doors: Doors<TestPage>, seconds: u64, seed: u64) -> (u64, u64, u64, u64, u64)
     needs { core.owner.Owner, Notices, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
@@ -215,17 +264,25 @@ priv fn crowd(m: Manager, doors: Doors<TestPage>, seconds: u64, seed: u64) -> (u
     provide { TestPages(doors) } {
         scope {
             let expiring = fork { m.keep_expiring() }
-            let people = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-            for i in 0..PEOPLE {
-                people.push_linear(fork {
-                    let done: Result<(), No> = try person(m, doors, "p$i", seen, seed * 100 + i, end)
-                    if done is .Err(n) {
-                        std.sys.Stdio.eprintln("person $i: ${text_of(n)}")
-                        let _ = seen.failed.fetch_add(1, .SeqCst)
+            let in_time = beside_a_slow_one(m, doors, seconds * 1_000_000_000 + STUCK) {
+                scope {
+                    let people = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+                    for i in 0..PEOPLE {
+                        people.push_linear(fork {
+                            let done: Result<(), No> = try person(m, doors, "p$i", seen, seed * 100 + i, end)
+                            if done is .Err(n) {
+                                std.sys.Stdio.eprintln("person $i: ${text_of(n)}")
+                                let _ = seen.failed.fetch_add(1, .SeqCst)
+                            }
+                        })
                     }
-                })
+                    people.drain_with { move t => t.join_ok() }
+                }
             }
-            people.drain_with { move t => t.join_ok() }
+            if !in_time {
+                std.sys.Stdio.eprintln("a sign-out that can't finish held somebody up, or didn't wait for its page")
+                let _ = seen.failed.fetch_add(1, .SeqCst)
+            }
             let Stopped { ended: _ } = m.stop()
             expiring.join_ok()
         }
@@ -253,8 +310,6 @@ test "in a crowd nothing is sent late, and nobody waits for somebody else's page
         let (late, failed, slowest, left, ended) = got
         std.sys.Stdio.eprintln("$ended sign-ins ended, the slowest in $slowest ms; one write takes $one_write ms")
         assert (late, failed, left) == (0, 0, 0)
-        assert ended > 50
-        // A page that isn't cut off would be stuck for 20 seconds.
-        assert slowest < 5000
+        assert ended >= PEOPLE * ROUNDS
     } }
 }

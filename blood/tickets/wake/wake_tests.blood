@@ -141,6 +141,7 @@ test "an answer is typed once, or the trail says why it wasn't" {
         provide { Quiet(), QuietStore(), Stopping(b.stops), Made(b.w), Ahead(b.ahead), NoFiles(), SignedIn(b.session) } {
             scope {
                 let core = fork { serve(b.w, "${b.folder}/c") }
+                await_core("${b.folder}/c")
                 for c in cases {
                     let .Some(store) = b.next(c.name) else { continue }
                     agent_does(store, asker(), ASK)
@@ -249,6 +250,7 @@ test "a watcher is woken once, or goes on waiting" {
         provide { Quiet(), QuietStore(), Stopping(b.stops), Made(b.w), Ahead(b.ahead), NoFiles() } {
             scope {
                 let core = fork { serve(b.w, "${b.folder}/c") }
+                await_core("${b.folder}/c")
                 for x in cases {
                     let .Some(store) = b.commented(x.name, x.stands) else { continue }
                     b.w.with_mutex { mut w =>
@@ -318,6 +320,7 @@ test "a text that Herdr Core holds back is stopped at once" {
             provide { Quiet(), QuietStore(), Stopping(b.stops), Made(b.w), Ahead(b.ahead), NoFiles(), SignedIn(b.session) } {
                 scope {
                     let core = fork { serve(b.w, "${b.folder}/c") }
+                    await_core("${b.folder}/c")
                     let made = if sends_answer { b.next(name) } else { b.commented(name, .ForThePerson) }
                     match move made {
                         .Some(store) => {

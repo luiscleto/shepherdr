@@ -75,6 +75,11 @@ layer Ahead(ahead: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock {
 
 fn pause() needs { std.tasks.Tasks } { let _ = try std.tasks.sleep(std.time.millis(1)) }
 
+/// Waits until one can connect to the fake at `path`.
+fn await_core(path: str) needs { std.sys.Fs, std.tasks.Tasks } {
+    for _ in 0..5000 { if (try std.sys.Fs.exists(path)) == .Ok(true) { return } else { pause() } }
+}
+
 /// Waits until Herdr Core was asked to send `count` texts.
 fn await_sends(w: std.sync.Shared<std.sync.Mutex<World>>, count: u64) needs { std.tasks.Tasks } {
     for _ in 0..5000 { if sends(w).len() >= count { return } else { pause() } }

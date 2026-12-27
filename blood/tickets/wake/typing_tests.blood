@@ -57,7 +57,7 @@ priv fn try_text(manner: Manner, version: str, methods: str, address: str, only_
                     sign_out(session)
                 }
             }
-            for _ in 0..1000 { if (try std.sys.Fs.exists(path)) == .Ok(true) { break } else { pause() } }
+            await_core(path)
             let c = herdr.core.Client.new(path, herdr.core.REPLY_LIMIT)
             let slot = std.sync.IoSlot.new()
             let (over, stopped) = (slot.inbox(), slot.inbox())
