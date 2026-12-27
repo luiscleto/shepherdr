@@ -77,7 +77,7 @@ priv fn visit(wires: std.sync.Shared<Wires>, board: std.sync.Shared<std.sync.Mut
     let client = std.sync.Shared.new(herdr.core.Client.new(socket, herdr.core.REPLY_LIMIT))
     let sizes = std.sync.Shared.new_mutex(terminal.core.Sizes.new())
     let controllers = std.sync.Shared.new_mutex(terminal.core.Controllers.new())
-    let packing = std.sync.Shared.new_mutex(terminal.core.Packing.new())
+    let packing = std.sync.Shared.new_mutex(terminal.core.Packing.new(true))
     let door = Door.new()
     let v = std.sync.Shared.new(Visit.new(takes_ns))
     let outcome = Outcome { late: [], took_ns: 0, open: 0, owed: 0, hung_up: false, messages: 0, typed: 0 }

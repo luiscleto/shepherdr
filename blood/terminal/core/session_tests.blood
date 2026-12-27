@@ -602,7 +602,9 @@ test "a new size opens the window again, and only a new one that somebody asks f
 }
 
 test "a terminal's window opens five times, and then once a minute" {
-    let p = Packing.new()
+    let off = Packing.new(false)
+    assert !off.allows("t1", 0)
+    let p = Packing.new(true)
     let minute: u64 = 60_000 * MS
     for i in 0..5u64 { assert p.allows("t1", i * MS) }
     assert !p.allows("t1", 6 * MS) && !p.allows("t1", minute - MS)

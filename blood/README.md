@@ -165,6 +165,7 @@ Upload and share size flags accept bytes, `KiB`/`MiB`/`GiB`, or `none`.
 | `-session-lifetime` | `30d` | `1d`–`365d`, or `none`. Saved; activity does not extend it. |
 | `-herdr-socket` | `~/.config/herdr/herdr.sock` | Uses `$XDG_CONFIG_HOME/herdr/herdr.sock` when nonempty (including on macOS). Must be an absolute path. |
 | `-herdr-core-socket` | `$XDG_RUNTIME_DIR/herdr-core/default.sock` | Herdr Core, behind the Herdr app. Absolute path. When unset along with `XDG_RUNTIME_DIR`, Shepherdr follows only Herdr TUI. |
+| `-no-output-compression` | off | When you open a terminal of Herdr Core or change its size, Shepherdr compresses its long output, so it shows sooner on a slow connection. The size of compressed output can hint at what is on screen to somebody who watches your traffic: unlikely, but this turns it off for all devices. |
 | `-log-level` | `info` | `debug`, `info`, `warn`, or `error`. |
 | `-upload-parent` | system temp | Folder for attached files (sent as local paths). System temp may be in RAM. |
 | `-upload-limit` | `1GiB` | Per send. |

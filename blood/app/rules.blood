@@ -9,6 +9,7 @@ fn flag_rules(herdr_socket: str, temporary: str) -> Vec<Rule> {
         Rule { name: "herdr-socket", kind: .Text, usual: herdr_socket.clone(), help: "Unix socket for the Herdr TUI" },
         Rule { name: "listen", kind: .Text, usual: "127.0.0.1:8787", help: "localhost address to listen on" },
         Rule { name: "log-level", kind: .Text, usual: "info", help: "minimum log level: debug, info, warn, or error" },
+        Rule { name: "no-output-compression", kind: .Switch, usual: "", help: "send the long output of a terminal that is opened without compressing it; compressed sizes can hint at what is on screen to somebody who watches the traffic" },
         Rule { name: "no-sign-in", kind: .Switch, usual: "", help: "run without passkey protection for this start" },
         Rule { name: "no-sign-in-origin", kind: .Value, usual: "", help: "with -no-sign-in, one private HTTPS origin accepted besides loopback, for this start" },
         Rule { name: "public-origin", kind: .Value, usual: "", help: "canonical private HTTPS origin for protected access" },

@@ -71,15 +71,17 @@ const EACH_NS: u64 = 60_000_000_000
 /// How many windows each terminal still has, for all pages and every thread as `Shared<Mutex<Packing>>`.
 /// Whoever sits on the line can cut a page's connection so that it opens the terminal again, and what
 /// a program prints may change the page's layout and so its size. Neither may open window after window.
-pub struct Packing { priv used: Vec<Used> }
+pub struct Packing { priv on: bool, priv used: Vec<Used> }
 
 /// `until` is when the terminal has all its windows again.
 priv struct Used { address: str, until: u64 }
 
-pub fn Packing.new() -> Packing { Packing { used: [] } }
+/// Without `on` there is never a window.
+pub fn Packing.new(on: bool) -> Packing { Packing { on, used: [] } }
 
 /// Whether a window of this terminal may open now. If so it counts.
 fn Packing.allows(mut p: Packing, address: str, now: u64) -> bool {
+    if !p.on { return false }
     let used: Vec<Used> = []
     let until = now
     for u in p.used {

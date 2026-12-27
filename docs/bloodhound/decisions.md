@@ -156,3 +156,5 @@ The ones most worth a look:
 - A button beside **Message** switches between keyboard and mouse, on a touch screen.
 - **Message** in the terminal opens the same box as in Reader, with the same layout and one draft for both. There it also has **Insert**, which puts text and files at the cursor without Enter. **Attach files** stays beside it, for files alone, with its own list: files chosen there never go out with a message. Today's version keeps its paperclip, and refuses an insert that has text.
 - Each agent's row starts with a key for a **new line**: Ctrl+J, and Alt+Enter for oh-my-pi. Shift+Enter isn't used, because it can arrive as plain Enter and send the message. A row that somebody edited stays as it is. Today's version doesn't have the key, so comparisons of these rows differ on purpose.
+
+**Decided by the human, 2026-12-27,** about compressing long bursts of terminal output: "we can make the compression configurable but on by default, the risk sounds very unlikely". The start option is `-no-output-compression`, for all devices. What is compressed was made less after that: only what opening a terminal or a new size brings.

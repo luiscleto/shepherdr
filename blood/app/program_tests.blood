@@ -67,7 +67,7 @@ priv fn on_program(state: str, move pages: Pages, body: |App, u16| -> ()) needs 
         let (manager, lock) = open_access(s)?
         let files: Files = open_files(s) catch { stop => give_up(stop) }
         let notices = open_notices(s, manager)
-        let followed = Core.new("", 1 << 20, .None)
+        let followed = Core.new("", 1 << 20, .None, true)
         let tui = Tui.new("$folder/none", 1 << 20)
         let agents: Agents = Agents.open(s, followed, tui) catch { stop => give_up(stop) }
         let boundary = serve.Boundary.protected(manager[0].origin())

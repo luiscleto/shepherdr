@@ -6,7 +6,7 @@ One page at one terminal, and Reader's older output. It knows nothing about HTTP
 
 ```blood
 let sizes = std.sync.Shared.new_mutex(terminal.core.Sizes.new())    // one for the program
-let packing = std.sync.Shared.new_mutex(terminal.core.Packing.new())
+let packing = std.sync.Shared.new_mutex(terminal.core.Packing.new(true))      // false: no output is ever packed
 
 let target = terminal.core.find(board, pane, terminal_id)           // .None: 404 Terminal unavailable
 provide { sign_in } {                                               // the page's own, see below
@@ -46,7 +46,7 @@ Some of it is packed too, with DEFLATE, each piece on its own. `burst.blood` dec
 - **Until when:** the window shuts at the first pause of 20 ms after more than 32 KiB. The history doesn't count, nor what was on its way when the size changed. In any case it shuts after 10 seconds or 8 MiB.
 - **How often:** a terminal has five windows, and gets one back each minute, for all pages together. Somebody on the line can cut the connection, and what a program prints can change the page's layout and so its size. Neither gets more windows than that.
 
-Outside such a window everything goes out as it is, however long it is: a large file, a build, a log. So does all output of the Herdr TUI. Nothing waits for more to pack.
+Outside such a window everything goes out as it is, however long it is: a large file, a build, a log. So does all output of the Herdr TUI, and everything with `-no-output-compression`. Nothing waits for more to pack.
 
 **Why so little:** how short a packed text gets says a little about what is in it. Somebody who sees the size of each encrypted message, and has a say in the text beside a secret, could try guesses until one packs better (CRIME and BREACH did that to web pages).
 

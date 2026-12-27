@@ -101,7 +101,7 @@ fn run_server(s: Settings) -> u8 needs { Machine, std.tasks.Tasks } fails { Stop
             }
         }
         let notices = open_notices(s, manager)
-        let core = Core.new(s.core_socket, s.herdr_reply_most, say_what_is_off(s))
+        let core = Core.new(s.core_socket, s.herdr_reply_most, say_what_is_off(s), !s.no_packing)
         let tui = Tui.new(s.herdr_socket, s.herdr_reply_most)
         match try Agents.open(s, core, tui) {
             .Ok(agents) => match try listen_on(s.listen) {

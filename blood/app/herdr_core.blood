@@ -15,8 +15,9 @@ struct Core {
     asked: std.sync.Channel<()>
 }
 
-fn Core.new(socket: str, most: i64, move app: Option<herdr.actions.App>) -> Core {
-    Core { followed: socket != "", client: std.sync.Shared.new(herdr.core.Client.new(socket, most.to_u64())), board: herdr.core.Board.new(true), sizes: std.sync.Shared.new_mutex(terminal.core.Sizes.new()), controllers: std.sync.Shared.new_mutex(terminal.core.Controllers.new()), packing: std.sync.Shared.new_mutex(terminal.core.Packing.new()), app, asked: std.sync.Channel.new<()>(1) }
+/// `packs` says whether a terminal's output may be packed.
+fn Core.new(socket: str, most: i64, move app: Option<herdr.actions.App>, packs: bool) -> Core {
+    Core { followed: socket != "", client: std.sync.Shared.new(herdr.core.Client.new(socket, most.to_u64())), board: herdr.core.Board.new(true), sizes: std.sync.Shared.new_mutex(terminal.core.Sizes.new()), controllers: std.sync.Shared.new_mutex(terminal.core.Controllers.new()), packing: std.sync.Shared.new_mutex(terminal.core.Packing.new(packs)), app, asked: std.sync.Channel.new<()>(1) }
 }
 
 fn Core.close(move c: Core) {

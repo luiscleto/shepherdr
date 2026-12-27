@@ -6,6 +6,8 @@ struct Settings {
     /// As given: a name or number, then a colon and the port.
     listen: str,
     no_sign_in: bool,
+    /// The person wants no output of a terminal packed.
+    no_packing: bool,
     access_path: str,
     /// Empty, and `.None`, when the person gave none.
     public_origin: str,
@@ -73,10 +75,10 @@ fn read_command(args: Vec<str>) -> Command needs { Machine } fails { Stop } {
     if f.words.len() > 0 {
         if f.words[0] != "access" { fail Stop { text: "unknown command ${core.text.quote(f.words[0])}" } }
         // A switch that was turned off by its value doesn't count, except that all others do.
-        for name in ["no-sign-in", "reset-notifications"] {
+        for name in ["no-output-compression", "no-sign-in", "reset-notifications"] {
             if f.is_on(name) { fail Stop { text: "access commands cannot be combined with server configuration flags" } }
         }
-        if f.any_given_beside(["no-sign-in", "reset-notifications", "version", "skill"]) {
+        if f.any_given_beside(["no-output-compression", "no-sign-in", "reset-notifications", "version", "skill"]) {
             fail Stop { text: "access commands cannot be combined with server configuration flags" }
         }
         let _ = f.words.remove(0) ?? ""
@@ -132,7 +134,7 @@ fn read_command(args: Vec<str>) -> Command needs { Machine } fails { Stop } {
     }
 
     .Serve { settings: Settings {
-        listen: f.text("listen"), no_sign_in, access_path, public_origin: f.given("public-origin") ?? "", lifetime: f.given("session-lifetime"), named: if names { named } else { .None },
+        listen: f.text("listen"), no_sign_in, no_packing: f.is_on("no-output-compression"), access_path, public_origin: f.given("public-origin") ?? "", lifetime: f.given("session-lifetime"), named: if names { named } else { .None },
         herdr_socket: f.text("herdr-socket"), core_socket, core_socket_given: f.is_given("herdr-core-socket"), log_level, upload_parent: f.text("upload-parent"),
         upload_limit: f.text("upload-limit"), upload_most, upload_min_rate: f.text("upload-min-rate"), upload_slowest,
         herdr_reply_limit: f.text("herdr-reply-limit"), herdr_reply_most, body_time,

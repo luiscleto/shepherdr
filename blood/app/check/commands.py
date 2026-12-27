@@ -73,17 +73,25 @@ CASES = [c for i, c in enumerate(CASES) if c not in CASES[:i]]
 STAMP = re.compile(r"(?<=#trust=)\S+|(?:[█▀▄ ]{20,}\n)+|\d{4}/\d\d/\d\d \d\d:\d\d:\d\d|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}")
 
 
-def run(case, i):
+# The option that only Blood has, and what the same line does with the switch that both have, or without it. These two run with Blood.
+OWN = "-no-output-compression"
+OWN = [(N + [OWN, "-listen", "x"], N + ["-listen", "x"]), (N + [OWN, "-" + OWN, OWN, "-listen", "x"], N + ["-listen", "x"]), (N + [OWN + "=false", "-listen", "x"], N + ["-listen", "x"]), (N + [OWN + "=1", "-listen", "x"], N + ["-listen", "x"]),
+       ([OWN], []), *[([w.replace(N[0], OWN) for w in c], c) for c in ([N[0] + "=maybe"], [N[0] + "="], [N[0], "false"], [N[0], "access"], [N[0], N[0], "access"], [N[0] + "=false", "access"], [N[0] + "=false", "access", "x"], [N[0], "share", "x"], [N[0], "ticket", "list"],
+       ["share", N[0], "x"], ["ticket", N[0], "list"], ["ticket", "list", N[0]], ["access", N[0]])]]
+
+
+def run(case, i, place=""):
     """Each case has folders of its own, because a start locks them. Both programs get the same names."""
     args, change = case
-    folder = f"{FOLDER}/case{CASES.index(case)}"
+    folder = f"{FOLDER}/{place or f'case{CASES.index(case)}'}"
     base = {name: f"{folder}/{place}" for name, place in PLACES.items()}
-    if i: os.rename(folder, folder + "-go")
+    if i and not place: os.rename(folder, folder + "-go")
     for path in base.values(): os.makedirs(path, mode=0o700, exist_ok=True)
     env = {k: v for k, v in {**base, "TZ": "Europe/Amsterdam", "PATH": f"{FOLDER}/nothing", **change}.items() if v is not None}
     try: r = subprocess.run(["shepherdr", *args], executable=names[i], env=env, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired: return "still running"
-    return r.returncode, STAMP.sub("TIME", r.stdout), STAMP.sub("TIME", r.stderr)
+    # Only Blood has this option.
+    return r.returncode, STAMP.sub("TIME", r.stdout), re.sub(r"  -no-output-compression\n    \t.+\n", "", STAMP.sub("TIME", r.stderr))
 
 
 # Starts that work: what they log, and which addresses answer.
@@ -125,6 +133,9 @@ with ThreadPoolExecutor(8) as pool: go = list(pool.map(lambda c: run(c, 0), CASE
 with ThreadPoolExecutor(8) as pool: blood = list(pool.map(lambda c: run(c, 1), CASES))
 for c in STARTS: go.append(start(c, 0)); blood.append(start(c, 1))
 CASES += STARTS
+for n, (own, like) in enumerate(OWN):
+    CASES.append((own, {}))
+    for all, args, place in ((go, like, f"like{n}"), (blood, own, f"own{n}")): all.append([str(x).replace(place, "").replace("no-output-compression", "SWITCH").replace("no-sign-in", "SWITCH") for x in run((args, {}), 1, place)])
 bad = [(c, g, b) for c, g, b in zip(CASES, go, blood) if g != b]
 for c, g, b in bad[:30]: print("DIFFERENT", c, "\n   go   ", str(g)[:1500], "\n   blood", str(b)[:1500])
 print(f"{len(CASES) - len(bad)} of {len(CASES)} command lines alike")
