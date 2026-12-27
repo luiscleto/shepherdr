@@ -344,11 +344,15 @@ test "output as bytes comes out as it went in, packed or not" {
             let message = piece(1, data).pack(may_pack)
             assert unpacked(0, message) == .Ok(data.clone())
             assert message.len() <= data.len() + 13
-            let packs = may_pack && data.len() >= 1024 && data.len() <= core.model.terminal.MOST_PACKED
+            let packs = may_pack && data.len() >= 4090 && data.len() <= core.model.terminal.MOST_PACKED
             assert (message[0] == 3) == (packs && message.len() < data.len())
         }
     }
     assert piece(1, std.bytes.of_str(long)).pack(true).len() < long.len() / 20
+    // The least that is packed, however short it would get.
+    for (size, packs) in [(64u64, false), (1023, false), (4089, false), (4090, true)] {
+        assert (piece(1, Vec.filled<u8>(size, 32)).pack(true)[0] == 3) == packs
+    }
     // A page that asks for text gets the same as ever.
     assert core.model.terminal.Event.Output { piece: piece(1, std.bytes.of_str("a")) }.write().trim() == frame("1", "true")
 }
@@ -373,6 +377,12 @@ test "the page takes no bytes that aren't exactly one piece, in order, and no la
         for b in size { m.push(b) }
         for b in bomb { m.push(b) }
         assert unpacked(0, m) is .Err(_)
+    }
+    // While it is unpacked it never takes more than it says, whatever it holds.
+    for (size, right) in [(0u64, false), (1, false), (4096, false), (core.model.terminal.MOST_PACKED, false), (16 << 20, true)] {
+        let into: Vec<u8> = []
+        assert core.model.terminal.unpack(bomb, size, mut into) == right
+        assert into.cap() <= size * 2 + 4096
     }
     // Other bits, numbers and sizes.
     let plain = piece(1, std.bytes.of_str("x")).pack(true)

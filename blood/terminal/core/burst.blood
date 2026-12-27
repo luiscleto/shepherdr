@@ -2,32 +2,93 @@
 ///
 /// How short something gets says a little about what is in it. Whoever sees how long the encrypted
 /// messages are, and has a say in the text beside a secret, could learn the secret from many tries. So
-/// only a burst is packed: what comes after `BURST` bytes without a pause, such as a long file or an
-/// agent that prints its whole conversation again. What a program does over and over while somebody
-/// could try, such as drawing its screen, echoing a key or adding a line to a log, stays as it is.
+/// output is packed only for a short while after somebody opens a terminal or changes its size: the
+/// history that Herdr Core then sends, and what the program prints anew. All else goes out as it is,
+/// however much it is. The README says what is left of the risk.
 namespace terminal.core
 
-/// So much goes out as it is before anything is packed. A full screen with colours is less.
+/// So much of a burst goes out as it is before anything is packed. A full screen with colours is less.
 const BURST: u64 = 32 << 10
-/// Nothing for the page for this long ends a burst. Programs that draw 30 times a second pause longer.
+/// Nothing for the page for this long ends a burst.
 const PAUSE_NS: u64 = 20_000_000
+/// How long a window is open at most, and for how much output. An agent takes up to two seconds to
+/// begin, and then prints a long conversation of 2 MB in half a second, or as fast as the line takes it.
+const WINDOW_NS: u64 = 10_000_000_000
+const WINDOW_BYTES: u64 = 8 << 20
+
+/// `Before`: up to the first pause comes Herdr Core's history, or what was on its way at a new size.
+/// `Answer`: the program may print anew.
+@derive(Eq)
+priv enum Window { Shut, Before, Answer }
 
 pub struct Burst {
+    /// What went out since the last pause.
     priv bytes: u64 = 0
     /// Since when the page has everything.
     priv resting: Option<u64> = .None
+    priv window: Window = .Shut
+    priv until: u64 = 0
+    priv left: u64 = 0
 }
 
-pub fn Burst.new() -> Burst { Burst {} }
-
 /// The page has everything.
-pub fn Burst.rests(mut b: Burst, now: u64) { if b.resting is .None { b.resting = .Some(now) } }
+fn Burst.rests(mut b: Burst, now: u64) { if b.resting is .None { b.resting = .Some(now) } }
 
-/// The message with this output.
-pub fn Burst.message(mut b: Burst, move p: core.model.terminal.Piece, as_bytes: bool, now: u64) -> ToPage {
-    if !as_bytes { return ToPage { text: core.model.terminal.Event.Output { piece: p }.write() } }
-    if b.resting is .Some(since) && now >= since + PAUSE_NS { b.bytes = 0 }
+/// Opens the window. `Packing.allows` has to say yes before.
+fn Burst.open(mut b: Burst, history: bool, now: u64) {
+    b.look(now)
+    b.window = if history || b.bytes > 0 { .Before } else { .Answer }
+    b.bytes = 0
+    b.until = now + WINDOW_NS
+    b.left = WINDOW_BYTES
+}
+
+/// Sees whether a burst has ended.
+priv fn Burst.look(mut b: Burst, now: u64) {
+    let .Some(since) = b.resting else { return }
+    if now < since + PAUSE_NS { return }
+    if b.window == .Before && b.bytes > 0 { b.window = .Answer } else if b.bytes > BURST { b.window = .Shut }
+    b.bytes = 0
+}
+
+/// The binary message with this output.
+fn Burst.message(mut b: Burst, p: core.model.terminal.Piece, now: u64) -> Vec<u8> {
+    b.look(now)
     b.resting = .None
-    b.bytes = std.num.min<u64>(b.bytes + p.data.len(), std.u32.MAX.to_u64())
-    ToPage { text: "", bytes: p.pack(b.bytes > BURST) }
+    let size = p.data.len()
+    if now >= b.until || size > b.left { b.window = .Shut }
+    // This piece itself doesn't count, so one long piece alone isn't packed.
+    let packs = b.window != .Shut && b.bytes > BURST
+    if b.window != .Shut { b.left -= size }
+    b.bytes = std.num.min<u64>(b.bytes + size, WINDOW_BYTES)
+    p.pack(packs)
+}
+
+/// How often a terminal's window may open: so many times at once, and then once in this time.
+const MOST_WINDOWS: u64 = 5
+const EACH_NS: u64 = 60_000_000_000
+
+/// How many windows each terminal still has, for all pages and every thread as `Shared<Mutex<Packing>>`.
+/// Whoever sits on the line can cut a page's connection so that it opens the terminal again, and what
+/// a program prints may change the page's layout and so its size. Neither may open window after window.
+pub struct Packing { priv used: Vec<Used> }
+
+/// `until` is when the terminal has all its windows again.
+priv struct Used { address: str, until: u64 }
+
+pub fn Packing.new() -> Packing { Packing { used: [] } }
+
+/// Whether a window of this terminal may open now. If so it counts.
+fn Packing.allows(mut p: Packing, address: str, now: u64) -> bool {
+    let used: Vec<Used> = []
+    let until = now
+    for u in p.used {
+        if u.until <= now { continue }
+        if u.address == address { until = u.until } else { used.push(u.clone()) }
+    }
+    let allowed = until + EACH_NS <= now + MOST_WINDOWS * EACH_NS
+    if allowed { until += EACH_NS }
+    if until > now { used.push(Used { address: address.clone(), until }) }
+    p.used = used
+    allowed
 }

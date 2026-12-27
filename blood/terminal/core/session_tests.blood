@@ -492,43 +492,149 @@ priv fn pieces(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, mu
     all
 }
 
-test "only a burst is packed, and every byte arrives in order" {
+/// A terminal whose page has just opened it, with a window for packing or without one.
+priv fn reading(sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, window: bool) -> Session fails { herdr.core.Failure } {
+    let s = opened(true, sizes)?
+    s.as_bytes = true
+    s.wants_window = false
+    if window { s.open_window(0) }
+    s
+}
+
+/// Sends as many pieces of `size` bytes as `count` says, one each `each_ns`, to a page that has time.
+/// Answers how many were packed.
+priv fn packed(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, mut events: core.model.terminal.Events, mut now: u64, count: u64, size: u64, each_ns: u64) -> u64 {
+    let text = "a row that comes again, ".repeat(size / 24 + 1)[0..size]
+    let n: u64 = 0
+    for _ in 0..count {
+        now += each_ns
+        s.core_said(data(2, text).view_of())
+        for (came, short) in pieces(mut s, sizes, mut events, now) {
+            assert came == text
+            if short { n += 1 }
+        }
+    }
+    n
+}
+
+const MS: u64 = 1_000_000
+
+test "what an opening brings is packed: the history, and what the program then prints anew" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    for (each, silence) in [(MS, 700 * MS), (MS, 2100 * MS), (6 * MS, 2100 * MS)] {
+        let s = reading(sizes, true)?
+        let events = core.model.terminal.Events {}
+        let now: u64 = 0
+        // Nothing of the first 32 KiB is packed: three pieces here, and nine below.
+        assert packed(mut s, sizes, mut events, mut now, 8, 16_384, each) == 5
+        assert packed(mut s, sizes, mut events, mut now, 1, 60, MS) == 0
+        now += silence
+        assert packed(mut s, sizes, mut events, mut now, 540, 4095, each) == 531
+        // Then it is over, although the ten seconds aren't.
+        now += 21 * MS
+        assert packed(mut s, sizes, mut events, mut now, 200, 16_384, MS) == 0
+    }
+}
+
+test "after a new size the program's answer is packed, whatever came before" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    // The size changes a second after everything has come, or while it still comes.
+    for wait in [1000 * MS, 0] {
+        let s = reading(sizes, true)?
+        let events = core.model.terminal.Events {}
+        let now: u64 = 0
+        let _ = packed(mut s, sizes, mut events, mut now, 8, 16_384, MS)
+        now += 700 * MS
+        let _ = packed(mut s, sizes, mut events, mut now, 100, 4095, MS)
+        now += wait
+        s.open_window(now)
+        let _ = packed(mut s, sizes, mut events, mut now, if wait == 0 { 10 } else { 1 }, 4095, MS)
+        now += 700 * MS
+        assert packed(mut s, sizes, mut events, mut now, 540, 4095, MS) == 531
+    }
+}
+
+test "running output is never packed, however fast and long it is" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    // A screen of 4,000 bytes drawn 30 and 60 times a second, one of 1,500, a log's lines of 1.3 KB each
+    // 8 ms, a long file, and a new screen of 135 KB after a while.
+    for (count, size, each) in [(250u64, 4000u64, 33 * MS), (250, 4000, 16 * MS), (250, 1500, 16 * MS), (260, 1300, 8 * MS), (2000, 4095, MS), (3, 135_821, 1500 * MS)] {
+        let s = reading(sizes, false)?
+        let events = core.model.terminal.Events {}
+        let now: u64 = 0
+        assert packed(mut s, sizes, mut events, mut now, count, size, each) == 0
+        // Nor when the window has been open for its time, or has let through all that it may.
+        s.open_window(now)
+        now += WINDOW_NS
+        assert packed(mut s, sizes, mut events, mut now, count, size, each) == 0
+        s.open_window(now)
+        let _ = packed(mut s, sizes, mut events, mut now, WINDOW_BYTES / 16_384, 16_384, MS / 10)
+        assert packed(mut s, sizes, mut events, mut now, count, size, each) == 0
+    }
+}
+
+test "in the window neither short pieces nor a long one alone are packed" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    for (count, size, each, want) in [(250u64, 4000u64, 16 * MS, 0u64), (250, 1500, 16 * MS, 0), (1000, 1300, 8 * MS, 0), (4, 135_821, 1500 * MS, 0), (20, 4089, MS, 0), (20, 4090, MS, 11)] {
+        let s = reading(sizes, true)?
+        let events = core.model.terminal.Events {}
+        let now: u64 = 0
+        assert packed(mut s, sizes, mut events, mut now, count, size, each) == want
+    }
+}
+
+test "a new size opens the window again, and only a new one that somebody asks for" {
     let sizes = std.sync.Shared.new_mutex(Sizes.new())
     defer sizes.release_mutex()
     let s = opened(true, sizes)?
-    s.as_bytes = true
-    let events = core.model.terminal.Events {}
-    s.core_said(data(2, PAINT).view_of())
-    assert pieces(mut s, sizes, mut events, 1) == [(PAINT, false)]
-    // A program that draws 8 KB thirty times a second, for a minute.
-    let now: u64 = 1
-    let screen = "a row of a screen that is drawn again\r\n".repeat(210)
-    for _ in 0..1800 {
-        now += 33_000_000
-        s.core_said(data(2, screen).view_of())
-        assert pieces(mut s, sizes, mut events, now) == [(screen.clone(), false)]
+    assert s.wants_window
+    for (cols, keep, wants) in [(81u64, "", true), (81, ",\"keep\":true", true), (82, ",\"keep\":false", false), (80, "", false)] {
+        s.wants_window = false
+        s.page_said(std.bytes.of_str("{\"type\":\"terminal.resize\",\"cols\":$cols,\"rows\":24$keep}"))
+        s.turn(sizes, at(1))
+        assert s.wants_window == wants
+        s.core_took(s.stream.out.len())
     }
-    // A program that prints 200 KB without a pause, to a page that is slow now and then.
-    now += 1_000_000_000
-    s.turn(sizes, at(now))
-    let (sent, came, packed) = ("", "", 0u64)
-    for i in 0..50 {
-        let part = "$i ${"and so on, ".repeat(370)}\r\n"
+}
+
+test "a terminal's window opens five times, and then once a minute" {
+    let p = Packing.new()
+    let minute: u64 = 60_000 * MS
+    for i in 0..5u64 { assert p.allows("t1", i * MS) }
+    assert !p.allows("t1", 6 * MS) && !p.allows("t1", minute - MS)
+    assert p.allows("t2", minute - MS)
+    assert p.allows("t1", minute) && !p.allows("t1", minute + MS)
+    // Whoever tries all the time gets no more than that.
+    let n: u64 = 0
+    for i in 0..600u64 { if p.allows("t1", 2 * minute + i * 1000 * MS) { n += 1 } }
+    assert n == 10
+    // A terminal that has all of them again is forgotten.
+    assert p.allows("t3", 100 * minute) && p.used.len() == 1
+}
+
+test "every byte arrives in order at a page that is slow now and then" {
+    let sizes = std.sync.Shared.new_mutex(Sizes.new())
+    defer sizes.release_mutex()
+    let s = reading(sizes, true)?
+    let events = core.model.terminal.Events {}
+    let (sent, came, short) = ("", "", 0u64)
+    let now: u64 = 0
+    for i in 0..60 {
+        let part = "$i ${"and so on, ".repeat(if i % 7 == 0 { 5 } else { 400 })}\r\n"
         sent.push(part)
         s.core_said(data(2, part).view_of())
-        s.turn(sizes, at(now))
-        now += if i % 10 == 0 { 500_000_000 } else { 1_000_000 }
-        for (text, short) in pieces(mut s, sizes, mut events, now) {
+        now += if i % 10 == 0 { 100 * MS } else { MS }
+        for (text, packs) in pieces(mut s, sizes, mut events, now) {
             came.push(text)
-            if short { packed += 1 }
+            if packs { short += 1 }
         }
     }
-    assert came == sent
-    assert packed == 42
-    // An echo right behind it is as it was, and after a pause everything is.
+    assert came == sent && short > 0
+    // The echo of a key is as it was.
     s.core_said(data(2, "x").view_of())
     assert pieces(mut s, sizes, mut events, now) == [("x", false)]
-    s.turn(sizes, at(now))
-    s.core_said(data(2, screen).view_of())
-    assert pieces(mut s, sizes, mut events, now + PAUSE_NS) == [(screen.clone(), false)]
 }

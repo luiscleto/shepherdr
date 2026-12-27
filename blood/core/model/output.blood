@@ -16,8 +16,10 @@ priv const FULL: u8 = 1
 priv const PACKED: u8 = 2
 priv const HEAD: u64 = 13
 
-/// Less than this is never packed, because it saves next to nothing.
-const LEAST_PACKED: u64 = 1024
+/// Less than this is never packed. A program that prints faster than Herdr Core reads fills a whole
+/// read of 4,095 bytes, and a few less where that would cut a letter. A line of a log, an echo and most
+/// changes of a screen are shorter.
+const LEAST_PACKED: u64 = 4090
 /// More than this is never packed, so a page unpacks no more than this at a time.
 pub const MOST_PACKED: u64 = 1 << 20
 
@@ -43,6 +45,14 @@ priv fn number(b: [u8], from: u64, bytes: u64) -> u64 {
     n
 }
 
+/// Unpacks what has to be one whole stream with exactly `size` bytes. It stops where there is more, so
+/// `into` never takes more memory than that.
+pub fn unpack(short: [u8], size: u64, mut into: Vec<u8>) -> bool {
+    let options = std.compress.deflate.Options { max_out: size, size_hint: size }
+    let done = std.compress.deflate.inflate_consumed_into(short, options, std.compress.deflate.WINDOW, mut into) catch { _ => return false }
+    done.written == size && done.consumed == short.len()
+}
+
 /// Reads a binary message, which has to be exactly one and to follow the one before.
 pub fn Events.read_bytes(mut s: Events, message: [u8]) -> Event fails { Refusal } {
     let bad = "terminal output is invalid"
@@ -56,10 +66,7 @@ pub fn Events.read_bytes(mut s: Events, message: [u8]) -> Event fails { Refusal 
         let size = number(message, HEAD, 4)
         // Never more memory than this, whatever the message says or holds.
         if size > MOST_PACKED { fail Refusal { text: bad } }
-        let short = message[HEAD + 4..message.len()]
-        let options = std.compress.deflate.Options { max_out: size, size_hint: size }
-        let done = std.compress.deflate.inflate_consumed_into(short, options, std.compress.deflate.WINDOW, mut p.data) catch { _ => fail Refusal { text: bad } }
-        if done.written != size || done.consumed != short.len() { fail Refusal { text: bad } }
+        if !unpack(message[HEAD + 4..message.len()], size, mut p.data) { fail Refusal { text: bad } }
     }
     s.last = follows
     .Output { piece: p }

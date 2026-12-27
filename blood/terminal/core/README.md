@@ -6,10 +6,11 @@ One page at one terminal, and Reader's older output. It knows nothing about HTTP
 
 ```blood
 let sizes = std.sync.Shared.new_mutex(terminal.core.Sizes.new())    // one for the program
+let packing = std.sync.Shared.new_mutex(terminal.core.Packing.new())
 
 let target = terminal.core.find(board, pane, terminal_id)           // .None: 404 Terminal unavailable
 provide { sign_in } {                                               // the page's own, see below
-    terminal.core.run(client, board, sizes, controllers, target, who, control, size, as_bytes, from_page, wrote, to_page, wake, hang_up)
+    terminal.core.run(client, board, sizes, controllers, packing, target, who, control, size, as_bytes, from_page, wrote, to_page, wake, hang_up)
 }
 ```
 
@@ -38,9 +39,18 @@ It is a slow page that holds Herdr Core back this way: Herdr Core hears that out
 
 A page that opens its terminal with `output=bytes` gets output as binary messages instead of `terminal.frame`, a quarter shorter because there is no base64. `core/model/output.blood` writes and reads them. Everything else is text as before, and so is output for a page that doesn't ask. A page takes both, because the program may be older than the page.
 
-`burst.blood` decides which are packed too, with DEFLATE: what comes after 32 KiB without a pause of 20 ms, in pieces of 1 KiB to 1 MiB. Nothing waits for that, each piece is packed on its own, and nothing is kept between them.
+Some of it is packed too, with DEFLATE, each piece on its own. `burst.blood` decides which:
 
-**Why only a burst:** how short a packed text gets says a little about what is in it. Somebody who sees the size of each encrypted message, and has a say in the text beside a secret, could try guesses until one packs better (CRIME and BREACH did that to web pages). What a program shows over and over in small pieces, such as a screen, an echo or a line of a log, is therefore never packed. Text that long bursts print again and again next to a secret still says a little. So don't pack anything else on the way to the page, and never what the person sends.
+- **When:** only in a window that opens when a page opens the terminal, connects again, or gives it another size. What comes then is Herdr Core's history, and what the program prints anew.
+- **What:** pieces of at least 4,090 bytes, after the first 32 KiB of a burst. 4,095 bytes are what Herdr Core reads at once from a program that prints fast, so a larger limit would pack almost nothing of an agent's conversation.
+- **Until when:** the window shuts at the first pause of 20 ms after more than 32 KiB. The history doesn't count, nor what was on its way when the size changed. In any case it shuts after 10 seconds or 8 MiB.
+- **How often:** a terminal has five windows, and gets one back each minute, for all pages together. Somebody on the line can cut the connection, and what a program prints can change the page's layout and so its size. Neither gets more windows than that.
+
+Outside such a window everything goes out as it is, however long it is: a large file, a build, a log. So does all output of the Herdr TUI. Nothing waits for more to pack.
+
+**Why so little:** how short a packed text gets says a little about what is in it. Somebody who sees the size of each encrypted message, and has a say in the text beside a secret, could try guesses until one packs better (CRIME and BREACH did that to web pages).
+
+**What is left of that:** within a window a program that prints without a pause can still try many guesses, some 2,000 pieces at most. A server's log can be such a program, if somebody opens it at that moment and its lines are long enough. In a trial made to suit the guesser, one window gave away 1 to 3 of 9 letters. So don't pack anything else on the way to the page, and never what the person sends.
 
 ## Sign-in
 

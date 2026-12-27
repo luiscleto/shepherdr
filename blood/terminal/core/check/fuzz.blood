@@ -177,6 +177,8 @@ priv fn terminal(mut d: Dice, s: Seeds, sizes: std.sync.Shared<std.sync.Mutex<te
         } else {
             herdr.core.put_frame(mut stream, 2, kind, d.damage(s.output[d.below(s.output.len())], s.output))
         }
+        // Long enough to be packed.
+        if d.below(3) == 0 { herdr.core.put_frame(mut stream, 2, 0, Vec.filled<u8>(d.below(20_000), 32)) }
     }
     let bytes = if d.below(6) == 0 { d.damage(stream.view_of(), s.control) } else { stream.view_of().to_vec() }
     let at: u64 = 0
@@ -199,6 +201,10 @@ priv fn terminal(mut d: Dice, s: Seeds, sizes: std.sync.Shared<std.sync.Mutex<te
         if t.hears_page() && d.below(3) == 0 { t.page_said(d.damage(s.pages[d.below(s.pages.len())], s.pages)) }
         now += d.below(1_000_000_000)
         t.turn(sizes, terminal.core.Facts { now, current: d.below(500) != 0, signed_in: d.below(500) != 0 })
+        if t.wants_window && d.below(2) == 0 {
+            t.wants_window = false
+            t.open_window(now)
+        }
         t.core_took(d.below(t.stream.out.len() + 1))
         if t.next_for_page() is .Some(m) {
             if m.text.len() > 0 { right += 1 }
@@ -240,6 +246,13 @@ priv fn pieces(mut d: Dice, s: Seeds) -> u64 {
     let bad = d.damage(good, s.output)
     // More often in what says how to unpack it.
     for _ in 0..d.below(3) { if bad.len() > 0 { let at = d.below(std.num.min<u64>(bad.len(), 60)); bad[at] = bad[at] ^ (1u8 << d.below(8).to_u8()) } }
+    // Whatever it says and holds, it takes no more memory than it says.
+    if good.len() > 17 && bad.len() > 17 {
+        let size = std.num.min<u64>((good[13].to_u64() | good[14].to_u64() << 8 | good[15].to_u64() << 16) >> d.below(8), core.model.terminal.MOST_PACKED)
+        let into: Vec<u8> = []
+        let _ = core.model.terminal.unpack(bad[17..bad.len()], size, mut into)
+        assert into.cap() <= size * 2 + 4096
+    }
     match try events.read_bytes(bad) {
         .Ok(.Output { piece }) => { assert piece.data.len() <= std.num.max<u64>(core.model.terminal.MOST_PACKED, bad.len()); 1 }
         _ => 0

@@ -25,9 +25,10 @@ try:
     before = len(short.sizes); say("go"); assert until(lambda: all(p.drawn().endswith(b"all of it\r\n") for p in pages))
     said = [p.drawn().split(b"said small19\r\n")[-1] for p in pages]; burst = short.sizes[before:]
     check("every byte arrives in order", said[0] == said[1] == said[2] and said[0].count(b"line ") == 9000, [len(s) for s in said])
-    first = next((i for i, (_, p) in enumerate(burst) if p), len(burst)); check("a burst is packed, but not its start", first < len(burst) and sum(n for n, _ in burst[:first]) > 16000 and sum(n for n, _ in burst) < len(said[0]), burst[:9]); check("a page that doesn't ask gets text only", not text.sizes)
+    first = next((i for i, (_, p) in enumerate(burst) if p), len(burst)); check("a burst right after the opening is packed, but not its start", first < len(burst) and sum(n for n, _ in burst[:first]) > 16000 and sum(n for n, _ in burst) < len(said[0]), burst[:9]); check("a page that doesn't ask gets text only", not text.sizes)
     print(f"  {len(said[0])} bytes took {sum(n for n, _ in burst)}, in {len(burst)} messages, {sum(p for _, p in burst)} of them packed")
-    time.sleep(0.3); before = len(typed.sizes); say("after"); assert until(lambda: typed.drawn().endswith(b"said after\r\n")); check("what comes after it isn't", not any(p for _, p in typed.sizes[before:]))
+    time.sleep(0.3); before = [len(p.sizes) for p in pages]; had = [len(p.drawn()) for p in pages]; say("go"); assert until(lambda: all(len(p.drawn()) >= n + len(said[0]) for p, n in zip(pages, had)))
+    check("the same again isn't, because it is no opening", not any(k for p, n in zip(pages, before) for _, k in p.sizes[n:]))
 finally:
     for p in Program.every: p.stop()
     hc("server", "stop")

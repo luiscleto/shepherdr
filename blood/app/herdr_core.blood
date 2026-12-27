@@ -9,20 +9,22 @@ struct Core {
     board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
     sizes: std.sync.Shared<std.sync.Mutex<terminal.core.Sizes>>
     controllers: std.sync.Shared<std.sync.Mutex<terminal.core.Controllers>>
+    packing: std.sync.Shared<std.sync.Mutex<terminal.core.Packing>>
     app: Option<herdr.actions.App>
     /// Has something in it when the app's window should be asked now.
     asked: std.sync.Channel<()>
 }
 
 fn Core.new(socket: str, most: i64, move app: Option<herdr.actions.App>) -> Core {
-    Core { followed: socket != "", client: std.sync.Shared.new(herdr.core.Client.new(socket, most.to_u64())), board: herdr.core.Board.new(true), sizes: std.sync.Shared.new_mutex(terminal.core.Sizes.new()), controllers: std.sync.Shared.new_mutex(terminal.core.Controllers.new()), app, asked: std.sync.Channel.new<()>(1) }
+    Core { followed: socket != "", client: std.sync.Shared.new(herdr.core.Client.new(socket, most.to_u64())), board: herdr.core.Board.new(true), sizes: std.sync.Shared.new_mutex(terminal.core.Sizes.new()), controllers: std.sync.Shared.new_mutex(terminal.core.Controllers.new()), packing: std.sync.Shared.new_mutex(terminal.core.Packing.new()), app, asked: std.sync.Channel.new<()>(1) }
 }
 
 fn Core.close(move c: Core) {
-    let Core { followed: _, client, board, sizes, controllers, app: _, asked } = move c
+    let Core { followed: _, client, board, sizes, controllers, packing, app: _, asked } = move c
     client.release()
     herdr.core.Board.release(move board)
     sizes.release_mutex()
+    packing.release_mutex()
     controllers.release_mutex_with { move all => all.release() }
     asked.release()
 }

@@ -37,6 +37,7 @@ struct App {
     board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
     sizes: std.sync.Shared<std.sync.Mutex<terminal.core.Sizes>>
     controllers: std.sync.Shared<std.sync.Mutex<terminal.core.Controllers>>
+    packing: std.sync.Shared<std.sync.Mutex<terminal.core.Packing>>
     pages: Vec<Page>
     door: std.sync.Shared<std.sync.Mutex<Door>>
     out: std.sync.Shared<std.sync.Mutex<u64>>
@@ -83,7 +84,7 @@ priv fn App.terminal(a: App, n: u64) needs { herdr.core.Log, access.session.Sign
                 refusal = "400 mode must be observe or control"
             } else if terminal.core.find(a.board, o.pane, id) is .Some(target) {
                 let size = terminal.core.Size { cols: o.cols, rows: o.rows }
-                terminal.core.run(a.client, a.board, a.sizes, a.controllers, target, "", o.mode is .Control, size, o.bytes, p.from_page, p.wrote, p.to_page, { || () }, { || a.pages[n].hang_up() })
+                terminal.core.run(a.client, a.board, a.sizes, a.controllers, a.packing, target, "", o.mode is .Control, size, o.bytes, p.from_page, p.wrote, p.to_page, { || () }, { || a.pages[n].hang_up() })
                 return
             }
         }
@@ -196,7 +197,7 @@ pub fn main() -> u8 {
         }
         let out = std.sync.Shared.new_mutex(0u64)
         let app = std.sync.Shared.new(App {
-            client: herdr.core.Client.new(args[0], herdr.core.REPLY_LIMIT), board: board.share(), sizes: std.sync.Shared.new_mutex(terminal.core.Sizes.new()), controllers: std.sync.Shared.new_mutex(terminal.core.Controllers.new()), pages, door: Door.new(), out: out.share()
+            client: herdr.core.Client.new(args[0], herdr.core.REPLY_LIMIT), board: board.share(), sizes: std.sync.Shared.new_mutex(terminal.core.Sizes.new()), controllers: std.sync.Shared.new_mutex(terminal.core.Controllers.new()), packing: std.sync.Shared.new_mutex(terminal.core.Packing.new()), pages, door: Door.new(), out: out.share()
         })
         provide { Log() } {
             scope {
@@ -243,12 +244,13 @@ pub fn main() -> u8 {
             }
         }
         app.release_with { move a =>
-            let App { client: _, board, sizes, controllers, pages, door, out } = move a
+            let App { client: _, board, sizes, controllers, packing, pages, door, out } = move a
             controllers.release_mutex_with { move all => all.release() }
             Door.release(move door)
             out.release_mutex()
             herdr.core.Board.release(move board)
             sizes.release_mutex()
+            packing.release_mutex()
             pages.drain_with { move p =>
                 let Page { query, from_page, wrote, to_page, held: _, slow: _, hung_up: _ } = move p
                 let _ = query.into_inner()

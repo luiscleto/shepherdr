@@ -311,5 +311,14 @@ test "a page that takes bytes gets the output of herdr's lines, and the rest as 
             came.push("output")
         }
     }
+    // Large screens of a program, one after the other, aren't packed.
+    for seq in 3..40u64 {
+        let screen = "a row of a large screen with many colours ".repeat(3000)
+        s.herdr_said(std.bytes.of_str(frame(seq).replace("eA==", core.text.Base64.write(.Standard, std.bytes.of_str(screen)))))
+        s.turn(at(seq))
+        let m = s.next_for_page() ?? break
+        s.page_wrote()
+        assert m.bytes.len() == screen.len() + 13
+    }
     assert came == ["{\"handle\":\"secret\",\"type\":\"terminal.controller\"}", "output", "output"]
 }

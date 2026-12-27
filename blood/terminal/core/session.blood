@@ -38,6 +38,8 @@ pub struct ToPage {
 
 pub fn ToPage.new(text: str) -> ToPage { ToPage { text: text.clone() } }
 
+pub fn ToPage.binary(move bytes: Vec<u8>) -> ToPage { ToPage { text: "", bytes } }
+
 /// What became of a command.
 @derive(Copy, Eq, Show)
 priv enum Outcome { Forwarded, NotSent, Refused, Unknown }
@@ -115,7 +117,9 @@ pub struct Session {
     why: str
     /// The page takes output as bytes.
     as_bytes: bool = false
-    priv burst: Burst = Burst.new()
+    /// The page opened the terminal, or changed its size: `run` asks `Packing` for a window.
+    wants_window: bool = true
+    priv burst: Burst = Burst {}
 }
 
 /// `place` is its number in `Sizes`, which only a page that controls has. `handle` is a secret.
@@ -206,6 +210,9 @@ pub fn Session.core_took(mut s: Session, bytes: u64) {
 }
 
 pub fn Session.page_said(mut s: Session, move message: Vec<u8>) { if !s.deaf { s.said.push_back(message) } }
+
+/// Lets the next output be packed for a while, if there is a lot of it.
+pub fn Session.open_window(mut s: Session, now: u64) { s.burst.open(s.frames == 0, now) }
 
 /// Whether Herdr Core let it attach.
 pub fn Session.is_open(s: Session) -> bool { s.stream.is_open() }
@@ -501,6 +508,7 @@ priv fn Session.resize(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Siz
     }
     if keep is .Some(false) || size == s.size { return }
     s.stream.resize(size.cols, size.rows)
+    s.wants_window = true
 }
 
 priv fn Session.take_size_back(mut s: Session, sizes: std.sync.Shared<std.sync.Mutex<Sizes>>, facts: Facts) {
@@ -523,7 +531,7 @@ priv fn Session.show(mut s: Session, move e: herdr.core.Event, facts: Facts) {
             // Every paint clears the screen itself, so only the first piece is a full one.
             let used = bytes.len()
             let piece = core.model.terminal.Piece { full: s.frames == 1, seq: s.frames, width: shown_side(cols), height: shown_side(rows), data: bytes }
-            let m = s.burst.message(piece, s.as_bytes, facts.now)
+            let m = if s.as_bytes { ToPage.binary(s.burst.message(piece, facts.now)) } else { ToPage { text: core.model.terminal.Event.Output { piece }.write() } }
             m.used = .Some(used)
             s.give(m)
         }

@@ -29,7 +29,7 @@ Shepherdr runs as two processes. A small one starts the other, which does the wo
 
 <img src="diagrams/key.svg" width="880" alt="You press a key. The page sends Shepherdr what the key means to a terminal. Shepherdr checks that you are still signed in and that this page has control, and passes the bytes to Herdr Core, which types them. The program's output comes back through Herdr Core and Shepherdr, which checks the sign-in again. The page works out the screen and draws the rows that changed.">
 
-The page has a whole terminal in it: Shepherdr passes the output on unchanged, as bytes. Only a long burst of it is compressed on the way, each message on its own. If the page is slow, Herdr Core sends less, so nothing piles up. The way through the Herdr TUI is the same, with a `herdr` process in the place of Herdr Core.
+The page has a whole terminal in it: Shepherdr passes the output on unchanged, as bytes. Only the long output that comes when a terminal is opened or gets another size is compressed on the way. If the page is slow, Herdr Core sends less, so nothing piles up. The way through the Herdr TUI is the same, with a `herdr` process in the place of Herdr Core.
 
 ## The way of a ticket
 

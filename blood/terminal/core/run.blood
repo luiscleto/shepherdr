@@ -59,6 +59,7 @@ pub fn run(
     board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
     sizes: std.sync.Shared<std.sync.Mutex<Sizes>>
     controllers: std.sync.Shared<std.sync.Mutex<Controllers>>
+    packing: std.sync.Shared<std.sync.Mutex<Packing>>
     target: Target
     who: str
     control: bool
@@ -88,7 +89,7 @@ pub fn run(
                 desk.push_linear(Desk.new(move signal))
                 controllers.with_mutex { mut all => all.add(handle, target, who, desk[0].share()) }
             }
-            serve(c, board, sizes, target, mut slot, over, called, desk, mut s, from_page, wrote, to_page, wake, hang_up)
+            serve(c, board, sizes, packing, target, mut slot, over, called, desk, mut s, from_page, wrote, to_page, wake, hang_up)
             if desk.len() > 0 {
                 controllers.with_mutex { mut all => all.remove(handle) }
                 desk[0].with_mutex { mut d => d.close(s) }
@@ -125,6 +126,7 @@ priv fn serve(
     c: herdr.core.Client
     board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
     sizes: std.sync.Shared<std.sync.Mutex<Sizes>>
+    packing: std.sync.Shared<std.sync.Mutex<Packing>>
     target: Target
     mut slot: std.sync.IoSlot
     over: std.sync.WaitSource
@@ -166,6 +168,10 @@ priv fn serve(
             seen.signed_out(mut slot)
         }
         s.turn(sizes, facts)
+        if s.wants_window {
+            s.wants_window = false
+            if s.as_bytes && packing.with_mutex({ mut p => p.allows(target.address, facts.now) }) { s.open_window(facts.now) }
+        }
         if desk.len() > 0 { desk[0].with_mutex { mut d => d.tend(mut s, facts) } }
         if s.stream.warning is .Some(warning) {
             c.warn(warning)

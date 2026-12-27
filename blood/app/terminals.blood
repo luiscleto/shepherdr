@@ -84,7 +84,7 @@ priv fn App.run_terminal(a: App, visit: Visit, post: serve.Post, target: Target,
     provide { HerdrLog(), Session(a, visit), std.sys.Unix.Live } {
         match target {
             .Core { at } => a.core.client.with { c =>
-                terminal.core.run(c, a.core.board, a.core.sizes, a.core.controllers, at, visit.who.name(), asked.mode is .Control, size, asked.bytes, w.from_page, w.wrote, w.to_page, { || post.wake() }, { || post.hang_up() })
+                terminal.core.run(c, a.core.board, a.core.sizes, a.core.controllers, a.core.packing, at, visit.who.name(), asked.mode is .Control, size, asked.bytes, w.from_page, w.wrote, w.to_page, { || post.wake() }, { || post.hang_up() })
             }
             .Tui { at } => terminal.tui.run(a.tui.bridge[0], a.tui.board, at, asked.mode, size, asked.bytes, visit.who.name(), w.from_page, w.wrote, w.to_page, { || post.wake() }, { || post.hang_up() })
         }
