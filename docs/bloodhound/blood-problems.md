@@ -376,3 +376,15 @@ The documentation of `std.test.TempDir` promises each test a `TMPDIR` of its own
 The file is there a moment before it listens. Whoever waits for the file and then connects can be refused.
 
 **Instead:** `listen_with_mode` shows the file only once it listens. Its path needs 12 bytes more.
+
+## 43. A text cut from itself is refused later, in another line
+
+```blood
+let name = given.clone()
+if name.starts_with("a-") { name = name[2..name.len()] }
+out.push(name)
+```
+
+`blood check` refuses `out.push(name)`: "a value that is kept must be owned". The line above it is the cause, and the message doesn't name it. Asked for `.to_owned()` there, the compiler says that `s[a..b]` already is a `str` and needs no copy.
+
+**Instead:** `name = name[2..name.len()].clone()`.
