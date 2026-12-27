@@ -17,6 +17,9 @@ page=${PAGE:+$(cd "$PAGE" && pwd)}
 mkdir "$1"
 out=$(cd "$1" && pwd)
 shift
+# BLOOD_CPU is for the program only. The page is WebAssembly, and it makes that bigger for nothing.
+cpu=${BLOOD_CPU:-}
+unset BLOOD_CPU
 
 # All of it, so that no list here has to follow the workspace.
 cp -R "$sources" "$out/blood"
@@ -33,4 +36,5 @@ fi
 (cd tools && "$blood" build embed.main -o "$out/embed")
 "$out/gzip" "$out/page"
 "$out/embed" "$out/page" app/files app.files
+[ -z "$cpu" ] || export BLOOD_CPU="$cpu"
 exec "$blood" build app.main "$@" -o "$out/shepherdr"
