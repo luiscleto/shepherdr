@@ -6,6 +6,7 @@ Workspace {
         // The program
         "app"
         "app/gzip"
+        "app/keep"
         "serve"
         "access"
         "access/session"

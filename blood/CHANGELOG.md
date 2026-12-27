@@ -7,6 +7,7 @@ What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherd
 ### Fixed
 
 - The first terminal you open shows its text sooner, above all on a phone with a slow connection.
+- Opening Shepherdr again is faster, above all with a slow connection: the browser keeps its files until an update brings new ones.
 - In **Terminal**, the line below the title no longer says **New output** while you are looking at the newest output. Only **Reader** says it.
 
 ## [0.1.0] - 2026-12-26

@@ -400,8 +400,8 @@ export async function startPage(source, root) {
   const openTerminal = (number, place, body) => {
     fetchTerminal();
     // WebKit never asks again for a script that it once failed to get, but the server has the same
-    // files at a second address.
-    const script = import("./bloodterm/view.js").catch(() => import("./bloodterm/again/view.js"));
+    // files at a second address. It is also there for a page that is newer than the program.
+    const script = import("./bloodterm/view.js").catch(() => import("/bloodterm/view.js"));
     const tell = (kind, bytes) => { if (terminals.has(number)) deliver(news(SAID).u32(number).u32(kind).bytes(bytes)); };
     terminals.set(number, script.then((m) => (terminals.has(number) ? m.open(place, body, tell) : undefined)).catch((error) => {
       console.error(error);

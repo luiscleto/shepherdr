@@ -1,0 +1,83 @@
+/// Names the files of a page that browsers keep. Their address has a hash of all of them in it, so
+/// that it never has two contents: `kept-page.js` becomes `kept-HASH-page.js`, and in index.html
+/// `/kept/page.js` becomes `/kept/HASH/page.js`. Among themselves they use addresses beside their own,
+/// which stay right.
+///
+///     keep FOLDER
+namespace app.keep
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { std.sys.Stdio.eprintln("usage: keep FOLDER"); return 2 }
+        try { name_kept(args[0])?; 0 } catch { e => { std.sys.Stdio.eprintln("keep: ${e.text}"); 1 } }
+    }
+}
+
+struct Problem { text: str }
+
+fn name_kept(folder: str) needs { std.sys.Fs } fails { Problem } {
+    let entries = std.sys.Fs.list(folder) catch { e => fail Problem { text: "can't list $folder: ${e.kind}" } }
+    let names = [e.name.clone() for e in entries if e.name.starts_with("kept-")]
+    // Today's page has none, and stays as it is.
+    if names.is_empty() { return }
+    names.sort()
+    let all = std.bytes.Bytes.new()
+    for name in names {
+        let data = std.sys.Fs.read(std.path.join(folder, name)) catch { e => fail Problem { text: "can't read $name: ${e.kind}" } }
+        all.push_str("$name\n")
+        all.push_bytes(std.crypto.sha256(data))
+    }
+    let sum = std.crypto.sha256(all)
+    let hex = std.bytes.Bytes.new()
+    for i in 0..16 { hex.push_hex(sum[i].to_u64(), 2, .Lower) }
+    let hash = hex.to_str() ?? ""
+    let index = std.path.join(folder, "index.html")
+    let text = std.sys.Fs.read_text(index) catch { _ => fail Problem { text: "can't read $index" } }
+    if !text.contains("\"/kept/") { fail Problem { text: "$index names no kept file" } }
+    std.sys.write_text(index, text.replace("\"/kept/", "\"/kept/$hash/")) catch { e => fail Problem { text: "can't write $index: ${e.kind}" } }
+    for name in names {
+        let to = "kept-$hash-${name[5..name.len()]}"
+        std.sys.Fs.rename(std.path.join(folder, name), std.path.join(folder, to)) catch { e => fail Problem { text: "can't rename $name: ${e.kind}" } }
+    }
+}
+
+/// Names a page of these files and gives back its index.html, after a look at the names.
+priv fn index_of(script: str, style: str, other: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let _ = try std.sys.Fs.remove_tree("/page")
+    std.sys.Fs.make_dir_all("/page")?
+    std.sys.write_text("/page/index.html", "<script src=\"/kept/a.js\"></script><link href=\"/icon.svg\" /><link href=\"/kept/b.css\" />")?
+    std.sys.write_text("/page/kept-a.js", script)?
+    std.sys.write_text("/page/kept-b.css", style)?
+    std.sys.write_text("/page/icon.svg", other)?
+    name_kept("/page")?
+    let index = std.sys.Fs.read_text("/page/index.html")?
+    let hash = index.split("/")[2].clone()
+    if hash.len() != 32 || index != "<script src=\"/kept/$hash/a.js\"></script><link href=\"/icon.svg\" /><link href=\"/kept/$hash/b.css\" />" { fail Problem { text: index } }
+    if std.sys.Fs.read_text("/page/kept-$hash-a.js")? != script || std.sys.Fs.read_text("/page/kept-$hash-b.css")? != style { fail Problem { text: "other contents" } }
+    if std.sys.Fs.list("/page")?.len() != 4 { fail Problem { text: "other files" } }
+    index
+}
+
+test "a kept file's address changes with its content, and only then" {
+    provide { std.sys.MemFs } {
+        let first = index_of("one", "two", "three")?
+        assert index_of("one", "two", "four")? == first
+        assert index_of("One", "two", "three")? != first
+        assert index_of("one", "Two", "three")? != first
+        // Not even a byte that moves from one file to the next goes unseen.
+        assert index_of("onet", "wo", "three")? != first
+        assert index_of("two", "one", "three")? != first
+    }
+}
+
+test "a page that keeps nothing stays as it is, and one whose index.html names no kept file is refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/page")?
+        std.sys.write_text("/page/index.html", "<script src=\"/app.js\"></script>")?
+        name_kept("/page")?
+        assert std.sys.Fs.read_text("/page/index.html")? == "<script src=\"/app.js\"></script>"
+        std.sys.write_text("/page/kept-a.js", "one")?
+        assert (try name_kept("/page")) is .Err(_)
+    }
+}

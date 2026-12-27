@@ -8,7 +8,7 @@ pub fn Exchange.takes_gzip(x: Exchange) -> bool { takes_gzip(x.head) }
 /// body, this answers with 412 or 304 and gives `false`. Only for GET and HEAD.
 pub fn Exchange.wants(mut x: Exchange, tag: str) -> bool needs { Wire } {
     x.set("ETag", tag)
-    if x.head.count(b"if-match") > 0 && !names_tag(x.head, b"if-match", tag, true) { x.reply(412, b""); return false }
+    if x.head.count(b"if-match") > 0 && !names_tag(x.head, b"if-match", tag, true) { x.set("Cache-Control", "no-store"); x.reply(412, b""); return false }
     if names_tag(x.head, b"if-none-match", tag, false) { x.reply(304, b""); return false }
     true
 }

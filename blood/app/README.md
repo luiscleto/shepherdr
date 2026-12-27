@@ -35,14 +35,24 @@ Log with `std.Log.info("…", [.Str("name", value)])`. `log.blood` gives these c
 
 ## Building
 
-The page is built by `page/shell/build.sh`; today's manifest and icons are added. The terminal's files are downloaded once and checked (`page/bloodterm`); set `BLOODTERM` to the release's file to build without a network. They are served at `/bloodterm/`. Its files are put into the program by `blood/tools/embed`. `files/index.blood` is its result for an empty folder, so that everything compiles without a page; the program then answers `503` for the page, as today's does. A build with the page, from `blood/`:
+The page is built by `page/shell/build.sh`; today's manifest and icons are added. The terminal's files are downloaded once and checked (`page/bloodterm`); set `BLOODTERM` to the release's file to build without a network. The page's files are put into the program by `blood/tools/embed`. `files/index.blood` is its result for an empty folder, so that everything compiles without a page; the program then answers `503` for the page, as today's does. A build with the page, from `blood/`:
 
 ```sh
 app/build.sh $NEW_FOLDER                       # the program is $NEW_FOLDER/shepherdr
 PAGE=../web/dist app/build.sh $NEW_FOLDER      # with today's page, to compare files
 ```
 
-The build puts a gzip form beside each file that gets at least a twentieth smaller (`app/gzip`), so a page can't have files named `*.gz` itself. A browser that takes gzip gets that form, others the plain one. Each form has its own ETag, made from its content, so a browser that has the file gets a 304. This differs from today's program on purpose, and only the page's own files do it. `Range` is ignored, as today.
+Browsers keep the files whose names start with `kept-`: scripts, WebAssembly, styles, fonts and everything of the terminal's. `app/keep` puts one hash of all of them into their names and into index.html. The program has `kept-HASH-page.js` at `/kept/HASH/page.js`, for a year and `immutable`.
+
+- **A new address for a new content:** when one of these files changes, all of them get another address. So after an update that changes the page a browser loads all of them again, about 1.1 MB.
+- **What browsers ask for each time,** as before: index.html, the service worker, the manifest and the icons. Only index.html names the hash, so an ordinary reload after an update shows the new version.
+- **A hash that isn't this program's** comes from a page that was open during an update. It gets this program's file with `no-store`. Under `/kept/`, a name that isn't a kept file is a 404 with `no-store`, never index.html.
+- **Each kept file is also at its plain address,** such as `/bloodterm/view.js`, and is asked for each time there. Pages of 0.1.0 use these addresses, and so does the second try for the terminal (`openTerminal` in `js/page.js`).
+- **Between kept files, use addresses beside their own** (`./page.wasm`, not `/page.wasm`). Otherwise the browser loads a file twice.
+
+A page without `kept-` files, such as today's, is asked for file by file.
+
+The build puts a gzip form beside each file that gets at least a twentieth smaller (`app/gzip`), so a page can't have files named `*.gz` itself. A browser that takes gzip gets that form, others the plain one. Each form has its own ETag, made from its content, so a browser that has the file and asks for it gets a 304. This differs from today's program on purpose, and only the page's own files do it. `Range` is ignored, as today.
 
 `build.sh` works on a copy of the sources in the new folder, so the page's files never land beside them. Options for `blood build` can follow, such as `--target aarch64-unknown-linux-gnu`. `page.sh` makes only the page's files. `release.blood` stays empty here; `scripts/release/package.sh` has it filled in for a release.
 
@@ -53,7 +63,7 @@ The build puts a gzip form beside each file that gets at least a twentieth small
 ```sh
 python3 app/check/commands.py $TODAY $NEW_FOLDER/shepherdr $EMPTY_FOLDER 13310     # command lines
 python3 app/check/stops.py $TODAY $NEW_FOLDER/shepherdr $EMPTY_FOLDER 13313        # stops, faults, restarts
-python3 app/check/pages.py PORT PAGE_FOLDER          # every form of every page file, from a running program
+python3 app/check/pages.py PORT $NEW_FOLDER/page          # every form of every page file, from a running program, and what browsers may keep
 python3 app/check/joined.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310   # beside today's on one Herdr Core
 python3 app/check/signed_in.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $CHROMIUM $HERDR   # passkeys, sign-out, revoke, expiry
 python3 app/check/stuck_ends.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310   # ends sign-ins whose browsers take nothing of an answer, or stop halfway through sending
@@ -78,6 +88,7 @@ python3 app/check/message.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW
 python3 app/check/typing.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $HERDR $CHROMIUM   # letters change nothing around the terminal on a phone, what is tapped meanwhile goes after them, and what is typed after a key behind it, with both Herdrs
 python3 app/check/terminal.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $CHROMIUM   # links, pastes, held keys and watching in the terminal itself, on a phone and a computer
 python3 app/check/opening.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $CHROMIUM 200 4 5   # measures how long a terminal takes to show its text, on a slow line and processor
+python3 app/check/update.py - $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $DRIVER $OTHER_VERSION   # another version takes over while a browser has the page, there and back; DRIVER is chromedriver or geckodriver
 python3 app/check/search.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $HERDR $CHROMIUM   # Search in a terminal, with a finger and a mouse, with both Herdrs, and how far back it finds something; a folder after it for pictures
 python3 app/check/upload_folders.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310 $HERDR   # their folders and records, also damaged ones and each other's
 python3 app/check/flood.py $TODAY $NEW_FOLDER/shepherdr $HERDR_CORE $SHORT_NEW_FOLDER 13310      # speed under a flood; needs a quiet machine

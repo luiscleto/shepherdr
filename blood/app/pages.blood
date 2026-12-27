@@ -1,18 +1,33 @@
 /// The page's files, which are inside the program, and the headers every answer carries.
 namespace app
 
+/// `kept` is the hash in the address under which browsers keep the file, empty when it has none.
 /// `gzip` is the shorter form that the build made, empty when it would save nothing.
-priv struct Page { name: str, kind: str, plain: std.bytes.Bytes, tag: str, gzip: std.bytes.Bytes, gzip_tag: str }
+priv struct Page { name: str, kept: str, kind: str, plain: std.bytes.Bytes, tag: str, gzip: std.bytes.Bytes, gzip_tag: str }
 
 pub struct Pages { priv all: Vec<Page> }
 
 /// Gathers the files that `tools/embed` wrote into `app/files`.
 fn Pages.load() -> Pages {
-    let all: Vec<Page> = []
+    let all: Vec<(str, std.bytes.Bytes)> = []
     for file in 0..app.files.COUNT {
         let data = std.bytes.Bytes.new()
         for piece in 0..app.files.parts(file) { app.files.push_part(mut data, file, piece) }
-        let name = app.files.name(file).to_owned()
+        all.push((app.files.name(file).to_owned(), data))
+    }
+    Pages.of(move all)
+}
+
+/// The names are sorted.
+fn Pages.of(move files: Vec<(str, std.bytes.Bytes)>) -> Pages {
+    let all: Vec<Page> = []
+    for file in move files {
+        let ((name, data), kept) = (move file, "")
+        // `app/keep` made this `kept-HASH-NAME`.
+        if name.starts_with("kept-") && (try name.find_from("-", 5)) is .Ok(dash) {
+            kept = name[5..dash].clone()
+            name = name[dash + 1..name.len()].clone()
+        }
         // They have a folder of their own, because two are named like files of the page.
         if name.starts_with("bloodterm-") { name = "bloodterm/${name[10..name.len()]}" }
         // `app/gzip` made these. They follow their plain forms, because the names are sorted.
@@ -22,7 +37,7 @@ fn Pages.load() -> Pages {
             }
             continue
         }
-        all.push(Page { kind: kind_of(name), name, tag: tag_of(data), plain: data, gzip: std.bytes.Bytes.new(), gzip_tag: "" })
+        all.push(Page { kind: kind_of(name), name, kept, tag: tag_of(data), plain: data, gzip: std.bytes.Bytes.new(), gzip_tag: "" })
     }
     Pages { all }
 }
@@ -58,11 +73,20 @@ priv fn Pages.find(p: Pages, name: [u8]) -> Option<u64> {
 /// the file already gets 304, and one that takes gzip gets that. Neither is for answers with data
 /// in them: how well a secret beside chosen text compresses can give it away. A `Range` gets the
 /// whole file, as today.
+///
+/// Browsers ask for a file each time, but keep what is at `/kept/HASH/NAME`. A page that was open during
+/// an update still asks there with the old hash. It gets the new file, which nobody may keep as the old one.
 fn Pages.answer(p: Pages, mut x: serve.Exchange) needs { serve.Wire } {
     let name = serve.clean(x.path())
     if name.len() > 0 && name.byte(0) == 47 { name.consume(1) }
     if serve.starts(name, b"api/") { x.error(404, "404 page not found"); return }
-    // The same files at a second address: see `openTerminal` in `js/page.js`.
+    let hash: Option<std.bytes.Bytes> = .None
+    if serve.starts(name, b"kept/") {
+        let end = serve.find(name, 5, 47) ?? name.len()
+        hash = .Some(serve.copy(name.view_of()[5..end]))
+        name.consume(std.num.min(end + 1, name.len()))
+    }
+    // Pages from before `kept/` ask here for the terminal's files if they once failed to get them.
     if serve.starts(name, b"bloodterm/again/") {
         let first = std.bytes.Bytes.new()
         first.push_str("bloodterm/")
@@ -74,7 +98,12 @@ fn Pages.answer(p: Pages, mut x: serve.Exchange) needs { serve.Wire } {
         x.error(503, "Browser assets are not built. Run the production build first.")
         return
     }
-    x.set("Cache-Control", "no-cache")
+    let keep = "no-cache"
+    if hash is .Some(h) {
+        if p.all[at].kept == "" { x.set("Cache-Control", "no-store"); x.error(404, "404 page not found"); return }
+        keep = if serve.equal(h, p.all[at].kept) { "max-age=31536000, immutable" } else { "no-store" }
+    }
+    x.set("Cache-Control", keep)
     if p.all[at].kind != "" { x.set("Content-Type", p.all[at].kind) }
     let two = p.all[at].gzip.len() > 0
     let gzip = two && x.takes_gzip()

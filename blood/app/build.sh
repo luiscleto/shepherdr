@@ -32,8 +32,10 @@ fi
 if [ -n "${RELEASE:-}" ]; then
 	printf 'namespace app\nconst RELEASE: str = "%s"\nconst BUILD: str = "%s"\n' "$RELEASE" "$BUILD" >app/release.blood
 fi
+"$blood" build app.keep.main -o "$out/keep"
 "$blood" build app.gzip.main -o "$out/gzip"
 (cd tools && "$blood" build embed.main -o "$out/embed")
+"$out/keep" "$out/page"
 "$out/gzip" "$out/page"
 "$out/embed" "$out/page" app/files app.files
 [ -z "$cpu" ] || export BLOOD_CPU="$cpu"

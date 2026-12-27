@@ -1,0 +1,6 @@
+/// `app.keep`: part of the build. Gives the page's files that browsers keep an address of their own.
+Package {
+    name: "app.keep"
+    entry: "app.keep.main"
+    caps: [.Env, .Fs, .Stdio]
+}

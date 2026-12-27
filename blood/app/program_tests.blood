@@ -45,8 +45,8 @@ priv fn give_up<T: ?Discard>(stop: Stop) -> T needs { std.sys.Process, std.sys.S
     give_up(stop)
 }
 
-/// Runs the program with these devices while `body` uses it at a port.
-priv fn on_program(state: str, body: |App, u16| -> ()) needs { std.Log, Machine, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
+/// Runs the program with these devices and this page while `body` uses it at a port.
+priv fn on_program(state: str, move pages: Pages, body: |App, u16| -> ()) needs { std.Log, Machine, std.tasks.Tasks } fails { Stop, std.sys.IoError } {
     let folder = core.samples.new_folder("program")?
     defer { let _ = try std.sys.Fs.remove_tree(folder) }
     // A Mac has its settings elsewhere.
@@ -75,7 +75,7 @@ priv fn on_program(state: str, body: |App, u16| -> ()) needs { std.Log, Machine,
         let Listening { listener, port, local: _ } = move listening
         defer std.sys.Net.close_quiet(move listener)
         let app = std.sync.Shared.new(App {
-            actions: open_actions(s, followed, folder), routes, boundary, access: move manager, lock, doors: access.Doors.new<Door>(), pages: Pages.load(),
+            actions: open_actions(s, followed, folder), routes, boundary, access: move manager, lock, doors: access.Doors.new<Door>(), pages: move pages,
             body_time: s.body_time.to_u64(), epoch: "epoch", home_changed: serve.Bell.new(), reads: std.sync.Semaphore.new(MOST_READS),
             core: move followed, tui: move tui, agents: move agents, files, push: notices,
         })
@@ -158,22 +158,52 @@ priv struct Wrong { all: Vec<str> }
 priv fn Wrong.check(mut w: Wrong, what: str, good: bool) { if !good { w.all.push(what.clone()) } }
 
 /// Runs `body` beside the program and answers what is wrong.
-priv fn try_program(state: str, body: |App, u16, mut Wrong| -> ()) -> str needs { std.Log, Machine, std.tasks.Tasks } {
+priv fn try_program(state: str, move pages: Pages, body: |App, u16, mut Wrong| -> ()) -> str needs { std.Log, Machine, std.tasks.Tasks } {
     let w = Wrong { all: [] }
-    on_program(state) { a, port => body(a, port, mut w) } catch { Stop { text } => w.all.push(text), std.sys.IoError { kind, .. } => w.all.push(kind.message()) }
+    on_program(state, move pages) { a, port => body(a, port, mut w) } catch { Stop { text } => w.all.push(text), std.sys.IoError { kind, .. } => w.all.push(kind.message()) }
     std.text.join(w.all, ", ")
 }
 
 test "every answer carries the content policy and the other rules" {
     provide { std.sys.Host, std.os.Libc, core.folder.System, core.mac.System, core.open_files.System, core.owner.System, terminal.tui.child.System, std.tasks.PoolTasks, std.Log.Null } {
         let now = std.sys.Clock.wall().ns / 1_000_000_000
-        assert try_program(devices([("a", now - 1)])) { a, port, mut w =>
+        assert try_program(devices([("a", now - 1)]), Pages.load()) { a, port, mut w =>
             let asked: Vec<(str, str, str)> = [("/healthz", "", "200"), ("/", "", "503"), ("/api/nothing", "a", "404"), ("/api/devices", "", "401"), ("/api/devices", "a", "200"), ("/api/home", "a", "400")]
             for (path, name, status) in asked {
                 let answer = get(port, path, name)
                 w.check("$path isn't $status", answer.starts_with("HTTP/1.1 $status "))
                 for line in EVERY_ANSWER.split("\n") { w.check("$path has no $line", answer.contains("\r\n$line\r\n")) }
             }
+        } == ""
+    }
+}
+
+/// A page of these files, in the order of their names.
+priv fn page_of(files: Vec<(str, str)>) -> Pages { Pages.of([(name.clone(), serve.copy(std.bytes.of_str(text))) for (name, text) in files]) }
+
+test "browsers keep only what is at its own address, and get today's file at an old one" {
+    provide { std.sys.Host, std.os.Libc, core.folder.System, core.mac.System, core.open_files.System, core.owner.System, terminal.tui.child.System, std.tasks.PoolTasks, std.Log.Null } {
+        let pages = page_of([("icon.svg", "icon"), ("index.html", "index"), ("kept-0a1b-bloodterm-view.js", "view"), ("kept-0a1b-page.js", "page"), ("kept-0a1b-page.js.gz", "gzip")])
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        // Nobody signs in for these.
+        assert try_program(devices([("a", now - 1)]), move pages) { _, port, mut w =>
+            // Each address, and what it gives
+            let kept: Vec<str> = ["/kept/0a1b/page.js page", "/kept/0a1b/bloodterm/view.js view"]
+            // A page of another version asks here.
+            let old: Vec<str> = ["/kept/ffff/page.js page", "/kept/ffff/bloodterm/view.js view", "/kept/0a1/page.js page", "/kept/0a1b0/page.js page"]
+            // No file, or none that browsers keep
+            let none: Vec<str> = ["/kept/0a1b/none.js", "/kept/ffff/none.js", "/kept/0a1b/index.html", "/kept/0a1b/icon.svg", "/kept/0a1b/", "/kept/0a1b", "/kept/0a1b/api/home", "/kept/0a1b/page.js.gz"]
+            let as_before: Vec<str> = ["/ index", "/index.html index", "/none.js index", "/kept index", "/icon.svg icon", "/page.js page", "/bloodterm/view.js view", "/bloodterm/again/view.js view"]
+            for (keep, all) in [("max-age=31536000, immutable", kept), ("no-store", old), ("no-store", none), ("no-cache", as_before)] {
+                for one in all {
+                    let words = one.split(" ")
+                    let (status, body) = if words.len() == 2 { ("200 OK", words[1].clone()) } else { ("404 Not Found", "404 page not found\n") }
+                    let answer = get(port, words[0], "")
+                    w.check("${words[0]} gives $answer", answer.starts_with("HTTP/1.1 $status\r\n") && answer.contains("\r\nCache-Control: $keep\r\n") && answer.ends_with("\r\n\r\n$body"))
+                }
+            }
+            let again = rest_of(ask(port, "GET /kept/0a1b/page.js", "", "If-Match: \"other\"\r\n$LAST")).text
+            w.check("a refusal is kept", again.starts_with("HTTP/1.1 412 ") && again.contains("\r\nCache-Control: no-store\r\n"))
         } == ""
     }
 }
@@ -271,7 +301,7 @@ test "after a sign-out, a revoke or the end of its time, nothing is sent or type
     provide { std.sys.Host, std.os.Libc, core.folder.System, core.mac.System, core.open_files.System, core.owner.System, terminal.tui.child.System, std.tasks.PoolTasks, std.Log.Null } {
         let now = std.sys.Clock.wall().ns / 1_000_000_000
         // The time of "late" is over in two or three seconds, so it comes first.
-        assert try_program(devices([("out", now - 1), ("revoked", now - 1), ("late", now - 86_397), ("stays", now - 1)])) { a, port, mut w =>
+        assert try_program(devices([("out", now - 1), ("revoked", now - 1), ("late", now - 86_397), ("stays", now - 1)]), Pages.load()) { a, port, mut w =>
             let doors = access.Doors.new<NoPage>()
             for name in ["late", "out", "revoked"] { end_one(a, port, name, doors, mut w) }
             doors.close()
@@ -325,7 +355,7 @@ test "the end of a sign-in breaks off an answer that the browser does not take" 
     provide { std.sys.Host, std.os.Libc, core.folder.System, core.mac.System, core.open_files.System, core.owner.System, terminal.tui.child.System, std.tasks.PoolTasks, std.Log.Null } {
         let now = std.sys.Clock.wall().ns / 1_000_000_000
         // After an hour an invitation wants the passkey again. Making one takes so long that it would look stuck.
-        assert try_program(devices([(if i == 31 { "stays" } else if i == 30 { "late" } else { "d$i" }, now - (if i == 30 { 86_396 } else { 3600 })) for i in 0..32])) { a, port, mut w =>
+        assert try_program(devices([(if i == 31 { "stays" } else if i == 30 { "late" } else { "d$i" }, now - (if i == 30 { 86_396 } else { 3600 })) for i in 0..32]), Pages.load()) { a, port, mut w =>
             // The time of "late" is over in a few seconds, so it comes first. Then nobody waits for an answer.
             end_stuck(a, port, "late", "GET /api/devices", "", mut w) { => run_out(a, port, "late") }
             let done: u64 = 0
