@@ -44,7 +44,7 @@ priv fn count(lines: Vec<str>, text: str) -> u64 {
 
 test "who gets a notification" {
     provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.os.Libc } { provide { core.folder.System, core.owner.System } {
-        let above = "${std.sys.Env.var("TMPDIR") ?? "."}/push-test-${std.sync.wait_clock_ns()}"
+        let above = core.samples.new_folder("push-test")?
         defer { let _ = try std.sys.Fs.remove_tree(above) }
         for (owner, names, stops) in [(ONE, "8.8.8.8", false), (TWO, "8.8.8.8", false), (ONE, "127.0.0.1", false), (ONE, "8.8.8.8", true)] {
             let folder = "$above/$owner-$names-$stops"

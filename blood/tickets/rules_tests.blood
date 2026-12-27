@@ -10,7 +10,8 @@ layer Unheard(): Listener {
     fn stopped(_id: u64) {}
 }
 
-priv fn new_folder(name: str) -> str needs { std.sys.Clock, std.sys.Env } { "${std.sys.Env.var("TMPDIR") ?? "."}/rules-$name-${std.sys.Clock.wall().ns}" }
+/// A folder on disk that isn't there yet
+priv fn new_folder(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } { "${core.samples.new_folder("rules-$name")?}/new" }
 
 priv fn terminal(id: str) -> Terminal { Terminal { herdr: "core", pane_id: id.clone(), terminal_id: "core:$id", pid: 4194304, start: 7, place: "lantern", agent: "claude-code" } }
 
@@ -25,7 +26,7 @@ priv fn why<T>(r: Result<T, Refusal>) -> str { if r is .Err(e) { e.text.clone() 
 
 test "the person's first answer to the question as they saw it stands" {
     provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
-        let folder = new_folder("answer")
+        let folder = new_folder("answer")?
         let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
         store.with_mutex { mut s =>
             let asker = agent("a")
@@ -52,7 +53,7 @@ test "the person's first answer to the question as they saw it stands" {
 
 test "an agent changes only what is its own" {
     provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
-        let folder = new_folder("own")
+        let folder = new_folder("own")?
         let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
         store.with_mutex { mut s =>
             let (one, other, outside) = (agent("a"), agent("b"), Caller.new(.None, .None))
@@ -84,7 +85,7 @@ test "an agent changes only what is its own" {
 
 test "a terminal can have 20 questions that wait and 50 unfinished tasks" {
     provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
-        let folder = new_folder("many")
+        let folder = new_folder("many")?
         let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
         store.with_mutex { mut s =>
             let c = agent("a")
@@ -110,7 +111,7 @@ priv fn Ticket.saying(t: Ticket, text: str) -> Ticket {
 
 test "agents fill a ticket up to 512 KiB, and the person can always add to it" {
     provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
-        let folder = new_folder("size")
+        let folder = new_folder("size")?
         let base = core.samples.read("rules/ticket-size.json")
         let whole: Ticket = core.json.read<Ticket>(base, .Strict)?
         let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
@@ -145,7 +146,7 @@ priv fn Store.ready(s: Store) -> Vec<i64> { [t.number for t in s.all() if s.is_r
 
 test "tasks can't wait on each other in a circle, and one is ready when the last before it is over" {
     provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
-        let folder = new_folder("waits")
+        let folder = new_folder("waits")?
         let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
         store.with_mutex { mut s =>
             let c = agent("a")
@@ -167,7 +168,7 @@ test "tasks can't wait on each other in a circle, and one is ready when the last
 
 test "after a restart no number is used again, and a text that was being typed is said to be unconfirmed" {
     provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Unlogged(), Unheard() } {
-        let folder = new_folder("restart")
+        let folder = new_folder("restart")?
         let store = open(folder) catch { NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
         store.with_mutex { mut s =>
             let c = agent("a")

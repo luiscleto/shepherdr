@@ -15,8 +15,9 @@ priv const TWO: str = "AQAAAAAAAAAAAAAAAAAAAA"
 
 test "a store" {
     provide { std.sys.Host } { provide { std.os.Libc } { provide { core.folder.System, core.owner.System } {
-        let above = "${std.sys.Env.var("TMPDIR") ?? "."}/push-test-${std.sync.wait_clock_ns()}"
-        defer { let _ = try std.sys.Fs.remove_tree(above) }
+        let folder = core.samples.new_folder("push-test")?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let above = "$folder/new"
         let path = "$above/shepherdr/notifications.json"
         let none = push.Store.open(path, .None)
         defer none.close()

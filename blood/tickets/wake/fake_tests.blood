@@ -87,7 +87,8 @@ fn sends(w: std.sync.Shared<std.sync.Mutex<World>>) -> Vec<str> {
 
 /// Answers one connection after another until the world is over.
 fn serve(w: std.sync.Shared<std.sync.Mutex<World>>, path: str) needs { std.sys.Net, std.sys.Unix, std.tasks.Tasks } {
-    let listener = std.sys.Unix.listen(path, 16) ?? return
+    // Tests wait for the file, and `listen` makes that before anybody can connect.
+    let listener = std.sys.Unix.listen_with_mode(path, 16, 0o600) ?? return
     let _ = try std.sys.Net.set_nonblocking(listener, true)
     while !w.with_mutex({ mut x => x.is_over }) {
         match try std.sys.Net.accept_nonblocking(listener) {

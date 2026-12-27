@@ -77,6 +77,15 @@ pub fn messages(file: str) -> Vec<Row> needs { std.sys.Env, std.sys.Fs, std.sys.
     out
 }
 
+/// A new folder for one test, below `TMPDIR`, which tests that run side by side share. The system
+/// refuses a name that is taken. It is short enough for the path of a socket.
+pub fn new_folder(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let (_, seed) = std.sys.Fs.temp_seed(name)
+    let folder = "${std.sys.Env.var("TMPDIR") ?? "."}/$name-$seed"
+    std.sys.Fs.create_dir_mode(folder, 0o700)?
+    folder
+}
+
 /// Notes a difference between what we got and the recording.
 pub fn Check.same(mut c: Check, about: [u8], got: [u8], want: [u8]) {
     c.rows += 1

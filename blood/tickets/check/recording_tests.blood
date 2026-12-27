@@ -4,13 +4,11 @@ namespace tickets.check
 priv fn recorded(name: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("BLOODHOUND_ORACLE") ?? "oracle"}/tickets/$name.tsv" }
 
 /// A folder on disk that isn't there yet
-priv fn new_folder(name: str) -> str needs { std.sys.Clock, std.sys.Env } {
-    "${std.sys.Env.var("TMPDIR") ?? "."}/tickets-$name-${std.sys.Clock.wall().ns}"
-}
+priv fn new_folder(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } { "${core.samples.new_folder("tickets-$name")?}/new" }
 
 priv fn replays(name: str) needs { std.sys.Clock, std.sys.Env, core.folder.Folders, core.owner.Owner, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
     let h = read_history(recorded(name))?
-    let folder = new_folder(name)
+    let folder = new_folder(name)?
     run(mut h, "$folder/tickets")
     std.sys.Fs.remove_tree(folder)?
     assert h.checked > 400
@@ -31,7 +29,7 @@ test "every command asks for and prints the same" {
 
 test "damaged files and requests stop nothing" {
     provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System } {
-        let folder = new_folder("fuzz")
+        let folder = new_folder("fuzz")?
         let h = read_history(recorded("random-1"))?
         run(mut h, "$folder/good")
         let n = fuzz(Seeds.read(recorded("random-1"), recorded("commands"), "$folder/good")?, "$folder/tickets", 1, 1)
@@ -42,7 +40,7 @@ test "damaged files and requests stop nothing" {
 
 test "the folder that was opened stays the one in use" {
     provide { std.os.Libc } { provide { std.sys.Host, core.folder.System, core.owner.System, Said(), Told() } {
-        let base = new_folder("moved")
+        let base = new_folder("moved")?
         let store = tickets.open("$base/tickets") catch { tickets.NotOpened { text } => { std.test.assert_eq_str("open", text, ""); return } }
         let seen: Result<(bool, bool, u64, u64), std.sys.IoError> = try {
             std.sys.Fs.rename("$base/tickets", "$base/away")?

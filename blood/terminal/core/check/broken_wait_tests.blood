@@ -10,10 +10,7 @@ layer HasRead(breaks: std.sync.Shared<Breaks>): herdr.core.Listener {
 
 test "a wait that fails is a lost connection to Herdr Core, and is written down once" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let here = std.sys.Env.var("TMPDIR") ?? ""
-        assert here != ""
-        let folder = "$here/wait-${std.sys.Clock.wall().ns % 1_000_000_000}"
-        std.sys.Fs.make_dir_all(folder) ?? ()
+        let folder = core.samples.new_folder("wait")?
         let wires = std.sync.Shared.new(Wires.new())
         let board = herdr.core.Board.new(true)
         // The first wait for news fails, and so does that of the next connection. The third connection

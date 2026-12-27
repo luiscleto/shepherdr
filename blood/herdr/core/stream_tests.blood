@@ -149,9 +149,7 @@ test "only events that leave Home as it is are passed over" {
 
 test "a folder is only in a repository that is whole" {
     provide { std.sys.Host } {
-        let here = std.sys.Env.var("TMPDIR") ?? ""
-        assert here != ""
-        let root = "$here/repositories-${std.sys.Clock.wall().ns}"
+        let root = core.samples.new_folder("repositories")?
         for folder in ["repo/.git", "repo/sub/deep", "repo/module/src", "repo/inner/.git", "plain", "stray/.git", "linked", "real/.git", "symlinked", "lost/.git"] { std.sys.Fs.make_dir_all("$root/$folder")? }
         for file in ["repo/.git/HEAD", "real/.git/HEAD", "linked/.git", "repo/module/.git"] { std.sys.Fs.write("$root/$file", std.bytes.of_str("ref"))? }
         std.sys.Fs.symlink("$root/repo/sub", "$root/shortcut")?

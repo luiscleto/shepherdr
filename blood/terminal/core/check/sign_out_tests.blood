@@ -133,10 +133,7 @@ priv struct Report { wrong: Vec<str>, longest_ns: u64 }
 /// Lets pages come and be signed out at random moments, beside a fake Herdr Core that Home knows.
 /// If that is `mute`, it stops at the first one who had to wait for a key.
 priv fn sign_out_often(rounds: u64, seed: u64, mute: bool) -> Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
-    let here = std.sys.Env.var("TMPDIR") ?? ""
-    assert here != ""
-    let folder = "$here/out-${std.sys.Clock.wall().ns % 1_000_000_000}"
-    std.sys.Fs.make_dir_all(folder) ?? ()
+    let folder = core.samples.new_folder("out") catch { e => return Report { wrong: ["no folder: $e"], longest_ns: 0 } }
     let (home, pages) = ("$folder/h", "$folder/p")
     let wires = std.sync.Shared.new(Wires.new())
     let board = herdr.core.Board.new(true)

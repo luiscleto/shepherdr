@@ -96,7 +96,8 @@ priv fn Asker.take(mut a: Asker, f: Fake) needs { std.sys.Net } {
 
 /// Serves until `stop`.
 fn Fake.serve(f: Fake, path: str) needs { std.sys.Net, std.sys.Unix, std.tasks.Tasks } {
-    let made: Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.listen(path, 64)
+    // A test waits for the file, and `listen` makes that before anybody can connect.
+    let made: Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.listen_with_mode(path, 64, 0o600)
     let listener = match move made {
         .Ok(fd) => move fd
         .Err(_) => return

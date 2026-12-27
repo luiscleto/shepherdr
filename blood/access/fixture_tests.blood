@@ -15,9 +15,7 @@ priv layer Given(secret: Vec<u8>): std.sys.Random {
 
 /// A new folder of our own for `access.json`, with this content if there is any.
 priv fn new_folder(content: [u8]) -> str needs { std.sys.Env, std.sys.Fs } fails { Broken } {
-    let above = std.sys.Env.var("TMPDIR") ?? "."
-    let name = "$above/access-test-${std.sync.wait_clock_ns()}"
-    std.sys.Fs.create_dir_mode(name, 0o700) catch { e => fail broken("no folder: $e") }
+    let name = core.samples.new_folder("access-test") catch { e => fail broken("no folder: $e") }
     if content.len > 0 { put(name, content)? }
     name
 }
