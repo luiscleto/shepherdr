@@ -306,7 +306,7 @@ priv fn Sheet.draw_saved(s: Sheet, mut d: page.dom.Tree, saved: Saved) {
         s.row_choice(mut d, choice, "Row to edit", NONE)
         d.put(choice, s.body, NONE)
     }
-    let help = "Message, files, Enter, Keys and control stay available."
+    let help = "Msg, files, Enter, Keys and control stay available."
     if agent is .Some(a) { help = "Shown while ${a.name} runs in the terminal. Keys are sent at once. Commands are filled in for you to send." }
     d.put(d.make(.P, "keys-help", help), s.body, NONE)
     let items = s.items(saved)

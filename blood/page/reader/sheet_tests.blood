@@ -88,6 +88,14 @@ test "keys are pinned, changed, moved and restored" {
     assert o.keys() == "Esc Tab ↑ ↓ Backspace Ctrl + c"
 }
 
+test "Edit shortcuts names the buttons that stay as the row does" {
+    let o = open(false)
+    o.click("Edit shortcuts")
+    let said: u64 = 0
+    for n in o.d.find(o.s.body, [.P]) { if o.d.item(n).text == "Msg, files, Enter, Keys and control stay available." { said += 1 } }
+    assert said == 1
+}
+
 test "Herdr Core offers only what it can send, and says so for any other character" {
     for core in [true, false] {
         let o = open(core)
