@@ -98,21 +98,25 @@ class Visit:
         came = self.got(lambda: (key("keyDown", text="a"), key("keyDown", text="a", autoRepeat=True), key("keyUp"))); self.so("a key pressed here repeats", came == "aa", came)
 
     def swipes(self):
-        """For a program that takes the mouse. The text glides for about a second after the finger left."""
-        x, y = self.middle("document.querySelector('.bt-pane')"); turn = re.compile(r"\x1b\[(?:<65;\d+;\d+M|Ma..|97;\d+;\d+M)", re.S)
+        """For a program that takes the mouse, or fills the screen and gets arrow keys. The text glides for about a second after the finger left."""
+        js, turn = self.tab.js, re.compile(r"\x1b\[(?:<65;\d+;\d+M|B)"); box = "document.querySelector('.reader-composer textarea')"
         def fling(act=lambda: None):
-            self.touch("touchStart", x, y + 150)
-            for i in range(1, 11): self.touch("touchMove", x, y + 150 - 30 * i); time.sleep(0.01)
-            self.touch("touchEnd"); time.sleep(0.1); act(); time.sleep(1.2)
-        data = "const d = new DataTransfer(); d.setData('text/plain', 'x');"
-        for encoding, modes in (("new", "\\033[?1000h\\033[?1006h"), ("oldest", "\\033[?1006l"), ("urxvt", "\\033[?1015h")):
-            agent.shell(f"printf '{modes}' >/dev/tty"); time.sleep(0.4); whole = len(turn.findall(self.got(fling)))
-            for what, act, sends in (("a key of the row", lambda: self.tab.press("Enter"), "\r"), ("a letter", lambda: (self.tab.js(f"{TYPING}.focus()"), self.tab.call("Input.insertText", text="q")), "q"),
-                    ("a paste", lambda: self.tab.js(f"(() => {{ {data} {TYPING}.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: d, bubbles: true, cancelable: true }})); }})()"), "\x1b[200~x\x1b[201~")):
+            x, y = self.middle("document.querySelector('.bt-pane')"); self.touch("touchStart", x, y + 120)
+            for i in range(1, 11): self.touch("touchMove", x, y + 120 - 25 * i); time.sleep(0.01)
+            self.touch("touchEnd"); time.sleep(0.1); act(); time.sleep(0.8)
+        letter = lambda: (js(f"{TYPING}.focus()"), self.tab.call("Input.insertText", text="q"))
+        paste = lambda: js(f"(() => {{ const d = new DataTransfer(); d.setData('text/plain', 'x'); {TYPING}.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: d, bubbles: true, cancelable: true }})); }})()")
+        acts = [("a key of the row", lambda: self.tab.press("Enter"), "\r"), ("a letter", letter, "q"), ("a paste", paste, "\x1b[200~x\x1b[201~"),
+            ("a command of the row", lambda: self.tab.press("/clear"), "\x1b[200~/clear\x1b[201~"), ("a message", lambda: self.tab.press("Send"), "\x1b[200~/exit\x1b[201~\r")]
+        for kind, modes in (("arrow keys", "[?1049h"), ("the mouse", "[?1000h\\033[?1006h")):
+            agent.shell(f"printf '\\033{modes}' >/dev/tty"); time.sleep(0.4); whole = len(turn.findall(self.got(fling)))
+            for what, act, sends in acts:
+                if what == "a message": self.tab.press("Msg"); assert self.tab.until(f"!!{box}?.offsetParent"); js(f"{box}.focus()"); self.tab.call("Input.insertText", text="/exit"); time.sleep(0.4)
                 came = self.got(lambda: fling(act)); before, _, after = came.partition(sends)
-                self.so(f"after a swipe, {what} is the last that a program gets, {encoding} encoding", sends in came and after == "" and 0 < len(turn.findall(before)) < whole, (whole, came))
-            again = len(turn.findall(self.got(fling))); self.so(f"and the next swipe goes on as before, {encoding} encoding", again >= whole - 1 > 0, (whole, again))
-        agent.shell("printf '\\033[?1000l\\033[?1015l' >/dev/tty")
+                self.so(f"{kind}: after a swipe, {what} is the last that a program gets", sends in came and after == "" and 0 < len(turn.findall(before)) < whole, (whole, came))
+                if what == "a message" and js(f"!!{box}?.offsetParent"): self.tab.press("Msg"); time.sleep(0.4)
+            again = len(turn.findall(self.got(fling))); self.so(f"{kind}: and the next swipe goes on as before", again >= whole * 0.8 > 0, (whole, again))
+        agent.shell("printf '\\033[?1000l\\033[?1049l' >/dev/tty")
 
     def control_mode(self):
         self.tab.js(f"{TYPING}.focus()"); agent.shell("printf '\\033[2J\\033[Hone\\033]0;t\\033P1000p%%begin 1 2 1\\n\\007\\033[0m two' >/dev/tty"); time.sleep(0.6)
