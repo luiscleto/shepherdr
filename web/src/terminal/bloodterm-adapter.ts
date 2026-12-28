@@ -109,6 +109,8 @@ export class BloodtermAdapter {
         schemes: ["http", "https"],
         onData: (bytes, from) => this.#say(bytes, from),
         onFit: (size) => this.#fits(size),
+        // Once the match is drawn.
+        onFind: () => requestAnimationFrame(() => requestAnimationFrame(() => this.#uncoverMatch())),
         // Terminal output chooses link addresses. The bar for a tapped link has
         // just shown the address; everywhere else the page asks before it opens.
         onLink: (uri, event) => {
@@ -127,6 +129,7 @@ export class BloodtermAdapter {
     this.setInputEnabled(this.#inputEnabled);
     this.#takePastes(host, terminal);
     this.#guardLinkBar(host);
+    this.#followSearch(host, events);
     this.#takeScrolling(host, terminal, this.#pane);
   }
 
@@ -208,6 +211,32 @@ export class BloodtermAdapter {
       event.preventDefault();
       event.stopImmediatePropagation();
     }, { capture: true, signal });
+  }
+
+  // The search is open or closed, whoever did that: the page's button, its own Close
+  // or a key.
+  #followSearch(host: HTMLElement, events: TerminalAdapterEvents): void {
+    const bar = host.querySelector<HTMLElement>(".bt-find")!;
+    const changes = new MutationObserver(() => {
+      if (bar.hidden) host.querySelector<HTMLElement>(".bt-stage")!.style.translate = "";
+      events.onSearch?.(!bar.hidden);
+    });
+    changes.observe(bar, { attributes: true, attributeFilter: ["hidden"] });
+    this.#listening.signal.addEventListener("abort", () => changes.disconnect());
+  }
+
+  // The search lies over the first rows, on a phone over five. What it found there
+  // comes out below it: the text scrolls, and where it has no more above, it moves
+  // down as long as the search is open.
+  #uncoverMatch(): void {
+    const bar = this.#host?.querySelector<HTMLElement>(".bt-find"), stage = this.#host?.querySelector<HTMLElement>(".bt-stage");
+    const match = this.#host?.querySelector(".bt-match.now:not([hidden])")?.getBoundingClientRect();
+    if (!bar || bar.hidden || !stage || !match || !this.#pane) return;
+    const over = bar.getBoundingClientRect(), moved = parseFloat(stage.style.translate.split(" ")[1]) || 0, top = match.top - moved;
+    const under = top < over.bottom && match.right > over.left && match.left < over.right ? over.bottom + 4 - top : 0;
+    const up = Math.min(this.#pane.scrollTop, under);
+    if (up) this.#pane.scrollTop -= up;
+    stage.style.translate = under > up ? `0 ${under - up}px` : "";
   }
 
   // Whether this movement is a full-screen program's: only while this page controls,
@@ -309,6 +338,13 @@ export class BloodtermAdapter {
     this.#terminal.setOptions({ readOnly: !enabled });
     // While nothing typed goes out, a tap opens no keyboard.
     this.#terminal.element.querySelector<HTMLTextAreaElement>(".bt-typing")!.readOnly = !enabled;
+  }
+
+  // Whether there is no terminal, only Reader.
+  get failed(): boolean { return this.#failed; }
+
+  search(open: boolean): void {
+    if (open) this.#terminal?.openFind(); else this.#terminal?.closeFind();
   }
 
   focus(): void {

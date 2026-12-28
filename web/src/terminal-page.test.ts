@@ -36,7 +36,7 @@ test("logical keys leave the Reader draft alone and require deliberate recovery 
   const { host, browser, sockets } = pageBrowser(t, true);
   await tick(); sockets[0].frame();
   const byText = (text: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === text)!;
-  assert.equal(Array.from(host.querySelectorAll(".terminal-command-bar button"), button => button.getAttribute("aria-label") ?? button.textContent).join("|"), "Msg, write a message|Keys|Release|Esc|Enter|Tab|↑|↓|Backspace|Ctrl + c");
+  assert.equal(Array.from(host.querySelectorAll(".terminal-command-bar button:not([hidden])"), button => button.getAttribute("aria-label") ?? button.textContent).join("|"), "Msg, write a message|Keys|Release|Esc|Enter|Tab|↑|↓|Backspace|Ctrl + c");
   assert.equal(host.querySelector('.terminal-command-bar [aria-label="Backspace"]')!.textContent, "⌫");
   byText("Msg").click();
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -112,7 +112,7 @@ test("fixed Enter keeps saved shortcut order and survives an empty list and Rest
   const pass = passing(t);
   const { host, browser, sockets } = pageBrowser(t, true, saved);
   await tick(); sockets[0].frame();
-  const labels = () => Array.from(host.querySelectorAll(".terminal-command-bar button"), button => button.getAttribute("aria-label") ?? button.textContent).join("|");
+  const labels = () => Array.from(host.querySelectorAll(".terminal-command-bar button:not([hidden])"), button => button.getAttribute("aria-label") ?? button.textContent).join("|");
   const click = (text: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === text)!.click();
   assert.equal(labels(), "Msg, write a message|Keys|Release|Tab|Enter|Esc");
   assert.equal(browser.localStorage.getItem("shepherdr.terminal.shortcuts"), saved);
@@ -134,7 +134,7 @@ test("a row kept from before Tab was a default key stays as it is, and the sheet
   const saved = '[{"base":"esc"},{"base":"up"},{"base":"down"},{"base":"backspace"},{"base":"c","ctrl":true}]';
   const { host, browser, sockets } = pageBrowser(t, true, saved);
   await tick(); sockets[0].frame();
-  const row = () => Array.from(host.querySelectorAll(".terminal-command-bar button"), button => button.textContent).join("|");
+  const row = () => Array.from(host.querySelectorAll(".terminal-command-bar button:not([hidden])"), button => button.textContent).join("|");
   const click = (text: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === text)!.click();
   assert.equal(row(), "Msg|Keys|Release|Esc|Enter|↑|↓|⌫|Ctrl + c");
   click("Keys");
@@ -234,17 +234,18 @@ async function realAdapter(t: test.TestContext, { herdrScrolls = false, module =
   });
   const host = browser.document.createElement("div") as unknown as HTMLElement;
   browser.document.body.append(host as unknown as Node as never);
-  const sent: string[] = [], sizes: string[] = [], scrolls: string[] = [], links: string[] = [];
+  const sent: string[] = [], sizes: string[] = [], scrolls: string[] = [], links: string[] = [], searches: boolean[] = [];
   await adapter.mount(host, {
     onData: (data: string) => sent.push(data),
     onResize: ({ cols, rows }: { cols: number; rows: number }) => sizes.push(`${cols}x${rows}`),
     onScroll: ({ direction, lines, column, row }: { direction: string; lines: number; column: number; row: number }) => { scrolls.push(`${direction} ${lines} at ${column},${row}`); return true; },
     onLink: (uri: string) => links.push(uri),
+    onSearch: (open: boolean) => searches.push(open),
   });
   const pane = host.querySelector<HTMLElement>(".bt-pane")!;
   const later = () => new Promise(resolve => setTimeout(resolve, 20));
   return {
-    adapter, area, browser, host, later, links, pane, scrolls, sent, sizes,
+    adapter, area, browser, host, later, links, pane, scrolls, searches, sent, sizes,
     box: host.querySelector<HTMLTextAreaElement>(".bt-typing")!,
     output: async (text: string) => { adapter.write(new TextEncoder().encode(text)); await later(); },
     // Returns whether the page or bloodterm cancelled it. Otherwise the browser scrolls.
@@ -539,7 +540,8 @@ function pageBrowser(t: test.TestContext, mobile: boolean, savedShortcuts?: stri
   const layout: Record<string, (node: Element) => number> = {
     offsetWidth: node => shown(node) ? size : 0,
     offsetHeight: node => shown(node) ? node.matches(".terminal-production-surface") ? 600 - rowsHeight() : size : 0,
-    offsetLeft: node => size * Array.from(node.closest("nav, header")?.querySelectorAll("button") ?? []).filter(shown).indexOf(node as HTMLButtonElement),
+    // Search takes its place from the title, so it moves no other button.
+    offsetLeft: node => size * Array.from(node.closest("nav, header")?.querySelectorAll("button:not(.terminal-search)") ?? []).filter(shown).indexOf(node),
     offsetTop: node => node.closest("nav") ? 600 - (node.closest(".terminal-agent-bar") ? size : rowsHeight()) : 0,
   };
   const rowsHeight = () => size * Array.from(host.querySelectorAll("nav")).filter(row => shown(row as unknown as Element)).length;
@@ -566,7 +568,7 @@ function pageBrowser(t: test.TestContext, mobile: boolean, savedShortcuts?: stri
     (globalThis as Record<string, unknown>)[key] = value;
   }
   let events: TerminalAdapterEvents;
-  for (const method of ["mount", "fit", "destroy", "replace", "write", "focus", "receiveDimensions", "setInputEnabled"]) {
+  for (const method of ["mount", "fit", "destroy", "replace", "write", "focus", "receiveDimensions", "search", "setInputEnabled"]) {
     t.mock.method(BloodtermAdapter.prototype, method, method === "mount" ? async (_host: HTMLElement, callbacks: TerminalAdapterEvents) => {
       events = callbacks;
       callbacks.onResize({ cols: 40, rows: 20 });
@@ -653,6 +655,14 @@ const closes: Array<[string, (page: ReturnType<typeof pageBrowser>) => void | ((
     return () => named(host, "New ticket").click();
   }],
 ];
+// What the page asked of the adapter since the last look.
+const askedOf = (method: "focus" | "search") => {
+  const { mock } = BloodtermAdapter.prototype[method] as { mock: { calls: Array<{ arguments: unknown[] }>; resetCalls(): void } };
+  const calls = mock.calls.map(call => String(call.arguments[0]));
+  mock.resetCalls();
+  return calls.join();
+};
+
 const named = (host: HTMLElement, name: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button"))
   .find(button => (button.getAttribute("aria-label") ?? button.textContent) === name)!;
 
@@ -806,6 +816,92 @@ test("typing in the terminal asks for this screen's size again, and typing in it
   assert.equal(asks(mount), "terminal.resize");
 });
 
+test("the terminal's search opens and closes from the page, says so, and what it found comes out below its bar", async t => {
+  const { adapter, browser, host, later, output, searches, sent } = await realAdapter(t);
+  await output("text");
+  adapter.search(true);
+  await later();
+  const bar = host.querySelector<HTMLElement>(".bt-find")!, stage = host.querySelector<HTMLElement>(".bt-stage")!;
+  assert.equal(`${searches.join()} ${bar.hidden}`, "true false");
+  // The bar covers the first 60 pixels, and a match stands at 0. happy-dom can't draw
+  // the marks of a real one.
+  const place = (node: Element, top: () => number, height: number) => Object.defineProperty(node, "getBoundingClientRect", {
+    value: () => ({ left: 0, right: 100, top: top(), bottom: top() + height }),
+  });
+  place(bar, () => 0, 60);
+  const match = browser.document.createElement("div") as unknown as HTMLElement;
+  match.className = "bt-match now";
+  place(match, () => parseFloat(stage.style.translate.split(" ")[1]) || 0, 16);
+  host.querySelector(".bt-over")!.prepend(match);
+  const input = bar.querySelector("input")!;
+  input.value = "needle";
+  input.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+  await later(); await later();
+  assert.equal(stage.style.translate, "0 64px");
+  adapter.search(false);
+  await later();
+  assert.equal(`${searches.join()} ${bar.hidden} "${stage.style.translate}"`, 'true,false true ""');
+  assert.equal(sent.join(""), "");
+});
+
+test("Search stands before More, follows the terminal's search, and Reader has none", async t => {
+  const pass = passing(t);
+  const { drawn, events, host, sockets, browser } = pageBrowser(t, true, undefined, "core");
+  const asked = () => askedOf("search");
+  const tap = (button: HTMLElement) => { drawn(); pass(600); button.click(); };
+  const search = named(host, "Search");
+  const says = () => `${search.hidden} ${search.disabled} ${search.getAttribute("aria-expanded")}`;
+  assert.equal(says(), "true true false");
+  await tick(); sockets[0].frame();
+  assert.equal(search.nextElementSibling === named(host, "More"), true);
+  tap(named(host, "Full terminal"));
+  assert.equal(says(), "false false false");
+  const before = sockets[0].commands.length;
+  tap(search);
+  assert.equal(`${asked()} ${says()}`, "true false false false");
+  events().onSearch!(true);
+  assert.equal(says(), "false false true");
+  tap(search);
+  assert.equal(asked(), "false");
+  assert.equal(sockets[0].commands.length, before, "nothing of it goes to the program");
+  // Escape closes it from the header. In the terminal the key is the program's.
+  const escape = (from: Element) => from.dispatchEvent(new browser.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" }) as unknown as Event);
+  assert.equal(`${escape(host.querySelector(".terminal-full-mount")!)} ${asked()}`, "true ");
+  assert.equal(`${escape(search)} ${asked()}`, "false false");
+  // One press closes one thing.
+  tap(named(host, "More"));
+  assert.equal(`${escape(named(host, "More"))} ${asked()} ${named(host, "More").getAttribute("aria-expanded")}`, "false  false");
+  tap(named(host, "Reader"));
+  assert.equal(`${says()} ${asked().startsWith("false")}`, "true false true true");
+  events().onSearch!(false);
+  assert.equal(says(), "true false false");
+});
+
+test("a computer has Search, and connecting again leaves the search its focus", async t => {
+  const pass = passing(t);
+  const { drawn, events, host, sockets, browser } = pageBrowser(t, false, undefined, "core");
+  await tick(); sockets[0].frame();
+  assert.equal(host.querySelectorAll('[aria-label="Search"]').length, 1);
+  const box = browser.document.createElement("input");
+  host.querySelector(".terminal-full-mount")!.append(box as unknown as Node);
+  box.focus();
+  events().onSearch!(true);
+  const again = async () => {
+    drawn();
+    pass(600);
+    host.querySelector<HTMLButtonElement>(".terminal-control-action")!.click();
+    await tick();
+    askedOf("focus");
+    sockets.at(-1)!.frame();
+    return askedOf("focus") !== "";
+  };
+  await again(); // Release
+  assert.equal(await again(), false);
+  box.blur();
+  await again();
+  assert.equal(await again(), true);
+});
+
 test("a Herdr Core page keeps its size while in view, lets it go out of view, and Release says so", async t => {
   const { host, browser, sockets } = pageBrowser(t, false, undefined, "core");
   await tick(); sockets[0].frame();
@@ -904,7 +1000,8 @@ for (const mobile of [true, false]) {
 }
 
 test("Release preserves local drafting and ten toggles keep the page's stream and nodes", async t => {
-  const { host, sockets } = pageBrowser(t, true);
+  const pass = passing(t);
+  const { drawn, host, sockets } = pageBrowser(t, true);
   await tick();
   sockets[0].frame();
   const message = host.querySelector<HTMLButtonElement>(".reader-message-action") ?? host.querySelector<HTMLButtonElement>('[aria-label="Msg, write a message"]')!;
@@ -917,6 +1014,7 @@ test("Release preserves local drafting and ten toggles keep the page's stream an
   assert.equal(sockets[0].commands.length, 0);
   assert.equal(host.querySelector(".reader-output") === output, true);
   assert.equal(host.querySelector("textarea") === editor, true);
+  drawn(); pass(600);
   host.querySelector<HTMLButtonElement>(".terminal-control-action")!.click();
   await tick();
   assert.equal(sockets[0].readyState, 3);
@@ -1447,6 +1545,7 @@ async function typist(t: test.TestContext, mobile = true, herdr: "tui" | "core" 
     for (const [id, timer] of [...timers]) if (timer.at <= now && timers.delete(id)) timer.run();
   };
   if (mobile) named(host, "Full terminal").click();
+  page.drawn();
   // What went to the program, in order.
   const sent = () => sockets[0].commands.flatMap(command => command.type === "terminal.input" ? [command.text as string]
     : command.type === "terminal.input-batch" ? [(command.chunks as string[]).join("")]
@@ -1673,6 +1772,7 @@ for (const failure of ["not_sent", "refused", "unknown", "silence", "closed"]) {
 
 test("a key that waits for letters keeps what is typed after it, and drops it when they stay unconfirmed", async t => {
   const { advance, answer, arrived, feedback, host, sent, type } = await typist(t);
+  passing(t)(600);
   type("a");
   named(host, "Enter").click();
   type("b");
@@ -1891,7 +1991,7 @@ test("More opens the header's other buttons in a strip, and an outside tap, Esca
   const focused = () => browser.document.activeElement?.className;
   const press = (target: unknown) => (target as { dispatchEvent(event: unknown): void }).dispatchEvent(new browser.Event("pointerdown", { bubbles: true }));
   const escape = () => browser.document.body.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  assert.equal(Array.from(host.querySelector(".terminal-header")!.children, (child) => child.className).join("|"), "terminal-home|terminal-title|terminal-more|terminal-header-strip");
+  assert.equal(Array.from(host.querySelector(".terminal-header")!.children, (child) => child.className).join("|"), "terminal-home|terminal-title|terminal-search|terminal-more|terminal-header-strip");
   assert.equal(Array.from(strip.querySelectorAll(":scope > button, .terminal-tickets-button"), (node) => node.getAttribute("aria-label")).join("|"),
     "Tickets|Shared files from this terminal|Full terminal|Settings");
 

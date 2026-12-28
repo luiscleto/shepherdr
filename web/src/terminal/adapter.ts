@@ -90,4 +90,6 @@ export interface TerminalAdapterEvents {
   onResize(dimensions: TerminalDimensions): void;
   onScroll?(scroll: TerminalScroll): boolean;
   onLink?(uri: string): void;
+  // The terminal's search opened or closed, whoever did that.
+  onSearch?(open: boolean): void;
 }

@@ -1711,8 +1711,8 @@ button.terminal-row:hover {
 .terminal-shared-page .reader-output {
   font-size: 14px;
 }
-.terminal-view-toggle { display: grid; place-items: center; flex: 0 0 44px; width: 44px; min-width: 44px; min-height: 44px; padding: 0; }
-.terminal-view-toggle svg { width: 22px; height: 22px; pointer-events: none; }
+.terminal-view-toggle, .terminal-search { display: grid; place-items: center; flex: 0 0 44px; width: 44px; min-width: 44px; min-height: 44px; padding: 0; }
+.terminal-view-toggle svg, .terminal-search svg { width: 22px; height: 22px; pointer-events: none; }
 .terminal-command-bar button[hidden] { display: none; }
 
 .terminal-desktop-page .terminal-production-surface {

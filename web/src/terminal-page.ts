@@ -97,6 +97,9 @@ export class TerminalPage {
   #controlAction: HTMLButtonElement;
   #toggle: HTMLButtonElement | undefined;
   #message: HTMLButtonElement | undefined;
+  // Opens and closes the terminal's own search. Reader has none.
+  #search: HTMLButtonElement;
+  #searching = false;
   #shortcuts: HTMLButtonElement[] = [];
   #keysSheet: KeysSheet | undefined;
   #linkSheet: LinkSheet;
@@ -165,7 +168,14 @@ export class TerminalPage {
   // and a double tap on More lands on More again.
   #ticketsChangedAt = -Infinity;
   #headerKeydown = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || !this.#stripOpen() && this.#ticketsPopover?.hidden !== false) return;
+    if (event.key !== "Escape") return;
+    if (!this.#stripOpen() && this.#ticketsPopover?.hidden !== false) {
+      // In the search's box the search does that itself, and in the terminal the key
+      // is the program's.
+      if (!this.#searching || !(event.target as Element).closest(".terminal-header")) return;
+      event.preventDefault();
+      return this.#terminal.search(false);
+    }
     event.preventDefault();
     this.#closeTickets(true);
     this.#closeStrip(true);
@@ -228,7 +238,9 @@ export class TerminalPage {
     this.#controlAction.hidden = true;
     const settings = settingsAction(document, () => options.onNotifications?.(), "terminal-notifications");
     this.#more = this.#mountStrip();
-    header.append(action("Home", options.onHome, "terminal-home"), title, this.#more, this.#strip);
+    this.#search = action("", () => this.#terminal.search(!this.#searching), "terminal-search");
+    setIconButton(this.#search, "Search", "search");
+    header.append(action("Home", options.onHome, "terminal-home"), title, this.#search, this.#more, this.#strip);
     if (options.onFilteredTickets) this.#strip.append(this.#mountTickets(options.onFilteredTickets, options.onNewTicket));
     if (options.onShared) {
       const openShared = options.onShared;
@@ -274,6 +286,7 @@ export class TerminalPage {
     }, { session: () => this.#ownership === "controlling" ? this.#session : undefined,
       occupied: () => this.#ownership === "occupied", acquire: takeover => this.#acquire(takeover), core: this.herdr === "core" });
     this.#mountKeyActions();
+    this.#present();
     this.#render();
     document.addEventListener("visibilitychange", this.#visibilityChanged);
     void this.#mountTerminal();
@@ -840,6 +853,11 @@ export class TerminalPage {
       // A core terminal scrolls in the page; Herdr Core has no scroll command.
       onScroll: this.herdr === "core" ? undefined : (scroll) => this.#canType() && this.#session?.scroll(scroll) === true,
       onLink: (uri) => this.#linkSheet.open(uri),
+      onSearch: (open) => {
+        this.#searching = open;
+        if (!open) ignoreTaps(document);
+        this.#render();
+      },
     });
     if (this.#destroyed) { this.#terminal.destroy(); return; }
     this.#ready = true;
@@ -853,6 +871,7 @@ export class TerminalPage {
     }
     this.#viewportChanged();
     this.#present();
+    this.#render();
     if (this.#lastDimensions && !this.#hasConnected) void this.#connect(this.#desiredControl ? "control" : "observe");
   }
 
@@ -897,6 +916,7 @@ export class TerminalPage {
     this.#terminalMount.style.pointerEvents = this.#readerVisible ? "none" : "auto";
     if (this.#toggle) setIconButton(this.#toggle, this.#readerVisible ? "Full terminal" : "Reader", this.#readerVisible ? "terminal" : "phone");
     if (this.#message) nameMessageAction(this.#message, this.#readerVisible);
+    if (this.#readerVisible && this.#searching) this.#terminal.search(false);
     this.#terminal.setInputEnabled(this.#canType());
   }
 
@@ -941,7 +961,9 @@ export class TerminalPage {
           else if (this.#ownership !== "occupied") this.#ownership = "observing";
           this.#render();
           if (!this.#mobile && mode !== "observe") {
-            if (!sheetClosedSince(document, this.#focusFrom)) this.#terminal.focus();
+            // Whoever types in the search goes on with that.
+            const searches = this.#searching && this.#terminalMount.contains(document.activeElement);
+            if (!sheetClosedSince(document, this.#focusFrom) && !searches) this.#terminal.focus();
             const message = this.#pendingMessage;
             this.#pendingMessage = undefined;
             if (message && this.#canType()) this.#terminal.paste(message);
@@ -1126,6 +1148,9 @@ export class TerminalPage {
       this.#message.disabled = this.#readerVisible ? !messageReady : !availability.send;
       this.#message.hidden = !this.#readerVisible && this.#agentStatus === undefined;
     }
+    this.#search.hidden = this.#readerVisible || this.#terminal.failed;
+    this.#search.disabled = !this.#ready;
+    this.#search.setAttribute("aria-expanded", String(this.#searching));
     // Leaving while files are sending would leave their result unknown.
     const sending = this.#uploadState === "requesting";
     if (this.#toggle) this.#toggle.disabled = sending;
