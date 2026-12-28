@@ -231,8 +231,8 @@ async function realAdapter(t: test.TestContext, { herdrScrolls = false, module =
     box: host.querySelector<HTMLTextAreaElement>(".bt-typing")!,
     output: async (text: string) => { adapter.write(new TextEncoder().encode(text)); await later(); },
     // Returns whether the page or bloodterm cancelled it. Otherwise the browser scrolls.
-    wheel: (deltaY: number, ctrlKey = false) => !pane.dispatchEvent(new PointedWheelEvent("wheel", {
-      bubbles: true, cancelable: true, deltaMode: 1, deltaY, clientX: 28, clientY: 40, ctrlKey,
+    wheel: (deltaY: number, ctrlKey = false, deltaMode = 1) => !pane.dispatchEvent(new PointedWheelEvent("wheel", {
+      bubbles: true, cancelable: true, deltaMode, deltaY, clientX: 28, clientY: 40, ctrlKey,
     }) as unknown as Event),
     swipe: async (from: number, to: number) => {
       const touch = (type: string, clientY: number) => pane.dispatchEvent(new browser.TouchEvent(type, {
@@ -399,6 +399,58 @@ test("of what the terminal answers by itself, only the focus, the cursor's place
   box.dispatchEvent(new browser.Event("focus") as unknown as Event);
   box.dispatchEvent(new browser.Event("blur") as unknown as Event);
   assert.equal(JSON.stringify(sent), JSON.stringify(["\x1b[I", "\x1b[O"]));
+});
+
+// The next four say what master did, with xterm.js. bloodterm 0.5.1 does it differently.
+test("a turned phone gets one size, although a font may load between its new width and its new height", { todo: "waits for bloodterm 0.6.0" }, async t => {
+  const { adapter, area, browser, later, sizes } = await realAdapter(t, { touch: true });
+  const turn = async (cols: number, rows: number) => {
+    sizes.length = 0;
+    area.width = cols * 8 + 4;
+    (browser.document as unknown as Document).fonts.dispatchEvent(new Event("loadingdone"));
+    await later();
+    area.height = rows * 16;
+    adapter.fit();
+    await later();
+    return sizes.join();
+  };
+  adapter.fit();
+  assert.equal(sizes.join(), "81x24", "nothing before the page asks");
+  assert.equal(await turn(93, 14), "93x14");
+  assert.equal(await turn(47, 38), "47x38");
+});
+
+test("the browser keeps its own shortcuts on a computer, and nothing is typed", { todo: "waits for bloodterm 0.6.0" }, async t => {
+  const { box, browser, sent } = await realAdapter(t);
+  const wrong: string[] = [];
+  for (const [key, code, keyCode, held] of [
+    ["Insert", "Insert", 45, "shift"], ["Insert", "Insert", 45, "ctrl"],
+    ["-", "Minus", 189, "ctrl"], ["=", "Equal", 187, "ctrl"], ["+", "Equal", 187, "ctrl shift"], ["0", "Digit0", 48, "ctrl"],
+    ["R", "KeyR", 82, "ctrl shift"], ["I", "KeyI", 73, "ctrl shift"],
+    ["1", "Digit1", 49, "ctrl"], [",", "Comma", 188, "ctrl"], [".", "Period", 190, "ctrl"], [";", "Semicolon", 186, "ctrl"],
+  ] as const) {
+    const left = box.dispatchEvent(new browser.KeyboardEvent("keydown", {
+      key, code, keyCode, ctrlKey: held.includes("ctrl"), shiftKey: held.includes("shift"), bubbles: true, cancelable: true,
+    }) as unknown as Event);
+    if (!left || sent.length) wrong.push(`${held} ${key} types ${JSON.stringify(sent.splice(0).join(""))}`);
+  }
+  assert.equal(wrong.join("; "), "");
+});
+
+test("a swipe gives a full-screen program one wheel report for each row", { todo: "waits for bloodterm 0.6.0" }, async t => {
+  const { sent, output, swipe } = await realAdapter(t);
+  await output("\x1b[?1049h\x1b[?1002h\x1b[?1006h");
+  await swipe(200, 152);
+  assert.equal(sent.join(""), "\x1b[<65;3;10M".repeat(3));
+});
+
+test("a wheel gives a full-screen program one report for each turn, and a trackpad few", { todo: "waits for bloodterm 0.6.0" }, async t => {
+  const { sent, output, wheel } = await realAdapter(t);
+  await output("\x1b[?1049h\x1b[?1002h\x1b[?1006h");
+  for (const pixels of [128, 128, 128]) wheel(pixels, false, 0);
+  assert.equal(sent.splice(0).join(""), "\x1b[<65;3;3M".repeat(3));
+  for (let step = 0; step < 10; step += 1) wheel(8, false, 0);
+  assert.equal(sent.splice(0).join(""), "\x1b[<65;3;3M");
 });
 
 test("a finger on Open counts only if it came down once the link's address could be read", async t => {
