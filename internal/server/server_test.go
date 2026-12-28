@@ -28,6 +28,29 @@ func TestApplicationAssetsAlwaysRevalidate(t *testing.T) {
 	}
 }
 
+// The terminal's modules are in a folder named after their version. A browser may
+// keep them, and a page from before an update never gets something else instead.
+func TestTerminalModulesAreKeptAndNeverReplaced(t *testing.T) {
+	application := New(fstest.MapFS{
+		"index.html":                     {Data: []byte("home")},
+		"bloodterm-0.5.1/bloodterm.wasm": {Data: []byte("module")},
+	}, nil, herdr.NewNotFollowedProjector(), nil)
+	for _, test := range []struct {
+		target, contentType, cache string
+		status                     int
+	}{
+		{"/bloodterm-0.5.1/bloodterm.wasm", "application/wasm", "public, max-age=31536000, immutable", http.StatusOK},
+		{"/bloodterm-0.5.0/bloodterm.wasm", "text/plain; charset=utf-8", "", http.StatusNotFound},
+	} {
+		response := httptest.NewRecorder()
+		signInOffHandler(application).ServeHTTP(response, httptest.NewRequest("GET", "http://localhost"+test.target, nil))
+		header := response.Header()
+		if response.Code != test.status || header.Get("Content-Type") != test.contentType || header.Get("Cache-Control") != test.cache {
+			t.Errorf("GET %s = %d, %q, %q", test.target, response.Code, header.Get("Content-Type"), header.Get("Cache-Control"))
+		}
+	}
+}
+
 func TestValidateListenAddressAllowsOnlyLocalhost(t *testing.T) {
 	for _, address := range []string{"127.0.0.1:8787", "[::1]:0", "localhost:9000"} {
 		if err := ValidateListenAddress(address); err != nil {

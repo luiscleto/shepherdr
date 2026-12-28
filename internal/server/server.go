@@ -576,6 +576,11 @@ func sessionDone(lease *access.SessionLease) <-chan struct{} {
 	return lease.Context().Done()
 }
 
+// terminalModules starts the folder that holds the terminal's WebAssembly
+// modules (web/scripts/build.mjs). Its name ends in their version, so a browser
+// may keep them, and a page from before an update gets none of the new ones.
+const terminalModules = "bloodterm-"
+
 func (s *Server) asset(writer http.ResponseWriter, request *http.Request) {
 	name := strings.TrimPrefix(path.Clean(request.URL.Path), "/")
 	if strings.HasPrefix(name, "api/") {
@@ -586,6 +591,11 @@ func (s *Server) asset(writer http.ResponseWriter, request *http.Request) {
 		name = "index.html"
 	}
 	data, err := fs.ReadFile(s.assets, name)
+	terminalModule := strings.HasPrefix(name, terminalModules)
+	if err != nil && terminalModule {
+		http.NotFound(writer, request)
+		return
+	}
 	if err != nil && !strings.HasPrefix(name, "api/") {
 		name = "index.html"
 		data, err = fs.ReadFile(s.assets, name)
@@ -601,7 +611,11 @@ func (s *Server) asset(writer http.ResponseWriter, request *http.Request) {
 	if contentType != "" {
 		writer.Header().Set("Content-Type", contentType)
 	}
-	writer.Header().Set("Cache-Control", "no-cache")
+	cache := "no-cache"
+	if terminalModule {
+		cache = "public, max-age=31536000, immutable"
+	}
+	writer.Header().Set("Cache-Control", cache)
 	_, _ = writer.Write(data)
 }
 
