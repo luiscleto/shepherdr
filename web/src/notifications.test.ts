@@ -86,15 +86,14 @@ async function settle(): Promise<void> {
   for (let index = 0; index < 8; index++) await Promise.resolve();
 }
 
-function notificationView(touch = false) {
+function notificationView() {
   const window = new Window({ url: "https://shepherdr.example/" });
   const root = window.document.createElement("div");
   window.document.body.append(root);
   const api = new FakeAPI();
   const platform = new FakePlatform();
-  const storage = window.localStorage as unknown as Storage;
-  const controller = new NotificationsController(root, api, platform, { touch: () => touch, storage: () => storage });
-  return { api, controller, platform, root, storage, window };
+  const controller = new NotificationsController(root, api, platform);
+  return { api, controller, platform, root, window };
 }
 
 function buttonWithText(root: ParentNode, text: string): HTMLButtonElement {
@@ -307,39 +306,6 @@ test("Devices is reached inside Settings only when sign-in is protected", async 
   assert.equal(closed, 1);
   assert.equal(window.document.activeElement === settingsAction, true);
   assert.equal(root.querySelector(".notification-panel") === null, true);
-});
-
-test("only touch devices offer screen reader support in the full terminal, off by default and kept in this browser", async (t) => {
-  const desktop = notificationView(false);
-  await desktop.controller.init();
-  desktop.controller.openSettings();
-  await settle();
-  assert.equal(desktop.root.querySelector(".settings-terminal") === null, true);
-
-  const phone = notificationView(true);
-  const press = presser(t, phone.root);
-  await phone.controller.init();
-  phone.controller.openSettings();
-  await settle();
-  assert.equal(phone.root.querySelector(".settings-terminal input") === null, true);
-  press("Terminal");
-  assert.equal(phone.root.ownerDocument.activeElement?.getAttribute("data-settings-section"), "terminal");
-  const label = phone.root.querySelector(".settings-terminal label")?.textContent;
-  assert.equal(label, "Screen reader support in the full terminal");
-  const input = () => phone.root.querySelector<HTMLInputElement>(".settings-terminal input[type=checkbox]")!;
-  assert.equal(input().checked, false);
-  assert.equal(input().getAttribute("aria-describedby"), "settings-terminal-hint");
-  assert.equal(phone.root.querySelector("#settings-terminal-hint")?.textContent?.includes("Applies only to this browser."), true);
-
-  input().click();
-  assert.equal(phone.storage.getItem("shepherdr.terminal.screen-reader"), "on");
-  buttonWithText(phone.root, "Close").click();
-  phone.controller.openSettings();
-  await settle();
-  press("Terminal");
-  assert.equal(input().checked, true);
-  input().click();
-  assert.equal(phone.storage.getItem("shepherdr.terminal.screen-reader"), null);
 });
 
 test("denied permission shows browser guidance without subscribing", async () => {
@@ -919,19 +885,19 @@ test("Let agents assign tickets to each other is in Tickets with its own box, te
 });
 
 test("every setting is in a folding section, closed at first and again after Settings closes", async (t) => {
-  const { controller, root, window } = notificationView(true);
+  const { controller, root, window } = notificationView();
   const press = presser(t, root);
   controller.setDeviceSettingsHandler(() => {}, () => {});
   await controller.init();
   controller.setDeviceSettingsAvailable(true);
   controller.setTicketSettings({ assigning: true, waking: true });
   const sections = () => Array.from(root.querySelectorAll(".settings-section-toggle"), (toggle) => `${toggle.textContent} ${toggle.getAttribute("aria-expanded")}`);
-  const closed = ["Notifications false", "Tickets false", "Terminal false", "Devices false", "For your agents false"];
+  const closed = ["Notifications false", "Tickets false", "Devices false", "For your agents false"];
   controller.openSettings();
   await settle();
   assert.deepEqual(sections(), closed);
   assert.equal(root.querySelectorAll("input").length, 0);
-  for (const [index, name] of ["Notifications", "Tickets", "Terminal", "Devices", "For your agents"].entries()) {
+  for (const [index, name] of ["Notifications", "Tickets", "Devices", "For your agents"].entries()) {
     press(name);
     const toggle = buttonWithText(root, name);
     assert.equal(window.document.activeElement?.textContent, name);
@@ -969,7 +935,7 @@ test("the box of Wake watching agents keeps the focus while it is saved, so Esca
 });
 
 test("the rest of a double tap on a section of Settings presses nothing that moved under the finger", async (t) => {
-  const { controller, root, storage, window } = notificationView(true);
+  const { controller, root, window } = notificationView();
   let now = 10_000;
   t.mock.method(Date, "now", () => now);
   const saved: boolean[] = [];
@@ -983,18 +949,15 @@ test("the rest of a double tap on a section of Settings presses nothing that mov
   await settle();
   const open = () => Array.from(root.querySelectorAll(".settings-section-toggle[aria-expanded=true]"), ({ textContent }) => textContent).join(", ");
   const waking = () => root.querySelector<HTMLInputElement>(".settings-waking input")!;
-  const reader = () => root.querySelector<HTMLInputElement>(".settings-terminal input")!;
   const label = (input: HTMLInputElement) => input.closest("label")!;
   // what can be under the finger after a section opens or closes
   const presses: Array<() => HTMLElement> = [
-    () => label(waking()), () => label(reader()), () => buttonWithText(root, "For your agents"), () => buttonWithText(root, "Close"),
+    () => label(waking()), () => buttonWithText(root, "For your agents"), () => buttonWithText(root, "Close"),
     () => root.querySelector<HTMLElement>(".notification-layer")!,
   ];
-  for (const name of ["Tickets", "Terminal"]) {
-    buttonWithText(root, name).click();
-    now += 600;
-  }
-  for (const [name, after] of [["Notifications", "Notifications, Tickets, Terminal"], ["Notifications", "Tickets, Terminal"]] as const) {
+  buttonWithText(root, "Tickets").click();
+  now += 600;
+  for (const [name, after] of [["Notifications", "Notifications, Tickets"], ["Notifications", "Tickets"]] as const) {
     buttonWithText(root, name).click();
     for (const press of presses) {
       now += 599;
@@ -1003,13 +966,12 @@ test("the rest of a double tap on a section of Settings presses nothing that mov
       press().click();
       await settle();
       assert.equal(down.defaultPrevented, true);
-      assert.deepEqual([open(), saved, waking().checked, storage.getItem("shepherdr.terminal.screen-reader")], [after, [], true, null]);
+      assert.deepEqual([open(), saved, waking().checked], [after, [], true]);
     }
     now += 600;
   }
   // Then a tap works again.
   label(waking()).click();
-  label(reader()).click();
   await settle();
-  assert.deepEqual([saved, storage.getItem("shepherdr.terminal.screen-reader")], [[false], "on"]);
+  assert.deepEqual(saved, [false]);
 });

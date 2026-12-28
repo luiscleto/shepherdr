@@ -20,8 +20,9 @@ const until = async (ready: () => boolean) => {
 // openPage loads the page at a ticket, with one project. saves are the projects
 // and tickets on their way, for a test to answer.
 let pages = 0;
-async function openPage(t: TestContext) {
+async function openPage(t: TestContext, stored: Record<string, string> = {}) {
   const browser = new Window({ url: "http://localhost/#ticket=1" });
+  for (const [key, value] of Object.entries(stored)) browser.localStorage.setItem(key, value);
   const document = browser.document as unknown as Document;
   document.body.innerHTML = '<main id="app"></main><div id="access"></div><div id="notifications"></div>';
   const epoch = "0123456789abcdef0123456789abcdef";
@@ -289,6 +290,19 @@ test("Terminal's Assigned to this terminal is All tickets in the address, whatev
   assert.equal(window.location.hash, "#ticket=1&list=all");
   button("For you · 1")!.click();
   assert.deepEqual([window.location.hash, all()], ["#ticket=1&list=for_you", "For you · 1"]);
+});
+
+test("a phone's Settings has nothing about the terminal, and an old choice there is forgotten", async (t) => {
+  const { button, document, go, window } = await openPage(t, { "shepherdr.terminal.screen-reader": "on", "shepherdr.terminal.view": "terminal" });
+  Object.assign(window, { matchMedia: () => ({ matches: true }) });
+  const settings = () => document.querySelector<HTMLButtonElement>('#app button[aria-label="Settings"]');
+  await go("", () => settings() !== null);
+  settings()!.click();
+  await until(() => button("For your agents") !== undefined);
+  assert.equal(button("Terminal") === undefined, true);
+  assert.equal(document.querySelector("#notifications")!.textContent!.includes("creen reader"), false);
+  assert.equal(window.localStorage.getItem("shepherdr.terminal.screen-reader"), null);
+  assert.equal(window.localStorage.getItem("shepherdr.terminal.view"), "terminal");
 });
 
 test("one Escape closes Settings, and then shows the ticket that couldn't be created behind it", async (t) => {

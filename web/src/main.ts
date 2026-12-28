@@ -1124,6 +1124,10 @@ document.addEventListener("visibilitychange", () => {
   resumeHome();
 });
 
+try {
+  // Settings had a choice for screen readers in the full terminal until 0.10.3.
+  window.localStorage.removeItem("shepherdr.terminal.screen-reader");
+} catch { /* A browser that keeps nothing has nothing to remove. */ }
 focusWithClick(document);
 render();
 if (!trustRoute) probeAccess();
