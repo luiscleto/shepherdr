@@ -33,20 +33,20 @@ Shepherdr lets you check and control your local Herdr workspaces, terminals, and
 
 ### Download
 
-Its [releases](https://github.com/luiscleto/shepherdr/releases?q=bloodhound) are named **Bloodhound** and marked as pre-releases. Download the archive for your machine and the file of checksums (examples use 0.1.0):
+Its [releases](https://github.com/luiscleto/shepherdr/releases?q=bloodhound) are named **Bloodhound** and marked as pre-releases. Download the archive for your machine and the file of checksums (examples use 0.2.0):
 
 | System | Archive |
 | --- | --- |
-| Linux x86-64 | `bloodhound_0.1.0_linux_amd64.tar.gz` |
-| Linux ARM64 | `bloodhound_0.1.0_linux_arm64.tar.gz` |
-| macOS Apple silicon | `bloodhound_0.1.0_darwin_arm64.tar.gz` |
-| macOS Intel | `bloodhound_0.1.0_darwin_amd64.tar.gz` |
+| Linux x86-64 | `bloodhound_0.2.0_linux_amd64.tar.gz` |
+| Linux ARM64 | `bloodhound_0.2.0_linux_arm64.tar.gz` |
+| macOS Apple silicon | `bloodhound_0.2.0_darwin_arm64.tar.gz` |
+| macOS Intel | `bloodhound_0.2.0_darwin_amd64.tar.gz` |
 
 If a release has none for your machine, build it. In the folder with both files:
 
 ```sh
-archive=bloodhound_0.1.0_linux_amd64.tar.gz
-grep "  $archive$" bloodhound_0.1.0_checksums.txt | sha256sum -c -
+archive=bloodhound_0.2.0_linux_amd64.tar.gz
+grep "  $archive$" bloodhound_0.2.0_checksums.txt | sha256sum -c -
 tar -xzf "$archive"
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "${archive%.tar.gz}/shepherdr" "$HOME/.local/bin/shepherdr"
