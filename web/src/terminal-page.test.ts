@@ -185,7 +185,7 @@ test("the terminal waits for both font outcomes and departure prevents delayed r
 
 // The real adapter and the real bloodterm; only geometry is stubbed: letters of
 // 8×16 pixels, and a place for 80×24 of them with 8 pixels around the text.
-async function realAdapter(t: test.TestContext, { herdrScrolls = false, module = true, touch = false } = {}) {
+async function realAdapter(t: test.TestContext, { herdrScrolls = false, module = true, touch = false, touchIsMouse = false } = {}) {
   const browser = new Window({ url: "http://localhost/" });
   const globals = globalThis as Record<string, unknown>;
   const area = { width: 80 * 8 + 16, height: 24 * 16, top: 0 };
@@ -223,6 +223,7 @@ async function realAdapter(t: test.TestContext, { herdrScrolls = false, module =
   // The page keeps a module that an earlier test loaded.
   (globals[Symbol.for("bloodterm") as unknown as string] as Map<string, unknown>).clear();
   const adapter = new BloodtermAdapter(1_000, herdrScrolls, touch);
+  if (touchIsMouse) adapter.touchAsMouse(true);
   t.after(async () => {
     adapter.destroy();
     // What bloodterm put off until the next picture ends first.
@@ -899,6 +900,36 @@ test("a touch opens the keyboard, or only does what a mouse would", async t => {
   assert.equal(`${focused()} ${box.inputMode} ${left}`, "true none 1");
   adapter.touchAsMouse(false);
   assert.equal(`${focused()} ${box.inputMode} ${left}`, "true  2");
+});
+
+test("a touch can be a mouse from before the terminal is there", async t => {
+  const { box } = await realAdapter(t, { touch: true, touchIsMouse: true });
+  assert.equal(box.inputMode, "none");
+});
+
+test("a phone whose terminal can't be loaded has no Search", async t => {
+  t.mock.getter(BloodtermAdapter.prototype, "failed", () => true);
+  const { drawn, host } = pageBrowser(t, true, undefined, "core");
+  const pass = passing(t);
+  await tick();
+  drawn(); pass(600);
+  named(host, "Full terminal").click();
+  assert.equal(`${named(host, "Reader") !== undefined} ${named(host, "Search").hidden}`, "true true");
+});
+
+test("a tap just after the search closed presses nothing under it", async t => {
+  const pass = passing(t);
+  const { drawn, events, host } = pageBrowser(t, true, undefined, "core");
+  await tick();
+  named(host, "Full terminal").click();
+  drawn(); pass(600);
+  const mouse = named(host, "Use touch as a mouse");
+  const tap = () => { mouse.click(); return mouse.getAttribute("aria-pressed"); };
+  events().onSearch!(true);
+  events().onSearch!(false);
+  assert.equal(tap(), "false");
+  pass(600);
+  assert.equal(tap(), "true");
 });
 
 test("Search stands before More, follows the terminal's search, and Reader has none", async t => {
