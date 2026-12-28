@@ -9,7 +9,7 @@
       <a href="docs/images/send-files.png"><strong>Reader and files</strong><br><img src="docs/images/send-files.png" width="270" alt="Reader with terminal output, a message, two selected photos, terminal controls, and Claude Code's own shortcuts"></a>
     </td>
     <td width="33%" align="center" valign="top">
-      <a href="docs/images/send-keys.png"><strong>Send keys</strong><br><img src="docs/images/send-keys.png" width="270" alt="Send keys with modifiers, common keys, a shortcut preview, and the row to pin it to, over the terminal"></a>
+      <a href="docs/images/send-keys.png"><strong>Keys</strong><br><img src="docs/images/send-keys.png" width="270" alt="Keys with modifiers, common keys, a shortcut preview, and the row to pin it to, over the terminal"></a>
     </td>
   </tr>
   <tr>
