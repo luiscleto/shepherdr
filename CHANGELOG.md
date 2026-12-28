@@ -7,6 +7,9 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 ### Changed
 
 - Each agent's own row of shortcuts now starts with a key for a new line: **Ctrl + J**, or **Alt + Enter** for oh-my-pi. A row you edited stays as it is; **Restore defaults** in **Edit shortcuts** brings the new key.
+- The full terminal is now drawn by [bloodterm](https://www.npmjs.com/package/bloodterm) instead of xterm.js. In the Herdr app's terminals it keeps 50,000 lines instead of 10,000. A long conversation shows sooner. After an update, the first visit loads more, and later ones less.
+- On a phone, holding a finger on the terminal's text selects a word, and two fingers change the text size. Tapping a link shows its address with **Open** and **Copy** beside it. Addresses written as plain text are links too.
+- The full terminal shows pictures that programs draw, and **Latest ↓** when you have scrolled up. **Ctrl+Shift+F**, or **Cmd+F** on a Mac, searches its text.
 
 ### Fixed
 
@@ -27,6 +30,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - On a phone, typing in the full terminal no longer switches the keys and buttons around it off and on with every letter. A key, message or files you send while letters are still on their way go out right after them. A word the keyboard is still suggesting changes for goes out before the key or command you tap; it used to be lost.
 - On a phone with a slow connection, typing without a pause no longer brings "delivery could not be confirmed" while your letters are arriving. It still comes when nothing has been confirmed for 2.5 seconds.
 - What you type right after tapping a key, such as **Enter** or **Esc**, is no longer lost while Herdr holds that key back, which can take 3 seconds. It goes out in order behind the key. If the key doesn't arrive, it isn't sent, and Shepherdr says so. On a phone, tapping a key also leaves the keyboard open.
+- On a phone, correcting a word you already typed in the full terminal, as keyboards offer to, now corrects it in the program too.
 - In the full terminal, the line below the title no longer says **New output** while you are looking at the newest output. Only **Reader** says it, when there is output that it doesn't show yet.
 
 ## [0.10.3] - 2026-12-25
