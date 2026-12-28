@@ -22,6 +22,16 @@ Only what is yours to decide: security, how Shepherdr looks and behaves, and the
 
 **Decided by the human, 2026-12-26:** both versions are released from this repository, Bloodhound as an experiment: only as pre-releases, and with its warning. The Go version stays the one for daily use.
 
+**Decided by the human, 2026-12-28:** Shepherdr moves over to Bloodhound step by step.
+
+- **New features** go only into Bloodhound.
+- **The Go version** gets security fixes, fixes of serious bugs and support for new Herdr versions. It stays the one recommended to others, and Bloodhound's releases stay pre-releases.
+- **The Go version is retired** once all of this holds:
+  1. the human has used Bloodhound for about a month without going back;
+  2. somebody has tried it by hand on a Mac;
+  3. sign-in rests on audited cryptography, or the human knowingly accepts that it doesn't;
+  4. a couple of Blood updates have gone in without trouble.
+
 This includes a small behaviour we would add: if a fault stops Shepherdr, it starts again by itself. Open pages reconnect. After five faults in a minute it stays stopped and says so in its log.
 
 ## D2. May sign-in rely on Blood's unaudited cryptography?

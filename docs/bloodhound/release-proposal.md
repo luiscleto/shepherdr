@@ -31,4 +31,4 @@ If GitHub has no Mac free, `gh run rerun RUN --failed` repeats only that job and
 
 - **No person has used it on a Mac.** Only the automated checks run there. What a person has to try is in [on-a-mac.md](on-a-mac.md).
 - **Not signed by Apple.** macOS asks before it opens a downloaded program, as with the Go version.
-- **When it replaces the Go version** is a decision of its own. It would then take over the plain tags `v…`, and `go install` would end at the last Go version.
+- **When it replaces the Go version** is a decision of its own; what has to hold first is in [decisions.md](decisions.md), D1. It would then take over the plain tags `v…`, and `go install` would end at the last Go version.
