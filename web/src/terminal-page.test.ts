@@ -168,7 +168,7 @@ test("the terminal waits for both font outcomes and departure prevents delayed r
 
 // The real adapter and the real bloodterm; only geometry is stubbed: letters of
 // 8×16 pixels, and a place for 80×24 of them with 8 pixels around the text.
-async function realAdapter(t: test.TestContext, { herdrScrolls = false, module = true } = {}) {
+async function realAdapter(t: test.TestContext, { herdrScrolls = false, module = true, touch = false } = {}) {
   const browser = new Window({ url: "http://localhost/" });
   const globals = globalThis as Record<string, unknown>;
   const area = { width: 80 * 8 + 16, height: 24 * 16, top: 0 };
@@ -190,7 +190,7 @@ async function realAdapter(t: test.TestContext, { herdrScrolls = false, module =
     }
   }
   const stubs: Record<string, unknown> = {
-    document: browser.document, window: browser, devicePixelRatio: 1, TouchEvent: browser.TouchEvent,
+    document: browser.document, window: browser, devicePixelRatio: 1, MutationObserver: browser.MutationObserver, TouchEvent: browser.TouchEvent,
     matchMedia: () => Object.assign(new EventTarget(), { matches: true }),
     requestAnimationFrame: (run: () => void) => setTimeout(run, 0),
     ResizeObserver: class { observe() {} disconnect() {} },
@@ -205,7 +205,7 @@ async function realAdapter(t: test.TestContext, { herdrScrolls = false, module =
   for (const [name, value] of Object.entries(stubs)) Object.defineProperty(globals, name, { configurable: true, writable: true, value });
   // The page keeps a module that an earlier test loaded.
   (globals[Symbol.for("bloodterm") as unknown as string] as Map<string, unknown>).clear();
-  const adapter = new BloodtermAdapter(1_000, herdrScrolls);
+  const adapter = new BloodtermAdapter(1_000, herdrScrolls, touch);
   t.after(async () => {
     adapter.destroy();
     // What bloodterm put off until the next picture ends first.
@@ -399,6 +399,36 @@ test("of what the terminal answers by itself, only the focus, the cursor's place
   box.dispatchEvent(new browser.Event("focus") as unknown as Event);
   box.dispatchEvent(new browser.Event("blur") as unknown as Event);
   assert.equal(JSON.stringify(sent), JSON.stringify(["\x1b[I", "\x1b[O"]));
+});
+
+test("a finger on Open counts only if it came down once the link's address could be read", async t => {
+  const { browser, host, later, output, pane } = await realAdapter(t, { touch: true });
+  let now = 10_000;
+  const opened: string[] = [];
+  t.mock.method(performance, "now", () => now);
+  (browser as unknown as { open: (uri: string) => null }).open = (uri) => { opened.push(uri); return null; };
+  await output("https://plain.example/abc");
+  const event = (target: Element, type: string, touches: object[] = []) => target.dispatchEvent(
+    type.startsWith("touch") ? new browser.TouchEvent(type, { bubbles: true, cancelable: true, touches: touches as never }) as unknown as Event
+      : new browser.Event(type, { bubbles: true, cancelable: true }) as unknown as Event);
+  const press = async (after: number, rests: number) => {
+    event(pane, "touchstart", [{ clientX: 60, clientY: 8 }]);
+    event(pane, "touchend");
+    await later();
+    assert.equal(host.querySelector<HTMLElement>(".bt-card")!.hidden, false);
+    const open = Array.from(host.querySelectorAll(".bt-card button")).find(button => button.textContent === "Open")!;
+    now += after;
+    event(open, "pointerdown");
+    now += rests;
+    event(open, "click");
+    await later();
+    now += 1_000;
+    const went = opened.splice(0).join();
+    if (!went) { event(pane, "touchstart", [{ clientX: 60, clientY: 200 }]); event(pane, "touchend"); now += 1_000; }
+    return went;
+  };
+  assert.equal(await press(150, 900), "");
+  assert.equal(await press(700, 30), "https://plain.example/abc");
 });
 
 test("a page whose terminal can't be loaded says so, and still has a size for Reader's connection", async t => {
@@ -689,6 +719,22 @@ test("a sheet whose change failed waits until Send keys closes", async t => {
   named(host, "Close Send keys").click();
   await tick();
   assert.equal(shown, 1);
+});
+
+test("typing in the terminal asks for this screen's size again, and typing in its search doesn't", async t => {
+  const { host, browser, sockets } = pageBrowser(t, false, undefined, "core");
+  await tick(); sockets[0].frame();
+  const mount = host.querySelector(".terminal-full-mount")!;
+  const search = browser.document.createElement("input");
+  search.className = "bt-find";
+  mount.append(search as unknown as Node);
+  const asks = (target: { dispatchEvent(event: never): boolean }) => {
+    const before = sockets[0].commands.length;
+    for (const type of ["keydown", "beforeinput", "keyup"]) target.dispatchEvent(new browser.Event(type, { bubbles: true }) as never);
+    return sockets[0].commands.slice(before).map(command => command.type).join();
+  };
+  assert.equal(asks(search), "");
+  assert.equal(asks(mount), "terminal.resize");
 });
 
 test("a Herdr Core page keeps its size while in view, lets it go out of view, and Release says so", async t => {

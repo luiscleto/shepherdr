@@ -1,6 +1,7 @@
 import { openTerminal, type Bytes, type Size, type Terminal, type Theme } from "bloodterm";
 import { version } from "bloodterm/package.json";
 import { preload } from "bloodterm/preload.js";
+import { doubleTap } from "../dom";
 import { terminalPaste } from "../terminal-input";
 import { initialTerminalWheelState, terminalWheelRows, type TerminalAdapterEvents, type TerminalDimensions } from "./adapter";
 import { openableLink } from "./link-sheet";
@@ -122,6 +123,7 @@ export class BloodtermAdapter {
     this.#pane = terminal.element.querySelector<HTMLElement>(".bt-pane")!;
     this.setInputEnabled(this.#inputEnabled);
     this.#takePastes(host, terminal);
+    this.#guardLinkBar(host);
     this.#takeScrolling(host, terminal, this.#pane);
   }
 
@@ -177,6 +179,32 @@ export class BloodtermAdapter {
         paste(event, text);
       });
     }, options);
+  }
+
+  // The bar about a tapped link may come up right under the finger. A press on it
+  // counts only if it began once the address could be read. bloodterm itself looks at
+  // when the finger leaves, so one that stays down would open the link.
+  #guardLinkBar(host: HTMLElement): void {
+    const bar = host.querySelector(".bt-card")!;
+    let shown = 0;
+    let down: { button: Element | null; at: number } | undefined;
+    const changes = new MutationObserver(() => { shown = performance.now(); });
+    changes.observe(bar, { attributes: true, attributeFilter: ["hidden"], childList: true, subtree: true });
+    const { signal } = this.#listening;
+    signal.addEventListener("abort", () => changes.disconnect());
+    host.addEventListener("pointerdown", (event) => {
+      down = { button: (event.target as Element).closest("button"), at: performance.now() };
+    }, { capture: true, signal });
+    host.addEventListener("click", (event) => {
+      const button = (event.target as Element).closest(".bt-card button");
+      if (!button) return;
+      // A keyboard or a screen reader presses without a finger.
+      const began = down?.button === button ? down.at : performance.now();
+      down = undefined;
+      if (began - shown >= doubleTap) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, { capture: true, signal });
   }
 
   // Whether a full-screen program that asked for wheel reports gets this movement:

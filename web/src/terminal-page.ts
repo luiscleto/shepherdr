@@ -248,7 +248,9 @@ export class TerminalPage {
     // program reach onData too, but they are not a person's input.
     const personInput = personInputFilter();
     for (const type of ["keydown", "keyup", "beforeinput", "paste"] as const) {
-      this.#terminalMount.addEventListener(type, () => {
+      this.#terminalMount.addEventListener(type, (event) => {
+        // The terminal's search has its own box.
+        if ((event.target as Element).closest(".bt-find")) return;
         const person = personInput(type);
         if (!this.#canType()) return;
         if (this.#readerInput?.keyWaits()) this.#keptTyping ||= type !== "keyup";

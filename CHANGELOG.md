@@ -7,7 +7,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 ### Changed
 
 - Each agent's own row of shortcuts now starts with a key for a new line: **Ctrl + J**, or **Alt + Enter** for oh-my-pi. A row you edited stays as it is; **Restore defaults** in **Edit shortcuts** brings the new key.
-- The full terminal is now drawn by [bloodterm](https://www.npmjs.com/package/bloodterm) instead of xterm.js. In the Herdr app's terminals it keeps 50,000 lines instead of 10,000. A long conversation shows sooner. After an update, the first visit loads more, and later ones less.
+- The full terminal is now drawn by [bloodterm](https://www.npmjs.com/package/bloodterm) instead of xterm.js. In the Herdr app's terminals it keeps 50,000 lines instead of 10,000. Letters stand a little closer, so more fits in a row. A long conversation shows sooner. After an update, the first visit loads more, and later ones less.
 - On a phone, holding a finger on the terminal's text selects a word, and two fingers change the text size. Tapping a link shows its address with **Open** and **Copy** beside it. Addresses written as plain text are links too.
 - The full terminal shows pictures that programs draw, and **Latest ↓** when you have scrolled up. **Ctrl+Shift+F**, or **Cmd+F** on a Mac, searches its text.
 
