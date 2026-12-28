@@ -12,7 +12,7 @@ import { sendTerminalFiles, uploadStateAfterLastFileRemoved } from "./terminal/f
 import { terminalOwnershipAction, type TerminalOwnership } from "./terminal/ownership";
 import { readerActionAvailability, type ReaderInputState } from "./terminal/reader-availability";
 import { ReaderInputQueue } from "./terminal/reader-input";
-import { ReaderView, readerMessageAction, setIconButton, type ReaderDraft } from "./terminal/reader-view";
+import { nameMessageAction, ReaderView, readerMessageAction, setIconButton, type ReaderDraft } from "./terminal/reader-view";
 import { TerminalSession, type SessionMode } from "./terminal/session";
 import { readTerminalView, saveTerminalView } from "./terminal/view-preference";
 import { currentlyFrom, sortFiles, unseenCount, type SharedFile, type SharedTerminal } from "./shared-model";
@@ -299,7 +299,7 @@ export class TerminalPage {
   }
 
   // #watch keeps the places of controls that were just added. Their first place is
-  // news to the person, except while the page is being built, before its Send keys
+  // news to the person, except while the page is being built, before its Keys
   // sheet.
   #watch(...controls: HTMLElement[]): void {
     const movedAt = this.#keysSheet ? Date.now() : -Infinity;
@@ -353,7 +353,7 @@ export class TerminalPage {
   // #guardTaps ignores a tap meant for what was here before: the second half of a
   // double tap that opened this page, at opened, or closed a sheet, menu or notice
   // over it, and a tap on what has #justMoved. It would press a key, or send
-  // Message.
+  // Msg.
   #guardTaps(header: HTMLElement, opened: number): void {
     const justOpened = () => Date.now() - opened < doubleTap;
     document.addEventListener("pointerdown", this.#tapBegan, true);
@@ -564,7 +564,7 @@ export class TerminalPage {
   }
 
   // fillMessage puts text in the composer without sending it. On a phone
-  // that is Reader's Message, after any text already there; on a desktop, whose terminal takes typing
+  // that is Reader's composer, after any text already there; on a desktop, whose terminal takes typing
   // directly, it is pasted at the cursor once this page controls the
   // terminal, without Enter.
   #fillMessage(text: string): void {
@@ -686,7 +686,7 @@ export class TerminalPage {
     const controls = this.#commandBar;
     controls.setAttribute("aria-label", "Terminal commands");
     if (this.#message) controls.append(this.#message);
-    const sendKeys = action("Send keys", () => this.#keysSheet?.open(), "terminal-send-keys");
+    const sendKeys = action("Keys", () => this.#keysSheet?.open(), "terminal-send-keys");
     const enter = action("Enter", () => this.#sendKey({ base: "enter" }));
     enter.setAttribute("aria-label", "Enter");
     this.#shortcuts.push(enter);
@@ -769,7 +769,7 @@ export class TerminalPage {
     this.#render();
   }
 
-  // A command is never sent. Reader fills an empty Message; the full terminal
+  // A command is never sent. Reader fills an empty message; the full terminal
   // gets it at the cursor, as Insert files does, without Enter.
   #tapCommand(command: string): void {
     if (this.#readerVisible) { this.#reader?.fillCommand(command); return; }
@@ -896,10 +896,7 @@ export class TerminalPage {
     this.#terminalMount.inert = this.#readerVisible;
     this.#terminalMount.style.pointerEvents = this.#readerVisible ? "none" : "auto";
     if (this.#toggle) setIconButton(this.#toggle, this.#readerVisible ? "Full terminal" : "Reader", this.#readerVisible ? "terminal" : "phone");
-    if (this.#message) {
-      this.#message.textContent = this.#readerVisible ? "Message" : "📎";
-      this.#message.setAttribute("aria-label", this.#readerVisible ? "Message" : "Attach files");
-    }
+    if (this.#message) nameMessageAction(this.#message, this.#readerVisible);
     this.#terminal.setInputEnabled(this.#canType());
   }
 

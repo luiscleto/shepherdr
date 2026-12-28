@@ -147,7 +147,7 @@ test("Pin to and Edit shortcuts change only the chosen row, and nothing is sent"
   click("Common row");
   assert.equal(button("Add command") === undefined, true);
   labeled("Remove Esc");
-  assert.equal(readShortcuts().length, 4);
+  assert.equal(readShortcuts().length, 5);
   click("Restore defaults");
   assert.equal(JSON.stringify(readShortcuts()), common);
   assert.equal(shown("claude").endsWith("F6 | /clear"), true);

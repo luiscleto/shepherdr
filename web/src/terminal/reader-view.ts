@@ -46,12 +46,19 @@ export function pauseReaderLiveRefresh(atLatest: boolean, hasSelection: boolean)
   return !atLatest || hasSelection;
 }
 
+// nameMessageAction names the button after what it opens: Reader's composer, or the
+// panel for files alone in the full terminal. What is seen comes first in the name,
+// for people who press it by voice.
+export function nameMessageAction(button: HTMLButtonElement, reader: boolean): void {
+  button.textContent = reader ? "Msg" : "📎";
+  setControlLabel(button, reader ? "Msg, write a message" : "Attach files");
+}
+
 export function readerMessageAction(run: () => void): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "terminal-write-text";
-  button.textContent = "Message";
-  setControlLabel(button, "Message");
+  nameMessageAction(button, true);
   button.addEventListener("click", run);
   return button;
 }

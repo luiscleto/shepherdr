@@ -36,9 +36,9 @@ test("logical keys leave the Reader draft alone and require deliberate recovery 
   const { host, browser, sockets } = pageBrowser(t, true);
   await tick(); sockets[0].frame();
   const byText = (text: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === text)!;
-  assert.equal(Array.from(host.querySelectorAll(".terminal-command-bar button"), button => button.getAttribute("aria-label") ?? button.textContent).join("|"), "Message|Send keys|Release|Esc|Enter|↑|↓|Backspace|Ctrl + c");
+  assert.equal(Array.from(host.querySelectorAll(".terminal-command-bar button"), button => button.getAttribute("aria-label") ?? button.textContent).join("|"), "Msg, write a message|Keys|Release|Esc|Enter|Tab|↑|↓|Backspace|Ctrl + c");
   assert.equal(host.querySelector('.terminal-command-bar [aria-label="Backspace"]')!.textContent, "⌫");
-  byText("Message").click();
+  byText("Msg").click();
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
   editor.value = "unsent message"; editor.setSelectionRange(2, 5);
   editor.dispatchEvent(new browser.Event("input", { bubbles: true }));
@@ -46,9 +46,9 @@ test("logical keys leave the Reader draft alone and require deliberate recovery 
   Object.defineProperty(picker, "files", { value: [new browser.File(["pending bytes"], "unsent.txt")] });
   picker.dispatchEvent(new browser.Event("change"));
   await tick();
-  byText("Send keys").click();
-  assert.equal(byText("Send keys").querySelectorAll("svg").length, 0);
-  assert.equal(byText("Send keys").nextElementSibling?.textContent, "Release");
+  byText("Keys").click();
+  assert.equal(byText("Keys").querySelectorAll("svg").length, 0);
+  assert.equal(byText("Keys").nextElementSibling?.textContent, "Release");
   const sheet = host.querySelector<HTMLDialogElement>(".keys-sheet")!;
   const pick = (text: string) => Array.from(sheet.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === text)!;
   pick("Ctrl").click(); pick("Backspace").click(); pick("Pin shortcut").click();
@@ -72,7 +72,7 @@ test("logical keys leave the Reader draft alone and require deliberate recovery 
   assert.equal(browser.document.activeElement === editor, false);
   assert.equal(sockets.length, 1);
   pass(600);
-  byText("Send keys").click();
+  byText("Keys").click();
   pick("Send Ctrl + Backspace").click();
   sockets[0].message({ type: "terminal.key-result", request_id: 2, result: "not_sent" });
   assert.equal(sheet.open, true);
@@ -103,7 +103,7 @@ test("logical keys leave the Reader draft alone and require deliberate recovery 
   host.querySelector<HTMLButtonElement>(".terminal-control-action")!.click();
   await tick(); sockets[1].frame();
   assert.equal(host.querySelector<HTMLButtonElement>('[aria-label="Enter"]')!.disabled, true);
-  byText("Send keys").click(); pick("Tab").click(); pick("Pin shortcut").click();
+  byText("Keys").click(); pick("Tab").click(); pick("Pin shortcut").click();
   assert.equal(sockets[1].commands.length, 0);
 });
 
@@ -114,20 +114,37 @@ test("fixed Enter keeps saved shortcut order and survives an empty list and Rest
   await tick(); sockets[0].frame();
   const labels = () => Array.from(host.querySelectorAll(".terminal-command-bar button"), button => button.getAttribute("aria-label") ?? button.textContent).join("|");
   const click = (text: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === text)!.click();
-  assert.equal(labels(), "Message|Send keys|Release|Tab|Enter|Esc");
+  assert.equal(labels(), "Msg, write a message|Keys|Release|Tab|Enter|Esc");
   assert.equal(browser.localStorage.getItem("shepherdr.terminal.shortcuts"), saved);
-  click("Send keys"); click("Edit shortcuts");
+  click("Keys"); click("Edit shortcuts");
   host.querySelector<HTMLButtonElement>('[aria-label="Remove Tab"]')!.click();
   host.querySelector<HTMLButtonElement>('[aria-label="Remove Esc"]')!.click();
-  assert.equal(labels(), "Message|Send keys|Release|Enter");
+  assert.equal(labels(), "Msg, write a message|Keys|Release|Enter");
   assert.equal(browser.localStorage.getItem("shepherdr.terminal.shortcuts"), "[]");
   click("Restore defaults");
-  assert.equal(labels(), "Message|Send keys|Release|Esc|Enter|↑|↓|Backspace|Ctrl + c");
+  assert.equal(labels(), "Msg, write a message|Keys|Release|Esc|Enter|Tab|↑|↓|Backspace|Ctrl + c");
   assert.equal(host.querySelectorAll('.terminal-command-bar [aria-label="Enter"]').length, 1);
   assert.equal(sockets[0].commands.length, 0);
   pass(600);
   host.querySelector<HTMLButtonElement>('.terminal-command-bar [aria-label="Backspace"]')!.click();
   assert.equal(JSON.stringify(sockets[0].commands[0]), JSON.stringify({ type: "terminal.send-key", key: { base: "backspace" }, request_id: 1 }));
+});
+
+test("a row kept from before Tab was a default key stays as it is, and the sheet names the buttons as the row does", async t => {
+  const saved = '[{"base":"esc"},{"base":"up"},{"base":"down"},{"base":"backspace"},{"base":"c","ctrl":true}]';
+  const { host, browser, sockets } = pageBrowser(t, true, saved);
+  await tick(); sockets[0].frame();
+  const row = () => Array.from(host.querySelectorAll(".terminal-command-bar button"), button => button.textContent).join("|");
+  const click = (text: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === text)!.click();
+  assert.equal(row(), "Msg|Keys|Release|Esc|Enter|↑|↓|⌫|Ctrl + c");
+  click("Keys");
+  assert.equal(host.querySelector(".keys-sheet h2")!.textContent, "Keys");
+  click("Edit shortcuts");
+  const help = Array.from(host.querySelectorAll(".keys-sheet .keys-help"), line => line.textContent);
+  assert.equal(help.includes("Msg, files, Enter, Keys and control stay available."), true);
+  assert.equal(browser.localStorage.getItem("shepherdr.terminal.shortcuts"), saved);
+  click("Restore defaults");
+  assert.equal(row(), "Msg|Keys|Release|Esc|Enter|Tab|↑|↓|⌫|Ctrl + c");
 });
 
 test("the terminal waits for both font outcomes and departure prevents delayed resources", async t => {
@@ -610,17 +627,17 @@ for (const closed of [true, false]) {
 // tap lands on what was under it.
 const closes: Array<[string, (page: ReturnType<typeof pageBrowser>) => void | (() => void)]> = [
   ["a sheet", ({ browser }) => openSheet(browser.document.body, "New ticket", [], () => undefined, null)],
-  ["Send keys", ({ host }) => {
-    named(host, "Send keys").click();
-    return () => named(host, "Close Send keys").click();
+  ["Keys", ({ host }) => {
+    named(host, "Keys").click();
+    return () => named(host, "Close Keys").click();
   }],
   ["Edit shortcuts", ({ host }) => {
-    named(host, "Send keys").click();
+    named(host, "Keys").click();
     named(host, "Edit shortcuts").click();
     return () => host.querySelector<HTMLElement>(".keys-sheet")!.click();
   }],
-  ["Escape in Send keys", ({ host }) => {
-    named(host, "Send keys").click();
+  ["Escape in Keys", ({ host }) => {
+    named(host, "Keys").click();
     return () => host.querySelector<HTMLDialogElement>(".keys-sheet")!.close();
   }],
   ["Open link?", ({ events, host }) => {
@@ -652,7 +669,7 @@ for (const reader of [true, false]) {
     const composer = host.querySelector<HTMLElement>(".reader-composer")!;
     const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
     const sent = () => sockets[0].commands.filter(command => command.type === "terminal.send-key" || command.type === "terminal.input").length;
-    const rows = ["Enter", "Esc", "Ctrl + O, transcript", "/compact", "Send keys", "Release", reader ? "Message" : "Attach files"];
+    const rows = ["Enter", "Esc", "Ctrl + O, transcript", "/compact", "Keys", "Release", reader ? "Msg, write a message" : "Attach files"];
     const did = () => `${sent()} ${composer.hidden} ${host.querySelector<HTMLDialogElement>(".keys-sheet")!.open} ${sockets.length}`;
     for (const [what, open] of closes) {
       const close = open(opened);
@@ -667,7 +684,7 @@ for (const reader of [true, false]) {
     }
     if (reader) {
       // The button that sends a message is under a sheet too.
-      named(host, "Message").click();
+      named(host, "Msg, write a message").click();
       editor.value = "draft"; editor.dispatchEvent(new browser.Event("input"));
       openSheet(browser.document.body, "New ticket", [], () => undefined, null)();
       named(host, "Send text").click();
@@ -719,7 +736,7 @@ for (const view of ["Reader", "phone's full terminal", "desktop terminal"]) {
     const got: string[] = [];
     for (const type of ["mousemove", "mousedown"]) screen.addEventListener(type, () => got.push(type));
     const tap = () => {
-      for (const row of ["Enter", "Esc", "Send keys", "Release"]) named(host, row).click();
+      for (const row of ["Enter", "Esc", "Keys", "Release"]) named(host, row).click();
       for (const type of ["mousemove", "mousedown"]) screen.dispatchEvent(new browser.MouseEvent(type, { bubbles: true, cancelable: true }) as never);
     };
     const keys = () => sockets[0].commands.filter(command => command.type === "terminal.send-key").length;
@@ -757,18 +774,18 @@ test("a key held since before the terminal had the focus types nothing until it 
   assert.equal(press("Enter", true), false);
 });
 
-test("a sheet whose change failed waits until Send keys closes", async t => {
+test("a sheet whose change failed waits until Keys closes", async t => {
   const { host, browser } = pageBrowser(t, true);
   host.id = "app";
   await tick();
   const failed = new FailedSheets(browser.document);
   t.after(() => failed.destroy());
   let shown = 0;
-  named(host, "Send keys").click();
+  named(host, "Keys").click();
   failed.add(() => { shown += 1; });
   await tick();
   assert.equal(shown, 0);
-  named(host, "Close Send keys").click();
+  named(host, "Close Keys").click();
   await tick();
   assert.equal(shown, 1);
 });
@@ -810,7 +827,7 @@ test("a Herdr Core page keeps its size while in view, lets it go out of view, an
 test("a key combination Herdr Core refuses says the program can't receive it, and other not-sent keys still say Check control", async t => {
   const { host, sockets } = pageBrowser(t, true, undefined, "core");
   await tick(); sockets[0].frame();
-  Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === "Send keys")!.click();
+  Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === "Keys")!.click();
   const sheet = host.querySelector<HTMLDialogElement>(".keys-sheet")!;
   const pick = (text: string) => Array.from(sheet.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === text)!;
   pick("Ctrl").click(); pick("Backspace").click();
@@ -890,7 +907,7 @@ test("Release preserves local drafting and ten toggles keep the page's stream an
   const { host, sockets } = pageBrowser(t, true);
   await tick();
   sockets[0].frame();
-  const message = host.querySelector<HTMLButtonElement>(".reader-message-action") ?? host.querySelector<HTMLButtonElement>('[aria-label="Message"]')!;
+  const message = host.querySelector<HTMLButtonElement>(".reader-message-action") ?? host.querySelector<HTMLButtonElement>('[aria-label="Msg, write a message"]')!;
   message.click();
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
   editor.value = "keep draft";
@@ -956,7 +973,7 @@ test("removing the last file cannot hide uncertain keyboard input recovery", asy
   const { host, browser, sockets, events } = pageBrowser(t, true);
   await tick();
   sockets[0].frame();
-  host.querySelector<HTMLButtonElement>('[aria-label="Message"]')!.click();
+  host.querySelector<HTMLButtonElement>('[aria-label="Msg, write a message"]')!.click();
   const picker = host.querySelector<HTMLInputElement>(".reader-file-input")!;
   Object.defineProperty(picker, "files", { value: [new browser.File(["tiny"], "trial.txt")] });
   picker.dispatchEvent(new browser.Event("change"));
@@ -982,7 +999,7 @@ test("text forwarding locks the editor until ack; an unknown result retains the 
   const { host, browser, sockets } = pageBrowser(t, true);
   await tick();
   sockets[0].frame();
-  host.querySelector<HTMLButtonElement>('[aria-label="Message"]')!.click();
+  host.querySelector<HTMLButtonElement>('[aria-label="Msg, write a message"]')!.click();
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
   editor.value = "draft A";
   editor.dispatchEvent(new browser.Event("input"));
@@ -991,7 +1008,7 @@ test("text forwarding locks the editor until ack; an unknown result retains the 
   assert.equal(JSON.stringify(sockets[0].commands[0].chunks), JSON.stringify(["\x1b[200~draft A\x1b[201~", "\r"]));
   sockets[0].message({ type: "terminal.input-forwarded", request_id: 1 });
   assert.equal(editor.value, "");
-  host.querySelector<HTMLButtonElement>('[aria-label="Message"]')!.click();
+  host.querySelector<HTMLButtonElement>('[aria-label="Msg, write a message"]')!.click();
   editor.value = "draft B";
   editor.dispatchEvent(new browser.Event("input"));
   host.querySelector<HTMLButtonElement>('.reader-send')!.click();
@@ -1029,7 +1046,7 @@ test("typed text and Reader messages on a Herdr Core terminal still become uncer
     return `${early} ${uncertain()}`;
   };
 
-  host.querySelector<HTMLButtonElement>('[aria-label="Message"]')!.click();
+  host.querySelector<HTMLButtonElement>('[aria-label="Msg, write a message"]')!.click();
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
   editor.value = "a message";
   editor.dispatchEvent(new browser.Event("input"));
@@ -1052,7 +1069,7 @@ test("occupied text recovery keeps the editor locked through confirmed takeover 
   sockets[0].close();
   await tick();
   sockets[1].frame();
-  host.querySelector<HTMLButtonElement>('[aria-label="Message"]')!.click();
+  host.querySelector<HTMLButtonElement>('[aria-label="Msg, write a message"]')!.click();
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
   editor.value = "draft A";
   editor.dispatchEvent(new browser.Event("input"));
@@ -1078,7 +1095,7 @@ test("disconnect without a text submission leaves an open local draft editable",
   const { host, sockets } = pageBrowser(t, true);
   await tick();
   sockets[0].frame();
-  host.querySelector<HTMLButtonElement>('[aria-label="Message"]')!.click();
+  host.querySelector<HTMLButtonElement>('[aria-label="Msg, write a message"]')!.click();
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
   editor.value = "local draft";
   sockets[0].close();
@@ -1167,7 +1184,7 @@ test("Shared files and Show files wait while files are sending, as the view swit
   sockets[0].message({ type: "terminal.controller", handle: "c".repeat(64) });
   page.setShared([]);
   page.setShared([shared("a")]);
-  host.querySelector<HTMLButtonElement>('[aria-label="Message"]')!.click();
+  host.querySelector<HTMLButtonElement>('[aria-label="Msg, write a message"]')!.click();
   const picker = host.querySelector<HTMLInputElement>(".reader-file-input")!;
   Object.defineProperty(picker, "files", { value: [new File(["tiny"], "trial.txt")] });
   picker.dispatchEvent(new browser.Event("change"));
@@ -1288,11 +1305,11 @@ for (const view of ["Reader", "phone's full terminal", "desktop terminal"]) {
     for (const type of ["mousemove", "mousedown"]) screen.addEventListener(type, () => got.push(type));
     const reader = view === "Reader";
     if (reader) {
-      named(host, "Message").click();
+      named(host, "Msg, write a message").click();
       const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
       editor.value = "draft"; editor.dispatchEvent(new browser.Event("input") as never);
     }
-    const rows = ["Esc", "Enter", "Send keys", "Release", ...reader ? ["Send text"] : view === "desktop terminal" ? [] : ["Attach files"]];
+    const rows = ["Esc", "Enter", "Keys", "Release", ...reader ? ["Send text"] : view === "desktop terminal" ? [] : ["Attach files"]];
     const did = () => {
       for (const row of rows) named(host, row).click();
       if (!reader) for (const type of ["mousemove", "mousedown"]) screen.dispatchEvent(new browser.MouseEvent(type, { bubbles: true, cancelable: true }) as never);
@@ -1330,7 +1347,7 @@ for (const late of [false, true]) {
     await tick(); sockets[0].frame();
     named(host, "Full terminal").click();
     const did = () => {
-      for (const row of ["Attach files", "Send keys", "Release", "Esc", "Enter", "↑"]) named(host, row).click();
+      for (const row of ["Attach files", "Keys", "Release", "Esc", "Enter", "↑"]) named(host, row).click();
       return `${sockets[0].commands.filter(command => command.type === "terminal.send-key").length} ${host.querySelector<HTMLDialogElement>(".keys-sheet")!.open} ${host.querySelector<HTMLElement>(".reader-composer")!.hidden} ${sockets.length}`;
     };
     const agent = late ? "codex" : "pi";
@@ -1359,7 +1376,7 @@ for (const view of ["Reader", "phone's full terminal", "desktop terminal"]) {
     await tick(); sockets[0].frame();
     if (view === "phone's full terminal") named(host, "Full terminal").click();
     if (view === "Reader") {
-      named(host, "Message").click();
+      named(host, "Msg, write a message").click();
       const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
       editor.value = "draft"; editor.dispatchEvent(new browser.Event("input") as never);
     }
@@ -1453,7 +1470,7 @@ test("typing on a phone changes nothing around the terminal, and what is tapped 
   page.updateTarget("Trial", "idle", "claude");
   const pass = passing(t);
   pass(600);
-  named(host, "Send keys").click();
+  named(host, "Keys").click();
   const before = host.outerHTML;
   type("ab");
   const typing = host.outerHTML === before;
@@ -1478,7 +1495,7 @@ test("typing on a phone changes nothing around the terminal, and what is tapped 
   type("c");
   named(host, "Reader").click();
   pass(600);
-  named(host, "Message").click();
+  named(host, "Msg, write a message").click();
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
   editor.value = "note";
   editor.dispatchEvent(new browser.Event("input", { bubbles: true }));
@@ -1558,7 +1575,7 @@ test("files and their message that wait for typed letters stay a draft when the 
   type("a");
   named(host, "Reader").click();
   pass(600);
-  named(host, "Message").click();
+  named(host, "Msg, write a message").click();
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
   editor.value = "note";
   editor.dispatchEvent(new browser.Event("input", { bubbles: true }));
@@ -1688,10 +1705,10 @@ test("while a key waits, the terminal still takes typing, and a finger on a key 
     button.dispatchEvent(new browser.PointerEvent("pointerdown", { bubbles: true, pointerType }) as unknown as Event);
     return button.dispatchEvent(new browser.MouseEvent("mousedown", { bubbles: true, cancelable: true }) as unknown as Event);
   };
-  const buttons = [named(host, "Esc"), host.querySelector(".agent-command")!, named(host, "Send keys")];
+  const buttons = [named(host, "Esc"), host.querySelector(".agent-command")!, named(host, "Keys")];
   assert.equal(buttons.map(button => `${takes(button, "touch")} ${takes(button, "mouse")}`).join(), "false true,false true,true true");
   // Esc is off while Enter waits, and a browser gives it no mousedown.
-  assert.equal([named(host, "Esc"), named(host, "Send keys")].map(button =>
+  assert.equal([named(host, "Esc"), named(host, "Keys")].map(button =>
     `${button.disabled} ${button.dispatchEvent(new browser.Event("touchend", { bubbles: true, cancelable: true }) as unknown as Event)}`).join(), "true false,false true");
 });
 
@@ -1709,7 +1726,7 @@ for (const reader of [true, false]) {
       for (const one of ["photo", "file"]) {
         host.querySelector(`.reader-${one}-input`)!.addEventListener("click", event => opened.push(`${one} ${event.defaultPrevented}`));
       }
-      named(host, reader ? "Message" : "Attach files").click();
+      named(host, reader ? "Msg, write a message" : "Attach files").click();
       if (reader) named(host, "Add files").click();
       drawn();
       pass(600);
@@ -1718,7 +1735,7 @@ for (const reader of [true, false]) {
       assert.equal(host.querySelector<HTMLElement>(".reader-file-menu")!.hidden, true);
       for (const ms of [80, 220, 250]) {
         pass(ms);
-        for (const under of ["Enter", "Esc", "Send keys", "Release", "Add files", choice]) named(host, under).click();
+        for (const under of ["Enter", "Esc", "Keys", "Release", "Add files", choice]) named(host, under).click();
         assert.equal(`${opened.length} ${sockets[0].commands.filter(command => command.type === "terminal.send-key").length} ${host.querySelector<HTMLDialogElement>(".keys-sheet")!.open} ${host.querySelector<HTMLElement>(".reader-file-menu")!.hidden} ${sockets.length}`, "1 0 false true 1", `${ms} ms later`);
       }
       pass(50);

@@ -29,7 +29,7 @@ export class KeysSheet {
   #dialog = node("dialog", undefined, "keys-sheet");
   #body = node("div", undefined, "keys-sheet-body");
   #footer = node("div", undefined, "keys-sheet-footer");
-  #heading = node("h2", "Send keys");
+  #heading = node("h2", "Keys");
   #editAction: HTMLButtonElement;
   #preview = node("output", undefined, "keys-preview");
   #feedback = node("p", undefined, "keys-feedback");
@@ -68,7 +68,7 @@ export class KeysSheet {
     const header = node("header", undefined, "keys-sheet-header");
     this.#editAction = button("Edit shortcuts", () => { this.#editing = true; this.#render(); });
     const close = button("×", () => closeDialog(this.#dialog));
-    close.setAttribute("aria-label", "Close Send keys");
+    close.setAttribute("aria-label", "Close Keys");
     header.append(this.#heading, this.#editAction, close);
     this.#send = button("Send", () => {
       const key = this.#chosen();
@@ -224,7 +224,7 @@ export class KeysSheet {
 
   #render(): void {
     this.#body.replaceChildren();
-    this.#heading.textContent = this.#command ? (this.#command.index === undefined ? "Add command" : "Edit command") : this.#editing ? "Edit shortcuts" : this.#editIndex === undefined ? "Send keys" : "Edit shortcut";
+    this.#heading.textContent = this.#command ? (this.#command.index === undefined ? "Add command" : "Edit command") : this.#editing ? "Edit shortcuts" : this.#editIndex === undefined ? "Keys" : "Edit shortcut";
     this.#footer.hidden = this.#editing;
     this.#editAction.hidden = this.#editing;
     if (this.#command) { this.#renderCommand(this.#command.index); return; }
@@ -301,7 +301,7 @@ export class KeysSheet {
     }
     this.#body.append(node("p", agent
       ? `Shown while ${agent.name} runs in the terminal. Keys are sent at once. Commands are filled in for you to send.`
-      : "Message, files, Enter, Send keys and control stay available.", "keys-help"));
+      : "Msg, files, Enter, Keys and control stay available.", "keys-help"));
     const items = this.#items();
     items.forEach((item, index) => {
       const row = node("div", undefined, "keys-saved-row");

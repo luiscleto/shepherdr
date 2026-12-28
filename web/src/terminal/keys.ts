@@ -56,7 +56,7 @@ export function spokenKeyLabel(label: string): string {
 }
 
 const storageKey = "shepherdr.terminal.shortcuts";
-const defaults = (): KeySelection[] => [{ base: "esc" }, { base: "up" }, { base: "down" }, { base: "backspace" }, { base: "c", ctrl: true }];
+const defaults = (): KeySelection[] => [{ base: "esc" }, { base: "tab" }, { base: "up" }, { base: "down" }, { base: "backspace" }, { base: "c", ctrl: true }];
 let visitShortcuts: KeySelection[] | undefined;
 let shortcutWriteFailed = false;
 

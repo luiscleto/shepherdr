@@ -66,7 +66,7 @@ function cssRule(source: string, selector: string): string {
   return new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(source)?.[1] ?? "";
 }
 
-test("mobile attachments use a contained horizontal strip and the Reader action says Message", (t) => {
+test("mobile attachments use a contained horizontal strip and the Reader action says Msg", (t) => {
   const styles = readFileSync(new URL("./terminal-reader.css", import.meta.url), "utf8");
   const list = cssRule(styles, ".reader-file-list");
   assert.match(list, /display:\s*flex/);
@@ -91,9 +91,9 @@ test("mobile attachments use a contained horizontal strip and the Reader action 
   const { browser } = withFileBrowser(t);
   let opened = false;
   const message = readerMessageAction(() => opened = true);
-  assert.equal(message.textContent, "Message");
-  assert.equal(message.getAttribute("aria-label"), "Message");
-  assert.equal(message.title, "Message");
+  assert.equal(message.textContent, "Msg");
+  assert.equal(message.getAttribute("aria-label"), "Msg, write a message");
+  assert.equal(message.title, "Msg, write a message");
   assert.equal(message.className, "terminal-write-text");
   message.dispatchEvent(new browser.Event("click", { bubbles: true }));
   assert.equal(opened, true);
