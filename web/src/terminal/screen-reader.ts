@@ -1,10 +1,6 @@
-// In screen reader mode xterm drops text a phone keyboard inserts without a
-// key press (emoji picks, predictive-text taps, dictation). On a touch device
-// the full terminal leaves it off unless this browser turned it on in
-// Settings. Desktop keeps it on.
+// The choice in Settings. bloodterm always supports screen readers, so nothing
+// follows it any more; whether it goes is the human's decision.
 const preferenceKey = "shepherdr.terminal.screen-reader";
-
-const listeners = new Set<() => void>();
 
 // A choice this browser couldn't store still applies for this visit.
 let unsaved: boolean | undefined;
@@ -26,15 +22,4 @@ export function saveTerminalScreenReader(on: boolean, storage: () => Storage = (
   } catch {
     unsaved = on;
   }
-  for (const listener of listeners) listener();
-}
-
-export function fullTerminalScreenReader(touch: boolean, storage: () => Storage = () => window.localStorage): boolean {
-  return !touch || readTerminalScreenReader(storage);
-}
-
-// An open full terminal follows a change made in Settings right away.
-export function onTerminalScreenReaderChange(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
 }

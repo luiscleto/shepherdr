@@ -1,19 +1,17 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { build } from "esbuild";
 import { Window } from "happy-dom";
 import type { SharedFile } from "./shared-model";
 import type { TerminalAdapterEvents } from "./terminal/adapter";
 
-// Bundle the real page and adapter as the browser does: xterm's published UMD
-// package cannot be loaded as named Node ESM imports. Only geometry is stubbed.
-// Browsers have no Node Buffer. The grapheme addon decodes its tables through
-// Buffer when it exists and misreads Node's pooled bytes, which can loop forever.
+// Bundle the real page and terminal as the browser does.
 const bundle = await build({
-  stdin: { contents: 'export { closeTerminalWhileCached, TerminalPage } from "./terminal-page"; export { FailedSheets, openSheet } from "./dom"; export { XTermAdapter } from "./terminal/xterm-adapter"; export { saveTerminalScreenReader } from "./terminal/screen-reader"; export { Terminal } from "@xterm/xterm";', resolveDir: `${process.cwd()}/src` },
-  bundle: true, format: "esm", write: false, define: { Buffer: "undefined" },
+  stdin: { contents: 'export { closeTerminalWhileCached, TerminalPage } from "./terminal-page"; export { FailedSheets, openSheet } from "./dom"; export { BloodtermAdapter } from "./terminal/bloodterm-adapter";', resolveDir: `${process.cwd()}/src` },
+  bundle: true, format: "esm", write: false,
 });
-const { closeTerminalWhileCached, FailedSheets, openSheet, saveTerminalScreenReader, Terminal, TerminalPage, XTermAdapter } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
+const { BloodtermAdapter, closeTerminalWhileCached, FailedSheets, openSheet, TerminalPage } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString("base64")}`);
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 // Node's own async work, such as reading a file or a reply's body, can take
@@ -132,7 +130,7 @@ test("fixed Enter keeps saved shortcut order and survives an empty list and Rest
   assert.equal(JSON.stringify(sockets[0].commands[0]), JSON.stringify({ type: "terminal.send-key", key: { base: "backspace" }, request_id: 1 }));
 });
 
-test("xterm waits for both font outcomes and departure prevents delayed resources", async t => {
+test("the terminal waits for both font outcomes and departure prevents delayed resources", async t => {
   const browser = new Window({ url: "http://localhost/" });
   const originalDocument = globalThis.document;
   const requests: string[] = [];
@@ -146,7 +144,7 @@ test("xterm waits for both font outcomes and departure prevents delayed resource
     },
   } });
   globalThis.document = browser.document as unknown as Document;
-  const adapter = new XTermAdapter();
+  const adapter = new BloodtermAdapter();
   t.after(() => {
     adapter.destroy();
     globalThis.document = originalDocument;
@@ -166,83 +164,24 @@ test("xterm waits for both font outcomes and departure prevents delayed resource
   await mounted;
   assert.equal(host.childElementCount, 0);
   assert.equal(resizeCalls, 0);
-  assert.equal(adapter.paste("probe"), false);
 });
 
-test("the terminal counts a grapheme cluster as one character, as Herdr does", async t => {
-  const browser = new Window({ url: "http://localhost/" });
-  const originals = { document: globalThis.document, ResizeObserver: globalThis.ResizeObserver };
-  Object.defineProperty(browser.document, "fonts", { value: { load: async () => [] } });
-  globalThis.document = browser.document as unknown as Document;
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} } as unknown as typeof ResizeObserver;
-  // The real xterm loads the real grapheme addon; only drawing is stubbed.
-  // Without allowProposedApi the addon cannot reach xterm's unicode API.
-  t.mock.method(Terminal.prototype, "open", () => {});
-  let terminal: { options: { allowProposedApi?: boolean }; unicode: { activeVersion: string } } | undefined;
-  const loadAddon = Terminal.prototype.loadAddon;
-  t.mock.method(Terminal.prototype, "loadAddon", function (this: typeof terminal, addon: unknown) {
-    terminal = this;
-    return loadAddon.call(this, addon);
-  });
-  const adapter = new XTermAdapter();
-  t.after(() => {
-    adapter.destroy();
-    Object.assign(globalThis, originals);
-    browser.close();
-  });
-  const host = browser.document.createElement("div");
-  browser.document.body.append(host);
-  await adapter.mount(host, { onData() {}, onResize() {} });
-  assert.equal(terminal?.options.allowProposedApi, true);
-  assert.equal(terminal?.unicode.activeVersion, "15-graphemes");
-});
-
-test("the full terminal keeps screen-reader support on desktop and follows Settings on a touch device", async t => {
+// The real adapter and the real bloodterm; only geometry is stubbed: letters of
+// 8×16 pixels, and a place for 80×24 of them with 8 pixels around the text.
+async function realAdapter(t: test.TestContext, { herdrScrolls = false, module = true } = {}) {
   const browser = new Window({ url: "http://localhost/" });
   const globals = globalThis as Record<string, unknown>;
-  const originals = { document: globals.document, window: globals.window, ResizeObserver: globals.ResizeObserver };
-  Object.defineProperty(browser.document, "fonts", { value: { load: async () => [] } });
-  globals.document = browser.document;
-  globals.window = browser;
-  globals.ResizeObserver = class { observe() {} disconnect() {} };
-  t.mock.method(Terminal.prototype, "open", () => {});
-  const terminals: Array<{ options: { screenReaderMode: boolean } }> = [];
-  const loadAddon = Terminal.prototype.loadAddon;
-  t.mock.method(Terminal.prototype, "loadAddon", function (this: { options: { screenReaderMode: boolean } }, addon: unknown) {
-    if (!terminals.includes(this)) terminals.push(this);
-    return loadAddon.call(this, addon);
-  });
-  const desktop = new XTermAdapter();
-  const touch = new XTermAdapter(10_000, false, true);
-  t.after(() => {
-    desktop.destroy();
-    touch.destroy();
-    browser.localStorage.clear();
-    Object.assign(globals, originals);
-    browser.close();
-  });
-  for (const adapter of [desktop, touch]) {
-    const host = browser.document.createElement("div");
-    browser.document.body.append(host);
-    await adapter.mount(host, { onData() {}, onResize() {} });
-  }
-  const modes = () => terminals.map(terminal => terminal.options.screenReaderMode).join(",");
-  assert.equal(modes(), "true,false");
-  saveTerminalScreenReader(true);
-  assert.equal(modes(), "true,true");
-  saveTerminalScreenReader(false);
-  assert.equal(modes(), "true,false");
-});
-
-// The real adapter and xterm for a core terminal; only geometry is stubbed.
-async function coreAdapter(t: test.TestContext) {
-  const browser = new Window({ url: "http://localhost/" });
-  const globals = globalThis as Record<string, unknown>;
-  const originals = { document: globals.document, window: globals.window, ResizeObserver: globals.ResizeObserver, WheelEvent: globals.WheelEvent, KeyboardEvent: globals.KeyboardEvent };
-  Object.defineProperty(browser.document, "fonts", { value: { load: async () => [] } });
-  // xterm measures an 8×16 cell from these sizes.
-  Object.defineProperty(browser.HTMLElement.prototype, "offsetWidth", { configurable: true, get: () => 256 });
-  Object.defineProperty(browser.HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 16 });
+  const area = { width: 80 * 8 + 16, height: 24 * 16, top: 0 };
+  const isPane = (node: unknown) => (node as Element).classList.contains("bt-pane");
+  const inPane = (name: string, get: (pane: HTMLElement) => number, set?: (value: number) => void) =>
+    Object.defineProperty(browser.HTMLElement.prototype, name, { configurable: true, get(this: HTMLElement) { return isPane(this) ? get(this) : 0; }, set });
+  const content = (pane: HTMLElement) => Math.max(area.height, parseFloat(pane.querySelector<HTMLElement>(".bt-content")?.style.height || "0"));
+  for (const name of ["clientWidth", "offsetWidth", "scrollWidth"]) inPane(name, () => area.width);
+  for (const name of ["clientHeight", "offsetHeight"]) inPane(name, () => area.height);
+  inPane("scrollHeight", content);
+  inPane("scrollTop", pane => Math.min(area.top, content(pane) - area.height), value => { area.top = Math.max(0, value); });
+  Object.defineProperty(browser.HTMLElement.prototype, "getBoundingClientRect", { configurable: true, value: () => ({ left: 0, top: 0, right: area.width, bottom: area.height, width: area.width, height: area.height, x: 0, y: 0 }) });
+  Object.defineProperty(browser.document, "fonts", { value: Object.assign(new EventTarget(), { load: async () => [] }) });
   // happy-dom's WheelEvent drops the pointer's position and Ctrl, which a browser keeps.
   class PointedWheelEvent extends browser.WheelEvent {
     constructor(type: string, init: WheelEventInit = {}) {
@@ -250,108 +189,168 @@ async function coreAdapter(t: test.TestContext) {
       Object.defineProperties(this, { clientX: { value: init.clientX ?? 0 }, clientY: { value: init.clientY ?? 0 }, ctrlKey: { value: init.ctrlKey ?? false } });
     }
   }
-  Object.assign(globals, { document: browser.document, window: browser, KeyboardEvent: browser.KeyboardEvent, WheelEvent: PointedWheelEvent, ResizeObserver: class { observe() {} disconnect() {} } });
-  const adapter = new XTermAdapter(10_000, true);
-  t.after(() => {
+  const stubs: Record<string, unknown> = {
+    document: browser.document, window: browser, devicePixelRatio: 1, TouchEvent: browser.TouchEvent,
+    matchMedia: () => Object.assign(new EventTarget(), { matches: true }),
+    requestAnimationFrame: (run: () => void) => setTimeout(run, 0),
+    ResizeObserver: class { observe() {} disconnect() {} },
+    OffscreenCanvas: class {
+      getContext() { return { measureText: (text: string) => ({ width: text.length * 8, fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4 }) }; }
+    },
+    fetch: async (address: string) => module
+      ? new Response(await readFile(`node_modules/bloodterm/web/${address.split("/").pop()}`), { headers: { "Content-Type": "application/wasm" } })
+      : new Response("", { status: 404 }),
+  };
+  const originals = Object.fromEntries(Object.keys(stubs).map(name => [name, Object.getOwnPropertyDescriptor(globals, name)]));
+  for (const [name, value] of Object.entries(stubs)) Object.defineProperty(globals, name, { configurable: true, writable: true, value });
+  // The page keeps a module that an earlier test loaded.
+  (globals[Symbol.for("bloodterm") as unknown as string] as Map<string, unknown>).clear();
+  const adapter = new BloodtermAdapter(1_000, herdrScrolls);
+  t.after(async () => {
     adapter.destroy();
-    Object.assign(globals, originals);
+    // What bloodterm put off until the next picture ends first.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    for (const [name, original] of Object.entries(originals)) {
+      if (original) Object.defineProperty(globals, name, original); else delete globals[name];
+    }
     browser.close();
   });
-  const host = browser.document.createElement("div");
-  browser.document.body.append(host);
-  const sent: string[] = [];
-  await adapter.mount(host, { onData: (data: string) => sent.push(data), onResize() {} });
-  const screen = host.querySelector<HTMLElement>(".xterm-screen")!;
-  screen.style.padding = "0px";
-  // The screen is as big as the terminal's 8×16 cells, 640×384 at 80×24.
-  Object.defineProperty(screen, "getBoundingClientRect", { value: () => {
-    const { cols, rows } = adapter.dimensions();
-    return { left: 0, top: 0, width: cols * 8, height: rows * 16, right: cols * 8, bottom: rows * 16, x: 0, y: 0 };
-  } });
+  const host = browser.document.createElement("div") as unknown as HTMLElement;
+  browser.document.body.append(host as unknown as Node as never);
+  const sent: string[] = [], sizes: string[] = [], scrolls: string[] = [], links: string[] = [];
+  await adapter.mount(host, {
+    onData: (data: string) => sent.push(data),
+    onResize: ({ cols, rows }: { cols: number; rows: number }) => sizes.push(`${cols}x${rows}`),
+    onScroll: ({ direction, lines, column, row }: { direction: string; lines: number; column: number; row: number }) => { scrolls.push(`${direction} ${lines} at ${column},${row}`); return true; },
+    onLink: (uri: string) => links.push(uri),
+  });
+  const pane = host.querySelector<HTMLElement>(".bt-pane")!;
+  const later = () => new Promise(resolve => setTimeout(resolve, 20));
   return {
-    adapter, host, sent,
-    output: async (text: string) => {
-      adapter.write(new TextEncoder().encode(text));
-      await new Promise(resolve => setTimeout(resolve, 20));
-    },
-    wheel: (deltaY: number, ctrlKey = false) => screen.dispatchEvent(new PointedWheelEvent("wheel", {
-      bubbles: true, cancelable: true, deltaMode: 1, deltaY, clientX: 20, clientY: 40, ctrlKey,
-    })),
-    // Returns whether the page cancelled the drag; an area it pans is not.
-    swipe: (from: number, to: number) => {
-      const touch = (type: string, clientY: number) => screen.dispatchEvent(new browser.TouchEvent(type, {
-        bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [{ clientX: 20, clientY } as Touch],
-      }));
+    adapter, area, browser, host, later, links, pane, scrolls, sent, sizes,
+    box: host.querySelector<HTMLTextAreaElement>(".bt-typing")!,
+    output: async (text: string) => { adapter.write(new TextEncoder().encode(text)); await later(); },
+    // Returns whether the page or bloodterm cancelled it. Otherwise the browser scrolls.
+    wheel: (deltaY: number, ctrlKey = false) => !pane.dispatchEvent(new PointedWheelEvent("wheel", {
+      bubbles: true, cancelable: true, deltaMode: 1, deltaY, clientX: 28, clientY: 40, ctrlKey,
+    }) as unknown as Event),
+    swipe: async (from: number, to: number) => {
+      const touch = (type: string, clientY: number) => pane.dispatchEvent(new browser.TouchEvent(type, {
+        bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [{ clientX: 28, clientY } as never],
+      }) as unknown as Event);
       touch("touchstart", from);
       const cancelled = !touch("touchmove", to);
       touch("touchend", to);
+      await later();
       return cancelled;
     },
   };
 }
 
 test("a core terminal's wheel and swipes reach only a controlled full-screen program that asked for wheel reports", async t => {
-  const { adapter, sent, output, wheel, swipe } = await coreAdapter(t);
-  const scroll = () => {
+  const { adapter, area, pane, sent, output, wheel, swipe } = await realAdapter(t);
+  const scroll = async () => {
     sent.length = 0;
     wheel(-1); wheel(1);
-    // A finger moving up three rows asks for later output, as a wheel down.
-    swipe(200, 152);
+    // A finger moving up six rows asks for later output, as a wheel down.
+    await swipe(200, 104);
     return JSON.stringify(sent);
   };
   await output(Array.from({ length: 60 }, (_, line) => `history ${line}`).join("\r\n"));
-  assert.equal(scroll(), "[]");
+  assert.equal(await scroll(), "[]");
   await output("\x1b[?1000h\x1b[?1006h");
-  assert.equal(scroll(), "[]", "the normal screen keeps local scrolling with mouse reporting on");
+  assert.equal(await scroll(), "[]", "the normal screen keeps local scrolling with mouse reporting on");
+  assert.equal(wheel(-1), false, "the browser scrolls it");
+  const before = pane.scrollTop;
+  await swipe(104, 200);
+  assert.equal(before - pane.scrollTop, 96, "and a finger does");
+  area.top = 1e6;
   await output("\x1b[?1000l\x1b[?1006l\x1b[?1049h");
-  assert.equal(scroll(), "[]", "never arrow keys on the alternate screen without mouse reporting");
+  assert.equal(await scroll(), "[]", "never arrow keys on the alternate screen without mouse reporting");
   await output("\x1b[?1002h\x1b[?1006h");
-  assert.equal(scroll(), JSON.stringify(["\x1b[<64;3;3M", "\x1b[<65;3;3M", "\x1b[<65;3;10M", "\x1b[<65;3;10M", "\x1b[<65;3;10M"]));
+  // Three rows of the finger are one turn of the wheel.
+  assert.equal(await scroll(), JSON.stringify(["\x1b[<64;3;3M", "\x1b[<65;3;3M", "\x1b[<65;3;13M\x1b[<65;3;13M"]));
   sent.length = 0;
   wheel(-1, true);
   assert.equal(JSON.stringify(sent), "[]", "Ctrl and the wheel is never a wheel report");
   await output("\x1b[?1006l");
-  assert.equal(scroll(), JSON.stringify(["\x1b[M`##", "\x1b[Ma##", "\x1b[Ma#*", "\x1b[Ma#*", "\x1b[Ma#*"]));
+  assert.equal(await scroll(), JSON.stringify(["\x1b[M`##", "\x1b[Ma##", "\x1b[Ma#-\x1b[Ma#-"]));
   adapter.setInputEnabled(false);
-  assert.equal(scroll(), "[]", "an observing page sends nothing");
+  assert.equal(await scroll(), "[]", "an observing page sends nothing");
+});
+
+test("an oversized core terminal's area moves to its edge before a full-screen program gets wheel reports", async t => {
+  const { adapter, area, pane, sent, output, wheel } = await realAdapter(t);
+  // Another viewer made the terminal 40 rows, where 24 fit.
+  adapter.receiveDimensions({ cols: 80, rows: 40 }, true);
+  await output("\x1b[?1049h\x1b[?1002h\x1b[?1006h");
+  assert.equal(pane.scrollHeight, 640);
+  const turn = (by: number, top: number) => {
+    area.top = top;
+    sent.length = 0;
+    const cancelled = wheel(by);
+    return `${cancelled ? "program" : "browser"} ${sent.length}`;
+  };
+  assert.equal(turn(1, 0), "browser 0");
+  assert.equal(turn(1, 256), "program 1");
+  assert.equal(turn(-1, 256), "browser 0");
+  assert.equal(turn(-1, 0), "program 1");
+});
+
+test("where another screen made the terminal taller, the part with the cursor shows", async t => {
+  const { adapter, later, pane } = await realAdapter(t);
+  adapter.receiveDimensions({ cols: 80, rows: 100 }, false);
+  const shows = async (lines: number) => {
+    adapter.replace(new TextEncoder().encode(Array.from({ length: lines }, (_, line) => `row ${line}`).join("\r\n")));
+    await later();
+    return pane.scrollTop / 16;
+  };
+  assert.equal(await shows(3), 0);
+  assert.equal(await shows(30), 6);
+  assert.equal(await shows(100), 76);
+  assert.equal(await shows(130), 106);
+});
+
+test("over a Herdr TUI terminal the wheel and swipes ask Herdr, and only while this page controls", async t => {
+  const { adapter, pane, sent, scrolls, wheel, swipe } = await realAdapter(t, { herdrScrolls: true });
+  assert.equal(wheel(-3), true);
+  assert.equal(await swipe(200, 104), true);
+  assert.equal(scrolls.splice(0).join("; "), "up 3 at 2,2; down 6 at 2,6");
+  adapter.setInputEnabled(false);
+  assert.equal(await swipe(200, 104), false);
+  assert.equal(scrolls.length + sent.length + pane.scrollTop, 0);
 });
 
 test("Shift+Tab reaches a desktop terminal's program once and keeps the focus, as Tab does", async t => {
-  const { adapter, host, sent, output } = await coreAdapter(t);
-  const input = host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
-  const { KeyboardEvent } = window;
+  const { adapter, box, sent, output, browser } = await realAdapter(t);
   // Says what the program got, and whether the browser still moves the focus.
   const press = (shiftKey: boolean) => {
     sent.length = 0;
     const key = { key: "Tab", code: "Tab", keyCode: 9, shiftKey, bubbles: true, cancelable: true };
-    const leaves = input.dispatchEvent(new KeyboardEvent("keydown", key));
-    input.dispatchEvent(new KeyboardEvent("keyup", key));
+    const leaves = box.dispatchEvent(new browser.KeyboardEvent("keydown", key) as unknown as Event);
+    box.dispatchEvent(new browser.KeyboardEvent("keyup", key) as unknown as Event);
     return `${JSON.stringify(sent)} ${leaves ? "leaves" : "stays"}`;
   };
   assert.equal(press(false), '["\\t"] stays');
   assert.equal(press(true), '["\\u001b[Z"] stays');
-  await output("\x1b[?1h\x1b=\x1b[>4;2m\x1b[>31u");
+  await output("\x1b[?1h\x1b=");
   assert.equal(press(true), '["\\u001b[Z"] stays', "a program with other keyboard modes");
   adapter.setInputEnabled(false);
   assert.equal(press(true), "[] leaves", "a page that can't type keeps no key for the program");
 });
 
 test("a word that a phone's keyboard is still composing, or just finished, goes before a tapped key, once", async t => {
-  const { adapter, host, sent } = await coreAdapter(t);
-  const box = host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
-  const { CompositionEvent } = window as unknown as { CompositionEvent: typeof globalThis.CompositionEvent };
-  const say = (type: string, data = "") => box.dispatchEvent(new CompositionEvent(type, { bubbles: true, data }));
+  const { adapter, box, sent, later, browser } = await realAdapter(t);
+  const say = (type: string, data = "") => box.dispatchEvent(new (browser as unknown as { CompositionEvent: typeof CompositionEvent }).CompositionEvent(type, { bubbles: true, data }));
   const compose = (word: string) => {
     say("compositionstart");
     say("compositionupdate", word);
     box.value += word;
   };
-  const later = () => new Promise(resolve => setTimeout(resolve, 20));
   const got = async () => { await later(); return sent.splice(0).join(""); };
-  const tap = () => adapter.finishComposition(() => sent.push("<key>"));
+  const tap = () => { adapter.finishComposition(); sent.push("<key>"); };
   tap();
-  assert.equal(sent.splice(0).join(), "<key>", "nothing to finish, so at once");
-  box.value = "echo ";
+  assert.equal(await got(), "<key>");
   compose("ls");
   tap();
   assert.equal(await got(), "ls<key>");
@@ -359,79 +358,57 @@ test("a word that a phone's keyboard is still composing, or just finished, goes 
   compose("a");
   say("compositionend", "a");
   assert.equal(await got(), "a");
-  // xterm sends a finished word a moment later. The keyboard may add to it until then.
   compose("no");
   say("compositionend", "no");
   tap();
-  box.value += " ";
-  assert.equal(await got(), "no <key>");
+  assert.equal(await got(), "no<key>");
   compose("on");
   say("compositionend", "on");
   compose("e");
   tap();
-  assert.equal(await got(), "one<key>");
-  compose("x");
-  await later();
   tap();
-  tap();
-  assert.equal(await got(), "x<key><key>");
+  assert.equal(await got(), "one<key><key>");
 });
 
-test("an oversized core terminal's area pans to its edge before a full-screen program gets wheel reports", async t => {
-  const { host, sent, output, wheel, swipe } = await coreAdapter(t);
-  // The terminal is 400 px taller than its area, as when the app window sized it.
-  let top = 0;
-  Object.defineProperties(host, {
-    clientHeight: { value: 400 }, scrollHeight: { value: 800 },
-    scrollTop: { get: () => top, set: (value: number) => { top = value; } },
-    scrollBy: { value: ({ top: by = 0 }: ScrollToOptions) => { top = Math.max(0, Math.min(400, top + by)); } },
-  });
-  await output("\x1b[?1049h\x1b[?1002h\x1b[?1006h");
-  const step = (move: () => unknown) => {
-    sent.length = 0;
-    const cancelled = move();
-    return `${top}${typeof cancelled === "string" ? ` ${cancelled}` : ""} ${JSON.stringify(sent)}`;
+test("a paste is always marked, whichever way it comes, and none goes in while the page can't type", async t => {
+  const { adapter, box, sent, browser } = await realAdapter(t);
+  const paste = (type: string, more: object) => {
+    const event = Object.assign(new browser.Event(type, { bubbles: true, cancelable: true }), more);
+    box.dispatchEvent(event as unknown as Event);
+    return event.defaultPrevented;
   };
-  const drag = (from: number, to: number) => () => String(swipe(from, to));
-  // Toward newer output: the area to its bottom first, then wheel reports.
-  assert.equal(step(() => { wheel(1); }), "16 []");
-  top = 390;
-  assert.equal(step(() => { wheel(1); }), "400 []");
-  assert.equal(step(() => { wheel(1); }), `400 ${JSON.stringify(["\x1b[<65;3;3M"])}`);
-  // Toward older output: the area to its top first, then wheel reports.
-  assert.equal(step(() => { wheel(-1); }), "384 []");
-  top = 0;
-  assert.equal(step(() => { wheel(-1); }), `0 ${JSON.stringify(["\x1b[<64;3;3M"])}`);
-  // A swipe that pans the area is left to the browser; at the edge it is
-  // cancelled and becomes wheel reports.
-  assert.equal(step(drag(200, 152)), "0 false []");
-  top = 400;
-  assert.equal(step(drag(200, 152)), `400 true ${JSON.stringify(Array(3).fill("\x1b[<65;3;10M"))}`);
-  assert.equal(step(drag(152, 200)), "400 false []");
-  top = 0;
-  assert.equal(step(drag(152, 200)), `0 true ${JSON.stringify(Array(3).fill("\x1b[<64;3;13M"))}`);
+  const data = { getData: () => "one\ntwo\x1b[201~" };
+  assert.equal(paste("paste", { clipboardData: data }), true);
+  assert.equal(paste("beforeinput", { inputType: "insertFromPaste", data: "three" }), true);
+  assert.equal(JSON.stringify(sent.splice(0)), JSON.stringify(["\x1b[200~one\rtwo[201~\x1b[201~", "\x1b[200~three\x1b[201~"]));
+  adapter.setInputEnabled(false);
+  assert.equal(paste("paste", { clipboardData: data }), true);
+  assert.equal(sent.length, 0);
 });
 
-test("when a core terminal shrinks, xterm's input box follows the cursor back inside it", async t => {
-  const { adapter, host, output } = await coreAdapter(t);
-  const box = host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
-  const place = () => `${box.style.left} ${box.style.top}`;
-  // Another viewer made the terminal 100 rows; a program left the cursor
-  // on its last row.
-  adapter.receiveDimensions({ cols: 80, rows: 100 }, true);
-  await output("\x1b[100;71H");
-  assert.equal(place(), "560px 1584px");
-  // The size comes back and the cursor stays still: the box would keep the
-  // area 1600 px tall.
-  adapter.receiveDimensions({ cols: 40, rows: 40 }, true);
-  assert.equal(place(), "312px 624px");
-  // A box already inside the terminal is left where it is, even away from
-  // the cursor's cell (16px 16px), as during an IME composition.
-  await output("\x1b[2;3H");
-  box.style.left = "40px";
-  box.style.top = "80px";
-  adapter.receiveDimensions({ cols: 30, rows: 30 }, true);
-  assert.equal(place(), "40px 80px");
+test("of what the terminal answers by itself, only the focus, the cursor's place and a picture's result go on", async t => {
+  const { sent, output, box, browser } = await realAdapter(t);
+  // Attributes, status, colours, a title, a mode, the size, and the clipboard.
+  await output("\x1b[c\x1b[>c\x1b[5n\x1b]10;?\x07\x1b]11;?\x07\x1b]2;rm -rf\r\x07\x1b[21t\x1b[?2004$p\x1b[18t\x1b[?2048h\x1b]52;c;?\x07\x1bP+q544e\x1b\\\x1b[?u");
+  assert.equal(JSON.stringify(sent.splice(0)), "[]");
+  await output("\x1b[3;5H\x1b[?6n");
+  assert.equal(JSON.stringify(sent.splice(0)), JSON.stringify(["\x1b[?3;5R"]));
+  await output("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+  assert.equal(JSON.stringify(sent.splice(0)), JSON.stringify(["\x1b_Gi=31;OK\x1b\\"]));
+  await output("\x1b[?1004h");
+  box.dispatchEvent(new browser.Event("focus") as unknown as Event);
+  box.dispatchEvent(new browser.Event("blur") as unknown as Event);
+  assert.equal(JSON.stringify(sent), JSON.stringify(["\x1b[I", "\x1b[O"]));
+});
+
+test("a page whose terminal can't be loaded says so, and still has a size for Reader's connection", async t => {
+  const { adapter, host, sizes } = await realAdapter(t, { module: false });
+  assert.equal(host.textContent, "The full terminal could not be loaded. Reload the page to try again.");
+  assert.equal(sizes.join(), "77x20");
+  adapter.write(new Uint8Array([65]));
+  adapter.finishComposition();
+  adapter.fit();
+  assert.equal(sizes.length, 1);
 });
 
 function pageBrowser(t: test.TestContext, mobile: boolean, savedShortcuts?: string, herdr: "tui" | "core" = "tui", options: Record<string, unknown> = {}) {
@@ -491,7 +468,7 @@ function pageBrowser(t: test.TestContext, mobile: boolean, savedShortcuts?: stri
   }
   let events: TerminalAdapterEvents;
   for (const method of ["mount", "fit", "destroy", "replace", "write", "focus", "receiveDimensions", "setInputEnabled"]) {
-    t.mock.method(XTermAdapter.prototype, method, method === "mount" ? async (_host: HTMLElement, callbacks: TerminalAdapterEvents) => {
+    t.mock.method(BloodtermAdapter.prototype, method, method === "mount" ? async (_host: HTMLElement, callbacks: TerminalAdapterEvents) => {
       events = callbacks;
       callbacks.onResize({ cols: 40, rows: 20 });
     } : () => {});
@@ -533,7 +510,7 @@ for (const closed of [true, false]) {
   test(`a terminal that connects ${closed ? "after a sheet closed over it leaves the focus alone until the person asks for control" : "takes the focus"}`, async t => {
     const pass = passing(t);
     const { host, browser, sockets } = pageBrowser(t, false, undefined, "core", { since: Date.now() });
-    const focused = () => (XTermAdapter.prototype.focus as unknown as test.Mock<() => void>).mock.callCount();
+    const focused = () => (BloodtermAdapter.prototype.focus as unknown as test.Mock<() => void>).mock.callCount();
     if (closed) openSheet(browser.document.body, "Edit project", [], () => undefined, null)();
     await tick(); sockets[0].frame();
     assert.equal(focused(), closed ? 0 : 1);
@@ -631,7 +608,7 @@ for (const mobile of [true, false]) {
     mount.append(screen);
     const got: string[] = [];
     for (const type of ["mousemove", "mousedown"]) screen.addEventListener(type, () => got.push(type));
-    const focused = () => (XTermAdapter.prototype.focus as unknown as test.Mock<() => void>).mock.callCount();
+    const focused = () => (BloodtermAdapter.prototype.focus as unknown as test.Mock<() => void>).mock.callCount();
     const before = focused();
     const click = () => { for (const type of ["mousemove", "mousedown"]) screen.dispatchEvent(new browser.MouseEvent(type, { bubbles: true, cancelable: true }) as never); };
     openSheet(browser.document.body, "New ticket", [], () => undefined, null)();
@@ -1508,7 +1485,7 @@ test("a tapped key or command waits for the word that is being composed", async 
   page.updateTarget("Trial", "idle", "claude");
   drawn();
   pass(600);
-  t.mock.method(XTermAdapter.prototype, "finishComposition", (then: () => void) => { events().onData("no"); then(); });
+  t.mock.method(BloodtermAdapter.prototype, "finishComposition", () => events().onData("no"));
   named(host, "Enter").click();
   assert.equal(sent(), "no");
   arrived(1);
@@ -1601,7 +1578,7 @@ test("while a key waits, the terminal still takes typing, and a finger on a key 
   page.updateTarget("Trial", "idle", "claude");
   drawn();
   pass(600);
-  const calls = (XTermAdapter.prototype.setInputEnabled as unknown as { mock: { calls: Array<{ arguments: [boolean] }> } }).mock.calls;
+  const calls = (BloodtermAdapter.prototype.setInputEnabled as unknown as { mock: { calls: Array<{ arguments: [boolean] }> } }).mock.calls;
   named(host, "Enter").click();
   type("a");
   assert.equal(`${sent()} ${calls.at(-1)!.arguments[0]}`, "<enter> true");

@@ -39,7 +39,7 @@ const (
 var corePaintEndMarkers = [][]byte{[]byte("\x1b[?9001h"), []byte("\x1b[?9001l")}
 
 // coreBrowserDisplay is the browser terminal's own default colours
-// (web/src/terminal/xterm-adapter.ts). Core answers a program's colour
+// (web/src/terminal/bloodterm-adapter.ts). Core answers a program's colour
 // queries from the viewer that's in use, so a program asking while Shepherdr
 // controls learns the colours it is really drawn on.
 var coreBrowserDisplay = map[string]string{"bg": "#101715", "fg": "#e5e7df", "cursor": "#e89b73"}

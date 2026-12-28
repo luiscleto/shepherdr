@@ -6,6 +6,7 @@ import { LinkSheet } from "./terminal/link-sheet";
 import { doubleTap, ignoreRest, ignoreTaps, sheetClosedSince, sheetJustClosed, tapsIgnored } from "./dom";
 import { settingsAction } from "./settings-action";
 import { personInputFilter, type TerminalDimensions } from "./terminal/adapter";
+import { BloodtermAdapter } from "./terminal/bloodterm-adapter";
 import { terminalReaderForDevice } from "./terminal/device";
 import { sendTerminalFiles, uploadStateAfterLastFileRemoved } from "./terminal/file-uploads";
 import { terminalOwnershipAction, type TerminalOwnership } from "./terminal/ownership";
@@ -14,7 +15,6 @@ import { ReaderInputQueue } from "./terminal/reader-input";
 import { ReaderView, readerMessageAction, setIconButton, type ReaderDraft } from "./terminal/reader-view";
 import { TerminalSession, type SessionMode } from "./terminal/session";
 import { readTerminalView, saveTerminalView } from "./terminal/view-preference";
-import { XTermAdapter } from "./terminal/xterm-adapter";
 import { currentlyFrom, sortFiles, unseenCount, type SharedFile, type SharedTerminal } from "./shared-model";
 import { SharedFilesAction } from "./shared-view";
 import type { SpaceTicketsItem } from "./projects-model";
@@ -122,7 +122,7 @@ export class TerminalPage {
   #reader: ReaderView | undefined;
   #readerInput: ReaderInputQueue | undefined;
   #readerTextQueued = false;
-  #xterm: XTermAdapter;
+  #terminal: BloodtermAdapter;
   #terminalMount: HTMLDivElement;
   #layoutObserver: ResizeObserver | undefined;
   #session: TerminalSession | undefined;
@@ -213,12 +213,11 @@ export class TerminalPage {
     this.herdr = target.herdr;
     this.#workspaceID = target.workspaceID;
     this.#mobile = terminalReaderForDevice();
-    // Mobile scroll gestures navigate Herdr TUI history. Local frame
-    // scrollback is reset on full frames; disabling it also removes FitAddon's
-    // unused gutter. Herdr Core has no scroll command, so a core terminal
-    // keeps local scrollback everywhere, filled with core's history.
+    // On a phone, swipes navigate Herdr TUI history, and none is kept here. Herdr
+    // Core has no scroll command, so a core terminal keeps history here everywhere,
+    // which starts with core's.
     const core = target.herdr === "core";
-    this.#xterm = new XTermAdapter(this.#mobile && !core ? 0 : 10_000, core, this.#mobile);
+    this.#terminal = new BloodtermAdapter(this.#mobile && !core ? 0 : 50_000, !core, this.#mobile);
     this.#readerVisible = this.#mobile && (readTerminalView() ?? "reader") === "reader";
     const header = element("header", "terminal-header");
     const title = element("div", "terminal-title");
@@ -379,9 +378,14 @@ export class TerminalPage {
         event.stopImmediatePropagation();
         if (type === "mousemove") return;
         event.preventDefault();
-        if (!this.#mobile) this.#xterm.focus();
+        if (!this.#mobile) this.#terminal.focus();
       }, true);
     }
+    // bloodterm takes a tap from the touch itself, before the browser makes a click
+    // of it. The browser still scrolls with that finger.
+    this.#terminalMount.addEventListener("touchstart", event => {
+      if (justOpened() || justClosed() || this.#justMoved(event)) event.stopImmediatePropagation();
+    }, { capture: true, passive: true });
   }
 
   // draft is Reader's unsent message and pending files, for this terminal's
@@ -607,7 +611,7 @@ export class TerminalPage {
     this.#reader?.destroy();
     this.#keysSheet?.destroy();
     this.#linkSheet.destroy();
-    this.#xterm.destroy();
+    this.#terminal.destroy();
     this.#host.replaceChildren();
     this.#host.style.height = "";
     this.#host.style.top = "";
@@ -768,13 +772,11 @@ export class TerminalPage {
   #tapCommand(command: string): void {
     if (this.#readerVisible) { this.#reader?.fillCommand(command); return; }
     if (!this.#canTypeCommand()) return;
-    this.#xterm.finishComposition(() => {
-      if (!this.#canTypeCommand()) return;
-      if (this.#readerInput?.keyWaits()) this.#keptTyping = true;
-      else this.#fitAgain();
-      this.#type(terminalPaste(command));
-      if (!this.#mobile) this.#xterm.focus();
-    });
+    this.#terminal.finishComposition();
+    if (this.#readerInput?.keyWaits()) this.#keptTyping = true;
+    else this.#fitAgain();
+    this.#type(terminalPaste(command));
+    if (!this.#mobile) this.#terminal.focus();
   }
 
   #canTypeCommand(): boolean { return this.#uploadState === "ready" && this.#canType(); }
@@ -785,11 +787,9 @@ export class TerminalPage {
 
   #sendKey(key: KeySelection): void {
     if (!this.#canSendKey()) return;
-    this.#xterm.finishComposition(() => {
-      if (!this.#canSendKey()) return;
-      this.#fitAgain();
-      this.#readerInput?.sendKey(key);
-    });
+    this.#terminal.finishComposition();
+    this.#fitAgain();
+    this.#readerInput?.sendKey(key);
   }
 
   // Herdr Core can hold a key for seconds, and what was typed after it must not go
@@ -828,7 +828,7 @@ export class TerminalPage {
   }
 
   async #mountTerminal(): Promise<void> {
-    await this.#xterm.mount(this.#terminalMount, {
+    await this.#terminal.mount(this.#terminalMount, {
       onData: (data) => this.#type(data),
       onResize: (dimensions) => {
         this.#lastDimensions = dimensions;
@@ -839,7 +839,7 @@ export class TerminalPage {
       onScroll: this.herdr === "core" ? undefined : (scroll) => this.#canType() && this.#session?.scroll(scroll) === true,
       onLink: (uri) => this.#linkSheet.open(uri),
     });
-    if (this.#destroyed) { this.#xterm.destroy(); return; }
+    if (this.#destroyed) { this.#terminal.destroy(); return; }
     this.#ready = true;
     if (this.#mobile) {
       this.#layoutObserver = new ResizeObserver(() => this.#layout());
@@ -876,7 +876,7 @@ export class TerminalPage {
     if (!this.#ready || this.#destroyed) return;
     const height = this.#reader?.contentHeight();
     if (height !== undefined && Number.isFinite(height) && height > 0) this.#terminalMount.style.height = `${height}px`;
-    this.#xterm.fit();
+    this.#terminal.fit();
   }
 
   #switchView(): void {
@@ -898,7 +898,7 @@ export class TerminalPage {
       this.#message.textContent = this.#readerVisible ? "Message" : "📎";
       this.#message.setAttribute("aria-label", this.#readerVisible ? "Message" : "Attach files");
     }
-    this.#xterm.setInputEnabled(this.#canType());
+    this.#terminal.setInputEnabled(this.#canType());
   }
 
   #canType(): boolean {
@@ -927,9 +927,9 @@ export class TerminalPage {
       const session = new TerminalSession(mode, {
         onFrame: (frame, bytes) => {
           if (this.#session !== session) return;
-          this.#xterm.receiveDimensions({ cols: frame.width, rows: frame.height }, mode !== "observe");
-          if (frame.full) this.#xterm.replace(bytes);
-          else this.#xterm.write(bytes);
+          this.#terminal.receiveDimensions({ cols: frame.width, rows: frame.height }, mode !== "observe");
+          if (frame.full) this.#terminal.replace(bytes);
+          else this.#terminal.write(bytes);
           this.#reader?.refreshSoon();
           if (received) return;
           received = true;
@@ -942,10 +942,10 @@ export class TerminalPage {
           else if (this.#ownership !== "occupied") this.#ownership = "observing";
           this.#render();
           if (!this.#mobile && mode !== "observe") {
-            if (!sheetClosedSince(document, this.#focusFrom)) this.#xterm.focus();
+            if (!sheetClosedSince(document, this.#focusFrom)) this.#terminal.focus();
             const message = this.#pendingMessage;
             this.#pendingMessage = undefined;
-            if (message && this.#canType()) this.#xterm.paste(message);
+            if (message && this.#canType()) this.#terminal.paste(message);
           }
           resolve(mode !== "observe");
         },
@@ -1145,6 +1145,6 @@ export class TerminalPage {
     } satisfies Record<TerminalOwnership, string>)[this.#ownership];
     // Reader says what it doesn't show yet. The terminal shows its output itself.
     this.#status.textContent = [this.#agentStatus, status, this.#readerVisible && this.#newOutput ? "New output" : undefined].filter(Boolean).join(" · ");
-    this.#xterm.setInputEnabled(this.#canType());
+    this.#terminal.setInputEnabled(this.#canType());
   }
 }

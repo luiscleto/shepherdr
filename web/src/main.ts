@@ -1,4 +1,5 @@
 import "./style.css";
+import { loadTerminal } from "./terminal/bloodterm-adapter";
 import { AccessController, hasInvitationFragment, invitationToken, type AccessProbe } from "./access";
 import { HomeView } from "./home-view";
 import {
@@ -345,6 +346,8 @@ function activateHomeSocket(socket: WebSocket): void {
       const shownChanged = settleShownHerdr();
       if (changed || shownChanged || !wasCurrent) render();
       scheduleHomeCheck();
+      // Home is there, so the terminal's module can come before one opens.
+      loadTerminal();
     } catch {
       socket.close();
     }
