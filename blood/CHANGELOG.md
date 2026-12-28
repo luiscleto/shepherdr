@@ -7,6 +7,7 @@ What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherd
 ### Fixed
 
 - **Reader** stays where you are when you turn the phone. If you had scrolled up only a little, it jumped to the end when long lines were wrapped.
+- In **Terminal**, a web address that ends at the right edge is no longer joined with an ordinary word on the next line. Where it isn't clear whether the next line belongs to the address, a tap or a click offers both, the likelier one first.
 
 ## [0.2.0] - 2026-12-28
 
