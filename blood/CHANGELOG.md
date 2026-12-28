@@ -11,6 +11,8 @@ What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherd
 - With the Herdr app, **Terminal** keeps 50,000 lines of output while it is open, instead of 10,000. An agent that prints its long conversation again when you open it, such as Antigravity, can be read from the start.
 - In **Terminal**, a shell's cursor blinks, and so does text that a program wants to blink.
 - With the Herdr app, **Terminal** also shows pictures from programs that use iTerm2's way, such as `imgcat`.
+- On a computer, **Terminal** leaves the browser its own keys, unless a program asks for them: Shift + Insert pastes, Ctrl + Insert copies, and Ctrl with +, - or 0 zooms.
+- With the Herdr app, programs that take the mouse get one wheel step for each row you swipe, instead of one for three: some keep up with your finger now, others, such as `nvim`, go three times as far. A notch of a mouse wheel is one step, where it was often two.
 - **Search** in a terminal ignores capitals in every alphabet, and a regular expression can't make the page hang any more. Lookahead, lookbehind and back references no longer work in one.
 
 ### Fixed
