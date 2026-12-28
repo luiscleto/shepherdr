@@ -5,7 +5,7 @@ import { KeysSheet } from "./terminal/keys-sheet";
 import { LinkSheet } from "./terminal/link-sheet";
 import { doubleTap, ignoreRest, ignoreTaps, sheetClosedSince, sheetJustClosed, tapsIgnored } from "./dom";
 import { settingsAction } from "./settings-action";
-import { personInputFilter, type TerminalDimensions } from "./terminal/adapter";
+import { isWheelReport, personInputFilter, type TerminalDimensions } from "./terminal/adapter";
 import { BloodtermAdapter } from "./terminal/bloodterm-adapter";
 import { terminalReaderForDevice } from "./terminal/device";
 import { sendTerminalFiles, uploadStateAfterLastFileRemoved } from "./terminal/file-uploads";
@@ -656,6 +656,7 @@ export class TerminalPage {
         if (this.#readerInput?.state() !== "ready") return false;
         if (files.length) { void this.#sendFiles("submit", false); return true; }
         this.#readerTextQueued = true;
+        this.#terminal.finishInput();
         this.#fitAgain();
         const accepted = this.#readerInput?.enqueueBatch(terminalSubmission(text)) ?? false;
         if (!accepted) this.#readerTextQueued = false;
@@ -799,7 +800,7 @@ export class TerminalPage {
   #tapCommand(command: string): void {
     if (this.#readerVisible) { this.#reader?.fillCommand(command); return; }
     if (!this.#canTypeCommand()) return;
-    this.#terminal.finishComposition();
+    this.#terminal.finishInput();
     if (this.#readerInput?.keyWaits()) this.#keptTyping = true;
     else this.#fitAgain();
     this.#type(terminalPaste(command));
@@ -814,7 +815,7 @@ export class TerminalPage {
 
   #sendKey(key: KeySelection): void {
     if (!this.#canSendKey()) return;
-    this.#terminal.finishComposition();
+    this.#terminal.finishInput();
     this.#fitAgain();
     this.#readerInput?.sendKey(key);
   }
@@ -889,8 +890,9 @@ export class TerminalPage {
 
   #type(data: string): void {
     if (!this.#canType()) return;
-    if (this.#readerInput?.keyWaits()) this.#kept.push(data);
-    else this.#send(data);
+    if (!this.#readerInput?.keyWaits()) this.#send(data);
+    // The key may end the program, and the shell would show wheel reports as text.
+    else if (!isWheelReport(data)) this.#kept.push(data);
   }
 
   #send(data: string): void {
@@ -1096,6 +1098,7 @@ export class TerminalPage {
       }
       return;
     }
+    this.#terminal.finishInput();
     this.#uploadState = "requesting";
     const attempt = ++this.#uploadAttempt;
     const abort = new AbortController();

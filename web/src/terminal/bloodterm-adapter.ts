@@ -3,7 +3,7 @@ import { version } from "bloodterm/package.json";
 import { preload } from "bloodterm/preload.js";
 import { doubleTap } from "../dom";
 import { terminalPaste } from "../terminal-input";
-import { initialTerminalWheelState, terminalWheelRows, type TerminalAdapterEvents, type TerminalDimensions } from "./adapter";
+import { initialTerminalWheelState, isWheelReport, terminalWheelRows, type TerminalAdapterEvents, type TerminalDimensions } from "./adapter";
 import { openableLink } from "./link-sheet";
 
 // scripts/build.mjs puts bloodterm's modules in a folder named after its version, so
@@ -64,6 +64,8 @@ export class BloodtermAdapter {
   #inputEnabled = true;
   #failed = false;
   #touchIsMouse = false;
+  // Something went to the program since a finger or a wheel last moved the text.
+  #glideEnded = false;
   #destroyed = false;
   #listening = new AbortController();
 
@@ -155,7 +157,13 @@ export class BloodtermAdapter {
     }
     // The oldest way to report the mouse has no text for places far to the right or
     // below, so those are dropped, as some terminals drop them.
-    try { this.#events?.onData(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)); } catch { /* Not text. */ }
+    let data: string;
+    try { data = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return; }
+    // Text glides on after a swipe. What went out since may have ended the program, and
+    // the shell behind it would show more wheel reports as text.
+    if (!isWheelReport(data)) this.#glideEnded = true;
+    else if (this.#glideEnded) return;
+    this.#events?.onData(data);
   }
 
   // Rendered frames do not carry application input modes. Herdr 0.9 unwraps a
@@ -166,7 +174,7 @@ export class BloodtermAdapter {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!text || !this.#inputEnabled) return;
-      this.finishComposition();
+      this.finishInput();
       terminal.toLatest();
       this.#events?.onData(terminalPaste(text));
     };
@@ -252,6 +260,7 @@ export class BloodtermAdapter {
 
   #takeScrolling(host: HTMLElement, terminal: Terminal, pane: HTMLElement): void {
     const options = { capture: true, passive: false, signal: this.#listening.signal };
+    for (const type of ["touchstart", "wheel"]) host.addEventListener(type, () => { this.#glideEnded = false; }, { ...options, passive: true });
     let wheel = initialTerminalWheelState();
     // Asks Herdr to scroll at a place of the terminal. Below 0 is up.
     const ask = (at: { clientX: number; clientY: number }, lines: number, modifiers = 0): boolean => {
@@ -363,8 +372,10 @@ export class BloodtermAdapter {
     this.#terminal?.focus();
   }
 
-  // A word that the keyboard is still composing counts as typed from now on.
-  finishComposition(): void {
+  // For what goes to the program from elsewhere. A word that the keyboard is still
+  // composing counts as typed from now on, and text that glides sends nothing more.
+  finishInput(): void {
+    this.#glideEnded = true;
     this.#terminal?.type("");
   }
 

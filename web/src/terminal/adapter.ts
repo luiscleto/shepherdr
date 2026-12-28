@@ -85,6 +85,10 @@ export function personInputFilter(): (type: "keydown" | "keyup" | "beforeinput" 
   };
 }
 
+// Whether this tells a program that the wheel turned, in either form that a terminal
+// has for it.
+export const isWheelReport = (data: string): boolean => /^\x1b\[(?:<(?:6[4-9]|[7-9]\d);|M[`-\x7f])/.test(data);
+
 export interface TerminalAdapterEvents {
   onData(data: string): void;
   onResize(dimensions: TerminalDimensions): void;

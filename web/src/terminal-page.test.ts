@@ -367,7 +367,7 @@ test("a word that a phone's keyboard is still composing, or just finished, goes 
     box.value += word;
   };
   const got = async () => { await later(); return sent.splice(0).join(""); };
-  const tap = () => { adapter.finishComposition(); sent.push("<key>"); };
+  const tap = () => { adapter.finishInput(); sent.push("<key>"); };
   tap();
   assert.equal(await got(), "<key>");
   compose("ls");
@@ -462,6 +462,49 @@ test("a swipe gives a full-screen program one wheel report for each row", async 
   assert.equal(sent.join(""), "\x1b[<65;3;13M".repeat(3));
 });
 
+test("a key, text or a paste ends what a swipe left gliding, until the next finger or wheel, and clicks still arrive", async t => {
+  const { adapter, box, browser, output, pane, sent, swipe, wheel } = await realAdapter(t);
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const reports = () => sent.splice(0).filter(data => data.startsWith("\x1b[<65;")).length > 0;
+  const touch = (type: string, ...touches: Array<{ clientX: number; clientY: number }>) =>
+    pane.dispatchEvent(new browser.TouchEvent(type, { bubbles: true, cancelable: true, touches: touches as never[] }) as unknown as Event);
+  const fling = async () => {
+    touch("touchstart", { clientX: 28, clientY: 350 });
+    for (let y = 320; y >= 50; y -= 30) { touch("touchmove", { clientX: 28, clientY: y }); await wait(5); }
+    touch("touchend");
+    sent.length = 0;
+  };
+  const inputs: Record<string, () => void> = {
+    "a tapped key": () => adapter.finishInput(),
+    "typed text": () => { box.value += "q"; box.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event); },
+    "a paste": () => { box.dispatchEvent(Object.assign(new browser.Event("paste", { bubbles: true, cancelable: true }), { clipboardData: { getData: () => "one" } }) as unknown as Event); },
+  };
+  await output("\x1b[?1049h\x1b[?1002h\x1b[?1006h");
+  for (const [what, go] of Object.entries(inputs)) {
+    await fling();
+    await wait(60);
+    assert.equal(reports(), true, `it glides before ${what}`);
+    go();
+    if (what === "typed text") assert.equal(sent.join(), "q");
+    sent.length = 0;
+    await wait(100);
+    assert.equal(reports(), false, `nothing after ${what}`);
+  }
+  // A click is no scrolling, and its release always follows.
+  const { MouseEvent, PointerEvent } = browser;
+  const mouse = { bubbles: true, cancelable: true, button: 0, clientX: 28, clientY: 40, detail: 1, pointerType: "mouse" };
+  for (const [type, buttons] of [["down", 1], ["up", 0]] as const) {
+    pane.dispatchEvent(new PointerEvent(`pointer${type}`, { ...mouse, buttons }) as unknown as Event);
+    pane.dispatchEvent(new MouseEvent(`mouse${type}`, { ...mouse, buttons }) as unknown as Event);
+  }
+  assert.equal(sent.splice(0).join(""), "\x1b[<0;3;3M\x1b[<0;3;3m");
+  wheel(3);
+  assert.equal(reports(), true, "a wheel scrolls again");
+  adapter.finishInput();
+  await swipe(200, 152);
+  assert.equal(reports(), true, "a finger scrolls again");
+});
+
 test("a wheel gives a full-screen program one report for each turn, and a trackpad few", async t => {
   const { sent, output, wheel } = await realAdapter(t);
   await output("\x1b[?1049h\x1b[?1002h\x1b[?1006h");
@@ -506,7 +549,7 @@ test("a page whose terminal can't be loaded says so, and still has a size for Re
   assert.equal(host.textContent, "The full terminal could not be loaded. Reload the page to try again.");
   assert.equal(sizes.join(), "77x20");
   adapter.write(new Uint8Array([65]));
-  adapter.finishComposition();
+  adapter.finishInput();
   adapter.fit();
   assert.equal(sizes.length, 1);
 });
@@ -1147,7 +1190,9 @@ test("text forwarding locks the editor until ack; an unknown result retains the 
   const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
   editor.value = "draft A";
   editor.dispatchEvent(new browser.Event("input"));
+  const finished = t.mock.method(BloodtermAdapter.prototype, "finishInput", () => {}).mock;
   host.querySelector<HTMLButtonElement>('.reader-send')!.click();
+  assert.equal(finished.callCount(), 1);
   assert.equal(editor.disabled, true);
   assert.equal(JSON.stringify(sockets[0].commands[0].chunks), JSON.stringify(["\x1b[200~draft A\x1b[201~", "\r"]));
   sockets[0].message({ type: "terminal.input-forwarded", request_id: 1 });
@@ -1368,7 +1413,9 @@ test("files wait until the program knows that the terminal lost the focus, and s
   await tick();
   // The tap takes the focus, and its click comes before the word has arrived.
   events().onData("\x1b[O");
+  const finished = t.mock.method(BloodtermAdapter.prototype, "finishInput", () => {}).mock;
   named(host, "Insert files").click();
+  assert.equal(finished.callCount(), 1);
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.equal(sent.length, 0);
   sockets[0].message({ type: "terminal.input-forwarded", request_id: 1 });
@@ -1745,7 +1792,7 @@ test("a tapped key or command waits for the word that is being composed", async 
   page.updateTarget("Trial", "idle", "claude");
   drawn();
   pass(600);
-  t.mock.method(BloodtermAdapter.prototype, "finishComposition", () => events().onData("no"));
+  t.mock.method(BloodtermAdapter.prototype, "finishInput", () => events().onData("no"));
   named(host, "Enter").click();
   assert.equal(sent(), "no");
   arrived(1);
@@ -1753,6 +1800,17 @@ test("a tapped key or command waits for the word that is being composed", async 
   answer("accepted");
   host.querySelector<HTMLButtonElement>(".agent-command")!.click();
   assert.equal(`${sent()} ${number()}`, "no<enter>no^[200~/compact^[201~ 4");
+});
+
+test("while a key waits, no wheel report stays for after it, and a click does", async t => {
+  const { answer, events, host, sent, type } = await typist(t);
+  passing(t)(600);
+  named(host, "Enter").click();
+  const click = "\x1b[<0;3;3M\x1b[<0;3;3m";
+  for (const data of ["\x1b[<65;3;3M", "\x1b[<80;3;3M", "\x1b[M`##", click]) events().onData(data);
+  type("b");
+  answer("accepted");
+  assert.equal(sent(), `<enter>${click}b`.replaceAll("\x1b", "^"));
 });
 
 for (const [mobile, herdr] of [[true, "core"], [true, "tui"], [false, "core"], [false, "tui"]] as const) {
