@@ -34,7 +34,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - **Files:** shared files are no longer deleted when their list is lost or when one can't be opened at the start; a warning in the log says what to do. Files you sent to agents are no longer deleted when Herdr has lost the Herdr app's layout, and spaces are no longer marked **Closed** then.
 - **Sign-in:**
   - When a sign-out can't be saved, or the passkey check before you change your devices fails, you stay signed in and can try again.
-  - Signing in again, or that passkey check, no longer signs out Shepherdr's other tabs or shows them the sign-in screen.
+  - Signing in again is no longer undone by another tab, and that passkey check no longer shows Shepherdr's other tabs the sign-in screen.
   - A first start with an address that sign-in can't use, such as `https://myhost`, now says so and saves nothing.
 - **Firefox:** tickets, projects, deleting shared files, and creating, renaming and closing from Home now work instead of being refused.
 - **Send** on a ticket is no longer refused again and again while the ticket still shows an old text.

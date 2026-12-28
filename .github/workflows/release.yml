@@ -538,7 +538,7 @@ jobs:
           LC_ALL=C sort -k2 "$checksum_file" -o "$checksum_file"
 
           awk '
-            /^## \[0\.10\.3\]/ { release = 1; next }
+            /^## \[0\.11\.0\]/ { release = 1; next }
             /^## \[/ && release { exit }
             /^\[Unreleased\]:/ && release { exit }
             release { print }
