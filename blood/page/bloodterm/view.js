@@ -6,6 +6,8 @@ const INPUT = 1, SIZE = 2, SCROLL = 3, LINK = 4, PASTE = 5, ANSWER = 7, KEY = 10
 // How far a finger may move, in pixels, and how long it may rest, in ms, and not swipe yet. As in touch.js.
 const STILL = 10, LONG_PRESS = 420;
 const PASTED = "Paste";
+// How a report that the wheel turned starts, in each encoding: SGR, the oldest and urxvt's.
+const TURN = /^\x1b\[(<(6[4-9]|[7-9]\d);|M[`-\x7f]|(9[6-9]|1[01]\d|12[0-7]);\d+;\d+M)/;
 // How long the bar about a link shows its address before a press on it counts, in ms: longer than a
 // double tap. As DOUBLE_TAP in page/shell/taps.blood.
 const READABLE = 600;
@@ -37,8 +39,11 @@ const theme = () => {
 export async function open(place, body, tell) {
   const [cols, rows, history, touch, asks] = decoder.decode(body).split(" ").map(Number);
   await styles();
-  const paste = (text) => { if (text) { term.type(""); term.toLatest(); tell(PASTE, encoder.encode(text)); } };
-  let struck, takes = false;
+  const paste = (text) => { if (text) { settled = true; term.type(""); term.toLatest(); tell(PASTE, encoder.encode(text)); } };
+  // A swipe goes on turning the wheel after the finger has left. What the person does next may end the
+  // program, and the shell after it would get the rest as text. So from then on, `settled`, no turn
+  // goes out until the next finger or wheel.
+  let struck, takes = false, settled = false;
   const term = await openTerminal(place, {
     cols, rows, history, autofit: false, readOnly: true, theme: theme(),
     fontFamily: FONT, fontSize: FONT_SIZE, paddingX: touch ? 2 : 8, minimumContrast: 4.5,
@@ -46,7 +51,12 @@ export async function open(place, body, tell) {
     // Programs neither read nor change the clipboard.
     programCopies: false, schemes: ["http", "https"],
     // What the person does goes on as it is. What this terminal answers by itself, the page checks.
-    onData: (bytes, from) => { if (struck && from === "user") struck.push(...bytes); else tell(from === "user" ? INPUT : ANSWER, bytes); },
+    onData: (bytes, from) => {
+      if (from !== "user") return tell(ANSWER, bytes);
+      if (!TURN.test(decoder.decode(bytes.subarray(0, 20)))) settled = true;
+      else if (settled) return;
+      if (struck) struck.push(...bytes); else tell(INPUT, bytes);
+    },
     // The program gets the size only once Herdr has it, so the page decides.
     onFit: ({ cols, rows }) => tell(SIZE, new Uint8Array(Uint16Array.of(Math.min(cols, 1000), Math.min(rows, 1000)).buffer)),
     onFind: () => requestAnimationFrame(() => requestAnimationFrame(uncover)),
@@ -76,10 +86,12 @@ export async function open(place, body, tell) {
   };
   // While nothing typed goes out, a tap opens no keyboard.
   const box = place.querySelector(".bt-typing");
-  const enable = (on) => { takes = on; term.setOptions({ readOnly: !on }); box.readOnly = !on; };
+  // It also takes none while a message is on its way.
+  const enable = (on) => { takes = on; settled ||= !on; term.setOptions({ readOnly: !on }); box.readOnly = !on; };
   enable(false);
   // What a person pastes is always marked as that, so a shell doesn't run its lines. The page does it.
   const on = (name, act) => place.addEventListener(name, act, { capture: true, passive: false });
+  for (const name of ["touchstart", "wheel"]) on(name, () => { settled = false; });
   // Only what goes into the terminal: the search has a box of its own.
   const instead = (e, text) => { if (e.target.closest(".bt-find")) return; e.preventDefault(); e.stopImmediatePropagation(); paste(text); };
   on("paste", (e) => instead(e, e.clipboardData.getData("text/plain")));
@@ -121,7 +133,7 @@ export async function open(place, body, tell) {
       () => term.focus(),
       // A button sent text. The box for typing starts anew, or the keyboard could later take back the
       // wrong text.
-      () => { term.type(""); term.toLatest(); },
+      () => { settled = true; term.type(""); term.toLatest(); },
       (b) => term.paste(decoder.decode(b)),
       () => term.setTheme(theme()),
       // An open keyboard closes for certain only when the focus leaves.
@@ -133,6 +145,7 @@ export async function open(place, body, tell) {
         const [held, name] = [b[0] - 48, decoder.decode(b.subarray(2))];
         let bytes = [];
         struck = [];
+        settled = true;
         try {
           term.setOptions({ readOnly: false });
           term.key(name, held);

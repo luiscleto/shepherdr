@@ -25,6 +25,7 @@ What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherd
 - In **Terminal**, the line below the title no longer says **New output** while you are looking at the newest output. Only **Reader** says it.
 - In **Terminal**, text after a tab at the end of a full line goes on in the next line. It replaced the last letter before.
 - In **Terminal**, a link that a program broke over several lines opens whole.
+- On a phone, a key pressed right after a swipe, while the text still moves, no longer leaves text such as `65;18;28M` in the shell when it ends the program.
 - Where the terminal draws with WebGPU, a closed one gives its memory back. It kept it until you reloaded the page.
 
 ## [0.1.0] - 2026-12-26

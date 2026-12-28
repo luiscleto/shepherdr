@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """What page/bloodterm/view.js promises, on the whole page with a real Herdr Core: a double tap on a
 link opens and copies nothing unread, every way to paste is marked, a key held since before types
-nothing, watching sends nothing, a terminal waits for its styles, its files come ahead and may fail to,
-no size is told twice, and nothing keeps watching a page that was left. tmux control mode in output does
+nothing, a swipe turns nothing more after a key, watching sends nothing, a terminal waits for its styles,
+its files come ahead and may fail to, no size is told twice, and nothing keeps watching a page that was left. tmux control mode in output does
 nothing, a cursor blinks unless a program says otherwise, and of two pages at one terminal the one that is
 only open leaves its size alone. The fingers are Chromium's own touch events.
 
@@ -97,6 +97,23 @@ class Visit:
         came = self.got(lambda: [key("keyDown", text="a", autoRepeat=True) for _ in range(3)]); self.so("a key held since before types nothing", came == "", came); key("keyUp")
         came = self.got(lambda: (key("keyDown", text="a"), key("keyDown", text="a", autoRepeat=True), key("keyUp"))); self.so("a key pressed here repeats", came == "aa", came)
 
+    def swipes(self):
+        """For a program that takes the mouse. The text glides for about a second after the finger left."""
+        x, y = self.middle("document.querySelector('.bt-pane')"); turn = re.compile(r"\x1b\[(?:<65;\d+;\d+M|Ma..|97;\d+;\d+M)", re.S)
+        def fling(act=lambda: None):
+            self.touch("touchStart", x, y + 150)
+            for i in range(1, 11): self.touch("touchMove", x, y + 150 - 30 * i); time.sleep(0.01)
+            self.touch("touchEnd"); time.sleep(0.1); act(); time.sleep(1.2)
+        data = "const d = new DataTransfer(); d.setData('text/plain', 'x');"
+        for encoding, modes in (("new", "\\033[?1000h\\033[?1006h"), ("oldest", "\\033[?1006l"), ("urxvt", "\\033[?1015h")):
+            agent.shell(f"printf '{modes}' >/dev/tty"); time.sleep(0.4); whole = len(turn.findall(self.got(fling)))
+            for what, act, sends in (("a key of the row", lambda: self.tab.press("Enter"), "\r"), ("a letter", lambda: (self.tab.js(f"{TYPING}.focus()"), self.tab.call("Input.insertText", text="q")), "q"),
+                    ("a paste", lambda: self.tab.js(f"(() => {{ {data} {TYPING}.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: d, bubbles: true, cancelable: true }})); }})()"), "\x1b[200~x\x1b[201~")):
+                came = self.got(lambda: fling(act)); before, _, after = came.partition(sends)
+                self.so(f"after a swipe, {what} is the last that a program gets, {encoding} encoding", sends in came and after == "" and 0 < len(turn.findall(before)) < whole, (whole, came))
+            again = len(turn.findall(self.got(fling))); self.so(f"and the next swipe goes on as before, {encoding} encoding", again >= whole - 1 > 0, (whole, again))
+        agent.shell("printf '\\033[?1000l\\033[?1015l' >/dev/tty")
+
     def control_mode(self):
         self.tab.js(f"{TYPING}.focus()"); agent.shell("printf '\\033[2J\\033[Hone\\033]0;t\\033P1000p%%begin 1 2 1\\n\\007\\033[0m two' >/dev/tty"); time.sleep(0.6)
         seen = self.tab.js("[document.querySelector('.bt-content').textContent.trim(), !!document.querySelector('.bt-ask')?.checkVisibility(), document.activeElement.className]")
@@ -164,7 +181,7 @@ class Visit:
         try:
             self.show()
             if self.tab.phone: self.links()
-            self.pastes(); self.slants(); self.keys(); self.control_mode(); self.cursor(); self.watches(); self.to(""); time.sleep(0.5); self.leaves(); self.styles(); self.ahead(); self.one_size()
+            self.pastes(); self.slants(); self.keys(); self.swipes() if self.tab.phone else None; self.control_mode(); self.cursor(); self.watches(); self.to(""); time.sleep(0.5); self.leaves(); self.styles(); self.ahead(); self.one_size()
         except Exception: self.so("the way goes to its end", False, traceback.format_exc()[-1500:])
         self.so("no errors", not self.tab.thrown(), self.tab.thrown()[:1])
 
