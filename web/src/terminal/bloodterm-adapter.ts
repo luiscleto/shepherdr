@@ -101,6 +101,9 @@ export class BloodtermAdapter {
         // The styles add a phone's safe area.
         paddingX: this.#padding,
         minimumContrast: 4.5,
+        // Agents move one row for each wheel report, and never get arrow keys instead.
+        wheelRows: 1,
+        wheelArrows: false,
         // Programs neither read nor change the clipboard.
         programCopies: false,
         schemes: ["http", "https"],
@@ -207,13 +210,12 @@ export class BloodtermAdapter {
     }, { capture: true, signal });
   }
 
-  // Whether a full-screen program that asked for wheel reports gets this movement:
-  // only while this page controls, and once the area, if the terminal is bigger than
-  // it, has moved to its edge. bloodterm alone would also type arrow keys into a
-  // program that didn't ask, and take the history's place on the normal screen.
+  // Whether this movement is a full-screen program's: only while this page controls,
+  // and once the area, if the terminal is bigger than it, has moved to its edge.
+  // bloodterm alone would also take the history's place on the normal screen.
   #programTakes(up: boolean): boolean {
     const pane = this.#pane;
-    if (!pane || !this.#inputEnabled || !this.#terminal?.state.fullScreen || !pane.classList.contains("mouse")) return false;
+    if (!pane || !this.#inputEnabled || !this.#terminal?.state.fullScreen) return false;
     return up ? pane.scrollTop <= 0 : pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 1;
   }
 

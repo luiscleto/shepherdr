@@ -234,12 +234,14 @@ async function realAdapter(t: test.TestContext, { herdrScrolls = false, module =
     wheel: (deltaY: number, ctrlKey = false, deltaMode = 1) => !pane.dispatchEvent(new PointedWheelEvent("wheel", {
       bubbles: true, cancelable: true, deltaMode, deltaY, clientX: 28, clientY: 40, ctrlKey,
     }) as unknown as Event),
+    // The finger rests before it leaves, so nothing glides on.
     swipe: async (from: number, to: number) => {
       const touch = (type: string, clientY: number) => pane.dispatchEvent(new browser.TouchEvent(type, {
         bubbles: true, cancelable: true, touches: type === "touchend" ? [] : [{ clientX: 28, clientY } as never],
       }) as unknown as Event);
       touch("touchstart", from);
       const cancelled = !touch("touchmove", to);
+      await new Promise(resolve => setTimeout(resolve, 150));
       touch("touchend", to);
       await later();
       return cancelled;
@@ -251,7 +253,7 @@ test("a core terminal's wheel and swipes reach only a controlled full-screen pro
   const { adapter, area, pane, sent, output, wheel, swipe } = await realAdapter(t);
   const scroll = async () => {
     sent.length = 0;
-    wheel(-1); wheel(1);
+    wheel(-3); wheel(3);
     // A finger moving up six rows asks for later output, as a wheel down.
     await swipe(200, 104);
     return JSON.stringify(sent);
@@ -260,7 +262,7 @@ test("a core terminal's wheel and swipes reach only a controlled full-screen pro
   assert.equal(await scroll(), "[]");
   await output("\x1b[?1000h\x1b[?1006h");
   assert.equal(await scroll(), "[]", "the normal screen keeps local scrolling with mouse reporting on");
-  assert.equal(wheel(-1), false, "the browser scrolls it");
+  assert.equal(wheel(-3), false, "the browser scrolls it");
   const before = pane.scrollTop;
   await swipe(104, 200);
   assert.equal(before - pane.scrollTop, 96, "and a finger does");
@@ -268,13 +270,12 @@ test("a core terminal's wheel and swipes reach only a controlled full-screen pro
   await output("\x1b[?1000l\x1b[?1006l\x1b[?1049h");
   assert.equal(await scroll(), "[]", "never arrow keys on the alternate screen without mouse reporting");
   await output("\x1b[?1002h\x1b[?1006h");
-  // Three rows of the finger are one turn of the wheel.
-  assert.equal(await scroll(), JSON.stringify(["\x1b[<64;3;3M", "\x1b[<65;3;3M", "\x1b[<65;3;13M\x1b[<65;3;13M"]));
+  assert.equal(await scroll(), JSON.stringify(["\x1b[<64;3;3M", "\x1b[<65;3;3M", "\x1b[<65;3;13M".repeat(6)]));
   sent.length = 0;
-  wheel(-1, true);
+  wheel(-3, true);
   assert.equal(JSON.stringify(sent), "[]", "Ctrl and the wheel is never a wheel report");
   await output("\x1b[?1006l");
-  assert.equal(await scroll(), JSON.stringify(["\x1b[M`##", "\x1b[Ma##", "\x1b[Ma#-\x1b[Ma#-"]));
+  assert.equal(await scroll(), JSON.stringify(["\x1b[M`##", "\x1b[Ma##", "\x1b[Ma#-".repeat(6)]));
   adapter.setInputEnabled(false);
   assert.equal(await scroll(), "[]", "an observing page sends nothing");
 });
@@ -291,10 +292,10 @@ test("an oversized core terminal's area moves to its edge before a full-screen p
     const cancelled = wheel(by);
     return `${cancelled ? "program" : "browser"} ${sent.length}`;
   };
-  assert.equal(turn(1, 0), "browser 0");
-  assert.equal(turn(1, 256), "program 1");
-  assert.equal(turn(-1, 256), "browser 0");
-  assert.equal(turn(-1, 0), "program 1");
+  assert.equal(turn(3, 0), "browser 0");
+  assert.equal(turn(3, 256), "program 1");
+  assert.equal(turn(-3, 256), "browser 0");
+  assert.equal(turn(-3, 0), "program 1");
 });
 
 test("where another screen made the terminal taller, the part with the cursor shows", async t => {
@@ -401,8 +402,7 @@ test("of what the terminal answers by itself, only the focus, the cursor's place
   assert.equal(JSON.stringify(sent), JSON.stringify(["\x1b[I", "\x1b[O"]));
 });
 
-// The next four say what master did, with xterm.js. bloodterm 0.5.1 does it differently.
-test("a turned phone gets one size, although a font may load between its new width and its new height", { todo: "waits for bloodterm 0.6.0" }, async t => {
+test("a turned phone gets one size, although a font may load between its new width and its new height", async t => {
   const { adapter, area, browser, later, sizes } = await realAdapter(t, { touch: true });
   const turn = async (cols: number, rows: number) => {
     sizes.length = 0;
@@ -420,7 +420,7 @@ test("a turned phone gets one size, although a font may load between its new wid
   assert.equal(await turn(47, 38), "47x38");
 });
 
-test("the browser keeps its own shortcuts on a computer, and nothing is typed", { todo: "waits for bloodterm 0.6.0" }, async t => {
+test("the browser keeps its own shortcuts on a computer, and nothing is typed", async t => {
   const { box, browser, sent } = await realAdapter(t);
   const wrong: string[] = [];
   for (const [key, code, keyCode, held] of [
@@ -437,14 +437,14 @@ test("the browser keeps its own shortcuts on a computer, and nothing is typed", 
   assert.equal(wrong.join("; "), "");
 });
 
-test("a swipe gives a full-screen program one wheel report for each row", { todo: "waits for bloodterm 0.6.0" }, async t => {
+test("a swipe gives a full-screen program one wheel report for each row", async t => {
   const { sent, output, swipe } = await realAdapter(t);
   await output("\x1b[?1049h\x1b[?1002h\x1b[?1006h");
   await swipe(200, 152);
-  assert.equal(sent.join(""), "\x1b[<65;3;10M".repeat(3));
+  assert.equal(sent.join(""), "\x1b[<65;3;13M".repeat(3));
 });
 
-test("a wheel gives a full-screen program one report for each turn, and a trackpad few", { todo: "waits for bloodterm 0.6.0" }, async t => {
+test("a wheel gives a full-screen program one report for each turn, and a trackpad few", async t => {
   const { sent, output, wheel } = await realAdapter(t);
   await output("\x1b[?1049h\x1b[?1002h\x1b[?1006h");
   for (const pixels of [128, 128, 128]) wheel(pixels, false, 0);

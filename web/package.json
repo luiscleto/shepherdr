@@ -16,6 +16,6 @@
     "typescript": "7.1.2"
   },
   "dependencies": {
-    "bloodterm": "0.5.1"
+    "bloodterm": "^0.6.0"
   }
 }
