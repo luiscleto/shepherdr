@@ -43,8 +43,6 @@ export async function open(place, body, tell) {
     cols, rows, history, autofit: false, readOnly: true, theme: theme(),
     fontFamily: FONT, fontSize: FONT_SIZE, paddingX: touch ? 2 : 8, minimumContrast: 4.5,
     words: { paste: PASTED },
-    // A swipe sends a program that takes the mouse one report for each row, so one that moves a row keeps up.
-    wheelRows: 1,
     // Programs neither read nor change the clipboard.
     programCopies: false, schemes: ["http", "https"],
     // What the person does goes on as it is. What this terminal answers by itself, the page checks.
