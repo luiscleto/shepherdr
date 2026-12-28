@@ -295,12 +295,19 @@ export class ReaderView {
       if (entries.some((entry) => entry.isIntersecting)) this.#readOlderOutput();
     }, { root: this.#scroll, rootMargin: "160px 0px 0px" });
     this.#intersectionObserver.observe(this.#topSentinel);
-    // Whoever reads the end still sees it when the composer or a keyboard takes room.
-    let room = this.#scroll.clientHeight;
+    // Whoever reads the end still sees it when the composer or a keyboard takes room, or
+    // the phone turns. Lines wrap another way then, so only what was measured before tells
+    // whether they do, and a scroll that comes before the observer tells nothing.
+    let width = this.#scroll.clientWidth;
+    let height = this.#scroll.clientHeight;
+    let atEnd = true;
+    this.#scroll.addEventListener("scroll", () => {
+      if (this.#scroll.clientWidth === width && this.#scroll.clientHeight === height) atEnd = this.#atLatest();
+    }, { passive: true });
     this.#roomObserver = new ResizeObserver(() => {
-      const before = room;
-      room = this.#scroll.clientHeight;
-      if (room < before && readerAtLatest(this.#scroll.scrollHeight, this.#scroll.scrollTop, before)) this.#scroll.scrollTop = this.#scroll.scrollHeight;
+      width = this.#scroll.clientWidth;
+      height = this.#scroll.clientHeight;
+      if (atEnd) this.#scroll.scrollTop = this.#scroll.scrollHeight;
     });
     this.#roomObserver.observe(this.#scroll);
     this.#selectionChange = () => {

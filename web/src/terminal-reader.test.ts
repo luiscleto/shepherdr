@@ -561,6 +561,51 @@ test("Reader stays at the end, or where someone reads, when the composer and a k
   }
 });
 
+for (const first of ["scroll", "observer"]) test(`Reader stays where someone reads when the phone turns and the text gets shorter, with the ${first} first`, async (t) => {
+  let reader: ReaderView;
+  const { browser, host } = withReaderBrowser(t, () => reader?.destroy());
+  t.mock.method(globalThis, "fetch", async () => snapshot("text"));
+  reader = new ReaderView(host, { onLog() {}, onStatus() {}, onSubmit: () => true, onNewOutput() {} }, { endpoint: "/api/terminal/read" });
+  const scroll = host.querySelector<HTMLElement>(".reader-scroll")!;
+  const upright = { clientWidth: 390, clientHeight: 700, scrollHeight: 8_700 };
+  const turned = { clientWidth: 844, clientHeight: 250, scrollHeight: 5_200 };
+  let now = upright;
+  let top = 0;
+  Object.defineProperties(scroll, {
+    clientWidth: { get: () => now.clientWidth },
+    clientHeight: { get: () => now.clientHeight },
+    scrollHeight: { get: () => now.scrollHeight },
+    scrollTop: { get: () => top, set(value: number) { top = Math.max(0, Math.min(value, now.scrollHeight - now.clientHeight)); } },
+  });
+  const scrolled = () => scroll.dispatchEvent(new browser.Event("scroll") as unknown as Event);
+  // The browser itself keeps the row at the top where it is, and says so in a scroll event.
+  // Chromium and Firefox don't agree on whether that or the observer comes first.
+  const turn = (to: typeof upright, row: number) => {
+    now = to;
+    scroll.scrollTop = row;
+    if (first === "scroll") scrolled();
+    TestResizeObserver.latest.resized();
+    if (first === "observer") scrolled();
+  };
+  TestResizeObserver.latest.resized();
+  await reader.open("pane-1", "term-1");
+
+  scroll.scrollTop = 7_800;
+  scrolled();
+  turn(turned, 4_680);
+  assert.equal(scroll.scrollTop, 4_680, "200 pixels up, turned");
+  turn(upright, 7_800);
+  assert.equal(scroll.scrollTop, 7_800, "and back");
+
+  scroll.scrollTop = 8_000;
+  scrolled();
+  turn(turned, 4_800);
+  assert.equal(scroll.scrollTop, 4_950, "at the end, turned");
+  scrolled();
+  turn(upright, 7_900);
+  assert.equal(scroll.scrollTop, 8_000, "and back");
+});
+
 test("Reader uses snapshot dimensions only for reading", async (t) => {
   const { host } = withReaderBrowser(t);
   const previousFetch = globalThis.fetch;
