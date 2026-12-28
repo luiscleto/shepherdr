@@ -25,6 +25,15 @@ class TestIntersectionObserver {
   unobserve(): void {}
 }
 
+class TestResizeObserver {
+  static latest: TestResizeObserver;
+  constructor(readonly callback: ResizeObserverCallback) { TestResizeObserver.latest = this; }
+  resized(): void { this.callback([], this); }
+  disconnect(): void {}
+  observe(): void {}
+  unobserve(): void {}
+}
+
 function withReaderBrowser(t: test.TestContext, beforeClose = () => {}): { browser: Window; host: HTMLElement } {
   const browser = new Window({ url: "http://localhost/" });
   const previous = {
@@ -32,6 +41,7 @@ function withReaderBrowser(t: test.TestContext, beforeClose = () => {}): { brows
     HTMLElement: globalThis.HTMLElement,
     HTMLSpanElement: globalThis.HTMLSpanElement,
     IntersectionObserver: globalThis.IntersectionObserver,
+    ResizeObserver: globalThis.ResizeObserver,
     window: globalThis.window,
   };
   Object.assign(globalThis, {
@@ -39,6 +49,7 @@ function withReaderBrowser(t: test.TestContext, beforeClose = () => {}): { brows
     HTMLElement: browser.HTMLElement,
     HTMLSpanElement: browser.HTMLSpanElement,
     IntersectionObserver: TestIntersectionObserver,
+    ResizeObserver: TestResizeObserver,
     window: browser,
   });
   const host = browser.document.createElement("div") as unknown as HTMLElement;
@@ -502,6 +513,52 @@ test("Reader pauses moving output while someone is reading away from latest", ()
   assert.equal(pauseReaderLiveRefresh(false, false), true, "live replacement pauses away from latest");
   assert.equal(pauseReaderLiveRefresh(true, true), true, "live replacement pauses during selection");
   assert.equal(pauseReaderLiveRefresh(true, false), false, "returning to latest permits one fresh snapshot");
+});
+
+test("Reader stays at the end, or where someone reads, when the composer and a keyboard take room", async (t) => {
+  let reader: ReaderView;
+  const { browser, host } = withReaderBrowser(t, () => reader?.destroy());
+  let ansi = "first";
+  t.mock.method(globalThis, "fetch", async () => snapshot(ansi));
+  const said: boolean[] = [];
+  reader = new ReaderView(host, {
+    onLog() {}, onStatus() {}, onSubmit: () => true, onNewOutput(available) { said.push(available); },
+  }, { endpoint: "/api/terminal/read" });
+  const scroll = host.querySelector<HTMLElement>(".reader-scroll")!;
+  // happy-dom lays nothing out: 2000 pixels of text, in a room that changes. As in
+  // a browser, no place lies past the end.
+  let room = 0;
+  let top = 0;
+  Object.defineProperties(scroll, {
+    clientHeight: { get: () => room },
+    scrollHeight: { get: () => 2_000 },
+    scrollTop: { get: () => Math.min(top, 2_000 - room), set(value: number) { top = Math.max(0, Math.min(value, 2_000 - room)); } },
+  });
+  const resize = (height: number) => {
+    top = Math.min(top, 2_000 - height);
+    room = height;
+    TestResizeObserver.latest.resized();
+  };
+  resize(700);
+  await reader.open("pane-1", "term-1");
+  scroll.scrollTop = 1_300;
+  resize(600);
+  assert.equal(scroll.scrollTop, 1_400, "the composer opens");
+  resize(250);
+  assert.equal(scroll.scrollTop, 1_750, "the keyboard comes up");
+  ansi = "second";
+  await reader.refresh(false, false);
+  assert.equal(host.querySelector(".reader-output")?.textContent, "second", "new output still shows");
+  assert.equal(said.includes(true), false);
+  resize(700);
+  assert.equal(scroll.scrollTop, 1_300, "both are gone");
+
+  scroll.scrollTop = 1_100;
+  scroll.dispatchEvent(new browser.Event("scroll") as unknown as Event);
+  for (const height of [600, 250, 600, 700]) {
+    resize(height);
+    assert.equal(scroll.scrollTop, 1_100, `someone reads further up, with ${height} pixels`);
+  }
 });
 
 test("Reader uses snapshot dimensions only for reading", async (t) => {

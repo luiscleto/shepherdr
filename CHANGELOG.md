@@ -4,6 +4,10 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- Reader stays at the end of the text when you open **Msg** or the phone's keyboard, and new output keeps showing. If you have scrolled up, it stays where you are.
+
 ## [0.11.0] - 2026-12-28
 
 ### Added

@@ -106,6 +106,7 @@ export class ReaderView {
   #host: HTMLElement;
   #input: HTMLTextAreaElement;
   #intersectionObserver: IntersectionObserver;
+  #roomObserver: ResizeObserver;
   #lastANSI = "";
   #generation: number | undefined;
   #loading = false;
@@ -294,6 +295,14 @@ export class ReaderView {
       if (entries.some((entry) => entry.isIntersecting)) this.#readOlderOutput();
     }, { root: this.#scroll, rootMargin: "160px 0px 0px" });
     this.#intersectionObserver.observe(this.#topSentinel);
+    // Whoever reads the end still sees it when the composer or a keyboard takes room.
+    let room = this.#scroll.clientHeight;
+    this.#roomObserver = new ResizeObserver(() => {
+      const before = room;
+      room = this.#scroll.clientHeight;
+      if (room < before && readerAtLatest(this.#scroll.scrollHeight, this.#scroll.scrollTop, before)) this.#scroll.scrollTop = this.#scroll.scrollHeight;
+    });
+    this.#roomObserver.observe(this.#scroll);
     this.#selectionChange = () => {
       if (!this.#visible) {
         const selection = window.getSelection();
@@ -730,6 +739,7 @@ export class ReaderView {
     this.#refreshQueued = undefined;
     this.#abort?.abort();
     this.#intersectionObserver.disconnect();
+    this.#roomObserver.disconnect();
     document.removeEventListener("selectionchange", this.#selectionChange);
     if (this.#refreshTimer !== undefined) window.clearTimeout(this.#refreshTimer);
     this.#clearPendingFiles();

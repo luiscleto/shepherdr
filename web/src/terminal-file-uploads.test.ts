@@ -27,6 +27,7 @@ function withFileBrowser(t: test.TestContext): { browser: Window; host: HTMLElem
     HTMLElement: globalThis.HTMLElement,
     HTMLSpanElement: globalThis.HTMLSpanElement,
     IntersectionObserver: globalThis.IntersectionObserver,
+    ResizeObserver: globalThis.ResizeObserver,
     window: globalThis.window,
   };
   const revoked: string[] = [];
@@ -44,6 +45,7 @@ function withFileBrowser(t: test.TestContext): { browser: Window; host: HTMLElem
     HTMLElement: browser.HTMLElement,
     HTMLSpanElement: browser.HTMLSpanElement,
     IntersectionObserver: TestIntersectionObserver,
+    ResizeObserver: class { observe() {} disconnect() {} },
     window: browser,
   });
   const host = browser.document.createElement("div") as unknown as HTMLElement;
