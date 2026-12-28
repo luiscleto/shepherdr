@@ -4,8 +4,12 @@ name: Bloodhound for one target
 # start it once for each target, after they have put the finished page in the artifact `page`. What
 # passed everything ends up in the artifact `candidate-TARGET`.
 #
+# Linux machines come at once, so there each part has its own. A Mac can take half an hour to come, so
+# one does as much as it can, one step after the other: everything for Apple silicon, and for Intel
+# everything up to the packed program, which an Intel Mac then tries.
+#
 # Sometimes GitHub has no Mac free, and a job ends without a single step. `gh run rerun RUN --failed`
-# repeats just those jobs and what waits for them.
+# repeats just the jobs that failed and what waits for them.
 on:
   workflow_call:
     inputs:
@@ -42,110 +46,94 @@ defaults:
     shell: bash
 
 jobs:
-  # The checkers make a program slow and large, so the packed one is tried without them.
-  test:
-    name: Test with ${{ matrix.checker }}, ${{ matrix.part }}
-    strategy:
-      fail-fast: false
-      matrix:
-        checker: [asan, tsan]
-        part: [1/2, 2/2]
-    runs-on: ${{ inputs.builder }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.commit_sha }}
-      - name: Get Blood and what it needs
-        run: scripts/release/runner.sh "$RUNNER_TEMP/blood"
-      - name: Test
-        env:
-          CHECKER: ${{ matrix.checker }}
-          PART: ${{ matrix.part }}
-        run: scripts/release/test.sh "$RUNNER_TEMP/blood/blood" "--$CHECKER" "$PART"
-
+  # Every job has the same steps, and does those that its DOES names: build, asan, tsan, try, browser.
+  # After a failed step the ones that don't need it still run, so that one run shows every fault.
   build:
-    name: Build
+    name: Build${{ startsWith(inputs.target, 'darwin_') && ' and test' || '' }}${{ inputs.target == 'darwin_arm64' && ', try, open in a browser' || '' }}
     runs-on: ${{ inputs.builder }}
-    timeout-minutes: 45
-    steps:
+    # More than its steps may take together, so that one that hangs doesn't cost the others.
+    timeout-minutes: 150
+    env:
+      DOES: ${{ inputs.target == 'darwin_arm64' && 'build asan tsan try browser' || inputs.target == 'darwin_amd64' && 'build asan tsan' || 'build' }}
+      PART: 1/1
+    outputs:
+      built: ${{ steps.built.outcome }}
+    steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs.commit_sha }}
       - name: Get Blood and what it needs
+        id: blood
+        if: ${{ contains(env.DOES, 'build') || contains(env.DOES, 'san') }}
+        timeout-minutes: 10
         run: scripts/release/runner.sh "$RUNNER_TEMP/blood"
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ contains(env.DOES, 'build') }}
         with:
           name: page
           path: ${{ runner.temp }}/page
       - name: Build and pack
+        if: ${{ contains(env.DOES, 'build') }}
+        timeout-minutes: 20
         run: BLOOD="$RUNNER_TEMP/blood/blood" PAGE="$RUNNER_TEMP/page" scripts/release/package.sh "$TARGET" "$TAG" "$SHA" "$RUNNER_TEMP/built"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: built
+        if: ${{ contains(env.DOES, 'build') }}
         with:
           name: built-${{ inputs.target }}
           if-no-files-found: error
           overwrite: true
           path: ${{ runner.temp }}/built/out
 
-  try:
-    name: Try the packed program
-    needs: build
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.commit_sha }}
+      # The checkers make a program slow and large, so the packed one is tried without them.
+      - name: Test with asan
+        if: ${{ !cancelled() && contains(env.DOES, 'asan') && steps.blood.outcome == 'success' }}
+        timeout-minutes: 30
+        run: scripts/release/test.sh "$RUNNER_TEMP/blood/blood" --asan "$PART"
+      - name: Test with tsan
+        if: ${{ !cancelled() && contains(env.DOES, 'tsan') && steps.blood.outcome == 'success' }}
+        timeout-minutes: 30
+        run: |
+          scripts/release/leftovers.sh
+          scripts/release/test.sh "$RUNNER_TEMP/blood/blood" --tsan "$PART"
+
+      # From here on only the archive counts, also on the machine that built it.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: packed
+        if: ${{ !cancelled() && (contains(env.DOES, 'try') || contains(env.DOES, 'browser')) && (steps.built.outcome == 'success' || !contains(env.DOES, 'build')) }}
         with:
           name: built-${{ inputs.target }}
-          path: ${{ runner.temp }}/built
+          path: ${{ runner.temp }}/packed
       - name: Unpack and check
-        run: scripts/release/unpack.sh "$TARGET" "$TAG" "$SHA" "$RUNNER_TEMP/built" "$RUNNER_TEMP/u"
+        id: unpacked
+        if: ${{ !cancelled() && steps.packed.outcome == 'success' }}
+        run: |
+          scripts/release/leftovers.sh
+          scripts/release/unpack.sh "$TARGET" "$TAG" "$SHA" "$RUNNER_TEMP/packed" "$RUNNER_TEMP/u"
       - name: Get Herdr 0.9.5 and Herdr Core 0.1.23
+        id: herdrs
+        if: ${{ !cancelled() && steps.unpacked.outcome == 'success' }}
+        timeout-minutes: 5
         run: scripts/release/herdrs.sh "$TARGET" "$RUNNER_TEMP/t"
       - name: Start it beside both Herdrs
+        if: ${{ !cancelled() && contains(env.DOES, 'try') && steps.herdrs.outcome == 'success' }}
+        timeout-minutes: 10
         run: scripts/release/smoke.sh "$RUNNER_TEMP/u/bloodhound_${TAG#bloodhound-v}_$TARGET/shepherdr" "$RUNNER_TEMP/t" "$RUNNER_TEMP/s"
       - name: Compare it with the released Go version
-        run: scripts/release/beside_go.sh "$TARGET" "$RUNNER_TEMP/u/bloodhound_${TAG#bloodhound-v}_$TARGET/shepherdr" "$RUNNER_TEMP/t" "$RUNNER_TEMP/c"
-      - name: Collect what they left
-        if: ${{ failure() }}
-        run: scripts/release/logs.sh "$RUNNER_TEMP" "$RUNNER_TEMP/logs"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ failure() }}
-        with:
-          name: logs-try-${{ inputs.target }}
-          if-no-files-found: ignore
-          overwrite: true
-          path: ${{ runner.temp }}/logs
-
-  # Safari on a Mac, Chrome on Linux. Not on ARM, where GitHub's machines have no browser. A browser
-  # that won't be driven is no reason to leave a program out, so nothing waits for this.
-  browser:
-    name: Open it in a browser
-    if: ${{ inputs.target != 'linux_arm64' }}
-    needs: build
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.commit_sha }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: built-${{ inputs.target }}
-          path: ${{ runner.temp }}/built
-      - name: Unpack and check
-        run: scripts/release/unpack.sh "$TARGET" "$TAG" "$SHA" "$RUNNER_TEMP/built" "$RUNNER_TEMP/u"
-      - name: Get Herdr 0.9.5 and Herdr Core 0.1.23
-        run: scripts/release/herdrs.sh "$TARGET" "$RUNNER_TEMP/t"
-      - name: Home, two terminals, Settings and Tickets
+        if: ${{ !cancelled() && contains(env.DOES, 'try') && steps.herdrs.outcome == 'success' }}
+        timeout-minutes: 15
         run: |
-          set -euo pipefail
+          scripts/release/leftovers.sh
+          scripts/release/beside_go.sh "$TARGET" "$RUNNER_TEMP/u/bloodhound_${TAG#bloodhound-v}_$TARGET/shepherdr" "$RUNNER_TEMP/t" "$RUNNER_TEMP/c"
+
+      # Safari on a Mac, Chrome on Linux.
+      - name: Home, two terminals, Settings and Tickets in a browser
+        if: ${{ !cancelled() && contains(env.DOES, 'browser') && steps.herdrs.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          scripts/release/leftovers.sh
           driver=/usr/bin/safaridriver
           if [[ "$RUNNER_OS" == macOS ]]; then
             sudo safaridriver --enable
@@ -156,21 +144,71 @@ jobs:
             export CHROMIUM
           fi
           python3 blood/app/check/safari.py "$driver" "$RUNNER_TEMP/u/bloodhound_${TAG#bloodhound-v}_$TARGET/shepherdr" "$RUNNER_TEMP/t/herdr-core-0.1.23/herdr-core" "$RUNNER_TEMP/w" 18900 "$RUNNER_TEMP/t/herdr"
-      - name: Collect pictures and logs
-        if: ${{ !cancelled() }}
-        run: scripts/release/logs.sh "$RUNNER_TEMP" "$RUNNER_TEMP/logs"
+
+      - name: Collect what the tries left
+        if: ${{ failure() && contains(env.DOES, 'try') }}
+        run: scripts/release/logs.sh "$RUNNER_TEMP" "$RUNNER_TEMP/logs-try" s c
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ failure() && contains(env.DOES, 'try') }}
+        with:
+          name: logs-try-${{ inputs.target }}
+          if-no-files-found: ignore
+          overwrite: true
+          path: ${{ runner.temp }}/logs-try
+      - name: Collect the browser's pictures and logs
+        if: ${{ !cancelled() && contains(env.DOES, 'browser') }}
+        run: scripts/release/logs.sh "$RUNNER_TEMP" "$RUNNER_TEMP/logs-browser" w
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && contains(env.DOES, 'browser') }}
         with:
           name: browser-${{ inputs.target }}
           if-no-files-found: ignore
           overwrite: true
-          path: ${{ runner.temp }}/logs
+          path: ${{ runner.temp }}/logs-browser
 
-  # Only what was built, tested and tried.
+  test:
+    name: Test with ${{ matrix.checker }}, ${{ matrix.part }}
+    if: ${{ startsWith(inputs.target, 'linux_') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        checker: [asan, tsan]
+        part: [1/2, 2/2]
+    runs-on: ${{ inputs.builder }}
+    timeout-minutes: 60
+    env:
+      DOES: ${{ matrix.checker }}
+      PART: ${{ matrix.part }}
+    steps: *steps
+
+  try:
+    name: Try the packed program${{ inputs.target == 'darwin_amd64' && ', open it in a browser' || '' }}
+    # Also when a test failed in the job that built it.
+    if: ${{ !cancelled() && inputs.target != 'darwin_arm64' && needs.build.outputs.built == 'success' }}
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    env:
+      DOES: ${{ inputs.target == 'darwin_amd64' && 'try browser' || 'try' }}
+    steps: *steps
+
+  # Not on ARM, where GitHub's Linux machines have no browser.
+  browser:
+    name: Open it in a browser
+    if: ${{ inputs.target == 'linux_amd64' }}
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    env:
+      DOES: browser
+    steps: *steps
+
+  # Only what was built, tested, tried and opened. A job that was skipped here is one that this target
+  # doesn't have: what would skip another is a failed build.
   accept:
     name: Accept
-    needs: [test, try]
+    needs: [build, test, try, browser]
+    if: ${{ !cancelled() && needs.build.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

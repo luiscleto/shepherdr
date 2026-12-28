@@ -2,12 +2,14 @@
 # Puts together what the tries left behind, for somebody who can't look at the machine: every log and
 # picture below a folder, and on a Mac the system's reports of crashes.
 #
-#     scripts/release/logs.sh FOLDER NEW_FOLDER
+#     scripts/release/logs.sh FOLDER NEW_FOLDER PART...
+#
+# The PARTs are the folders in FOLDER to look through.
 set -euo pipefail
 mkdir "$2"
 from=$(cd "$1" && pwd) to=$(cd "$2" && pwd)
 cd "$from"
-for part in s c w; do
+for part in "${@:3}"; do
 	[[ -d "$part" ]] || continue
 	# Sockets, pipes and programs aren't for reading.
 	find "$part" -type f \( -name '*.log' -o -name '*.txt' -o -name '*.json' -o -name '*.png' -o -name log \) -size -4096k -print0 |

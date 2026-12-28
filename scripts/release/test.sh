@@ -10,8 +10,9 @@ blood=$1 checker=$2 part=${3:-1/1}
 mine=${BASH_REMATCH[1]} parts=${BASH_REMATCH[2]}
 ((mine <= parts))
 # The usual folder on a Mac has too long a name for the sockets that tests make in it.
+# Each checker has its own.
 if [[ "$OSTYPE" == darwin* ]]; then
-	TMPDIR=$HOME/.bt
+	TMPDIR=$HOME/.${checker:2:2}
 	mkdir -p "$TMPDIR"
 fi
 export TMPDIR=${TMPDIR:-${RUNNER_TEMP:?set TMPDIR to a folder on disk}}
