@@ -2,6 +2,12 @@
 
 What a user notices, by [version](https://semver.org/spec/v2.0.0.html). Shepherdr in Go has [its own](../CHANGELOG.md).
 
+## [Unreleased]
+
+### Fixed
+
+- **Reader** stays where you are when you turn the phone. If you had scrolled up only a little, it jumped to the end when long lines were wrapped.
+
 ## [0.2.0] - 2026-12-28
 
 ### Changed

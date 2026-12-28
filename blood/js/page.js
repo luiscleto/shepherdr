@@ -530,15 +530,19 @@ export async function startPage(source, root) {
     }, options);
     const near = new IntersectionObserver((list) => { if (list.some((x) => x.isIntersecting)) say(6)(); }, { root: n, rootMargin: "160px 0px 0px" });
     near.observe(n.firstElementChild);
-    // Whoever reads the end still sees it when there is less room.
-    let room = n.clientHeight;
-    const less = new ResizeObserver(() => {
-      const lost = room - n.clientHeight;
-      room = n.clientHeight;
-      if (lost > 0 && n.scrollHeight - n.scrollTop - room - lost < 32) n.scrollTop = n.scrollHeight;
+    // Whoever reads the end still sees it when there is less room or the phone turns. Lines wrap another
+    // way then, so only what was measured before tells whether they do, and a scroll that comes before
+    // the observer tells nothing.
+    let width = n.clientWidth, height = n.clientHeight, at_end = n.scrollHeight - n.scrollTop - height < 32;
+    n.addEventListener("scroll", () => {
+      if (n.clientWidth === width && n.clientHeight === height) at_end = n.scrollHeight - n.scrollTop - height < 32;
+    }, options);
+    const room = new ResizeObserver(() => {
+      width = n.clientWidth; height = n.clientHeight;
+      if (at_end) n.scrollTop = n.scrollHeight;
     });
-    less.observe(n);
-    mine.signal.addEventListener("abort", () => { near.disconnect(); less.disconnect(); });
+    room.observe(n);
+    mine.signal.addEventListener("abort", () => { near.disconnect(); room.disconnect(); });
   };
   // Where the last line with text in `n` ends, below the top of `n`. Text for a screen reader is in a
   // box of a pixel.

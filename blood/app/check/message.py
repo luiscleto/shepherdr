@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The message box and the panel for files on a phone, over the terminal and in Reader, with both Herdrs: what reaches the
 program, how the box grows, and that the terminal gets one new size for it. The fingers are Chromium's
-own touch events. The keyboard is made up: the visible height changes with the focus.
+own touch events. The keyboard is made up: the visible height changes with the focus. In Reader the
+phone is also turned.
 
     message.py ANY BLOOD_PROGRAM HERDR_CORE NEW_FOLDER PORT HERDR CHROMIUM [PICTURES]
 
@@ -26,6 +27,7 @@ PAGE = """(() => {
   const typed = (e) => !!e?.matches?.("textarea, input[type=text], input:not([type])") && e.inputMode !== "none", to = (h) => { if (h !== height) { height = h; view.dispatchEvent(new Event("resize")); } };
   addEventListener("focusin", (e) => { if (typed(e.target)) setTimeout(() => typed(document.activeElement) && to(%d), 200); }, true);
   addEventListener("focusout", (e) => { if (!typed(e.relatedTarget)) setTimeout(() => typed(document.activeElement) || to(%d), 200); }, true);
+  window.turned = (h) => { height = h; };    // The window's new size, which comes next, says so.
   window.sizes = []; window.sent = []; window.taken = [];
   const send = WebSocket.prototype.send; WebSocket.prototype.send = function (m) { const x = JSON.parse(m); if (x.type === "terminal.resize") sizes.push([x.cols, x.rows].join("x")); else sent.push(x.type); send.call(this, m); };
   for (const name of ["touchstart", "touchmove", "touchend", "pointerdown", "mousedown", "click"]) addEventListener(name, (e) => { if (e.target.matches("textarea") && e.target.closest(".reader-composer") && e.defaultPrevented) taken.push(name); });
@@ -149,6 +151,18 @@ class Phone:
         so, js = self.is_so, self.tab.js; self.show("reader"); self.write(LONG); h = js(f"{BOX}.offsetHeight"); so("Reader's box grows as far", LEFT / 2 - 25 <= h <= LEFT / 2, h)
         end = js("(e => e.scrollHeight - e.scrollTop - e.clientHeight)(document.querySelector('.reader-scroll'))"); so("Reader stays at its end", end < 32, end)
 
+    def turn(self):
+        """A turned phone wraps long lines another way. Whoever reads further up stays there, and at the end too."""
+        so, js = self.is_so, self.tab.js; self.agent.shell("for i in $(/usr/bin/seq 200); do printf 'row %s %s\\r\\n' $i 'with so many words that a phone held upright has no room for all of them in one line, nor in two'; done >/dev/tty"); self.show("reader")
+        assert self.tab.until("document.querySelector('.reader-output').textContent.includes('row 200')"), self.tab.text()
+        place = lambda: js("(s => { const top = s.getBoundingClientRect().top, row = [...s.querySelectorAll('.reader-line')].find(e => e.getBoundingClientRect().bottom > top + 4); return [Math.round(s.scrollHeight - s.scrollTop - s.clientHeight), Number(row?.textContent.match(/row (\\d+)/)?.[1] ?? 0)]; })(document.querySelector('.reader-scroll'))")
+        for up in (0, 100, 300):
+            js(f"(s => {{ s.scrollTop = s.scrollHeight - s.clientHeight - {up}; }})(document.querySelector('.reader-scroll'))"); time.sleep(0.3); places = [place()]
+            for width, height in ((WHOLE, self.width), (self.width, WHOLE)): js(f"turned({height})"); self.tab.size(width, height); time.sleep(0.8); places.append(place())
+            before, turned, back = places
+            if up: so(f"{up} pixels up, a turned phone shows the same row", turned[0] >= 32 and abs(turned[1] - before[1]) <= 1 and back == before, places)
+            else: so("at the end, a turned phone stays there", turned[0] == back[0] == 0, places)
+
     def in_a_shell(self):
         """A terminal without an agent has no paperclip, today neither."""
         so = self.is_so
@@ -185,7 +199,7 @@ class Phone:
             if PICTURES: self.pictures()
             else:
                 self.over_terminal(self.view); self.files(self.view); self.panel(self.view)
-                if self.theme == "light": self.as_a_mouse(); self.reader()
+                if self.theme == "light": self.as_a_mouse(); self.reader(); self.turn()
                 else: self.in_a_shell()
         except Exception: self.wrong.append(traceback.format_exc()[-1500:])
         self.is_so("no errors", not self.tab.thrown(), self.tab.thrown()[:1]); return self
