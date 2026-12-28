@@ -30,7 +30,7 @@ enum Told { Input(str), Key(core.model.keys.Key, str), Answer(str), Size((u64, u
 
 /// What it can be told, in the order of `take` in `page/bloodterm/view.js`.
 @derive(Copy)
-enum Word { Write, Replace, Size, Enable, Focus, Typed, Paste, Theme, Keyboard, Search, Key }
+enum Word { Write, Replace, Size, Enable, Focus, Typed, Paste, Theme, Keyboard, Search, Key, StopGlide }
 
 /// Opens a terminal in `mount`.
 fn Screen.open(mut d: page.dom.Tree, mut a: Around, mount: page.dom.Node, in_core: bool) -> Screen {
@@ -47,7 +47,7 @@ fn Screen.open(mut d: page.dom.Tree, mut a: Around, mount: page.dom.Node, in_cor
 
 fn Screen.tell(s: Screen, mut d: page.dom.Tree, w: Word, body: [u8]) {
     if s.number == 0 { return }
-    d.out.tell_terminal(s.number, match w { .Write => 0, .Replace => 1, .Size => 2, .Enable => 3, .Focus => 4, .Typed => 5, .Paste => 6, .Theme => 7, .Keyboard => 8, .Search => 9, .Key => 10 }, body)
+    d.out.tell_terminal(s.number, match w { .Write => 0, .Replace => 1, .Size => 2, .Enable => 3, .Focus => 4, .Typed => 5, .Paste => 6, .Theme => 7, .Keyboard => 8, .Search => 9, .Key => 10, .StopGlide => 11 }, body)
 }
 
 /// Says whether what is typed can reach the program now.

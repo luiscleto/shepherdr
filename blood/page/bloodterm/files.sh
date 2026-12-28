@@ -4,8 +4,8 @@
 # The files' names start with `kept-bloodterm-`, and the program has them at /kept/HASH/bloodterm/,
 # because one is named like a file of the page.
 set -euo pipefail
-version=0.6.1
-sum=2f8c1f29349469812cf2dad7d21350a3951edb23e4c595cc42a7ff683ba3953d
+version=0.6.2
+sum=12cbfbfa1b4b404fcdc1d06d5f9a3e666bf1df199d944e4f60bf8fd2ab64d22c
 here=$(cd "${0%/*}" && pwd) out=$1
 file=${BLOODTERM:-${XDG_CACHE_HOME:-$HOME/.cache}/bloodterm-$version.tgz}
 check() { echo "$sum  $1" | $(command -v sha256sum || echo shasum -a 256) -c - >/dev/null; }    # a Mac has only the second

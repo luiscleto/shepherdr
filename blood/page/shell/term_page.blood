@@ -488,6 +488,7 @@ fn TermPage.settle(mut t: TermPage, mut d: page.dom.Tree, mut a: Around) {
             match want {
                 .Fit => t.fit_again(mut d, a)
                 .Send(command) => {
+                    t.screen.tell(mut d, .StopGlide, [])
                     let number = t.send(mut d, command)
                     t.desk.sent(mut d, a.saved, number)
                 }
@@ -505,6 +506,7 @@ fn TermPage.settle(mut t: TermPage, mut d: page.dom.Tree, mut a: Around) {
                 .SheetClosed => a.taps.sheet_closed(a.clock)
                 .IgnoreTaps => a.taps.changed = a.clock
                 .SendFiles { insert, text, files } => if t.session is .Some(s) && s.handle != "" {
+                    t.screen.tell(mut d, .StopGlide, [])
                     let path = "/api/terminal/files?herdr=${match t.at.herdr { .Tui => "tui", .Core => "core" }}"
                     d.out.send_files(page.reader.SEND_FILES, path, page.reader.files_line(s.handle, insert, files, t.at.pane, t.at.id, text, t.at.space), files)
                     t.desk.files_out(mut d)

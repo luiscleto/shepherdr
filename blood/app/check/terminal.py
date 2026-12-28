@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What page/bloodterm/view.js promises, on the whole page with a real Herdr Core: a double tap on a
 link opens and copies nothing unread, every way to paste is marked, a key held since before types
-nothing, a swipe turns nothing more after a key, watching sends nothing, a terminal waits for its styles,
+nothing, a swipe turns nothing more after a key, Reader and back keeps its place, watching sends nothing, a terminal waits for its styles,
 its files come ahead and may fail to, no size is told twice, and nothing keeps watching a page that was left. tmux control mode in output does
 nothing, a cursor blinks unless a program says otherwise, and of two pages at one terminal the one that is
 only open leaves its size alone. The fingers are Chromium's own touch events.
@@ -118,6 +118,15 @@ class Visit:
             again = len(turn.findall(self.got(fling))); self.so(f"{kind}: and the next swipe goes on as before", again >= whole * 0.8 > 0, (whole, again))
         agent.shell("printf '\\033[?1000l\\033[?1049l' >/dev/tty")
 
+    def keeps_place(self):
+        """In its own history, to Reader and back."""
+        agent.shell("seq 300 | sed 's/^/row /; s/$/\\r/' >/dev/tty"); time.sleep(0.6); x, y = self.middle("document.querySelector('.bt-pane')")
+        self.touch("touchStart", x, y - 120)
+        for i in range(1, 11): self.touch("touchMove", x, y - 120 + 25 * i); time.sleep(0.01)
+        self.touch("touchEnd"); time.sleep(1.5); at = "(p => [Math.round(p.scrollTop), Math.round(p.scrollHeight - p.clientHeight)])(document.querySelector('.bt-pane'))"; before = self.tab.js(at)
+        for view in ("Reader", "Terminal"): self.tap(*self.middle("document.querySelector('.terminal-more')")); self.tab.press(view); time.sleep(0.8)
+        came = self.tab.js(at); self.so("Reader and back leaves the terminal where it was", before[0] < before[1] - 100 and came == before, (before, came))
+
     def control_mode(self):
         self.tab.js(f"{TYPING}.focus()"); agent.shell("printf '\\033[2J\\033[Hone\\033]0;t\\033P1000p%%begin 1 2 1\\n\\007\\033[0m two' >/dev/tty"); time.sleep(0.6)
         seen = self.tab.js("[document.querySelector('.bt-content').textContent.trim(), !!document.querySelector('.bt-ask')?.checkVisibility(), document.activeElement.className]")
@@ -185,7 +194,7 @@ class Visit:
         try:
             self.show()
             if self.tab.phone: self.links()
-            self.pastes(); self.slants(); self.keys(); self.swipes() if self.tab.phone else None; self.control_mode(); self.cursor(); self.watches(); self.to(""); time.sleep(0.5); self.leaves(); self.styles(); self.ahead(); self.one_size()
+            self.pastes(); self.slants(); self.keys(); (self.swipes(), self.keeps_place()) if self.tab.phone else None; self.control_mode(); self.cursor(); self.watches(); self.to(""); time.sleep(0.5); self.leaves(); self.styles(); self.ahead(); self.one_size()
         except Exception: self.so("the way goes to its end", False, traceback.format_exc()[-1500:])
         self.so("no errors", not self.tab.thrown(), self.tab.thrown()[:1])
 

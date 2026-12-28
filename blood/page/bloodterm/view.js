@@ -37,20 +37,8 @@ const theme = () => {
 export async function open(place, body, tell) {
   const [cols, rows, history, touch, asks] = decoder.decode(body).split(" ").map(Number);
   await styles();
-  const paste = (text) => { if (text) { term.type(""); rest(); term.toLatest(); tell(PASTE, encoder.encode(text)); } };
-  let struck, takes = false, swiped = false;
-  // A swipe goes on scrolling a program after the finger has left. If the program ends meanwhile, the
-  // shell gets the rest. Typing stops that, but messages, commands of the row and pastes don't come
-  // through the terminal. So it gets a letter then, which goes nowhere.
-  const rest = () => {
-    if (!swiped) return;
-    swiped = false;
-    struck = [];
-    term.setOptions({ readOnly: false });
-    term.type(".");
-    term.setOptions({ readOnly: !takes });
-    struck = undefined;
-  };
+  const paste = (text) => { if (text) { term.stopGlide(); term.type(""); term.toLatest(); tell(PASTE, encoder.encode(text)); } };
+  let struck, takes = false;
   const term = await openTerminal(place, {
     cols, rows, history, autofit: false, readOnly: true, theme: theme(),
     fontFamily: FONT, fontSize: FONT_SIZE, paddingX: touch ? 2 : 8, minimumContrast: 4.5,
@@ -88,12 +76,10 @@ export async function open(place, body, tell) {
   };
   // While nothing typed goes out, a tap opens no keyboard.
   const box = place.querySelector(".bt-typing");
-  // It also takes none while a message is on its way.
-  const enable = (on) => { if (!on) rest(); takes = on; term.setOptions({ readOnly: !on }); box.readOnly = !on; };
+  const enable = (on) => { takes = on; term.setOptions({ readOnly: !on }); box.readOnly = !on; };
   enable(false);
   // What a person pastes is always marked as that, so a shell doesn't run its lines. The page does it.
   const on = (name, act) => place.addEventListener(name, act, { capture: true, passive: false });
-  on("touchmove", () => { swiped = true; });
   // Only what goes into the terminal: the search has a box of its own.
   const instead = (e, text) => { if (e.target.closest(".bt-find")) return; e.preventDefault(); e.stopImmediatePropagation(); paste(text); };
   on("paste", (e) => instead(e, e.clipboardData.getData("text/plain")));
@@ -135,7 +121,7 @@ export async function open(place, body, tell) {
       () => term.focus(),
       // A button sent text. The box for typing starts anew, or the keyboard could later take back the
       // wrong text.
-      () => { term.type(""); rest(); term.toLatest(); },
+      () => { term.stopGlide(); term.type(""); term.toLatest(); },
       (b) => term.paste(decoder.decode(b)),
       () => term.setTheme(theme()),
       // An open keyboard closes for certain only when the focus leaves.
@@ -158,6 +144,9 @@ export async function open(place, body, tell) {
           tell(KEY, Uint8Array.from(bytes));
         }
       },
+      // Something goes to the program without the terminal. If that ends it, the shell would get what a
+      // swipe still scrolls. Typing stops that by itself.
+      () => term.stopGlide(),
     ],
     close: () => { reading.disconnect(); opening.disconnect(); term.close(); },
   };
