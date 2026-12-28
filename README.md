@@ -36,7 +36,7 @@
 Shepherdr lets you check and control your local Herdr workspaces, terminals, and agents from your phone. It runs on your machine alongside Herdr TUI or the Herdr app over your own private HTTPS address.
 
 - **Agent status** — See working, blocked, idle, done, unknown, or error (Herdr app), and spot agents that need you.
-- **Direct terminal control** — Read output, send text or shortcuts, and give a running agent files as local paths.
+- **Direct terminal control** — Read output, send text or shortcuts, and give a running agent files as local paths. The terminal is [bloodterm](https://github.com/luiscleto/bloodterm), a touch-first web terminal.
 - **Agent shortcuts** — Keys and slash commands for Claude Code, Codex, Gemini, Antigravity, Grok, oh-my-pi, and opencode, plus your own pins.
 - **Herdr TUI and Herdr app** — Follow both, switch on Home, and browse Herdr Core spaces and tabs.
 - **Shared files** — Agents run `shepherdr share` to send files you can preview, download, or delete.
