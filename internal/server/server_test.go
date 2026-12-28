@@ -33,13 +33,13 @@ func TestApplicationAssetsAlwaysRevalidate(t *testing.T) {
 func TestTerminalModulesAreKeptAndNeverReplaced(t *testing.T) {
 	application := New(fstest.MapFS{
 		"index.html":                     {Data: []byte("home")},
-		"bloodterm-0.6.0/bloodterm.wasm": {Data: []byte("module")},
+		"bloodterm-0.6.1/bloodterm.wasm": {Data: []byte("module")},
 	}, nil, herdr.NewNotFollowedProjector(), nil)
 	for _, test := range []struct {
 		target, contentType, cache string
 		status                     int
 	}{
-		{"/bloodterm-0.6.0/bloodterm.wasm", "application/wasm", "public, max-age=31536000, immutable", http.StatusOK},
+		{"/bloodterm-0.6.1/bloodterm.wasm", "application/wasm", "public, max-age=31536000, immutable", http.StatusOK},
 		{"/bloodterm-0.5.0/bloodterm.wasm", "text/plain; charset=utf-8", "", http.StatusNotFound},
 	} {
 		response := httptest.NewRecorder()

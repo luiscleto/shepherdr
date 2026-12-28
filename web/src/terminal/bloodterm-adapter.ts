@@ -64,7 +64,8 @@ export class BloodtermAdapter {
   #inputEnabled = true;
   #failed = false;
   #touchIsMouse = false;
-  // Something went to the program since a finger or a wheel last moved the text.
+  // Something went to the program past the terminal since a finger or a wheel last
+  // moved the text.
   #glideEnded = false;
   #destroyed = false;
   #listening = new AbortController();
@@ -159,10 +160,10 @@ export class BloodtermAdapter {
     // below, so those are dropped, as some terminals drop them.
     let data: string;
     try { data = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return; }
-    // Text glides on after a swipe. What went out since may have ended the program, and
-    // the shell behind it would show more wheel reports as text.
-    if (!isWheelReport(data)) this.#glideEnded = true;
-    else if (this.#glideEnded) return;
+    // Text glides on after a swipe, until something is typed in the terminal. What went
+    // out past it may have ended the program too, and the shell behind it would show
+    // more wheel reports as text.
+    if (this.#glideEnded && isWheelReport(data)) return;
     this.#events?.onData(data);
   }
 
