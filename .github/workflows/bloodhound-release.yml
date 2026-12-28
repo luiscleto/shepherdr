@@ -4,8 +4,9 @@ name: Prepare a draft release of Bloodhound
 #
 #     gh workflow run bloodhound-release.yml --ref master -f tag=bloodhound-v1.2.3 -f commit_sha=SHA
 #
-# A target that fails is left out of the draft. `gh run rerun RUN --failed` repeats only what failed,
-# such as a job that never got a Mac, and then brings the same draft up to date.
+# A target that fails is left out of the draft. `gh run rerun RUN --failed` repeats the jobs that
+# failed, such as one that never got a Mac, each from its beginning, and then brings the same draft up
+# to date. For Apple silicon that one job is everything: build, tests and tries.
 # scripts/release/README.md has the rest.
 on:
   workflow_dispatch:

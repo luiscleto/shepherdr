@@ -5,8 +5,13 @@
 #     scripts/release/leftovers.sh
 #
 # That is every process that has the job's folders in its command line, and everything below it,
-# except this script and what started it.
+# except this script and what started it. On a person's own machine that could be their editor, so it
+# only runs on GitHub's.
 set -euo pipefail
+if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
+	echo "leftovers.sh ends programs, so it only runs on a machine of GitHub's" >&2
+	exit 1
+fi
 work=$(cd "$(dirname "$0")/../.." && pwd)
 left() {
 	ps -axww -o pid= -o ppid= -o args= | awk -v me=$$ -v temp="${RUNNER_TEMP:?}/" -v work="$work/" -v asan="$HOME/.as/" -v tsan="$HOME/.ts/" '
