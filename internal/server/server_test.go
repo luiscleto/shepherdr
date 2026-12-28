@@ -158,7 +158,7 @@ func TestSecurityHeadersConfineBrowserContent(t *testing.T) {
 		writer.WriteHeader(204)
 	})).ServeHTTP(response, request)
 	policy := response.Header().Get("Content-Security-Policy")
-	if !strings.Contains(policy, "script-src 'self';") || strings.Contains(policy, "unsafe-eval") ||
+	if !strings.Contains(policy, "script-src 'self' 'wasm-unsafe-eval';") || strings.Contains(policy, "'unsafe-eval'") ||
 		!strings.Contains(policy, "object-src 'none'") || !strings.Contains(policy, "connect-src 'self'") || !strings.Contains(policy, "img-src 'self' data: blob:") {
 		t.Fatalf("unexpected content security policy %q", policy)
 	}

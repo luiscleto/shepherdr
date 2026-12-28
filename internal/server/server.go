@@ -657,7 +657,9 @@ func securityHeaders(next http.Handler) http.Handler {
 		// The terminal renderers apply validated color and geometry values through
 		// element styles. Terminal content is always inserted as text, never HTML.
 		styleSource := "style-src 'self' 'unsafe-inline'"
-		writer.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; script-src 'self'; "+styleSource+"; img-src 'self' data: blob:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		// 'wasm-unsafe-eval' lets the page run the terminal's WebAssembly, which
+		// comes from here like every script. It doesn't allow JavaScript from text.
+		writer.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "+styleSource+"; img-src 'self' data: blob:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		writer.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		writer.Header().Set("Permissions-Policy", browserPermissions)
 		writer.Header().Set("Referrer-Policy", "no-referrer")
