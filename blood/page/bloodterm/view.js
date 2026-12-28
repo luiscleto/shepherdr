@@ -6,9 +6,6 @@ const INPUT = 1, SIZE = 2, SCROLL = 3, LINK = 4, PASTE = 5, ANSWER = 7, KEY = 10
 // How far a finger may move, in pixels, and how long it may rest, in ms, and not swipe yet. As in touch.js.
 const STILL = 10, LONG_PRESS = 420;
 const PASTED = "Paste";
-// How long the bar about a link shows its address before a press on it counts, in ms: longer than a
-// double tap. As DOUBLE_TAP in page/shell/taps.blood.
-const READABLE = 600;
 const FONT = '"IBM Plex Mono", "Cascadia Mono", monospace', FONT_SIZE = 14;
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 
@@ -91,22 +88,6 @@ export async function open(place, body, tell) {
     term.clearSelection();
     paste(text);
   });
-  // A tap on a link opens a bar over the last rows, perhaps right under the finger. The rest of a
-  // double tap must not press its buttons, because nobody has read the address yet.
-  // bloodterm waits as long, but counts until the finger leaves, so one that stays down would press.
-  const bar = place.querySelector(".bt-card");
-  let shown = 0, down;
-  const reading = new MutationObserver(() => { shown = performance.now(); });
-  reading.observe(bar, { attributes: true, attributeFilter: ["hidden"], childList: true, subtree: true });
-  on("pointerdown", (e) => { down = { on: e.target.closest("button"), at: performance.now() }; });
-  on("click", (e) => {
-    const button = e.target.closest(".bt-card button");
-    if (!button) return;
-    // A keyboard or a screen reader may press without a finger.
-    const began = down?.on === button ? down.at : performance.now();
-    down = undefined;
-    if (began - shown < READABLE) { e.preventDefault(); e.stopImmediatePropagation(); }
-  });
   // A key beside the terminal was tapped, so what is being composed counts as typed.
   on("finish", () => term.type(""));
   if (asks) askHerdr(place, term, on, tell);
@@ -148,7 +129,7 @@ export async function open(place, body, tell) {
       // swipe still scrolls. Typing stops that by itself.
       () => term.stopGlide(),
     ],
-    close: () => { reading.disconnect(); opening.disconnect(); term.close(); },
+    close: () => { opening.disconnect(); term.close(); },
   };
 }
 

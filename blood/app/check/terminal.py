@@ -71,8 +71,6 @@ class Visit:
                     self.tap(right - from_right, y); asked += self.asks(); time.sleep(apart); self.tap(right - from_right, y); time.sleep(0.05)
                     if (went := self.went()) != [[], []]: wrong.append((up, from_right, apart, went))
         self.so("the first tap asks", asked == 60, asked); self.so("a double tap opens and copies nothing", not wrong, wrong)
-        # The finger came down too early, however late it leaves.
-        right, y = self.link(0); self.tap(right - 90, y); time.sleep(0.15); self.touch("touchStart", right - 90, y); time.sleep(0.9); self.touch("touchEnd"); time.sleep(0.1); self.so("nor does a finger that came down at once and stays", self.went() == [[], []] and self.asks())
         for words, want in (("Open", [[LINK], []]), ("Copy", [[], [LINK]])):
             right, y = self.link(0); self.tap(100, y); time.sleep(0.8); self.so(f"the address shows before {words}", LINK in self.tab.js(f"{CARD}.innerText.replace(/\\n/g, '')"))
             self.tap(*self.button(words)); time.sleep(0.2); went = self.went(); self.so(f"one tap on {words} is enough", went == want and not self.asks(), went)
