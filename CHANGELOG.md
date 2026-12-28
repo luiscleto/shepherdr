@@ -4,38 +4,51 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
+### Added
+
+- **A new full terminal,** drawn by [bloodterm](https://www.npmjs.com/package/bloodterm) instead of xterm.js:
+  - The magnifying glass at the top searches its text, as do **Ctrl+Shift+F** and, on a Mac, **Cmd+F**.
+  - On a phone, hold a finger on the text to select a word, and use two fingers to change the text size. Tap a link to see its address, with **Open** and **Copy**.
+  - On a phone, the keyboard button below it decides what a touch does: open the keyboard, or only click as a mouse would.
+  - It shows pictures that programs draw, and **Latest ↓** when you have scrolled up.
+  - In the Herdr app's terminals it keeps 50,000 lines instead of 10,000.
+- Each agent's own row of shortcuts starts with a key for a new line: **Ctrl + J**, or **Alt + Enter** for oh-my-pi.
+
 ### Changed
 
-- Each agent's own row of shortcuts now starts with a key for a new line: **Ctrl + J**, or **Alt + Enter** for oh-my-pi. A row you edited stays as it is; **Restore defaults** in **Edit shortcuts** brings the new key.
-- **Tab** is one of the default shortcuts below a terminal, right after **Enter**. If you changed that row, it stays as it is: add the key in **Keys** with **Edit shortcuts**.
-- The buttons **Message** and **Send keys** are now called **Msg** and **Keys**, so more shortcuts fit on a phone.
-- The full terminal is now drawn by [bloodterm](https://www.npmjs.com/package/bloodterm) instead of xterm.js. In the Herdr app's terminals it keeps 50,000 lines instead of 10,000. Letters stand a little closer, so more fits in a row. A long conversation shows sooner. After an update, the first visit loads more, and later ones less.
-- On a phone, holding a finger on the terminal's text selects a word, and two fingers change the text size. Tapping a link shows its address with **Open** and **Copy** beside it. Addresses written as plain text are links too. After a quick swipe, a full-screen program that takes the mouse scrolls on for a moment, as pages do; a finger or a key stops it.
-- On a phone, the keyboard button below the full terminal decides what a touch does: open the keyboard, or only click as a mouse would.
-- The full terminal shows pictures that programs draw, and **Latest ↓** when you have scrolled up. The magnifying glass at the top searches its text, as do **Ctrl+Shift+F** and, on a Mac, **Cmd+F**.
-- **Settings** no longer has **Screen reader support in the full terminal**. Emoji and a phone keyboard's suggestions arrive without it. The text for screen readers is always there too, but we haven't tried it with one yet.
+- **Tab** is a default shortcut below a terminal, right after **Enter**. **Message** and **Send keys** are now called **Msg** and **Keys**, so more shortcuts fit on a phone.
+- Rows of shortcuts you changed stay as they are. **Restore defaults** in **Edit shortcuts** brings the new keys.
+- After a quick swipe, a full-screen program that takes the mouse scrolls on for a moment, as pages do. A finger or a key stops it.
+- A long conversation shows sooner in the full terminal. After an update, the first visit loads more, and later ones less.
+- **Settings** no longer has **Screen reader support in the full terminal**. Emoji and a phone keyboard's suggestions work without it. The text for screen readers is always there now, but we haven't tried it with one yet.
 
 ### Fixed
 
-- When Herdr has lost the Herdr app's layout or has an empty one, files you sent to agents are no longer deleted, spaces in tickets and projects are no longer marked **Closed**, and no notification says that a space closed. All of that waits until a layout shows that the space closed.
-- A first start with an address sign-in can't use, such as `https://myhost`, now says so and saves nothing. If an earlier version saved one, start with a good `-public-origin` to replace it.
-- Trusting a device now refuses a passkey that anyone could sign in with, or that could never sign in. No normal device makes one. If such a passkey was trusted before, it can't sign in any more, and you can revoke it in **Devices**.
-- On a desktop, **Shift+Tab** in the full terminal keeps the focus there, so the keys you press next reach the program too.
-- Signing in again in one tab is no longer undone by a late request from another tab.
-- When a sign-out can't be saved, for example because the disk is full, you stay signed in and **Sign out** works again as soon as it can be saved. The same goes for the passkey check before you revoke a device or trust another one.
-- When the passkey check before you revoke a device or trust another one fails, for example with an old passkey, you stay signed in and can try again. It used to show the sign-in screen, although you were still signed in.
-- After the passkey check before you revoke a device or trust another one, Shepherdr's other tabs in that browser stay signed in. They could show the sign-in screen until you reloaded them.
-- On a phone, buttons in a terminal and in its **Keys** sheet work at the first tap while the keyboard is open.
-- **Send** on a ticket is no longer refused again and again with "What will be sent has changed; look at it again" while the ticket still shows the old text.
-- If the list of shared files, `shared.json`, is lost or lists nothing, the next start no longer deletes the files. A warning in the log says where they are and how to show them again.
-- A shared file that can't be opened when Shepherdr starts, for example because its permissions changed, is no longer deleted. It stays in the list, a warning in the log says why, and it opens again as soon as it can be read.
-- With sign-in on, a browser that has lost its connection or reads slowly no longer holds up everybody else, and signing it out or revoking its device no longer waits for it.
-- In Firefox, tickets, projects, deleting shared files, and creating, renaming and closing from Home now work instead of being refused.
-- On a phone, typing in the full terminal no longer switches the keys and buttons around it off and on with every letter. A key, message or files you send while letters are still on their way go out right after them. A word the keyboard is still suggesting changes for goes out before the key or command you tap; it used to be lost.
-- On a phone with a slow connection, typing without a pause no longer brings "delivery could not be confirmed" while your letters are arriving. It still comes when nothing has been confirmed for 2.5 seconds.
-- What you type right after tapping a key, such as **Enter** or **Esc**, is no longer lost while Herdr holds that key back, which can take 3 seconds. It goes out in order behind the key. If the key doesn't arrive, it isn't sent, and Shepherdr says so. On a phone, tapping a key also leaves the keyboard open.
-- On a phone, correcting a word you already typed in the full terminal, as keyboards offer to, now corrects it in the program too.
-- In the full terminal, the line below the title no longer says **New output** while you are looking at the newest output. Only **Reader** says it, when there is output that it doesn't show yet.
+- **Typing on a phone:**
+  - The keys and buttons around the terminal no longer switch off and on with every letter, and they work at the first tap while the keyboard is open.
+  - What you type right after a key such as **Enter** or **Esc** is no longer lost while Herdr holds that key back. If the key doesn't arrive, what you typed isn't sent, and Shepherdr says so.
+  - Correcting a word you already typed corrects it in the program too. A word the keyboard still suggests changes for is no longer lost when you tap a key or a command.
+  - On a slow connection, typing without a pause no longer brings "delivery could not be confirmed" while your letters are arriving.
+- **Files:** shared files are no longer deleted when their list is lost or when one can't be opened at the start; a warning in the log says what to do. Files you sent to agents are no longer deleted when Herdr has lost the Herdr app's layout, and spaces are no longer marked **Closed** then.
+- **Sign-in:**
+  - When a sign-out can't be saved, or the passkey check before you change your devices fails, you stay signed in and can try again.
+  - Signing in again, or that passkey check, no longer signs out Shepherdr's other tabs or shows them the sign-in screen.
+  - A first start with an address that sign-in can't use, such as `https://myhost`, now says so and saves nothing.
+- **Firefox:** tickets, projects, deleting shared files, and creating, renaming and closing from Home now work instead of being refused.
+- **Send** on a ticket is no longer refused again and again while the ticket still shows an old text.
+- With sign-in on, a browser that reads slowly or has lost its connection no longer holds up everybody else.
+- On a desktop, **Shift+Tab** in the full terminal keeps the focus there.
+- The full terminal no longer says **New output** while you are looking at the newest output.
+
+### Security
+
+- Trusting a device refuses a passkey that anyone could sign in with, or that could never sign in. No normal device makes one. If you trusted one before, it can't sign in any more, and you can revoke it in **Devices**.
+
+### Compatibility
+
+- The supported versions haven't changed: Herdr 0.9.0–0.9.5, the Herdr app 0.1.10–0.1.21 and Herdr Core 0.1.15–0.1.23.
 
 ## [0.10.3] - 2026-12-25
 
@@ -432,7 +445,8 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - Works with Herdr 0.8.0 through 0.8.2. Older versions do not start; newer versions start with a warning that they have not been tested.
 - macOS downloads are unsigned and not notarized, so macOS may show a system warning before the first run.
 
-[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.10.3...HEAD
+[Unreleased]: https://github.com/luiscleto/shepherdr/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/luiscleto/shepherdr/compare/v0.10.3...v0.11.0
 [0.10.3]: https://github.com/luiscleto/shepherdr/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/luiscleto/shepherdr/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/luiscleto/shepherdr/compare/v0.10.0...v0.10.1
