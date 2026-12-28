@@ -63,6 +63,7 @@ export class BloodtermAdapter {
   #padding: number;
   #inputEnabled = true;
   #failed = false;
+  #touchIsMouse = false;
   #destroyed = false;
   #listening = new AbortController();
 
@@ -109,6 +110,7 @@ export class BloodtermAdapter {
         schemes: ["http", "https"],
         onData: (bytes, from) => this.#say(bytes, from),
         onFit: (size) => this.#fits(size),
+        touchKeyboard: !this.#touchIsMouse,
         // Once the match is drawn.
         onFind: () => requestAnimationFrame(() => requestAnimationFrame(() => this.#uncoverMatch())),
         // Terminal output chooses link addresses. The bar for a tapped link has
@@ -345,6 +347,16 @@ export class BloodtermAdapter {
 
   search(open: boolean): void {
     if (open) this.#terminal?.openFind(); else this.#terminal?.closeFind();
+  }
+
+  // Whether a touch only does what a mouse would, or also opens the keyboard. The
+  // focus then opens it at once, or lets another keyboard go on typing. An open one
+  // closes for certain only when the focus leaves.
+  touchAsMouse(on: boolean): void {
+    this.#touchIsMouse = on;
+    if (this.#host?.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    this.#terminal?.setOptions({ touchKeyboard: !on });
+    this.focus();
   }
 
   focus(): void {

@@ -949,7 +949,7 @@ export class ReaderView {
   }
 }
 
-type ReaderIcon = "close" | "paperclip" | "phone" | "search" | "send" | "terminal";
+type ReaderIcon = "close" | "keyboard" | "mouse" | "paperclip" | "phone" | "search" | "send" | "terminal";
 
 function setControlLabel(button: HTMLButtonElement, label: string): void {
   button.setAttribute("aria-label", label);
@@ -970,6 +970,8 @@ export function setIconButton(button: HTMLButtonElement, label: string, iconName
   const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
   path.setAttribute("d", ({
     close: "M18 6 6 18M6 6l12 12",
+    keyboard: "M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1ZM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10",
+    mouse: "M12 2a6 6 0 0 1 6 6v8a6 6 0 0 1-12 0V8a6 6 0 0 1 6-6ZM12 6v4",
     search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14ZM20.5 20.5 16 16",
     paperclip: "m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5",
     send: "M22 2 11 13M22 2l-7 20-4-9-9-4 20-7Z",

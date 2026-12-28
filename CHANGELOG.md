@@ -11,6 +11,7 @@ All notable changes to Shepherdr are recorded here. The format follows [Keep a C
 - The buttons **Message** and **Send keys** are now called **Msg** and **Keys**, so more shortcuts fit on a phone.
 - The full terminal is now drawn by [bloodterm](https://www.npmjs.com/package/bloodterm) instead of xterm.js. In the Herdr app's terminals it keeps 50,000 lines instead of 10,000. Letters stand a little closer, so more fits in a row. A long conversation shows sooner. After an update, the first visit loads more, and later ones less.
 - On a phone, holding a finger on the terminal's text selects a word, and two fingers change the text size. Tapping a link shows its address with **Open** and **Copy** beside it. Addresses written as plain text are links too.
+- On a phone, the keyboard button below the full terminal decides what a touch does: open the keyboard, or only click as a mouse would.
 - The full terminal shows pictures that programs draw, and **Latest ↓** when you have scrolled up. The magnifying glass at the top searches its text, as do **Ctrl+Shift+F** and, on a Mac, **Cmd+F**.
 - **Settings** no longer has **Screen reader support in the full terminal**. Screen readers always work there now, and emoji, suggestions and dictation arrive too.
 

@@ -100,6 +100,10 @@ export class TerminalPage {
   // Opens and closes the terminal's own search. Reader has none.
   #search: HTMLButtonElement;
   #searching = false;
+  // Switches what touching the terminal does: open the keyboard, or only what a
+  // mouse would. Nothing remembers it for the next visit.
+  #mouse: HTMLButtonElement | undefined;
+  #touchIsMouse = false;
   #shortcuts: HTMLButtonElement[] = [];
   #keysSheet: KeysSheet | undefined;
   #linkSheet: LinkSheet;
@@ -699,6 +703,14 @@ export class TerminalPage {
     const controls = this.#commandBar;
     controls.setAttribute("aria-label", "Terminal commands");
     if (this.#message) controls.append(this.#message);
+    if (this.#mobile) {
+      this.#mouse = action("", () => {
+        this.#touchIsMouse = !this.#touchIsMouse;
+        this.#present();
+        this.#terminal.touchAsMouse(this.#touchIsMouse);
+      }, "terminal-write-text terminal-view-toggle");
+      controls.append(this.#mouse);
+    }
     const sendKeys = action("Keys", () => this.#keysSheet?.open(), "terminal-send-keys");
     const enter = action("Enter", () => this.#sendKey({ base: "enter" }));
     enter.setAttribute("aria-label", "Enter");
@@ -916,6 +928,11 @@ export class TerminalPage {
     this.#terminalMount.style.pointerEvents = this.#readerVisible ? "none" : "auto";
     if (this.#toggle) setIconButton(this.#toggle, this.#readerVisible ? "Full terminal" : "Reader", this.#readerVisible ? "terminal" : "phone");
     if (this.#message) nameMessageAction(this.#message, this.#readerVisible);
+    if (this.#mouse) {
+      setIconButton(this.#mouse, "Use touch as a mouse", this.#touchIsMouse ? "mouse" : "keyboard");
+      this.#mouse.setAttribute("aria-pressed", String(this.#touchIsMouse));
+      this.#mouse.hidden = this.#readerVisible;
+    }
     if (this.#readerVisible && this.#searching) this.#terminal.search(false);
     this.#terminal.setInputEnabled(this.#canType());
   }

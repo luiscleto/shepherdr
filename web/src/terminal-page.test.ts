@@ -568,7 +568,7 @@ function pageBrowser(t: test.TestContext, mobile: boolean, savedShortcuts?: stri
     (globalThis as Record<string, unknown>)[key] = value;
   }
   let events: TerminalAdapterEvents;
-  for (const method of ["mount", "fit", "destroy", "replace", "write", "focus", "receiveDimensions", "search", "setInputEnabled"]) {
+  for (const method of ["mount", "fit", "destroy", "replace", "write", "focus", "receiveDimensions", "search", "setInputEnabled", "touchAsMouse"]) {
     t.mock.method(BloodtermAdapter.prototype, method, method === "mount" ? async (_host: HTMLElement, callbacks: TerminalAdapterEvents) => {
       events = callbacks;
       callbacks.onResize({ cols: 40, rows: 20 });
@@ -656,7 +656,7 @@ const closes: Array<[string, (page: ReturnType<typeof pageBrowser>) => void | ((
   }],
 ];
 // What the page asked of the adapter since the last look.
-const askedOf = (method: "focus" | "search") => {
+const askedOf = (method: "focus" | "search" | "touchAsMouse") => {
   const { mock } = BloodtermAdapter.prototype[method] as { mock: { calls: Array<{ arguments: unknown[] }>; resetCalls(): void } };
   const calls = mock.calls.map(call => String(call.arguments[0]));
   mock.resetCalls();
@@ -844,6 +844,20 @@ test("the terminal's search opens and closes from the page, says so, and what it
   assert.equal(sent.join(""), "");
 });
 
+test("a touch opens the keyboard, or only does what a mouse would", async t => {
+  const { adapter, box, browser } = await realAdapter(t, { touch: true });
+  const focused = () => browser.document.activeElement === box as unknown;
+  adapter.setInputEnabled(true);
+  adapter.focus();
+  assert.equal(`${focused()} ${box.inputMode}`, "true ");
+  let left = 0;
+  box.addEventListener("blur", () => left++);
+  adapter.touchAsMouse(true);
+  assert.equal(`${focused()} ${box.inputMode} ${left}`, "true none 1");
+  adapter.touchAsMouse(false);
+  assert.equal(`${focused()} ${box.inputMode} ${left}`, "true  2");
+});
+
 test("Search stands before More, follows the terminal's search, and Reader has none", async t => {
   const pass = passing(t);
   const { drawn, events, host, sockets, browser } = pageBrowser(t, true, undefined, "core");
@@ -877,11 +891,43 @@ test("Search stands before More, follows the terminal's search, and Reader has n
   assert.equal(says(), "true false false");
 });
 
-test("a computer has Search, and connecting again leaves the search its focus", async t => {
+test("touch can be a mouse in the phone's full terminal, until its page is left", async t => {
+  const pass = passing(t);
+  const tap = (button: HTMLElement, drawn: () => void) => { drawn(); pass(600); button.click(); };
+  const { drawn, host, page, sockets } = pageBrowser(t, true, undefined, "core");
+  await tick(); sockets[0].frame();
+  tap(named(host, "Full terminal"), drawn);
+  const mouse = named(host, "Use touch as a mouse");
+  const says = () => `${mouse.hidden} ${mouse.getAttribute("aria-pressed")} ${askedOf("touchAsMouse")}`;
+  const row = () => Array.from(host.querySelectorAll<HTMLButtonElement>(".terminal-command-bar button:not([hidden])"), button => button.getAttribute("aria-label") ?? button.textContent).slice(0, 4).join("|");
+  assert.equal(row(), "Attach files|Use touch as a mouse|Keys|Release");
+  assert.equal(says(), "false false ");
+  const drawing = mouse.querySelector("path")!.getAttribute("d");
+  tap(mouse, drawn);
+  assert.equal(says(), "false true true");
+  assert.equal(mouse.querySelector("path")!.getAttribute("d") === drawing, false);
+  tap(named(host, "Reader"), drawn);
+  assert.equal(says(), "true true ");
+  assert.equal(row(), "Msg, write a message|Keys|Release|Esc");
+  tap(named(host, "Full terminal"), drawn);
+  assert.equal(says(), "false true ");
+  tap(mouse, drawn);
+  assert.equal(says(), "false false false");
+  tap(mouse, drawn);
+  assert.equal(says(), "false true true");
+  page.destroy();
+  const next = new TerminalPage(host, { herdr: "core", paneID: "trial:p1", terminalID: "term-trial", workspaceID: "trial", title: "Trial" }, { onHome() {} });
+  await tick();
+  assert.equal(`${named(host, "Reader") !== undefined} ${named(host, "Use touch as a mouse").getAttribute("aria-pressed")} ${askedOf("touchAsMouse")}`, "true false ");
+  next.destroy();
+});
+
+test("a computer has Search and no switch for touch, and connecting again leaves the search its focus", async t => {
   const pass = passing(t);
   const { drawn, events, host, sockets, browser } = pageBrowser(t, false, undefined, "core");
   await tick(); sockets[0].frame();
   assert.equal(host.querySelectorAll('[aria-label="Search"]').length, 1);
+  assert.equal(host.querySelectorAll('[aria-label="Use touch as a mouse"]').length, 0);
   const box = browser.document.createElement("input");
   host.querySelector(".terminal-full-mount")!.append(box as unknown as Node);
   box.focus();
