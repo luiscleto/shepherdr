@@ -108,7 +108,7 @@ Once you decide, `docs/ui-direction.md` needs a short section on themes. It is a
 
 ## D8. Installing from source
 
-**Why it matters.** `go install github.com/luiscleto/shepherdr@latest` can't work for a Blood program. Building it yourself would need Blood 0.0.23 and a recent Clang instead of Go and Node.js.
+**Why it matters.** `go install github.com/luiscleto/shepherdr@latest` can't work for a Blood program. Building it yourself would need Blood, in the version that [Bloodhound's README](../../blood/README.md) names, and a recent Clang instead of Go and Node.js.
 
 **Recommendation:** offer the ready-made files and build instructions, and drop `go install`. It keeps giving the last Go version. This matters only if you choose to release.
 
