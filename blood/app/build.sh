@@ -32,6 +32,26 @@ fi
 if [ -n "${RELEASE:-}" ]; then
 	printf 'namespace app\nconst RELEASE: str = "%s"\nconst BUILD: str = "%s"\n' "$RELEASE" "$BUILD" >app/release.blood
 fi
+# Clang 23.1.0 to 23.1.6 can get a loop wrong when it turns it into vector instructions, so with
+# those it doesn't. The page is built for size, which leaves such loops alone. Without BLOOD_CC,
+# Blood takes the newest clang-NN there is, or else clang. If it finds libLLVM, it uses that instead,
+# and this doesn't see a faulty one: the README says what to do.
+if [ -z "${BLOOD_CC:-}" ]; then
+	cc=clang n=16
+	while [ $n -le 40 ]; do
+		! command -v "clang-$n" >/dev/null || cc=clang-$n
+		n=$((n + 1))
+	done
+	case $("$cc" --version 2>/dev/null | sed 1q) in
+	Apple*) ;;
+	*"clang version 23.1."[0-6] | *"clang version 23.1."[0-6][!0-9]*)
+		mkdir "$out/cc"
+		printf '#!/bin/sh\nexec "%s" -fno-vectorize "$@"\n' "$(command -v "$cc")" >"$out/cc/clang"
+		chmod +x "$out/cc/clang"
+		export BLOOD_CC="$out/cc/clang"
+		;;
+	esac
+fi
 "$blood" build app.keep.main -o "$out/keep"
 "$blood" build app.gzip.main -o "$out/gzip"
 (cd tools && "$blood" build embed.main -o "$out/embed")
