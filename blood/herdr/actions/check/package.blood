@@ -13,7 +13,7 @@ Package {
         Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
         Dep { name: "herdr.tui", caps: [.Clock, .Fs, .Net, .Scheduler] }
         Dep { name: "terminal.core", caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
-        Dep { name: "terminal.core.check", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "terminal.core.check.shared", caps: [.Clock, .Fs, .Net, .Scheduler] }
         Dep { name: "terminal.tui.child", caps: [.Process], allow_ffi: true }
     ]
 }

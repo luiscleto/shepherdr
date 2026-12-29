@@ -74,7 +74,7 @@ priv struct Last { version: i64, last: i64 }
 fn file_name(number: i64) -> str { "$number.json" }
 
 /// Reads a file that Shepherdr wrote. What follows the first value is ignored, as before.
-fn read_json<T: core.json.Data>(folder: core.folder.Folder, name: str, go: str) -> T needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
+fn read_json<T: core.json.Data + std.Storable>(folder: core.folder.Folder, name: str, go: str) -> T needs { core.folder.Folders, core.owner.Owner, std.sys.Fs } fails { Broken } {
     let data = read_file(folder, name)?
     core.json.read<T>(data.view_of(), .Strict) catch { f => fail broken(f.text(data.view_of(), .Strict, go)) }
 }

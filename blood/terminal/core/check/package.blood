@@ -9,5 +9,6 @@ Package {
         Dep { name: "core", caps: [] }
         Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
         Dep { name: "terminal.core", caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
+        Dep { name: "terminal.core.check.shared", caps: [.Clock, .Fs, .Net, .Scheduler] }
     ]
 }

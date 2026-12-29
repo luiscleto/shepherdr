@@ -243,7 +243,7 @@ priv fn body_of(payload: [u8]) -> str {
     text[at + 2..text.len()].clone()
 }
 
-priv fn again<T: core.json.Data>(body: str, form: core.json.Form) -> str {
+priv fn again<T: core.json.Data + std.Storable>(body: str, form: core.json.Form) -> str {
     let x: T = core.json.read(body, .Exact) catch { f => return "refused: ${f.text(body, .Exact, "")}" }
     core.text.owned((core.json.write(x, form) ?? std.bytes.Bytes.new()).view_of())
 }

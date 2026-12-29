@@ -359,7 +359,7 @@ priv fn answer(store: Store, desk: Desk, number: u64, move fd: std.os.Fd, until:
     if stored.len() > 0 { Listener.shared(stored) }
 }
 
-priv fn read_line<T: core.json.Data>(mut t: Talk, ns: u64) -> Option<T> needs { std.sys.Net, std.sys.Poll } {
+priv fn read_line<T: core.json.Data + std.Storable>(mut t: Talk, ns: u64) -> Option<T> needs { std.sys.Net, std.sys.Poll } {
     let line = t.line(ns, LONGEST_LINE) ?? return .None
     try core.json.read<T>(line, .Whole)
 }

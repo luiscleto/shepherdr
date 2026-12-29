@@ -8,9 +8,9 @@ priv fn gets_packed(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, so
     let client = std.sync.Shared.new(herdr.core.Client.new(socket, herdr.core.REPLY_LIMIT))
     let sizes = std.sync.Shared.new_mutex(terminal.core.Sizes.new())
     let controllers = std.sync.Shared.new_mutex(terminal.core.Controllers.new())
-    let door = Door.new()
+    let door = terminal.core.check.shared.Door.new()
     let v = std.sync.Shared.new(Visit.new(0))
-    provide { Quiet(), SignedIn(door) } {
+    provide { Quiet(), terminal.core.check.shared.SignedIn(door) } {
         scope {
             let stream = fork {
                 v.with { v => client.with { c => terminal.core.run(c, board, sizes, controllers, packing, target, "me", false, terminal.core.Size { cols: 90, rows: 24 }, true, v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
@@ -18,14 +18,14 @@ priv fn gets_packed(board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, so
             let page = fork { v.with { v => v.write(door) } }
             let end = std.sync.wait_clock_ns() + 1_000_000_000
             while std.sync.wait_clock_ns() < end && v.with({ v => v.packed.load(.Acquire) }) == 0 { std.tasks.sleep(std.time.millis(1)) ?? break }
-            let _ = Door.sign_out(door, { || () })
+            let _ = terminal.core.check.shared.Door.sign_out(door, { || () })
             stream.join_ok()
             page.join_ok()
         }
     }
     let got = v.with { v => v.packed.load(.Acquire) } > 0
     v.release_with { move v => v.release() }
-    Door.release(move door)
+    terminal.core.check.shared.Door.release(move door)
     sizes.release_mutex()
     controllers.release_mutex_with { move c => c.release() }
     client.release()

@@ -50,7 +50,7 @@ struct App {
     changes: herdr.tui.Client
     boards: Boards
     pages: Vec<Page>
-    door: std.sync.Shared<std.sync.Mutex<terminal.core.check.Door>>
+    door: std.sync.Shared<std.sync.Mutex<terminal.core.check.shared.Door>>
     out: std.sync.Shared<std.sync.Mutex<u64>>
 }
 
@@ -120,7 +120,7 @@ priv fn App.page(a: App, n: u64) needs { std.sys.Stdio, std.tasks.Tasks } {
         let slow = a.pages[n].slowness()
         if slow > 0 { std.tasks.sleep(std.time.millis(slow.to_i64())) ?? break }
         if a.pages[n].is_hung_up() { break }
-        if m.signed_out { a.show(n, m) } else if !terminal.core.check.Door.guard(a.door, { || a.show(n, m) }) { break }
+        if m.signed_out { a.show(n, m) } else if !terminal.core.check.shared.Door.guard(a.door, { || a.show(n, m) }) { break }
         let _ = p.wrote.try_send(())
     }
     p.wrote.close()
@@ -239,7 +239,7 @@ pub fn main() -> u8 {
         }
         let out = std.sync.Shared.new_mutex(0u64)
         let app = std.sync.Shared.new(App {
-            client: herdr.core.Client.new(args[1], herdr.core.REPLY_LIMIT), bridges, changes: herdr.tui.Client.new(args[0], herdr.core.REPLY_LIMIT), boards: boards.share(), pages, door: terminal.core.check.Door.new(), out: out.share()
+            client: herdr.core.Client.new(args[1], herdr.core.REPLY_LIMIT), bridges, changes: herdr.tui.Client.new(args[0], herdr.core.REPLY_LIMIT), boards: boards.share(), pages, door: terminal.core.check.shared.Door.new(), out: out.share()
         })
         provide { Log() } {
             scope {
@@ -258,11 +258,11 @@ pub fn main() -> u8 {
                         input.consume(end + 1)
                         let (order, rest) = word(line)
                         if order == "expire" {
-                            app.with { a => terminal.core.check.Door.expire(a.door) }
+                            app.with { a => terminal.core.check.shared.Door.expire(a.door) }
                             continue
                         }
                         if order == "signout" {
-                            tasks.push_linear(fork { app.with { a => a.say("signout ${terminal.core.check.Door.sign_out(a.door, { || () }) / 1_000_000}") } })
+                            tasks.push_linear(fork { app.with { a => a.say("signout ${terminal.core.check.shared.Door.sign_out(a.door, { || () }) / 1_000_000}") } })
                             continue
                         }
                         let (number, text) = word(rest)
@@ -270,12 +270,12 @@ pub fn main() -> u8 {
                         if n >= PAGES { continue }
                         app.with { a => a.obey(order, n, text) }
                         if order == "open" {
-                            tasks.push_linear(fork { app.with { a => provide { terminal.core.check.SignedIn(a.door) } { a.terminal(n) } } })
+                            tasks.push_linear(fork { app.with { a => provide { terminal.core.check.shared.SignedIn(a.door) } { a.terminal(n) } } })
                             tasks.push_linear(fork { app.with { a => a.page(n) } })
                         }
                         if order == "change" { tasks.push_linear(fork { app.with { a => a.change(n) } }) }
-                        if order == "batch" { tasks.push_linear(fork { app.with { a => provide { terminal.core.check.SignedIn(a.door) } { a.batch(n) } } }) }
-                        if order == "read" { tasks.push_linear(fork { app.with { a => provide { terminal.core.check.SignedIn(a.door) } { a.read(n) } } }) }
+                        if order == "batch" { tasks.push_linear(fork { app.with { a => provide { terminal.core.check.shared.SignedIn(a.door) } { a.batch(n) } } }) }
+                        if order == "read" { tasks.push_linear(fork { app.with { a => provide { terminal.core.check.shared.SignedIn(a.door) } { a.read(n) } } }) }
                     }
                 }
                 app.with { a => for i in 0..PAGES { a.pages[i].wrote.close() } }
@@ -286,7 +286,7 @@ pub fn main() -> u8 {
         }
         app.release_with { move a =>
             let App { client: _, bridges, changes: _, boards, pages, door, out } = move a
-            terminal.core.check.Door.release(move door)
+            terminal.core.check.shared.Door.release(move door)
             out.release_mutex()
             boards.release()
             bridges.drain_with { move b => b.release() }

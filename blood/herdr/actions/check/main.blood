@@ -27,7 +27,7 @@ struct Side {
     actions: herdr.actions.Actions
     tui: std.sync.Shared<std.sync.Mutex<herdr.tui.Board>>
     core_board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>
-    door: std.sync.Shared<std.sync.Mutex<terminal.core.check.Door>>
+    door: std.sync.Shared<std.sync.Mutex<terminal.core.check.shared.Door>>
     /// Each order's task takes one.
     lines: std.sync.Channel<str>
 }
@@ -65,7 +65,7 @@ pub fn main() -> u8 {
                 tui: herdr.actions.Tui.new(herdr.tui.Client.new(args[0], herdr.core.REPLY_LIMIT), args[2])
                 core: [herdr.actions.Core.new(herdr.core.Client.new(args[1], herdr.core.REPLY_LIMIT), move app, args[2])]
             }
-            tui: herdr.tui.Board.new(true), core_board: herdr.core.Board.new(true), door: terminal.core.check.Door.new(), lines: std.sync.Channel.new<str>(1000)
+            tui: herdr.tui.Board.new(true), core_board: herdr.core.Board.new(true), door: terminal.core.check.shared.Door.new(), lines: std.sync.Channel.new<str>(1000)
         })
         scope {
             let home = fork { provide { CoreListener() } { side.with { s => herdr.core.follow(s.core_board, herdr.core.Client.new(args[1], herdr.core.REPLY_LIMIT), args[2]) } } }
@@ -82,10 +82,10 @@ pub fn main() -> u8 {
                         side.with { s =>
                             let line = s.lines.recv() ?? ""
                             if line == "signout" {
-                                let _ = terminal.core.check.Door.sign_out(s.door, { || () })
+                                let _ = terminal.core.check.shared.Door.sign_out(s.door, { || () })
                                 std.sys.Stdio.write_out(std.bytes.of_str("signout\n")) ?? ()
                             } else {
-                                provide { terminal.core.check.SignedIn(s.door) } { s.act(line) }
+                                provide { terminal.core.check.shared.SignedIn(s.door) } { s.act(line) }
                             }
                         }
                     })
@@ -99,7 +99,7 @@ pub fn main() -> u8 {
             let Side { actions: _, tui, core_board, door, lines } = move s
             herdr.tui.Board.release(move tui)
             herdr.core.Board.release(move core_board)
-            terminal.core.check.Door.release(move door)
+            terminal.core.check.shared.Door.release(move door)
             lines.release()
         }
         0

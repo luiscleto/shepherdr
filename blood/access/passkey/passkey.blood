@@ -103,7 +103,7 @@ priv struct Made {
 @derive(Eq, Show)
 pub struct Site { name: str, authority: str }
 
-priv fn read_message<T: core.json.Data>(body: [u8]) -> core.model.sign_in.Passkey<T> fails { Refusal } {
+priv fn read_message<T: core.json.Data + std.Storable>(body: [u8]) -> core.model.sign_in.Passkey<T> fails { Refusal } {
     let p: core.model.sign_in.Passkey<T> = core.model.sign_in.read_passkey(body) ?? fail .Unreadable
     let id = core.text.Base64.read(.RawUrl, p.id) ?? fail .Unreadable
     if id.len() == 0 || p.kind != "public-key" || id != p.raw_id.bytes { fail .Unreadable }

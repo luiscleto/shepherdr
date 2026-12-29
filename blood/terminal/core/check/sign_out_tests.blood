@@ -33,12 +33,12 @@ fn Visit.new(takes_ns: u64) -> Visit {
     }
 }
 
-fn Visit.write(v: Visit, door: std.sync.Shared<std.sync.Mutex<Door>>) needs { std.tasks.Tasks } {
+fn Visit.write(v: Visit, door: std.sync.Shared<std.sync.Mutex<terminal.core.check.shared.Door>>) needs { std.tasks.Tasks } {
     while (try v.to_page.recv()) is .Ok(m) {
         if m.bytes.len() > 0 && m.bytes[0] & 2 != 0 { let _ = v.packed.fetch_add(1, .Relaxed) }
         if m.text.starts_with("{\"handle\":\"") { v.handle.with { mut h => h = m.text[11..75].clone() } }
         if v.takes_ns > 0 { std.tasks.sleep(std.time.nanos(v.takes_ns)) ?? break }
-        if v.hung_up.load(.Acquire) || !Door.guard(door, { || { let _ = v.messages.fetch_add(1, .Relaxed) } }) { break }
+        if v.hung_up.load(.Acquire) || !terminal.core.check.shared.Door.guard(door, { || { let _ = v.messages.fetch_add(1, .Relaxed) } }) { break }
         let _ = v.wrote.try_send(())
     }
     v.wrote.close()
@@ -68,7 +68,7 @@ priv fn Visit.say(v: Visit, text: str) { let _ = v.from_page.try_send(std.bytes.
 const KEY: str = "{\"type\":\"terminal.send-key\",\"request_id\":4,\"key\":{\"base\":\"enter\",\"ctrl\":false,\"alt\":false,\"shift\":false,\"super\":false}}"
 
 /// Something that a page says.
-priv fn anything(mut d: terminal.core.check.fuzz.Dice) -> str {
+priv fn anything(mut d: terminal.core.check.shared.Dice) -> str {
     match d.below(6) {
         0 => "{\"type\":\"terminal.input\",\"request_id\":1,\"text\":\"${"paste ".repeat(d.below(100_000))}\"}"
         1 => "{\"type\":\"terminal.input\",\"request_id\":2,\"text\":\"x\"}"
@@ -83,17 +83,17 @@ priv fn anything(mut d: terminal.core.check.fuzz.Dice) -> str {
 priv struct Outcome { late: Vec<str>, took_ns: u64, open: u64, owed: u64, hung_up: bool, messages: u64, typed: u64 }
 
 /// One page, which is signed out after `for_ns`.
-priv fn visit(wires: std.sync.Shared<Wires>, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, socket: str, mut d: terminal.core.check.fuzz.Dice, takes_ns: u64, slow: bool, for_ns: u64) -> Option<Outcome> needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
+priv fn visit(wires: std.sync.Shared<Wires>, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, socket: str, mut d: terminal.core.check.shared.Dice, takes_ns: u64, slow: bool, for_ns: u64) -> Option<Outcome> needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Unix, std.tasks.Tasks } {
     let target = terminal.core.find(board, "t1", "c:t1")?
     let client = std.sync.Shared.new(herdr.core.Client.new(socket, herdr.core.REPLY_LIMIT))
     let sizes = std.sync.Shared.new_mutex(terminal.core.Sizes.new())
     let controllers = std.sync.Shared.new_mutex(terminal.core.Controllers.new())
     let packing = std.sync.Shared.new_mutex(terminal.core.Packing.new(true))
-    let door = Door.new()
+    let door = terminal.core.check.shared.Door.new()
     let v = std.sync.Shared.new(Visit.new(takes_ns))
     let outcome = Outcome { late: [], took_ns: 0, open: 0, owed: 0, hung_up: false, messages: 0, typed: 0 }
     let reads = d.below(4) == 0
-    provide { Quiet(), SignedIn(door) } {
+    provide { Quiet(), terminal.core.check.shared.SignedIn(door) } {
         scope {
             let stream = fork {
                 v.with { v => client.with { c => terminal.core.run(c, board, sizes, controllers, packing, target, "me", true, terminal.core.Size { cols: 90, rows: 24 }, true, v.from_page, v.wrote, v.to_page, { || () }, { || v.hang_up() }) } }
@@ -109,7 +109,7 @@ priv fn visit(wires: std.sync.Shared<Wires>, board: std.sync.Shared<std.sync.Mut
             }
             // Sometimes all that was said is done, and nothing but the signal can wake the stream.
             if d.below(8) == 0 { std.tasks.sleep(std.time.millis(100)) ?? () }
-            outcome.took_ns = Door.sign_out(door, { || wires.with { w => w.draw_line() } })
+            outcome.took_ns = terminal.core.check.shared.Door.sign_out(door, { || wires.with { w => w.draw_line() } })
             outcome.owed = wires.with { w => w.owed.load(.Acquire) }
             // Once more, so that the fake has seen every end.
             wires.with { w => w.draw_line() }
@@ -126,7 +126,7 @@ priv fn visit(wires: std.sync.Shared<Wires>, board: std.sync.Shared<std.sync.Mut
     outcome.typed = v.with { v => v.typed.load(.Acquire) }
     outcome.late = wires.with { w => w.late.with { mut all => std.mem.replace(mut all, []) } }
     v.release_with { move v => v.release() }
-    Door.release(move door)
+    terminal.core.check.shared.Door.release(move door)
     sizes.release_mutex()
     packing.release_mutex()
     controllers.release_mutex_with { move c => c.release() }
@@ -153,7 +153,7 @@ priv fn sign_out_often(rounds: u64, seed: u64, mute: bool) -> Report needs { std
             for _ in 0..500 { if terminal.core.find(board, "t1", "c:t1") is .None { std.tasks.sleep(std.time.millis(10)) ?? break } }
             let w = wires.share()
             w.with { w => w.mute.store(mute, .Release) }
-            let d = terminal.core.check.fuzz.Dice.of(seed + 7)
+            let d = terminal.core.check.shared.Dice.of(seed + 7)
             for round in 0..rounds {
                 let takes_ns: u64 = if d.below(3) == 0 { 5_000_000 } else { 0 }
                 let slow = d.below(3) == 0

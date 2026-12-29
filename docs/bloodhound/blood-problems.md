@@ -1,6 +1,6 @@
 # Problems found in Blood
 
-Bloodhound uses Blood 0.0.25. With 0.0.25, 36 is solved, and so is one row of the first table in 15; the rest is still so, as far as we checked. We looked up 5, 22, 27, 32, 33, 34, 39 and 42 only in Blood's source, and didn't try 16, 19 and 40 again. Each one has the smallest case we have and what we do instead. Nothing has been reported to the Blood project; that is up to the human.
+Bloodhound uses Blood 0.0.26. With it, 11, 36 and 37 are solved, and so is one row of the first table in 15; the rest is still so, as far as we checked. 45 and 46 are new. We looked up 5, 22, 27, 32, 33, 34, 39 and 42 only in Blood's source, and didn't try 15, 16, 19 and 40 again. Each one has the smallest case we have and what we do instead. Nothing has been reported to the Blood project; that is up to the human.
 
 ## 1. Constant bytes can be returned only if they are valid text
 
@@ -72,11 +72,9 @@ With `std.sys.MemFs`, writing `/in/a\b.txt` fails with "No such file or director
 
 **Instead:** test such names on a real disk.
 
-## 11. A package that isn't declared as a dependency half works
+## 11. Solved: a package that isn't declared as a dependency half worked
 
-With `pub struct x.A { n: u64 }` and `pub fn x.A.twice(a: x.A) -> u64` in package `x`, another package of the workspace can use `x.A` and call `x.A.twice(v)` without naming `x` in its `deps`. Only `v.twice()` fails, with "no method `.twice` on `x.A`". If the method has the name of one in `std`, the error is about that one instead, such as "expected 1 argument, got 2". Nothing mentions the missing dependency.
-
-**Instead:** when a method isn't found, look at `deps` first: `deps: [Dep { name: "core", caps: [] }]`.
+Up to 0.0.25, a package could use another one's types and functions without naming it in its `deps`, and only calls like `v.twice()` failed, for a reason that wasn't named. 0.0.26 refuses the first use and says which line `deps` needs: "add `Dep { name: "x" }`".
 
 ## 12. Blood's Unicode rules are a version ahead of Go's
 
@@ -341,11 +339,11 @@ With 0.0.25 the whole program builds without `--lto`, also with `BLOOD_CC`. Trie
 
 **Still so:** `scripts/release/package.sh` builds that target with `--lto full`, on an Apple silicon Mac. A program without it hasn't run on a Mac yet.
 
-## 37. Each new cache folder needs `blood pkg fetch` first
+## 37. Solved: each new cache folder needed `blood pkg fetch` first
 
-`blood build` refuses a workspace with official packages until `blood pkg fetch` has run with the same cache folder: "official dependency … cannot be verified against repository workspace.blood; run blood pkg fetch". A second copy of the workspace needs nothing more.
+Up to 0.0.25, `blood build` refused a workspace with official packages until `blood pkg fetch` had run with the same cache folder. 0.0.26 gets them by itself.
 
-**Instead:** `scripts/release/toolchain.sh` does it, and `pkg fetch` checks what it gets against `package.lock`.
+**Still so:** `scripts/release/toolchain.sh` runs `pkg fetch`, so that a release gets everything in one step, checked against `package.lock`.
 
 ## 38. Two `blood check` at a time in one workspace stop each other
 
@@ -400,3 +398,21 @@ fn each(all: Vec<File>) { for f in all.clone() { ask([f.id]) } }      // refused
 New in 0.0.25; 0.0.23 accepted it. The same goes for a part of a value that a `match` or an `if … is` took apart. The message names the right line and says that the value must be owned.
 
 **Instead:** `f.id.clone()`.
+
+## 45. A generic function can't change its own value without `std.Storable`
+
+```blood
+trait Fills { fn empty() -> Self
+    fn fill(mut x: Self) }
+fn made<T: Fills>() -> T { let x = T.empty(); T.fill(mut x); x }      // refused: cannot_mutate_immutable_borrow
+```
+
+New in 0.0.26, for any `T` that could be a view. The message says what to add, but only one function deep: each caller is refused in turn, and `blood rewrite` doesn't add it. A trait can't have the bound itself (`trait Fills: std.Storable`), and with two bounds `T.empty()` must be written `Fills.empty<T>()`.
+
+**Instead:** `T: Fills + std.Storable` on every function between. `blood check --all-errors` lists more of them at once.
+
+## 46. A program's package can't be another one's dependency
+
+If any package of the workspace lists `x` in its `deps`, `x.main` may no longer provide `std.sys.Host`: "only a program root grants it". New in 0.0.26; 0.0.25 accepted it.
+
+**Instead:** what a check shares with others is a package of its own, `blood/terminal/core/check/shared`.

@@ -389,7 +389,7 @@ fn Page.passkey_came(mut p: Page, key: u32, made: Option<page.dom.Passkey>, why:
 
 /// What the browser gave, for the server.
 @derive(core.json.Data)
-priv struct Given<T> {
+priv struct Given<T: std.Storable> {
     id: str
     @core.json.Data(name: "rawId") raw_id: core.json.UrlBytes
     @core.json.Data(name: "type") kind: str
@@ -435,7 +435,7 @@ priv fn signed_body(k: page.dom.Passkey) -> Option<str> {
 }
 
 /// `.None` if what the browser says of extensions isn't JSON.
-priv fn given<T: core.json.Data>(k: page.dom.Passkey, move response: T) -> Option<str> {
+priv fn given<T: core.json.Data + std.Storable>(k: page.dom.Passkey, move response: T) -> Option<str> {
     let extensions: core.json.Raw = core.json.read(k.extensions, .Whole) ?? return .None
     let out = core.json.write(Given {
         id: k.id.clone(), raw_id: core.json.UrlBytes { bytes: k.raw_id.clone() }, kind: k.kind.clone(), response: move response

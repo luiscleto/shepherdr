@@ -39,7 +39,7 @@ struct App {
     controllers: std.sync.Shared<std.sync.Mutex<terminal.core.Controllers>>
     packing: std.sync.Shared<std.sync.Mutex<terminal.core.Packing>>
     pages: Vec<Page>
-    door: std.sync.Shared<std.sync.Mutex<Door>>
+    door: std.sync.Shared<std.sync.Mutex<terminal.core.check.shared.Door>>
     out: std.sync.Shared<std.sync.Mutex<u64>>
 }
 
@@ -107,7 +107,7 @@ priv fn App.page(a: App, n: u64) needs { std.sys.Stdio, std.tasks.Tasks } {
         let slow = a.pages[n].slowness()
         if slow > 0 { std.tasks.sleep(std.time.millis(slow.to_i64())) ?? break }
         if a.pages[n].is_hung_up() { break }
-        if m.signed_out { a.show(n, m) } else if !Door.guard(a.door, { || a.show(n, m) }) { break }
+        if m.signed_out { a.show(n, m) } else if !terminal.core.check.shared.Door.guard(a.door, { || a.show(n, m) }) { break }
         let _ = p.wrote.try_send(())
     }
     p.wrote.close()
@@ -197,7 +197,7 @@ pub fn main() -> u8 {
         }
         let out = std.sync.Shared.new_mutex(0u64)
         let app = std.sync.Shared.new(App {
-            client: herdr.core.Client.new(args[0], herdr.core.REPLY_LIMIT), board: board.share(), sizes: std.sync.Shared.new_mutex(terminal.core.Sizes.new()), controllers: std.sync.Shared.new_mutex(terminal.core.Controllers.new()), packing: std.sync.Shared.new_mutex(terminal.core.Packing.new(true)), pages, door: Door.new(), out: out.share()
+            client: herdr.core.Client.new(args[0], herdr.core.REPLY_LIMIT), board: board.share(), sizes: std.sync.Shared.new_mutex(terminal.core.Sizes.new()), controllers: std.sync.Shared.new_mutex(terminal.core.Controllers.new()), packing: std.sync.Shared.new_mutex(terminal.core.Packing.new(true)), pages, door: terminal.core.check.shared.Door.new(), out: out.share()
         })
         provide { Log() } {
             scope {
@@ -217,11 +217,11 @@ pub fn main() -> u8 {
                             continue
                         }
                         if order == "expire" {
-                            app.with { a => Door.expire(a.door) }
+                            app.with { a => terminal.core.check.shared.Door.expire(a.door) }
                             continue
                         }
                         if order == "signout" {
-                            tasks.push_linear(fork { app.with { a => a.say("signout ${Door.sign_out(a.door, { || () }) / 1_000_000}") } })
+                            tasks.push_linear(fork { app.with { a => a.say("signout ${terminal.core.check.shared.Door.sign_out(a.door, { || () }) / 1_000_000}") } })
                             continue
                         }
                         let (number, text) = word(rest)
@@ -229,13 +229,13 @@ pub fn main() -> u8 {
                         if n >= PAGES { continue }
                         app.with { a => a.obey(order, n, text) }
                         if order == "open" {
-                            tasks.push_linear(fork { app.with { a => provide { SignedIn(a.door) } { a.terminal(n) } } })
+                            tasks.push_linear(fork { app.with { a => provide { terminal.core.check.shared.SignedIn(a.door) } { a.terminal(n) } } })
                             tasks.push_linear(fork { app.with { a => a.page(n) } })
                         }
                         if order == "label" { tasks.push_linear(fork { app.with { a => a.ask(n, "label") } }) }
                         if order == "run" { tasks.push_linear(fork { app.with { a => a.ask(n, "run") } }) }
                         if order == "kill" { tasks.push_linear(fork { app.with { a => a.ask(n, "kill") } }) }
-                        if order == "read" { tasks.push_linear(fork { app.with { a => provide { SignedIn(a.door) } { a.read(n) } } }) }
+                        if order == "read" { tasks.push_linear(fork { app.with { a => provide { terminal.core.check.shared.SignedIn(a.door) } { a.read(n) } } }) }
                     }
                 }
                 app.with { a => for i in 0..PAGES { a.pages[i].wrote.close() } }
@@ -246,7 +246,7 @@ pub fn main() -> u8 {
         app.release_with { move a =>
             let App { client: _, board, sizes, controllers, packing, pages, door, out } = move a
             controllers.release_mutex_with { move all => all.release() }
-            Door.release(move door)
+            terminal.core.check.shared.Door.release(move door)
             out.release_mutex()
             herdr.core.Board.release(move board)
             sizes.release_mutex()

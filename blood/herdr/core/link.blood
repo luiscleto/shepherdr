@@ -242,10 +242,10 @@ fn answer_to(value: [u8], id: u64, method: str) -> Response fails { Failure } {
 }
 
 /// Calls a method and waits for its answer.
-pub fn Client.call<P: core.json.Data, T: core.json.Data>(c: Client, mut l: Link, mut slot: std.sync.IoSlot, method: str, move params: P) -> T needs { std.sys.Net, std.sys.Poll } fails { Failure } { c.call_by(mut l, mut slot, method, move params, { mut l => try l.push() })? }
+pub fn Client.call<P: core.json.Data + std.Storable, T: core.json.Data + std.Storable>(c: Client, mut l: Link, mut slot: std.sync.IoSlot, method: str, move params: P) -> T needs { std.sys.Net, std.sys.Poll } fails { Failure } { c.call_by(mut l, mut slot, method, move params, { mut l => try l.push() })? }
 
 /// The same with `Link.value_by`.
-fn Client.call_by<P: core.json.Data, T: core.json.Data>(c: Client, mut l: Link, mut slot: std.sync.IoSlot, method: str, move params: P, send: |mut Link| -> Result<(), Failure>) -> T needs { std.sys.Net, std.sys.Poll } fails { Failure } {
+fn Client.call_by<P: core.json.Data + std.Storable, T: core.json.Data + std.Storable>(c: Client, mut l: Link, mut slot: std.sync.IoSlot, method: str, move params: P, send: |mut Link| -> Result<(), Failure>) -> T needs { std.sys.Net, std.sys.Poll } fails { Failure } {
     let id = c.next_id()
     l.out.push_bytes(request(id, method, move params)?.view_of())
     let value = l.value_by(mut slot, send) catch { f => fail f.during("read Herdr Core $method response") }

@@ -22,7 +22,7 @@ case "$target" in
 linux_amd64) options=(--target x86_64-unknown-linux-gnu) ;;
 linux_arm64) options=(--target aarch64-unknown-linux-gnu) ;;
 darwin_arm64) options=(--target aarch64-apple-darwin) ;;
-# Blood 0.0.23 couldn't build this one without --lto. 0.0.25 can, but that hasn't run on a Mac yet.
+# Blood 0.0.23 couldn't build this one without --lto. Since 0.0.25 it can, but that hasn't run on a Mac yet.
 darwin_amd64) options=(--target x86_64-apple-darwin --lto full) ;;
 *)
 	echo "unknown target $target" >&2

@@ -34,7 +34,7 @@ priv struct Tries { priv ceremonies: Vec<Ceremony>, priv counts: Vec<Count>, pri
 priv fn new_tries() -> Tries { Tries { ceremonies: [], counts: [], last_id: 0 } }
 
 /// What a browser gets to begin with.
-priv struct Begun<T> {
+priv struct Begun<T: std.Storable> {
     /// For its cookie, which the finish has to bring back.
     browser: str
     ends: core.text.Time

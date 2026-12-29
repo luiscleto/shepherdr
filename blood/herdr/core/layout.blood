@@ -52,7 +52,7 @@ priv fn is_nothing(raw: core.json.Raw) -> bool { raw.doc.len() == 0 || raw.doc[0
 
 priv fn unreadable() -> Failure { .Unfit { text: "The Herdr app's layout could not be read." } }
 
-priv fn part<T: core.json.Data>(doc: [u8]) -> T fails { Failure } { core.json.read<T>(doc, .Whole) catch { _ => fail unreadable() } }
+priv fn part<T: core.json.Data + std.Storable>(doc: [u8]) -> T fails { Failure } { core.json.read<T>(doc, .Whole) catch { _ => fail unreadable() } }
 
 /// The spaces of the document. It has none when there is no document yet.
 pub fn read_layout(document: core.json.Raw) -> Vec<Space> fails { Failure } {

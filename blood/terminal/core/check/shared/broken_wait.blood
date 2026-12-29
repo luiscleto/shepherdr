@@ -1,5 +1,5 @@
 /// A system that fails to wait, for the tests.
-namespace terminal.core.check
+namespace terminal.core.check.shared
 
 /// Which waits fail. The thread that follows a Herdr says when it has read everything, so its next
 /// wait is the one for news. From any other thread, that moment would be a guess.

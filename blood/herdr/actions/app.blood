@@ -78,7 +78,7 @@ pub fn App.window_open(a: App) -> bool needs { terminal.tui.child.Children, std.
 priv struct Trouble { error: Option<str> }
 
 /// Gives the window one command, once.
-fn App.order<P: core.json.Data, T: core.json.Data>(a: App, command: str, move args: P) -> T needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Poll } fails { herdr.core.NotDone } {
+fn App.order<P: core.json.Data, T: core.json.Data + std.Storable>(a: App, command: str, move args: P) -> T needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Poll } fails { herdr.core.NotDone } {
     let json = core.json.write(args, .Compact) catch { core.json.Unwritable { text } => fail herdr.core.NotDone { why: .Wrong { text }, sent: false } }
     let run = Run.new()
     let _ = access.session.SignIn.guard({ || run.start(a, ["do", command.clone(), core.text.owned(json.view_of())]) })

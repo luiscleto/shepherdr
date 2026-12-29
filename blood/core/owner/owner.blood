@@ -1,6 +1,6 @@
 /// Whether an open file is ours.
 ///
-/// In Blood 0.0.25 only `main` and tests may hand out `std.os.Libc`, the right to call the system
+/// In Blood 0.0.26 only `main` and tests may hand out `std.os.Libc`, the right to call the system
 /// directly, and only in a package that declares `ffi`. So a package that opens private files asks
 /// `Owner` this one question and never has that right. The program connects the two:
 ///

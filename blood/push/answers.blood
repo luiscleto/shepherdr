@@ -12,7 +12,7 @@ pub struct AskSave { pub events: Choices, pub subscription: FromBrowser }
 pub const MOST_REQUEST: u64 = 16 << 10
 
 /// Reads `{}`, `AskAbout` or `AskSave`.
-pub fn read_request<T: core.json.Data>(body: [u8]) -> T fails { Broken } {
+pub fn read_request<T: core.json.Data + std.Storable>(body: [u8]) -> T fails { Broken } {
     if body.len() > MOST_REQUEST { fail broken("the request is too large") }
     let x: T = core.json.Data.blank()
     let end = core.json.fill(mut x, body, .Strict) catch { _ => fail broken("the request can't be read") }

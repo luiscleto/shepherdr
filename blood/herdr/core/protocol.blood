@@ -113,7 +113,7 @@ pub struct Problem { message: str, data: ProblemData }
 pub struct Response { id: core.json.Raw, result: core.json.Raw, error: Option<Problem> }
 
 @derive(core.json.Data)
-pub struct Request<P> { id: u64, jsonrpc: str, method: str, params: P }
+pub struct Request<P: std.Storable> { id: u64, jsonrpc: str, method: str, params: P }
 
 /// The parameters of calls, in the order of their names, as Go writes them.
 @derive(core.json.Data)
@@ -197,15 +197,15 @@ pub struct Subscribed { channel: Option<u32> }
 pub struct Attached { channel: Option<u32>, terminal: SizeData }
 
 /// The bytes of a call, with the line break that ends it outside of frames.
-pub fn request<P: core.json.Data>(id: u64, method: str, move params: P) -> std.bytes.Bytes fails { Failure } {
+pub fn request<P: core.json.Data + std.Storable>(id: u64, method: str, move params: P) -> std.bytes.Bytes fails { Failure } {
     core.json.write(Request { id, jsonrpc: "2.0", method: method.clone(), params: move params }, .Line) catch {
         core.json.Unwritable { text } => fail .Wrong { text }
     }
 }
 
 /// What a value is, or a failure with Go's words for what is wrong with it.
-pub fn read<T: core.json.Data>(doc: [u8], how: core.json.How) -> T fails { Failure } {
-    core.json.read<T>(doc, how) catch { f => fail unread(f, doc, how, T.go()) }
+pub fn read<T: core.json.Data + std.Storable>(doc: [u8], how: core.json.How) -> T fails { Failure } {
+    core.json.read<T>(doc, how) catch { f => fail unread(f, doc, how, core.json.Data.go<T>()) }
 }
 
 /// A document that ends too early is one whose sender went away.
@@ -215,7 +215,7 @@ priv fn unread(f: core.json.Fault, doc: [u8], how: core.json.How, go: str) -> Fa
 }
 
 /// The result of an answered call.
-pub fn Response.answer<T: core.json.Data>(r: Response, method: str) -> T fails { Failure } {
+pub fn Response.answer<T: core.json.Data + std.Storable>(r: Response, method: str) -> T fails { Failure } {
     if r.error is .Some(e) { fail .Refused { code: e.data.kind.clone(), text: e.message.clone() } }
     try { read<T>(r.result.doc, .Whole)? } catch { f => fail f.during("decode Herdr Core $method response") }
 }

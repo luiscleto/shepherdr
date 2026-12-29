@@ -198,7 +198,7 @@ priv fn push_float(mut out: std.bytes.Bytes, x: f64) {
     }
 }
 
-impl<T: Data> Data for Option<T> {
+impl<T: Data + std.Storable> Data for Option<T> {
     fn write(x: Option<T>, mut w: Writer) { if x is .Some(v) { v.write(mut w) } else { w.raw("null") } }
     fn read(mut x: Option<T>, doc: [u8], mut r: Reader) -> bool {
         if !(r.how is .Exact) && r.null(doc, "") {
@@ -213,10 +213,10 @@ impl<T: Data> Data for Option<T> {
     }
     fn is_blank(x: Option<T>) -> bool { x is .None }
     fn blank() -> Option<T> { .None }
-    fn go() -> str { "*${T.go()}" }
+    fn go() -> str { "*${Data.go<T>()}" }
 }
 
-impl<T: Data> Data for Vec<T> {
+impl<T: Data + std.Storable> Data for Vec<T> {
     fn write(x: Vec<T>, mut w: Writer) {
         w.open('[')
         for each in x {
@@ -227,7 +227,7 @@ impl<T: Data> Data for Vec<T> {
     }
     fn read(mut x: Vec<T>, doc: [u8], mut r: Reader) -> bool {
         if r.peek(doc) == 'n' || r.how is .Exact { x.clear() }
-        if !r.open(doc, '[', "[]${T.go()}") { return false }
+        if !r.open(doc, '[', "[]${Data.go<T>()}") { return false }
         let n: u64 = 0
         while r.next_item(doc) {
             if n == x.len() { x.push(Data.blank()) }
@@ -239,7 +239,7 @@ impl<T: Data> Data for Vec<T> {
     }
     fn is_blank(x: Vec<T>) -> bool { x.len() == 0 }
     fn blank() -> Vec<T> { [] }
-    fn go() -> str { "[]${T.go()}" }
+    fn go() -> str { "[]${Data.go<T>()}" }
 }
 
 /// Values by name, in the order of the names' bytes, which is how Go writes a map. A tree, so
@@ -247,7 +247,7 @@ impl<T: Data> Data for Vec<T> {
 @derive(Eq, Show)
 pub struct Object<T> { entries: std.BTreeMap<str, T> }
 
-impl<T: Data> Data for Object<T> {
+impl<T: Data + std.Storable> Data for Object<T> {
     fn write(x: Object<T>, mut w: Writer) {
         w.open('{')
         x.entries.for_each(|name, value| {
@@ -258,7 +258,7 @@ impl<T: Data> Data for Object<T> {
     }
     fn read(mut x: Object<T>, doc: [u8], mut r: Reader) -> bool {
         if r.peek(doc) == 'n' || r.how is .Exact { x.entries.clear() }
-        if !r.open(doc, '{', "map[string]${T.go()}") { return false }
+        if !r.open(doc, '{', "map[string]${Data.go<T>()}") { return false }
         let entries = match move x { Object { entries: old } => old }
         while r.next_name(doc) {
             let name = core.text.owned(r.name.view_of())
@@ -271,7 +271,7 @@ impl<T: Data> Data for Object<T> {
     }
     fn is_blank(x: Object<T>) -> bool { x.entries.is_empty() }
     fn blank() -> Object<T> { Object { entries: std.BTreeMap.new() } }
-    fn go() -> str { "map[string]${T.go()}" }
+    fn go() -> str { "map[string]${Data.go<T>()}" }
 }
 
 /// A part of a document that is kept as it is written. Empty stands for `null`.

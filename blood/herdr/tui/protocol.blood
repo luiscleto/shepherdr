@@ -180,7 +180,7 @@ pub fn Snapshot.place(s: Snapshot, pane: str, terminal: str) -> Option<Place> {
 }
 
 @derive(core.json.Data)
-pub struct Request<P> { id: str, method: str, params: P }
+pub struct Request<P: std.Storable> { id: str, method: str, params: P }
 
 /// The parameters of requests, in the order today's Shepherdr writes them.
 @derive(core.json.Data)
@@ -276,8 +276,8 @@ pub fn is_event(name: str) -> bool {
 }
 
 /// What a value is, or a failure with Go's words for what is wrong with it.
-pub fn read<T: core.json.Data>(doc: [u8]) -> T fails { herdr.core.Failure } {
-    core.json.read<T>(doc, .Whole) catch { f => fail .Wrong { text: f.text(doc, .Whole, T.go()) } }
+pub fn read<T: core.json.Data + std.Storable>(doc: [u8]) -> T fails { herdr.core.Failure } {
+    core.json.read<T>(doc, .Whole) catch { f => fail .Wrong { text: f.text(doc, .Whole, core.json.Data.go<T>()) } }
 }
 
 /// Checks a version, and gives a warning for the log if it isn't one that was tried.

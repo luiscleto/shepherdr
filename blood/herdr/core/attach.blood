@@ -135,7 +135,7 @@ priv fn Attach.greeted(mut a: Attach, line: [u8]) fails { Failure } {
     }
 }
 
-priv fn Attach.ask<P: core.json.Data>(mut a: Attach, method: str, move params: P) fails { Failure } {
+priv fn Attach.ask<P: core.json.Data + std.Storable>(mut a: Attach, method: str, move params: P) fails { Failure } {
     a.last_id += 1
     let bytes = request(a.last_id, method, move params)?
     // A frame says how long it is, so the line break stays out.

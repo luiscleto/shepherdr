@@ -33,7 +33,7 @@ pub fn fill<T: Data>(mut x: T, doc: [u8], how: How) -> u64 fails { Fault } {
 }
 
 /// Reads a value. See `fill`.
-pub fn read<T: Data>(doc: [u8], how: How) -> T fails { Fault } {
+pub fn read<T: Data + std.Storable>(doc: [u8], how: How) -> T fails { Fault } {
     let x: T = Data.blank()
     fill(mut x, doc, how)?
     x

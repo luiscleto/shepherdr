@@ -39,9 +39,9 @@ fn says_closed(line: [u8]) -> bool {
     k.kind == "terminal.closed"
 }
 
-priv fn strict<T: core.json.Data>(line: [u8]) -> T fails { Bad } {
+priv fn strict<T: core.json.Data + std.Storable>(line: [u8]) -> T fails { Bad } {
     let x: T = core.json.Data.blank()
-    let end = core.json.fill(mut x, line, .Strict) catch { f => fail bad(f.text(line, .Strict, T.go())) }
+    let end = core.json.fill(mut x, line, .Strict) catch { f => fail bad(f.text(line, .Strict, core.json.Data.go<T>())) }
     if !core.json.ends(line, end) { fail bad("JSON has trailing content") }
     x
 }

@@ -80,7 +80,7 @@ test "what is new is told apart from what was there before the subscription" {
     }
 }
 
-layer HasRead(breaks: std.sync.Shared<terminal.core.check.Breaks>): herdr.tui.Listener {
+layer HasRead(breaks: std.sync.Shared<terminal.core.check.shared.Breaks>): herdr.tui.Listener {
     fn heard(s: herdr.tui.Snapshot, first: bool) {}
     fn changed() {}
     fn published(s: herdr.tui.Snapshot, first: bool) { breaks.with { b => b.has_read() } }
@@ -91,12 +91,12 @@ test "a wait that fails is a lost connection to the Herdr TUI, and is written do
         beside_a_fake() { folder, _, _ =>
             // Its own follower, whose waits can fail: the first one for news, on two connections.
             let board = herdr.tui.Board.new(true)
-            let breaks = terminal.core.check.Breaks.new([1, 1])
+            let breaks = terminal.core.check.shared.Breaks.new([1, 1])
             let told = std.sync.Shared.new_mutex<Vec<str>>([])
             let lost = false
             scope {
-                let follower = fork { provide { terminal.core.check.Breaking(breaks), terminal.core.check.WritesDown(told), HasRead(breaks) } { herdr.tui.follow(board, herdr.tui.Client.new("$folder/h", herdr.core.REPLY_LIMIT)) } }
-                lost = terminal.core.check.comes_true({ || is_live(board, 2) })
+                let follower = fork { provide { terminal.core.check.shared.Breaking(breaks), terminal.core.check.shared.WritesDown(told), HasRead(breaks) } { herdr.tui.follow(board, herdr.tui.Client.new("$folder/h", herdr.core.REPLY_LIMIT)) } }
+                lost = terminal.core.check.shared.comes_true({ || is_live(board, 2) })
                 follower.cancel()
             }
             assert lost

@@ -193,9 +193,9 @@ fn Visit.release(move v: Visit) {
     let _ = got.into_inner()
 }
 
-fn Visit.write(v: Visit, door: std.sync.Shared<std.sync.Mutex<terminal.core.check.Door>>) needs { std.tasks.Tasks } {
+fn Visit.write(v: Visit, door: std.sync.Shared<std.sync.Mutex<terminal.core.check.shared.Door>>) needs { std.tasks.Tasks } {
     while (try v.to_page.recv()) is .Ok(m) {
-        if v.hung_up.load(.Acquire) || !terminal.core.check.Door.guard(door, { || v.got.with { mut all => all.push(m.text.clone()) } }) { break }
+        if v.hung_up.load(.Acquire) || !terminal.core.check.shared.Door.guard(door, { || v.got.with { mut all => all.push(m.text.clone()) } }) { break }
         let _ = v.wrote.try_send(())
     }
     v.wrote.close()

@@ -13,7 +13,7 @@ pub struct Trust { label: str, token: str }
 pub struct Revoke { trust_id: str }
 
 /// Reads the body of a request: exactly one of these, with no other names.
-pub fn read_body<T: core.json.Data>(body: [u8]) -> Option<T> {
+pub fn read_body<T: core.json.Data + std.Storable>(body: [u8]) -> Option<T> {
     let x: T = core.json.Data.blank()
     let end = core.json.fill(mut x, body, .Strict) ?? return .None
     if core.json.ends(body, end) { .Some(x) } else { .None }
@@ -98,12 +98,12 @@ pub struct UsePasskey {
 
 /// What a browser gets to start with: `NewPasskey` to trust it, `UsePasskey` to sign in.
 @derive(core.json.Data, Eq, Show)
-pub struct Begin<T> { @core.json.Data(name: "publicKey") options: T }
+pub struct Begin<T: std.Storable> { @core.json.Data(name: "publicKey") options: T }
 
 /// What a browser made of `T`: `Made` when it is trusted, `Signed` when it signs in.
 @core.json.Data(go: "protocol.CredentialAssertionResponse")
 @derive(core.json.Data, Eq, Show)
-pub struct Passkey<T> {
+pub struct Passkey<T: std.Storable> {
     id: str
     @core.json.Data(name: "type") kind: str
     @core.json.Data(name: "rawId") raw_id: core.json.UrlBytes
@@ -134,7 +134,7 @@ pub struct Unreadable { text: str }
 /// Shepherdr asks for no extensions, and what a browser says of them can be in a form that would
 /// be refused, so that part is dropped first. The rest is written again with one of each name,
 /// in order, and read: names that differ only in case then count in that order.
-pub fn read_passkey<T: core.json.Data>(body: [u8]) -> Passkey<T> fails { Unreadable } {
+pub fn read_passkey<T: core.json.Data + std.Storable>(body: [u8]) -> Passkey<T> fails { Unreadable } {
     let all: core.json.Object<core.json.Raw> = core.json.read(body, .Whole) catch {
         f => fail Unreadable { text: f.text(body, .Whole, "map[string]jsontext.Value") }
     }

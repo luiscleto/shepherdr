@@ -20,18 +20,18 @@ priv fn script_that(does: str -> str) -> (str, bool) needs { std.sys.Env, std.sy
 @inline
 priv fn told(script: str, signed_in: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks, terminal.tui.child.Children } {
     let (path, made) = script_that { path => "[ $$1 = status ] && exit 0\n: > $path.ran\n$script" }
-    let door = terminal.core.check.Door.new()
-    if !signed_in { terminal.core.check.Door.expire(door) }
+    let door = terminal.core.check.shared.Door.new()
+    if !signed_in { terminal.core.check.shared.Door.expire(door) }
     let (tui, core_board) = (herdr.tui.Board.new(false), herdr.core.Board.new(true))
     let actions = herdr.actions.Actions {
         tui: herdr.actions.Tui.new(herdr.tui.Client.new("/nowhere/tui", 1000), "")
         core: [herdr.actions.Core.new(herdr.core.Client.new("/nowhere/core", 1000), .Some(herdr.actions.App { path: path.clone(), env: [], limit: 1000 }), "")]
     }
     let body = core.model.actions.Action.RenameSpace { space: "sp1", name: "\"; $$(x)" }.write(.Core)
-    let got = provide { Log(), terminal.core.check.SignedIn(door) } { actions.run(tui, core_board, std.bytes.of_str(body), false) }
+    let got = provide { Log(), terminal.core.check.shared.SignedIn(door) } { actions.run(tui, core_board, std.bytes.of_str(body), false) }
     herdr.tui.Board.release(move tui)
     herdr.core.Board.release(move core_board)
-    terminal.core.check.Door.release(move door)
+    terminal.core.check.shared.Door.release(move door)
     let ran = std.sys.Fs.exists("$path.ran") ?? false
     std.sys.Fs.remove(path) ?? ()
     if ran { std.sys.Fs.remove("$path.ran") ?? () }

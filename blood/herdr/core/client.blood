@@ -104,7 +104,7 @@ pub struct NotDone { why: Failure, sent: bool }
 priv fn not_done(why: Failure, sent: bool) -> NotDone { NotDone { why: why.clone(), sent: sent && !(why is .Refused { .. }) } }
 
 /// One call on a connection of its own. `send` is as in `Link.value_by`.
-priv fn Client.ask<P: core.json.Data, T: core.json.Data>(c: Client, method: str, move params: P, send: |mut Link| -> Result<(), Failure>) -> T needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { NotDone } {
+priv fn Client.ask<P: core.json.Data + std.Storable, T: core.json.Data + std.Storable>(c: Client, method: str, move params: P, send: |mut Link| -> Result<(), Failure>) -> T needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { NotDone } {
     let slot = std.sync.IoSlot.new()
     let answered: Result<T, NotDone> = try {
         let (l, _) = c.open(mut slot) catch { f => fail not_done(f, false) }

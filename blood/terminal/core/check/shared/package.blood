@@ -1,0 +1,10 @@
+/// `terminal.core.check.shared`: what the checks of the terminals and of the actions have in common.
+/// On its own, because nobody can depend on a package that is a program.
+Package {
+    name: "terminal.core.check.shared"
+    caps: [.Clock, .Fs, .Net, .Scheduler]
+    deps: [
+        Dep { name: "access.session", caps: [] }
+        Dep { name: "herdr.core", caps: [.Clock, .Fs, .Net, .Scheduler] }
+    ]
+}

@@ -182,7 +182,7 @@ priv fn Core.in_window(c: Core, board: std.sync.Shared<std.sync.Mutex<herdr.core
 }
 
 /// Gives the window one command and reads its answer.
-priv fn order<P: core.json.Data, T: core.json.Data>(app: App, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, command: str, move args: P) -> T needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Poll } fails { Stop } {
+priv fn order<P: core.json.Data, T: core.json.Data + std.Storable>(app: App, board: std.sync.Shared<std.sync.Mutex<herdr.core.Board>>, command: str, move args: P) -> T needs { access.session.SignIn, terminal.tui.child.Children, std.sys.Poll } fails { Stop } {
     app.order<P, T>(command, move args) catch { e => fail failed(board, e) }
 }
 

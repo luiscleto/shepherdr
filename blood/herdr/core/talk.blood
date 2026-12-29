@@ -32,7 +32,7 @@ pub enum Heard<T> {
 }
 
 /// Prepares to say hello, and to ask `method` with `params` after that.
-pub fn Client.begin<P: core.json.Data>(c: Client, method: str, move params: P) -> Talk fails { Failure } {
+pub fn Client.begin<P: core.json.Data + std.Storable>(c: Client, method: str, move params: P) -> Talk fails { Failure } {
     let ids = (c.next_id(), c.next_id())
     let hello = request(ids.0, "hello", HelloParams { framed: false, generation: GENERATION })?
     let question = request(ids.1, method, move params)?
@@ -51,7 +51,7 @@ pub fn Talk.add_sources(t: Talk, mut all: Vec<std.sync.WaitSource>) { for i in 0
 pub fn Talk.wakes_at(t: Talk) -> u64 { if t.link.len() == 0 { std.num.min<u64>(t.dial_at, t.until) } else { t.until } }
 
 /// Goes on with what can be done now. `ready` is what the wait answered.
-pub fn Talk.hear<T: core.json.Data>(mut t: Talk, c: Client, mut slot: std.sync.IoSlot, ready: Option<std.sync.WaitSource>, now: u64) -> Heard<T> needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Failure } {
+pub fn Talk.hear<T: core.json.Data + std.Storable>(mut t: Talk, c: Client, mut slot: std.sync.IoSlot, ready: Option<std.sync.WaitSource>, now: u64) -> Heard<T> needs { Log, std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { Failure } {
     if now >= t.until { fail .Away { text: "i/o timeout" } }
     if t.link.len() == 0 {
         if now < t.dial_at { return .Nothing }

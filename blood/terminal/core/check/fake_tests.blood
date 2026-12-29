@@ -71,7 +71,7 @@ const ABOUT: str = "\"address\":\"t1\",\"argv\":[\"/bin/agent\"],\"cols\":80,\"r
 const FAKE_HELLO: str = "{\"core\":{\"id\":\"c\"},\"generation\":1,\"version\":\"0.1.23\",\"features\":[\"events\",\"framed\",\"attach\"],\"methods\":[\"hello\",\"events.subscribe\",\"terminal.list\",\"doc.get\",\"terminal.attach\",\"terminal.keys\",\"terminal.kill\",\"terminal.run\",\"terminal.label\"]}"
 
 /// One question. Answers what it is answered with, and after how long.
-priv fn Caller.answer(mut c: Caller, w: Wires, a: Asked, mut d: terminal.core.check.fuzz.Dice) -> (u64, str) {
+priv fn Caller.answer(mut c: Caller, w: Wires, a: Asked, mut d: terminal.core.check.shared.Dice) -> (u64, str) {
     let soon = d.below(3_000_000)
     match a.method {
         "hello" => {
@@ -110,7 +110,7 @@ priv fn Caller.say(mut c: Caller, text: str) {
 }
 
 /// Takes what came.
-priv fn Caller.take(mut c: Caller, w: Wires, now: u64, mut d: terminal.core.check.fuzz.Dice) {
+priv fn Caller.take(mut c: Caller, w: Wires, now: u64, mut d: terminal.core.check.shared.Dice) {
     if c.late && c.page && !c.framed && c.got.len() > 0 { w.reproach("a question", c.got.view_of()) }
     if c.late && c.cut && c.got.len() > 0 { w.reproach("the rest of a frame", c.got.view_of()) }
     loop {
@@ -165,7 +165,7 @@ priv fn Caller.go_on(mut c: Caller, w: Wires, now: u64) needs { std.sys.Net } {
 }
 
 /// Reads all that is there. Answers whether there was anything.
-priv fn Caller.read(mut c: Caller, w: Wires, now: u64, mut d: terminal.core.check.fuzz.Dice) -> bool needs { std.sys.Net } {
+priv fn Caller.read(mut c: Caller, w: Wires, now: u64, mut d: terminal.core.check.shared.Dice) -> bool needs { std.sys.Net } {
     let any = false
     while !c.ended {
         match try std.sys.Net.recv_upto(c.fd, mut c.got, 64 << 10) {
@@ -189,7 +189,7 @@ priv fn Caller.read(mut c: Caller, w: Wires, now: u64, mut d: terminal.core.chec
 
 /// Serves until `stop`.
 fn Wires.serve(w: Wires, home: str, pages: str, seed: u64) needs { std.sys.Net, std.sys.Unix, std.tasks.Tasks } {
-    let d = terminal.core.check.fuzz.Dice.of(seed)
+    let d = terminal.core.check.shared.Dice.of(seed)
     let listeners = Vec.new_linear<std.os.Fd>()
     for path in [home.clone(), pages.clone()] {
         let made: Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.listen(path, 64)

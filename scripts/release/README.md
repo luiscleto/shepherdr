@@ -14,7 +14,7 @@ Everything they do to the program is in these scripts, so each can be run on its
 |---|---|
 | `verify.sh` | stops unless tag, commit and `origin/master` are the same and the changelog has the version |
 | `runner.sh` | installs what a fresh machine of GitHub's lacks, then `toolchain.sh` |
-| `toolchain.sh` | gets Blood 0.0.25 by its checksum, and the packages in `blood/package.lock` |
+| `toolchain.sh` | gets Blood 0.0.26 by its checksum, and the packages in `blood/package.lock` |
 | `vulnerabilities.py` | asks osv.dev and GitHub about everything that ends up in the program |
 | `test.sh` | all tests, or a part of them, with the address or the thread checker |
 | `package.sh` | builds one target from a clean commit and packs it |

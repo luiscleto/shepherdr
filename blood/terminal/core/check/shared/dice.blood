@@ -1,0 +1,61 @@
+/// Chance numbers that a seed repeats, and damage made with them.
+namespace terminal.core.check.shared
+
+pub struct Dice { state: u64 }
+
+pub fn Dice.of(seed: u64) -> Dice { Dice { state: seed * 0x9E37_79B9 + 1 } }
+
+pub fn Dice.next(mut d: Dice) -> u64 {
+    let x = d.state
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    d.state = x
+    x >> 11
+}
+
+pub fn Dice.below(mut d: Dice, n: u64) -> u64 { if n == 0 { 0 } else { d.next() % n } }
+
+/// What faults like.
+const ODD: [str; 22] = [
+    "null", "-1", "0", "4294967295", "4294967296", "18446744073709551615", "18446744073709551616", "1e999", "\"", "\\", "{", "}", "[", "]", ",", ":", "\x1b[", "\x1b]7501;", "\n", "\\ud800", "\x1b[?9001l", "true"
+]
+
+/// The same bytes with a few faults in them.
+pub fn Dice.damage(mut d: Dice, good: [u8], others: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(good)
+    for _ in 0..d.below(4) {
+        let n = out.len()
+        let at = d.below(n + 1)
+        let size = d.below(if d.below(4) == 0 { 2000 } else { 9 })
+        let end = std.num.min<u64>(at + size, n)
+        let next = std.bytes.Bytes.new()
+        let old = out.view_of()
+        next.push_bytes(old[0..at])
+        match d.below(6) {
+            0 => {
+                next.push_byte(d.below(256).to_u8())
+                if at < n { next.push_bytes(old[at + 1..n]) }
+            }
+            1 => next.push_bytes(old[end..n])
+            2 => {
+                next.push_bytes(old[at..end])
+                next.push_bytes(old[at..n])
+            }
+            3 => {
+                next.push_bytes(std.bytes.of_str(ODD[d.below(ODD.len())]))
+                next.push_bytes(old[end..n])
+            }
+            4 => {
+                let other: view Vec<u8> = others[d.below(others.len())]
+                let from = d.below(other.len() + 1)
+                next.push_bytes(other[from..std.num.min<u64>(from + size, other.len())])
+                next.push_bytes(old[at..n])
+            }
+            _ => {}
+        }
+        out = next
+    }
+    out.view_of().to_vec()
+}

@@ -232,7 +232,7 @@ priv fn Manager.end_old(m: Manager, cookies: Vec<Vec<u8>>) needs { Pages } {
     end_again(m, mut e) { w => same(w.digest, old) }
 }
 
-priv fn begun<T: core.json.Data>(kind: Kind, b: Begun<T>) -> Answer {
+priv fn begun<T: core.json.Data + std.Storable>(kind: Kind, b: Begun<T>) -> Answer {
     said(b.options, [new_cookie(cookie_name(kind), b.browser, .Some((b.ends, std.num.max(1, b.lasts))))])
 }
 

@@ -25,7 +25,7 @@ priv fn Fields.are(f: Fields, needed: [str], more: [str]) -> bool {
 priv fn Fields.has(f: Fields, name: str) -> bool { f.all.entries.contains(name) }
 
 /// A value, unless it is `null` or something else than a `T`.
-priv fn Fields.get<T: core.json.Data>(f: Fields, name: str) -> Option<T> {
+priv fn Fields.get<T: core.json.Data + std.Storable>(f: Fields, name: str) -> Option<T> {
     let value = f.all.entries.get_view(name)?
     if value.doc.view_of().eq("null") { return .None }
     .Some(core.json.read<T>(value.doc, .Whole) ?? return .None)

@@ -209,7 +209,7 @@ pub enum Answer {
 priv struct Outcome { outcome: str }
 
 @derive(core.json.Data)
-priv struct Prepared<T> { outcome: str, action: Closing, workspace_id: str, expected: T }
+priv struct Prepared<T: std.Storable> { outcome: str, action: Closing, workspace_id: str, expected: T }
 
 @derive(core.json.Data)
 priv struct PreparedTerminal { outcome: str, action: str, expected: TerminalFacts }

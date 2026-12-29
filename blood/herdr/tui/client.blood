@@ -15,7 +15,7 @@ pub struct Client {
 pub fn Client.new(path: str, limit: u64) -> Client { Client { path: path.clone(), limit, warned: std.sync.Atomic.new(false), last_id: std.sync.Atomic.new(0) } }
 
 /// The request with a number of its own, and its id.
-pub fn Client.request<P: core.json.Data>(c: Client, prefix: str, method: str, move params: P) -> (str, std.bytes.Bytes) fails { herdr.core.Failure } {
+pub fn Client.request<P: core.json.Data + std.Storable>(c: Client, prefix: str, method: str, move params: P) -> (str, std.bytes.Bytes) fails { herdr.core.Failure } {
     let id = "shepherdr:$prefix:${c.last_id.fetch_add(1, .Relaxed) + 1}"
     let bytes = core.json.write(Request { id: id.clone(), method: method.clone(), params: move params }, .Line) catch {
         core.json.Unwritable { text } => fail .Wrong { text }
@@ -90,7 +90,7 @@ pub fn Client.subscribe(c: Client, mut slot: std.sync.IoSlot, s: Snapshot) -> he
 /// A change on a connection of its own. `check` says whether the result is the one that was
 /// expected. From the first byte that goes out on, a change without a good answer may have been
 /// made. `send` is as in `herdr.core.Link.value_by`.
-priv fn Client.change<P: core.json.Data>(c: Client, prefix: str, method: str, move params: P, send: |mut herdr.core.Link| -> Result<(), herdr.core.Failure>, check: |[u8]| -> Result<(), herdr.core.Failure>) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
+priv fn Client.change<P: core.json.Data + std.Storable>(c: Client, prefix: str, method: str, move params: P, send: |mut herdr.core.Link| -> Result<(), herdr.core.Failure>, check: |[u8]| -> Result<(), herdr.core.Failure>) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Unix, std.tasks.Tasks } fails { herdr.core.NotDone } {
     let (id, request) = c.request(prefix, method, move params) catch { why => fail herdr.core.NotDone { why, sent: false } }
     let slot = std.sync.IoSlot.new()
     let done: Result<Vec<u8>, herdr.core.NotDone> = try {

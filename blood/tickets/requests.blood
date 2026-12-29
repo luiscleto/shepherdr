@@ -166,9 +166,9 @@ pub struct Delivering {
     form: Form
 }
 
-priv fn read_body<T: core.json.Data>(body: [u8]) -> T fails { NotValid } {
+priv fn read_body<T: core.json.Data + std.Storable>(body: [u8]) -> T fails { NotValid } {
     if body.len() > MOST_REQUEST { fail NotValid {} }
-    let out = T.blank()
+    let out = core.json.Data.blank<T>()
     let end = core.json.fill(mut out, body, .Strict) catch { _ => fail NotValid {} }
     if !core.json.ends(body, end) { fail NotValid {} }
     out

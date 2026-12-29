@@ -71,7 +71,7 @@ priv fn all_of(texts: [str]) -> Vec<Vec<u8>> { [std.bytes.of_str(t) for t in tex
 priv struct Seeds { snapshots: Vec<Vec<u8>>, frames: Vec<Vec<u8>>, sayings: Vec<Vec<u8>>, answers: Vec<Vec<u8>> }
 
 /// Reads a damaged answer or event in every way that the program does.
-priv fn look(mut d: terminal.core.check.fuzz.Dice, s: Seeds) -> bool {
+priv fn look(mut d: terminal.core.check.shared.Dice, s: Seeds) -> bool {
     let bytes = d.damage(s.answers[d.below(s.answers.len())], s.answers)
     let right = (try herdr.tui.check_event(bytes)) is .Ok(_)
     let got: Result<Vec<u8>, herdr.core.Failure> = try herdr.tui.result_of(bytes, "a", "x")
@@ -87,7 +87,7 @@ priv fn look(mut d: terminal.core.check.fuzz.Dice, s: Seeds) -> bool {
 }
 
 /// A whole terminal, whose `herdr` writes damaged lines and whose page says damaged things.
-priv fn terminal_of(mut d: terminal.core.check.fuzz.Dice, s: Seeds) -> bool {
+priv fn terminal_of(mut d: terminal.core.check.shared.Dice, s: Seeds) -> bool {
     let now: u64 = 1
     let t = terminal.tui.Session.new(d.below(3) != 0, "HANDLE", now)
     t.as_bytes = d.below(2) == 0
@@ -148,7 +148,7 @@ priv fn break_all(seed: u64, seconds: u64, files: [str]) -> u8 needs { std.sys.C
     let s = Seeds { snapshots: [], frames: all_of(FRAMES), sayings: all_of(SAYINGS), answers: all_of(ANSWERS) }
     for f in files { for line in std.sys.Fs.read_text(f)?.lines() { s.snapshots.push(std.bytes.of_str(line)) } }
     if s.snapshots.len() == 0 { return 2 }
-    let d = terminal.core.check.fuzz.Dice.of(seed)
+    let d = terminal.core.check.shared.Dice.of(seed)
     let end = std.sys.Clock.now() + seconds * 1_000_000_000
     let rounds: u64 = 0
     // How often there was something in each that could be used.

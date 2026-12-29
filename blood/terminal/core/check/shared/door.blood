@@ -1,6 +1,6 @@
 /// A stand-in for the sign-in: one session, which can end at any moment. Every thread has it as
 /// `Shared<Mutex<Door>>`, like Home's `Board`.
-namespace terminal.core.check
+namespace terminal.core.check.shared
 
 priv linear struct Stream { id: u64, signal: std.sync.InboxSignal }
 

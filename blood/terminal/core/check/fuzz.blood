@@ -5,65 +5,6 @@
 ///     fuzz cases FILE                    see project_side_test.go
 namespace terminal.core.check.fuzz
 
-pub struct Dice { state: u64 }
-
-pub fn Dice.of(seed: u64) -> Dice { Dice { state: seed * 0x9E37_79B9 + 1 } }
-
-priv fn Dice.next(mut d: Dice) -> u64 {
-    let x = d.state
-    x ^= x << 13
-    x ^= x >> 7
-    x ^= x << 17
-    d.state = x
-    x >> 11
-}
-
-pub fn Dice.below(mut d: Dice, n: u64) -> u64 { if n == 0 { 0 } else { d.next() % n } }
-
-/// What faults like.
-const ODD: [str; 22] = [
-    "null", "-1", "0", "4294967295", "4294967296", "18446744073709551615", "18446744073709551616", "1e999", "\"", "\\", "{", "}", "[", "]", ",", ":", "\x1b[", "\x1b]7501;", "\n", "\\ud800", "\x1b[?9001l", "true"
-]
-
-/// The same bytes with a few faults in them.
-pub fn Dice.damage(mut d: Dice, good: [u8], others: Vec<Vec<u8>>) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
-    out.push_bytes(good)
-    for _ in 0..d.below(4) {
-        let n = out.len()
-        let at = d.below(n + 1)
-        let size = d.below(if d.below(4) == 0 { 2000 } else { 9 })
-        let end = std.num.min<u64>(at + size, n)
-        let next = std.bytes.Bytes.new()
-        let old = out.view_of()
-        next.push_bytes(old[0..at])
-        match d.below(6) {
-            0 => {
-                next.push_byte(d.below(256).to_u8())
-                if at < n { next.push_bytes(old[at + 1..n]) }
-            }
-            1 => next.push_bytes(old[end..n])
-            2 => {
-                next.push_bytes(old[at..end])
-                next.push_bytes(old[at..n])
-            }
-            3 => {
-                next.push_bytes(std.bytes.of_str(ODD[d.below(ODD.len())]))
-                next.push_bytes(old[end..n])
-            }
-            4 => {
-                let other: view Vec<u8> = others[d.below(others.len())]
-                let from = d.below(other.len() + 1)
-                next.push_bytes(other[from..std.num.min<u64>(from + size, other.len())])
-                next.push_bytes(old[at..n])
-            }
-            _ => {}
-        }
-        out = next
-    }
-    out.view_of().to_vec()
-}
-
 /// What was recorded from Herdr Core.
 struct Seeds { lines: Vec<Vec<u8>>, control: Vec<Vec<u8>>, output: Vec<Vec<u8>>, pages: Vec<Vec<u8>> }
 
@@ -121,7 +62,7 @@ priv fn look(value: [u8]) -> u64 {
 
 /// A connection for state. Some of it comes without line breaks, some in the smallest pieces, and
 /// some of it is longer than an answer may be.
-priv fn values(mut d: Dice, s: Seeds) -> u64 {
+priv fn values(mut d: terminal.core.check.shared.Dice, s: Seeds) -> u64 {
     let limits: [u64; 3] = [64, 5000, 1 << 20]
     let limit = limits[d.below(3)]
     let r = herdr.core.Replies.new(limit)
@@ -155,7 +96,7 @@ priv fn values(mut d: Dice, s: Seeds) -> u64 {
 }
 
 /// A whole terminal with a page.
-priv fn terminal(mut d: Dice, s: Seeds, sizes: std.sync.Shared<std.sync.Mutex<terminal.core.Sizes>>) -> u64 {
+priv fn terminal(mut d: terminal.core.check.shared.Dice, s: Seeds, sizes: std.sync.Shared<std.sync.Mutex<terminal.core.Sizes>>) -> u64 {
     let control = d.below(2) == 0
     let made: Result<terminal.core.Session, herdr.core.Failure> = try terminal.core.Session.new("t1", control, terminal.core.Size { cols: 80, rows: 24 }, 1, "HANDLE", 0)
     let .Ok(t) = made else { return 0 }
@@ -221,7 +162,7 @@ priv fn terminal(mut d: Dice, s: Seeds, sizes: std.sync.Shared<std.sync.Mutex<te
     right
 }
 
-priv fn paint(mut d: Dice, s: Seeds) -> u64 {
+priv fn paint(mut d: terminal.core.check.shared.Dice, s: Seeds) -> u64 {
     let p = herdr.core.Paint.new()
     for _ in 0..d.below(4) + 1 {
         let bytes = d.damage(s.output[d.below(s.output.len())], s.output)
@@ -235,10 +176,10 @@ priv fn paint(mut d: Dice, s: Seeds) -> u64 {
 @derive(core.json.Data)
 pub struct Parts { terminals: core.json.Raw, value: core.json.Raw }
 
-priv fn random(mut d: Dice) -> Vec<u8> { [d.below(256).to_u8() for _ in 0..core.model.terminal.NOISE] }
+priv fn random(mut d: terminal.core.check.shared.Dice) -> Vec<u8> { [d.below(256).to_u8() for _ in 0..core.model.terminal.NOISE] }
 
 /// What a page makes of damaged pieces of output.
-priv fn pieces(mut d: Dice, s: Seeds) -> u64 {
+priv fn pieces(mut d: terminal.core.check.shared.Dice, s: Seeds) -> u64 {
     let data: Vec<u8> = []
     for _ in 0..d.below(6) { for b in s.output[d.below(s.output.len())] { data.push(b) } }
     if d.below(4) == 0 { data = Vec.filled<u8>(d.below(core.model.terminal.MOST_PACKED + 9), 32) }
@@ -263,7 +204,7 @@ priv fn pieces(mut d: Dice, s: Seeds) -> u64 {
     }
 }
 
-priv fn state(mut d: Dice, s: Seeds) -> u64 {
+priv fn state(mut d: terminal.core.check.shared.Dice, s: Seeds) -> u64 {
     let r = herdr.core.Read { id: "c", version: "0.1.23", terminals: [], document: core.json.Raw { doc: [] } }
     r.window = match d.below(3) { 0 => .Unpaired, 1 => .Closed, _ => .Open { since: d.next() } }
     for _ in 0..6 {
@@ -286,7 +227,7 @@ priv fn break_all(seed: u64, seconds: u64, files: [str]) -> u8 needs { std.sys.C
     let s = Seeds { lines: [], control: [], output: [], pages: [] }
     for f in files { s.read(f)? }
     std.sys.Stdio.eprintln("${s.lines.len()} lines, ${s.control.len()} control frames, ${s.output.len()} of output, ${s.pages.len()} page messages")
-    let d = Dice.of(seed)
+    let d = terminal.core.check.shared.Dice.of(seed)
     let sizes = std.sync.Shared.new_mutex(terminal.core.Sizes.new())
     let end = std.sys.Clock.now() + seconds * 1_000_000_000
     let rounds: Vec<u64> = [0, 0, 0, 0, 0]
