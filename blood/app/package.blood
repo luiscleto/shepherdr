@@ -26,6 +26,7 @@ Package {
         Dep { name: "terminal.tui.child", caps: [.Process], allow_ffi: true }
         Dep { name: "tickets", caps: [.Clock, .Env, .Fs, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "tickets.wake", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "uploads", caps: [.Clock, .Env, .Fs, .Random, .Scheduler] }
     ]
 }

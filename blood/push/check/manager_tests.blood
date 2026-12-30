@@ -21,7 +21,7 @@ priv layer Nowhere(calls: std.sync.Atomic<u64>): std.sys.Net needs { std.sys.Net
 /// How many connections are tried for these browsers while many things happen. Only the first event is sure
 /// to get one of the 32 places: which others do depends on how fast the senders are.
 priv fn calls_after(m: push.Manager, notes: Notes, calls: std.sync.Atomic<u64>, names: Vec<str>, stops: bool) -> u64
-    needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } {
+    needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls } {
     provide { Noted(notes), Names(names), Authority(""), OnlyOne(), Nowhere(calls) } {
         scope {
             m.trusted("Phone")
@@ -45,7 +45,7 @@ priv fn count(lines: Vec<str>, text: str) -> u64 {
 }
 
 test "who gets a notification" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.os.Libc } { provide { core.folder.System, core.owner.System } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } { provide { std.os.Libc } { provide { core.folder.System, core.owner.System } {
         let above = core.samples.new_folder("push-test")?
         defer { let _ = try std.sys.Fs.remove_tree(above) }
         for (owner, names, stops) in [(ONE, "8.8.8.8", false), (TWO, "8.8.8.8", false), (ONE, "127.0.0.1", false), (ONE, "8.8.8.8", true)] {

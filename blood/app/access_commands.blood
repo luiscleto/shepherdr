@@ -3,7 +3,7 @@
 namespace app
 
 /// `shepherdr access …`, with the words after `access`.
-fn run_access(words: Vec<str>, path: str, notices_path: str) -> u8 needs { Machine, std.tasks.Tasks } fails { Stop } {
+fn run_access(words: Vec<str>, path: str, notices_path: str) -> u8 needs { Machine, std.tasks.Tasks, tls.Tls } fails { Stop } {
     let m = access.open_commands(words, path) catch { b => fail Stop { text: b.text } }
     let revokes = words[0] == "revoke" && words.len() == 2
     let store = if revokes || words[0] == "reset" && words.len() == 1 { push.Store.open(notices_path, .None) } else { push.Store.unavailable("not needed") }
@@ -20,7 +20,7 @@ fn run_access(words: Vec<str>, path: str, notices_path: str) -> u8 needs { Machi
 }
 
 /// Runs the command, and ends once the other devices' browsers were told of it.
-priv fn run_and_tell(m: access.Manager, p: push.Manager, words: Vec<str>) -> Result<str, access.Broken> needs { Machine, std.tasks.Tasks } {
+priv fn run_and_tell(m: access.Manager, p: push.Manager, words: Vec<str>) -> Result<str, access.Broken> needs { Machine, std.tasks.Tasks, tls.Tls } {
     provide { std.Log.Null, OnlyTrusted(m), Told(p) } {
         scope {
             let sending = fork { p.run() }

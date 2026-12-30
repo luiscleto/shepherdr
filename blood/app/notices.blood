@@ -28,7 +28,7 @@ fn open_notices(s: Settings, manager: Vec<access.Manager>) -> push.Manager needs
 
 /// What sending uses. Without `Machine`'s `Env`, which only the first thread may use.
 bundle Sending = {
-    core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks,
+    core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls,
 }
 
 /// Sends what happens, until the program stops.

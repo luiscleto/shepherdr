@@ -73,7 +73,7 @@ priv const RESOLVERS: u64 = 3
 pub const THREADS: u64 = SENDERS + RESOLVERS
 
 pub fn Manager.run(m: Manager)
-    needs { Devices, core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } {
+    needs { Devices, core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls } {
     // Without them no certificate is good, and nothing is sent.
     let roots = std.sync.Shared.new(tls.TrustStore.system() ?? tls.TrustStore.new())
     scope {
@@ -100,7 +100,7 @@ pub fn Manager.stop(m: Manager) {
 pub fn Manager.finish(m: Manager) { m.waiting.close() }
 
 priv fn Manager.send_all(m: Manager, roots: std.sync.Shared<tls.TrustStore>)
-    needs { Devices, core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    needs { Devices, core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
     loop {
         if m.stopping.load(.Acquire) { break }
         let e = m.waiting.recv() catch { _ => break }
@@ -118,7 +118,7 @@ priv fn Manager.add(m: Manager, e: Event) needs { std.Log } {
 
 /// Tells every browser that chose this.
 priv fn Manager.deliver(m: Manager, changed: Event, roots: std.sync.Shared<tls.TrustStore>)
-    needs { Devices, core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    needs { Devices, core.folder.Folders, core.owner.Owner, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
     let .Some((sender, browsers)) = to_send(m.store) else { return }
     for to in browsers {
         if m.stopping.load(.Acquire) { return }

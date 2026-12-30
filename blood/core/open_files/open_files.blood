@@ -1,5 +1,5 @@
 /// Go raises a program's limit on open files when it starts, and a server needs that. In Blood
-/// 0.0.26 `std.os.nofile_soft_limit()` reads the limit, but nothing public raises it.
+/// 0.0.28 `std.os.nofile_soft_limit()` reads the limit, but nothing public raises it.
 ///
 /// `main` provides `System`, and its package has `allow_ffi: true` for this one.
 namespace core.open_files

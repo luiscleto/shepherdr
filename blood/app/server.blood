@@ -83,7 +83,7 @@ priv const MOST_TYPING: u64 = MOST_TAPS + tickets.wake.MOST_AT_ONCE
 priv const GRACE: u64 = 5_000_000_000
 
 /// Serves until the parent asks for a stop.
-fn run_server(s: Settings) -> u8 needs { Machine, std.tasks.Tasks } fails { Stop } {
+fn run_server(s: Settings) -> u8 needs { Machine, std.tasks.Tasks, tls.Tls } fails { Stop } {
     core.open_files.raise(std.sys.Fs.read_text("/proc/self/limits") ?? "")
     provide { Log(s.log_level) } {
         let epoch = new_epoch()?
@@ -130,7 +130,7 @@ fn run_server(s: Settings) -> u8 needs { Machine, std.tasks.Tasks } fails { Stop
 
 /// Serves on `l`. It ends the process itself, because open WebSockets are not waited for.
 priv fn serve_on(s: Settings, move l: Listening, move routes: serve.Routes<Public, Private>, epoch: str, move manager: Vec<access.Manager>, move lock: Option<std.os.Fd>, move followed: Core, move tui: Tui, move agents: Agents, move files: Files, move notices: push.Manager) -> u8
-    needs { Machine, std.Log, std.tasks.Tasks } {
+    needs { Machine, std.Log, std.tasks.Tasks, tls.Tls } {
     let Listening { listener, port, local } = move l
     defer std.sys.Net.close_quiet(move listener)
     let origin: Option<str> = if manager.len() > 0 { .Some(manager[0].origin().text()) } else { .None }

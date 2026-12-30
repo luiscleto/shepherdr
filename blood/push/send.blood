@@ -23,7 +23,7 @@ priv enum Outcome {
 priv struct Sender { contact: str, keys: Keys }
 
 priv fn send(s: Sender, to: Subscription, e: Event, resolver: Resolver, roots: std.sync.Shared<tls.TrustStore>) -> Outcome
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
     match try post(s, to, e, resolver, roots) {
         .Ok(404 | 410) => .Gone
         .Ok(status) => if status >= 200 && status < 300 { .Accepted } else { .Failed }
@@ -33,7 +33,7 @@ priv fn send(s: Sender, to: Subscription, e: Event, resolver: Resolver, roots: s
 
 /// Sends it and answers the status. Redirects aren't followed.
 priv fn post(s: Sender, to: Subscription, e: Event, resolver: Resolver, roots: std.sync.Shared<tls.TrustStore>) -> u64
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Broken } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } fails { Broken } {
     let until = std.sys.Clock.now() + PATIENCE
     let payload = payload_of(e)?
     if payload.len() > MOST_PAYLOAD { fail broken("the message is too long") }
@@ -130,7 +130,7 @@ priv fn interest(writes: bool) -> std.sys.Interest {
 
 /// Speaks TLS with it. Its certificate must be good for `name`.
 priv fn secure(move fd: std.os.Fd, name: str, roots: std.sync.Shared<tls.TrustStore>, mut slot: std.sync.IoSlot, until: u64) -> tls.io.Stream
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Broken } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } fails { Broken } {
     let ready: Result<([u8; 32], tls.ServerName), Broken> = try {
         let seed: [u8; 32] = [0; 32]
         let bytes = random(32, "begin TLS")?
@@ -145,8 +145,13 @@ priv fn secure(move fd: std.os.Fd, name: str, roots: std.sync.Shared<tls.TrustSt
         }
     }
     let client = tls.Client.from_shared(server, roots.share(), [], [])
-    let hs = tls.io.Handshake.from_client_manual(client, move fd, seed, std.sys.Clock.wall())
+    let begun: Result<tls.io.Handshake, tls.Error> = try tls.io.Handshake.from_client_manual(client, move fd, seed, std.sys.Clock.wall())
     client.close()
+    let hs = match move begun {
+        .Ok(hs) => hs
+        // The socket is closed already.
+        .Err(e) => fail broken("TLS: $e")
+    }
     loop {
         match hs.advance() catch { e => fail broken("TLS: $e") } {
             .Open { stream } => return move stream
@@ -163,7 +168,7 @@ priv fn secure(move fd: std.os.Fd, name: str, roots: std.sync.Shared<tls.TrustSt
 
 /// Sends the request and reads the answer until its headers end. What follows changes nothing.
 priv fn exchange(mut s: tls.io.Stream, request: [u8], mut slot: std.sync.IoSlot, until: u64) -> u64
-    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Broken } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, tls.Tls } fails { Broken } {
     let sent = {
         let (next, sent) = s.write(request)
         s = move next

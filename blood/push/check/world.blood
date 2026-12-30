@@ -42,7 +42,7 @@ priv layer Noted(notes: Notes): std.Log {
 /// `shared`, `NUMBER WHAT TO` for a ticket, `wait`, `stop`, which ends everything at once, or what a
 /// browser sent, which is checked and saved as the page's requests do.
 priv fn send(words: Vec<str>) -> str
-    needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } {
+    needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls } {
     let notes = Notes { log: std.sync.Mutex.new([]), called: std.sync.Mutex.new([]) }
     let m = push.Manager.new(push.Store.open("${words[1]}/notifications.json", .None))
     run(m, notes, words)
@@ -54,7 +54,7 @@ priv fn send(words: Vec<str>) -> str
 }
 
 priv fn run(m: push.Manager, notes: Notes, words: Vec<str>)
-    needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } {
+    needs { core.folder.Folders, core.owner.Owner, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks, tls.Tls } {
     let names: Vec<str> = []
     for each in words[3].split(" ") { if each.len() > 0 { names.push(core.text.owned(each)) } }
     provide { Noted(notes), Names(names), Authority(words[2]), push.Everybody(), Wires(notes, (words[4].parse_u64() ?? 1).to_u16()) } {

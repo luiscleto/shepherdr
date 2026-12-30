@@ -1,6 +1,6 @@
 # Problems found in Blood
 
-Bloodhound uses Blood 0.0.26. With it, 11, 36 and 37 are solved, and so is one row of the first table in 15; the rest is still so, as far as we checked. 45 and 46 are new. We looked up 5, 22, 27, 32, 33, 34, 39 and 42 only in Blood's source, and didn't try 15, 16, 19 and 40 again. Each one has the smallest case we have and what we do instead. Nothing has been reported to the Blood project; that is up to the human.
+Bloodhound uses Blood 0.0.28. 11, 23, 36 and 37 are solved, and so is one row of the first table in 15; the rest is still so, as far as we checked. With 0.0.28 we tried 1, 3, 11, 13, 17, 18, 20, 21, 23, 24, 30, 35 and 43 to 46 again, and looked up 22 and 33 in Blood's source. The others we last checked with 0.0.26 or earlier. Each one has the smallest case we have and what we do instead. Nothing has been reported to the Blood project; that is up to the human.
 
 ## 1. Constant bytes can be returned only if they are valid text
 
@@ -203,11 +203,11 @@ The message is clear, so this is a limit rather than a fault. It means that numb
 
 **Instead:** `blood/core/open_files` declares that one system call itself. Beside it the product declares only the two in `blood/core/mac`. Programs that Shepherdr starts get the raised limit too; Go gives them the old one back.
 
-## 23. Nobody can ask whether a task has finished
+## 23. Solved: nobody could ask whether a task has finished
 
-Every task must be joined, and joining waits. A program that starts tasks for as long as it runs can't tell which ones are done.
+Every task must be joined, and joining waits. With Blood 0.0.23, a program that starts tasks for as long as it runs couldn't tell which ones are done. Now `task.is_finished()` says so without waiting; we tried it with 0.0.26 and 0.0.28. It stays false for a task that ended in a fault.
 
-**Instead:** let each task put its number in a shared list as its last step, and join only those (`serve/run.blood`).
+`serve/run.blood` still lets each task put its number in a shared list as its last step, and joins only those.
 
 ## 24. A closure parameter can't be called beside a task that is kept
 
