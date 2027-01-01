@@ -1,5 +1,5 @@
-/// The program, and the tools that check it. The generator in `tools/` has a workspace of its own:
-/// one unknown name anywhere in a workspace stops every build in it.
+/// The program, and the tools that check it. The generator in `tools/` has a workspace of its own,
+/// from when one unknown name anywhere in a workspace stopped every build in it.
 Workspace {
     toolchain: "0.0.30"
     members: [

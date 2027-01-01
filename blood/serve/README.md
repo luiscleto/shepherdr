@@ -223,7 +223,7 @@ To know: this is one thread for each connection, so somebody who reaches the add
 
 ## Open, but not for you
 
-Until Blood 0.0.28, a type whose functions are used in several files couldn't be closed. These are open for that reason only:
+Up to and including Blood 0.0.28, a type whose functions are used in several files couldn't be closed. These are open for that reason only:
 
 - **Readers**, which `check/fuzz.blood` also uses. They read bytes and touch nothing else: `Head` with `Ended`, `Framing`, `HeadStep`, `takes`, `names_tag` and `wants_socket`; `Target` and `BadTarget`; `Frames` with `Arrived`.
   - Functions of `Head`: `new`, `size`, `at_least`, `get`, `nth`, `count`, `lists`, `host`, `step`, `read_trailers`. Of `Frames`: `new`, `step`.

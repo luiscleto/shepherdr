@@ -141,7 +141,7 @@ From `blood/`, with `OUT` as a folder outside the repository:
 
 ```sh
 blood test access && blood test access --asan && blood test access --tsan
-CROWD_SECONDS=40 CROWD_SEED=2 blood test access/crowd_tests.blood --tsan --timeout=100      # many people at once
+blood check && CROWD_SECONDS=40 CROWD_SEED=2 blood test access/crowd_tests.blood --tsan --timeout=100      # many people at once
 ```
 
 ```sh

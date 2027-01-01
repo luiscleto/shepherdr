@@ -23,7 +23,7 @@ Case 1 with a 50 KB font as the constant prints every byte of the source line, o
 
 ## 3. Solved: one unknown name anywhere stopped every build in the workspace
 
-With members `a` and `b`, a name in `b` that nothing declares made `blood build a.main` fail, although `a` doesn't use `b`. 0.0.30 looks only at `a` and what it needs. `blood check` still looks at all of them.
+With members `a` and `b`, a name in `b` that nothing declares made `blood build a.main` fail, although `a` doesn't use `b`. A build with 0.0.30 looks only at `a` and what it needs. `blood check` still looks at all of them, and an unknown name in `b` can still stop `blood test a` too.
 
 The page-file generator still has its own workspace in `blood/tools`, from when the server didn't load until its output existed.
 
@@ -416,3 +416,9 @@ New in 0.0.26, for any `T` that could be a view. The message says what to add, b
 If any package of the workspace lists `x` in its `deps`, `x.main` may no longer provide `std.sys.Host`: "only a program root grants it". New in 0.0.26; 0.0.25 accepted it.
 
 **Instead:** what a check shares with others is a package of its own, `blood/terminal/core/check/shared`.
+
+## 47. Tests chosen by file need a `blood check` first
+
+With member `b` holding a helper in a `_tests.blood` file, and `a` using it in its own tests, `blood test a/a_tests.blood` can fail with "`b.help` is not bound". It depends on what the cache already holds: a run of `blood test a` or of one test before it is enough. New in 0.0.30. It only ever refuses, so no test passes wrongly.
+
+**Instead:** `blood check` first, as `scripts/release/test.sh` does, or choose the test by its name.
