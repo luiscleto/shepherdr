@@ -2,7 +2,7 @@
 
     misuse.py BLOOD NEW_FOLDER      from blood/. BLOOD: the compiler; a few seconds
 
-An item with neither `pub` nor `priv` is public in Blood 0.0.28. So none is left without, every
+An item with neither `pub` nor `priv` is public in Blood 0.0.30. So none is left without, every
 public one is in the README, every private one is refused from outside, and so are the mistakes
 that the types are there for.
 """
@@ -15,7 +15,7 @@ for name in ["core", "access"]: shutil.copytree(name, f"{FOLDER}/{name}")
 lock = re.sub(r'    LockedDep \{\n      name: "(?!tls")[^"]*"\n.*?\n    \}\n', "", open("package.lock").read(), flags=re.S)
 open(f"{FOLDER}/package.lock", "w").write(lock)
 os.mkdir(f"{FOLDER}/misuse")
-open(f"{FOLDER}/workspace.blood", "w").write('Workspace {\n    toolchain: "0.0.28"\n    members: ["core", "core/folder", "core/owner", "core/private", "core/tables", "access", "misuse"]\n}\n')
+open(f"{FOLDER}/workspace.blood", "w").write('Workspace {\n    toolchain: "0.0.30"\n    members: ["core", "core/folder", "core/owner", "core/private", "core/tables", "access", "misuse"]\n}\n')
 RIGHTS = "[.Clock, .Env, .Fs, .Random]"
 open(f"{FOLDER}/misuse/package.blood", "w").write(f'''Package {{
     name: "misuse"

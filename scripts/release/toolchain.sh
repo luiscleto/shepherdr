@@ -4,13 +4,13 @@
 #
 #     scripts/release/toolchain.sh NEW_FOLDER        the compiler is NEW_FOLDER/blood
 set -euo pipefail
-version=0.0.28
+version=0.0.30
 folder=$1
 # From SHA256SUMS.txt of the release. There is no compiler for Intel Macs.
 case "$(uname -s) $(uname -m)" in
-"Linux x86_64") system=linux-x86_64 sum=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
-"Linux aarch64") system=linux-arm64 sum=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
-"Darwin arm64") system=macos-arm64 sum=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
+"Linux x86_64") system=linux-x86_64 sum=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab ;;
+"Linux aarch64") system=linux-arm64 sum=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387 ;;
+"Darwin arm64") system=macos-arm64 sum=302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed ;;
 *)
 	echo "there is no Blood $version for $(uname -s) $(uname -m)" >&2
 	exit 1

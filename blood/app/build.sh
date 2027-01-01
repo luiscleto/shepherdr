@@ -35,8 +35,9 @@ fi
 # Clang 23.1.0 to 23.1.6 can get a loop wrong when it turns it into vector instructions, so with
 # those it doesn't. The page is built for size, which leaves such loops alone. Without BLOOD_CC,
 # Blood takes the newest clang-NN there is, or else clang, or a clang that comes earlier in PATH, and
-# on a Mac always clang. If one of them is faulty, this names the one to take. If Blood finds libLLVM,
-# it uses that instead, and this doesn't see a faulty one: the README says what to do.
+# on a Mac always clang. For ARM64 it passes over Clang 16 and 17, so this never names those. If one
+# of them is faulty, this names the one to take. If Blood finds libLLVM, it uses that instead, and
+# this doesn't see a faulty one: the README says what to do.
 faulty() {
 	case $("$1" --version 2>/dev/null | sed 1q) in
 	Apple*) return 1 ;;
@@ -45,7 +46,7 @@ faulty() {
 	esac
 }
 if [ -z "${BLOOD_CC:-}" ]; then
-	cc=clang n=16
+	cc=clang n=18
 	[ "$(uname)" != Darwin ] || n=41
 	while [ $n -le 40 ]; do
 		! command -v "clang-$n" >/dev/null || cc=clang-$n

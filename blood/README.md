@@ -60,7 +60,7 @@ install -m 0755 "${archive%.tar.gz}/shepherdr" "$HOME/.local/bin/shepherdr"
 
 ### Build it
 
-- **Needs:** [Blood 0.0.28](https://github.com/anomalyco/blood#readme), which there isn't for Intel Macs, Clang 16 or later with `wasm-ld` (in a package often named `lld`, also with Homebrew: Apple's tools don't have it), Git, Bash, `curl`, `tar`, and the network the first time. With the `brotli` command, browsers have less to download.
+- **Needs:** [Blood 0.0.30](https://github.com/anomalyco/blood#readme), which there isn't for Intel Macs, Clang 16 or later (18 on ARM64, or Apple's 17) with `wasm-ld` (in a package often named `lld`, also with Homebrew: Apple's tools don't have it), Git, Bash, `curl`, `tar`, and the network the first time. With the `brotli` command, browsers have less to download.
 - **Intel and AMD:** Haswell, Zen, or newer. Set `BLOOD_CPU=generic` when building for an older one.
 - **Clang 23.1.0 to 23.1.6:** they can get some loops wrong. Blood warns about it, and `build.sh` leaves those loops alone, so you can go on. If you set `BLOOD_CC` yourself, name another Clang. With libLLVM 23.1.0 to 23.1.6 installed, set it: Blood then doesn't use that library.
 

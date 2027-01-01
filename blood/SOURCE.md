@@ -1,6 +1,6 @@
 # The source
 
-The whole program, the page included, for Blood 0.0.28. [Architecture](../docs/bloodhound/architecture.md) shows how the parts work together. It takes nothing from the Go version beside it: what both need, such as the icons, is here again.
+The whole program, the page included, for Blood 0.0.30. [Architecture](../docs/bloodhound/architecture.md) shows how the parts work together. It takes nothing from the Go version beside it: what both need, such as the icons, is here again.
 
 | Folder | What is in it |
 |---|---|

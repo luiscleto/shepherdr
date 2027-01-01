@@ -1,7 +1,7 @@
 /// The program, and the tools that check it. The generator in `tools/` has a workspace of its own:
 /// one unknown name anywhere in a workspace stops every build in it.
 Workspace {
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     members: [
         // The program
         "app"

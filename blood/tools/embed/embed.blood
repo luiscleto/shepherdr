@@ -53,7 +53,7 @@ priv fn render_index(ns: str, names: Vec<str>, sizes: Vec<u64>) -> str {
     for i in 0..names.len() { s.push("        $i => \"${names[i]}\"\n") }
     s.push("        _ => \"\"\n    }\n}\n\npub fn parts(file: u64) -> u64 {\n    match file {\n")
     for i in 0..names.len() { s.push("        $i => ${pieces(sizes[i])}\n") }
-    s.push("        _ => 0\n    }\n}\n\n/// Appends one piece. Blood 0.0.28 refuses to return constant bytes that aren't valid text.\npub fn push_part(mut out: std.bytes.Bytes, file: u64, piece: u64) {\n    match (file, piece) {\n")
+    s.push("        _ => 0\n    }\n}\n\n/// Appends one piece. Blood 0.0.30 refuses to return constant bytes that aren't valid text.\npub fn push_part(mut out: std.bytes.Bytes, file: u64, piece: u64) {\n    match (file, piece) {\n")
     for i in 0..names.len() {
         for p in 0..pieces(sizes[i]) { s.push("        ($i, $p) => out.push_bytes(F${i}_$p)\n") }
     }

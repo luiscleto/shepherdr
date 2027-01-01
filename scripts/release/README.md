@@ -14,7 +14,7 @@ Everything they do to the program is in these scripts, so each can be run on its
 |---|---|
 | `verify.sh` | stops unless tag, commit and `origin/master` are the same and the changelog has the version |
 | `runner.sh` | installs what a fresh machine of GitHub's lacks, then `toolchain.sh` |
-| `toolchain.sh` | gets Blood 0.0.28 by its checksum, and the packages in `blood/package.lock` |
+| `toolchain.sh` | gets Blood 0.0.30 by its checksum, and the packages in `blood/package.lock` |
 | `vulnerabilities.py` | asks osv.dev and GitHub about everything that ends up in the program |
 | `test.sh` | all tests, or a part of them, with the address or the thread checker |
 | `package.sh` | builds one target from a clean commit and packs it |
@@ -26,7 +26,7 @@ Everything they do to the program is in these scripts, so each can be run on its
 | `logs.sh` | collects what they left behind |
 | `notes.sh` | prints the text of the release |
 
-Linux also needs Clang 16 or newer and `lld`; the page needs `wasm-ld`, which `lld` has, and the `brotli` command. Only the page's job builds the page, so the other machines don't need `brotli`.
+Linux also needs Clang 16 or newer, 18 on ARM64, and `lld`; the page needs `wasm-ld`, which `lld` has, and the `brotli` command. Only the page's job builds the page, so the other machines don't need `brotli`.
 
 The Linux program needs glibc 2.34 or newer, wherever it is built. `unpack.sh` sees to that, and to the protections that a normal program has.
 

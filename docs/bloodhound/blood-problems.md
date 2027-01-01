@@ -1,6 +1,6 @@
 # Problems found in Blood
 
-Bloodhound uses Blood 0.0.28. 11, 23, 36 and 37 are solved, and so is one row of the first table in 15; the rest is still so, as far as we checked. With 0.0.28 we tried 1, 3, 11, 13, 17, 18, 20, 21, 23, 24, 30, 35 and 43 to 46 again, and looked up 22 and 33 in Blood's source. The others we last checked with 0.0.26 or earlier. Each one has the smallest case we have and what we do instead. Nothing has been reported to the Blood project; that is up to the human.
+Bloodhound uses Blood 0.0.30. 3, 11, 18, 23, 36 and 37 are solved, and so is one row of the first table in 15; the rest is still so, as far as we checked. With 0.0.30 we tried 1, 3, 11, 13, 17, 18, 20, 21, 24, 30, 35 and 43 to 46 again, and looked up 22 and 33 in Blood's source. The others we last checked with 0.0.26 or earlier. Each one has the smallest case we have and what we do instead. Nothing has been reported to the Blood project; that is up to the human.
 
 ## 1. Constant bytes can be returned only if they are valid text
 
@@ -21,11 +21,11 @@ Case 1 with a 50 KB font as the constant prints every byte of the source line, o
 
 **Instead:** cut long lines when reading build output (`cut -c1-300`).
 
-## 3. One unknown name anywhere stops every build in the workspace
+## 3. Solved: one unknown name anywhere stopped every build in the workspace
 
-With members `a` and `b`, a name in `b` that nothing declares makes `blood build a.main` fail, although `a` doesn't use `b`. A wrong type in `b` doesn't do this; only names are checked for the whole workspace.
+With members `a` and `b`, a name in `b` that nothing declares made `blood build a.main` fail, although `a` doesn't use `b`. 0.0.30 looks only at `a` and what it needs. `blood check` still looks at all of them.
 
-**Instead:** the page-file generator has its own workspace in `blood/tools`, because the server doesn't load until its output exists.
+The page-file generator still has its own workspace in `blood/tools`, from when the server didn't load until its output existed.
 
 ## 4. A task can't take a socket directly, and can't be left running
 
@@ -147,11 +147,11 @@ This fails with "a value that is kept (stored, returned or moved on) must be own
 
 **Instead:** give the type a function, `fn Item.set(i: Item) { i.flag.store(true, .Release) }`, and call `a.all[n].set()`.
 
-## 18. The functions of a private type are missing in other files, without a reason
+## 18. Solved: the functions of a private type were missing in other files
 
-With `priv struct Row { n: u64 }` and `fn Row.thrice(r: Row) -> u64` in one file, another file of the package can hold a `Row` and read `row.n`. Only `row.thrice()` fails, with "no method `.thrice` on `s.Row`". Nothing says that `Row` is private to its file.
+With `priv struct Row { n: u64 }` and `fn Row.thrice(r: Row) -> u64` in one file, another file of the package could hold a `Row` and read `row.n`, but `row.thrice()` failed, with "no method `.thrice` on `s.Row`". It works with 0.0.30, and other packages still can't call it.
 
-**Instead:** leave out `priv` on a type that another file of the package uses.
+Some types are still without `priv` for that reason, such as those that `serve/README.md` lists.
 
 ## 19. A step that borrows from a list of linear values can break other calls in the same loop
 

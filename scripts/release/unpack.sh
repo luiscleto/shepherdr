@@ -16,7 +16,7 @@ tar -xzf "$from/$name.tar.gz" -C "$to"
 program="$to/$name/shepherdr"
 [[ -x "$program" ]]
 [[ "$("$program" --version)" == "shepherdr $tag" ]]
-grep -aqF "shepherdr-build tag=$tag commit=$commit modified=false target=$target compiler=blood 0.0.28 " "$program"
+grep -aqF "shepherdr-build tag=$tag commit=$commit modified=false target=$target compiler=blood 0.0.30 " "$program"
 # It needs nothing that isn't on every such system.
 case "$target" in
 linux_*)
