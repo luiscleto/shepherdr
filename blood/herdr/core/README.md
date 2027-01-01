@@ -31,4 +31,4 @@ Two bounds are new: the hello of a framed connection and one line in it may have
 
 ## Tests
 
-`blood test herdr/core` replays the recordings in `../../oracle`. `../../terminal/core/check` compares with today's program on a real Herdr Core and with made-up states.
+`blood check && blood test herdr/core` replays the recordings in `../../oracle`. `../../terminal/core/check` compares with today's program on a real Herdr Core and with made-up states.

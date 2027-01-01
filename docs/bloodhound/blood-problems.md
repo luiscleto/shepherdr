@@ -417,8 +417,8 @@ If any package of the workspace lists `x` in its `deps`, `x.main` may no longer 
 
 **Instead:** what a check shares with others is a package of its own, `blood/terminal/core/check/shared`.
 
-## 47. Tests chosen by file need a `blood check` first
+## 47. `blood test` can need a `blood check` first
 
-With member `b` holding a helper in a `_tests.blood` file, and `a` using it in its own tests, `blood test a/a_tests.blood` can fail with "`b.help` is not bound". It depends on what the cache already holds: a run of `blood test a` or of one test before it is enough. New in 0.0.30. It only ever refuses, so no test passes wrongly.
+With member `b` holding a helper in a `_tests.blood` file, and `a` using it in its own tests, `blood test a` and `blood test a/a_tests.blood` can be refused with "`b.help` is not bound". It depends on what the cache already holds. In our workspace it happened to `blood test herdr/core` after `blood build app.keep.main` in an empty cache, and to `blood test access/crowd_tests.blood` after `blood test access --list`. New in 0.0.30. It only refuses, so no test passes wrongly.
 
-**Instead:** `blood check` first, as `scripts/release/test.sh` does, or choose the test by its name.
+**Instead:** `blood check` first, as `scripts/release/test.sh` does.
